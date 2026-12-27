@@ -203,3 +203,24 @@ adapter for the signed link. Internal health probes stay on loopback.
 
 The VM crash establishes loss of all processes in that guest. It cannot
 prove what happens when only a broker dies and its worker survives.
+
+## Offline installed provider checks
+
+Pass `packages = { codex = …; antigravity = …; };` to `host/vm.nix`.
+Each value is the immutable signed release content directory alone. Never
+pass a state directory, account data or a login home. Use the host build
+with both matching catalog manifests. The guest takes its external
+interface down, runs the real broker and supplies a fake worker command.
+It forwards the original digest and checks the Machine hello against the
+release. It never invokes the provider executable or performs login.
+
+* `suite = "normal";` requires successful turns. Missing account or policy
+  prerequisites fail this test.
+* `suite = "refusals";` checks the empty guest with no account replicas or
+  floor policy. It requires the specific refusal for each package, kills
+  the service, reconnects and checks for one attempt, retained first text
+  and zero worker calls. It does not establish successful worker recovery.
+
+The relay refuses deletion commands before forwarding them, even in the
+loss tests. A hibernation needs a matching epoch, the hibernated snapshot
+and a positive acknowledgement.

@@ -48,12 +48,25 @@ class TLS(Remote):
         thread(server.serve_forever)
         self.stack.callback(server.shutdown)
 
+    def observe(self, frame):
+        if not getattr(self, "end_command", None):
+            return
+        if frame.get("type") == "snapshot":
+            worker = frame["worker"]
+            if (worker["session_id"] == "n-test" and worker["worker_epoch"] == self.old_epoch
+                    and worker["state"] == "exited" and worker.get("exit_detail") == "hibernated"):
+                self.exit_seen = True
+        if frame.get("type") == "command_ack" and frame["command_id"] == self.end_command:
+            assert self.exit_seen and frame["session_id"] == "n-test" and frame["accepted"]
+            self.ended = True
+
     def send(self, body):
         cmd = json.loads(body).get("frame", {}).get("command", {})
         if self.case in ("worker", "power") and cmd:
-            if cmd["command"] == "stop_session":
+            if cmd["command"] == "hibernate_session":
                 assert self.ending and not self.ended and cmd["session_id"] == "n-test"
-                self.ended = True
+                assert cmd["expected_worker_epoch"] == self.old_epoch and not self.end_command
+                self.end_command = cmd["command_id"]
                 self.ws.send(body)
                 return
             if len(self.writes) >= 2:
@@ -66,6 +79,9 @@ class TLS(Remote):
         self.ending = self.ended = self.resuming = False
         self.call("create", "one", first="one", provider="fixture")
         self.until(lambda: "turn_started" in self.events())
+        self.old_epoch = self.snapshot["worker_epoch"]
+        self.end_command = None
+        self.exit_seen = False
         self.original = self.writes.copy()
         assert len(self.original) == 2
         old = self.ws

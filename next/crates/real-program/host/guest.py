@@ -127,6 +127,9 @@ class Host(story.Trial):
         self.killed.wait(timeout)
         self.check()
 
+    def observe(self, frame):
+        pass
+
     def bridge(self, peer):
         # The guest relay forwards enrollment and the signed Hello unchanged.
         # Only the fixture's launch maps to the built-in worker command.
@@ -142,6 +145,8 @@ class Host(story.Trial):
                     try:
                         for raw in peer:
                             packet = json.loads(raw)
+                            if packet.get("type") == "hello":
+                                self.inventory = packet["hello"]["plugins"]
                             inner = packet.get("frame",{})
                             if inner.get("type") == "welcome":
                                 self.snapshot = next(iter(inner["workers"]),None)
@@ -151,7 +156,7 @@ class Host(story.Trial):
                                 self.refusal = inner.get("reason")
                             if inner.get("type") in ("welcome","snapshot") and self.snapshot:
                                 launch = self.snapshot.get("launch")
-                                if launch and not launch.get("provider_generation_digest"):
+                                if self.provider == "fixture" and launch and not launch.get("provider_generation_digest"):
                                     assert launch["provider"] == "fixture"
                                     launch.update(provider_generation_digest=story.DIGEST,
                                                   provider_auth_generation=1)
@@ -163,23 +168,27 @@ class Host(story.Trial):
                                 while not self.queued_prompt.wait(.02):
                                     if killed.is_set():
                                         return
+                            self.observe(inner)
                             self.last_frame = time.monotonic()
                             host.send(raw)
                     except Exception as e:
+                        if isinstance(e, AssertionError):
+                            self.error = e
                         if not killed.is_set():
                             print("upstream",repr(e),file=sys.stderr)
                     finally:
                         host.close_socket()
                 thread(relay)
                 for raw in host:
+                    story.check_frame(json.loads(raw))
                     if killed.is_set():
                         break
                     self.send(raw)
         except Exception as e:
+            if isinstance(e,(AssertionError,IndexError)):
+                self.error = e
             if not killed.is_set():
                 print("downstream",repr(e),file=sys.stderr)
-                if isinstance(e,(AssertionError,IndexError)):
-                    self.error = e
         finally:
             # The relay remains alive when only the service is killed.
             # Do not discard a queued command by resetting the Machine TCP
@@ -233,7 +242,7 @@ class Host(story.Trial):
         if self.mode == "die":
             (self.root/"die").touch()
         subprocess.run(["/etc/prepare","--ignored","--exact","websocket::guest_setup"],
-                       env=dict(os.environ,SESSION_FIXTURE="/etc/session-fixture"),
+                       env=dict(os.environ,GUEST_PROVIDER=self.provider,SESSION_FIXTURE="/etc/session-fixture"),
                        cwd=self.root,check=True)
         path = self.root/"config"
         config = json.loads(path.read_text())

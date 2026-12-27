@@ -28,7 +28,20 @@ class UnexpectedCalls(AssertionError):
 DIGEST = "sha256:" + "a"*64
 
 
+def check_frame(packet):
+    cmd = packet.get("frame", {}).get("command", {})
+    if isinstance(cmd, dict):
+        assert cmd.get("command") != "stop_session", "destructive stop_session"
+        assert not (cmd.get("command_id") or "").startswith("reset-"), "reset stop"
+
+
 class Trial:
+    provider = "fixture"
+
+    @property
+    def digest(self):
+        return DIGEST
+
     def __init__(self, root, cut, stop_first, mode="normal"):
         self.root, self.cut, self.stop_first, self.mode = root, cut, stop_first, mode
         self.order = ["start", "first", "approve"] + ([] if stop_first else ["second"]) + ["stop"]
@@ -52,6 +65,7 @@ class Trial:
 
     def send(self, body):
         packet = json.loads(body)
+        check_frame(packet)
         frame = packet.get("frame", {})
         if frame.get("type") != "core_command":
             self.ws.send(body)
@@ -62,17 +76,17 @@ class Trial:
         if kind == "ensure_session":
             assert name == "start"
             launch = cmd["session"]
-            assert launch["session_id"] == "n-test" and launch["provider"] == "fixture"
-            assert launch["provider_generation_digest"] == DIGEST
+            assert launch["session_id"] == "n-test" and launch["provider"] == self.provider
+            assert launch["provider_generation_digest"] == self.digest
             # Guest-only adapter. Empty selects the built-in fixture command.
-            if self.mode != "refuse":
+            if self.mode != "refuse" and self.provider == "fixture":
                 launch["provider_generation_digest"] = ""
             self.writes.append("start")
         else:
             assert kind == dict(first="prompt", second="prompt", approve="permission",
                                 stop="cancel_turn")[name]
             self.writes.append(name + " " + cmd["command_id"])
-        self.ws.send(json.dumps(packet))
+        self.ws.send(json.dumps(packet) if self.provider == "fixture" else body)
         if self.cut == name and not self.restarted:
             self.kill()
         if name == "approve" and self.mode == "duplicate":
@@ -173,7 +187,7 @@ class Trial:
             self.kill()
 
     def story(self):
-        self.call("create", "one", first="one", provider="fixture")
+        self.call("create", "one", first="one", provider=self.provider)
         if self.mode in ("refuse", "die"):
             self.failure()
             return
@@ -274,7 +288,7 @@ class Trial:
             # The claim committed just before the write. The service cannot
             # distinguish this from a lost reply. Do not tell it which happened.
             assert claims == len(self.writes) + 1
-            self.call("create", "one", first="one", provider="fixture")
+            self.call("create", "one", first="one", provider=self.provider)
             if "two" in ops:
                 self.call("prompt", "two", text="two")
             if "approval" in ops:

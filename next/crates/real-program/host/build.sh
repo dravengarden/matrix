@@ -13,13 +13,33 @@ cd "$work/next"
 f=crates/service/tests/join/websocket.rs
 sed -i 's/Command::new(BIN)/Command::new("\/etc\/as-service")/;s/day_ms \/ 1000 + 300/day_ms \/ 1000 + 1800/;s/"cwd":"\/"/"cwd":"\/run\/user\/1000\/story\/workspace"/;s/"generation":"build"/"generation":"fixture"/' "$f"
 sed -i 's/"service.invalid"/"svc-11111111111111111111111111111111"/' crates/service/tests/host.rs
+# Keep the signed Machine generation separate from the host catalog pin.
+python3 - "$f" <<'PYTHON'
+from pathlib import Path
+import sys
+path = Path(sys.argv[1])
+text = path.read_text()
+marker = '    let manifest = dir.join("manifest.json");'
+assert text.count(marker) == 1
+setup = []
+for provider in ("codex", "antigravity"):
+    setup.append(f'    if provider == "{provider}" {{')
+    source = f'../../../../plugins/{provider}/manifest.json'
+    setup.append(f'        fs::write(dir.join("manifest.json"), include_bytes!("{source}"))?;')
+    setup.append('        cfg["plugins"][1]["effects"] = json!({"start_worker":"lookup","login":"never_repeat"});')
+    setup.append('    }')
+text = text.replace('    fs::write(manifest, plugin.to_string())?;', '    if provider == "fixture" { fs::write(manifest, plugin.to_string())?; }')
+path.write_text(text.replace(marker, "\n".join([*setup,marker])))
+PYTHON
 cat >>"$f" <<'RUST'
 
 #[test]
 #[ignore = "disposable guest only"]
 fn guest_setup() -> Result<()> {
     ensure!(Path::new("/run/real-program-guest").is_file());
-    prepare(&std::env::current_dir()?)?;
+    let provider = std::env::var("GUEST_PROVIDER").unwrap_or_else(|_| "fixture".into());
+    ensure!(matches!(provider.as_str(), "fixture" | "codex" | "antigravity"));
+    prepare_for(&std::env::current_dir()?, &provider)?;
     Ok(())
 }
 RUST

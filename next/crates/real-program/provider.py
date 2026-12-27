@@ -31,7 +31,30 @@ def worker():
     broker = Path(arg("socket"))
     assert broker.is_relative_to("/run/user/1000/story") and broker.name == "broker"
     os.chdir(broker.parent)
-    assert arg("session-id") == "n-test" and arg("provider") == "fixture"
+    assert arg("session-id") == "n-test"
+    provider = arg("provider")
+    assert provider in ("fixture", "codex", "antigravity")
+    installed = {}
+    native = None
+    if provider != "fixture":
+        # Same launch fields as worker_launch_declaration. Never invoke any
+        # package executable or read the account home.
+        if "--launch-gate" in sys.argv:
+            expected = os.environ["COWBOY_ACCOUNT_WORKER_LAUNCH"] + "\n"
+            assert len(expected) == 37 and sys.stdin.buffer.read(37) == expected.encode()
+        digest = arg("provider-generation-digest")
+        content = Path("state/plugins") / provider / "active/content"
+        release = json.loads((content / "plugin-release.json").read_bytes())
+        manifest = json.loads((content / "package.cowboy-provider").read_bytes())["manifest"]
+        assert digest == release["artifact_digest"] and manifest["id"] == provider
+        assert manifest["version"] == arg("provider-version") == release["plugin_version"]
+        account = arg("provider-account-id") if "--provider-account-id" in sys.argv else "default"
+        assert provider != "antigravity" or account != "default"
+        native = "guest-thread-" + provider
+        installed = dict(provider_generation_digest=digest, provider_account_id=account,
+                         provider_auth_generation=int(arg("provider-auth-generation")),
+                         provider_behavior=manifest["runtime"]["behavior"],
+                         agent_session_id=arg("resume") if "--resume" in sys.argv else None)
     assert arg("cwd") == "/run/user/1000/story/workspace"
     with open("calls", "a") as log:
         print("start", file=log)
@@ -47,6 +70,11 @@ def worker():
         assert starts in (1, 2)
         epoch = "epoch" if starts == 1 else "fresh"
         Path("pid").write_text(str(os.getpid()))
+    if installed:
+        if epoch == "fresh":
+            assert installed["agent_session_id"] == native
+        else:
+            assert installed["agent_session_id"] is None
     stream = socket.socket(socket.AF_UNIX)
     remote = Path("remote").exists()
     stream.settimeout(420 if remote else 30)
@@ -80,9 +108,9 @@ def worker():
         return json.loads(incoming.read(size))
 
     def snapshot():
-        launch = dict(session_id="n-test", provider="fixture", provider_version="1",
-                      generation="fixture", cwd=arg("cwd"))
-        send(type="snapshot", worker=dict(launch=launch,
+        launch = dict(session_id="n-test", provider=provider, provider_version=arg("provider-version"),
+                      generation=arg("generation"), cwd=arg("cwd"), **installed)
+        send(type="snapshot", worker=dict(launch=launch, agent_session_id=native,
             session_id="n-test", worker_epoch=epoch, generation="fixture",
             state="busy" if turn else "running", current_turn_id=turn,
             supports_current_turn=True, delivery_controls=dict(version=2, next_checkpoint=False),
@@ -103,7 +131,7 @@ def worker():
         threading.Thread(target=heartbeat, daemon=True).start()
         Path("registered").touch()
     snapshot()
-    event("ready", agent_session_id=None)
+    event("ready", agent_session_id=native)
     while True:
         frame = read()
         if frame["type"] == "ack":
