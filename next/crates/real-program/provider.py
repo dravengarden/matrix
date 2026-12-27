@@ -4,6 +4,7 @@ import os
 from pathlib import Path
 import socket
 import subprocess
+import sys
 import threading
 import time
 
@@ -23,6 +24,16 @@ def wait_for(path, seconds):
 
 
 def worker():
+    def arg(flag):
+        return sys.argv[sys.argv.index("--" + flag) + 1]
+
+    broker = Path(arg("socket"))
+    assert broker.is_relative_to("/run/user/1000/story") and broker.name == "broker"
+    os.chdir(broker.parent)
+    assert arg("session-id") == "n-test" and arg("provider") == "fixture"
+    assert arg("cwd") == "/run/user/1000/story/workspace"
+    with open("calls", "a") as log:
+        print("start", file=log)
     stream = socket.socket(socket.AF_UNIX)
     remote = Path("remote").exists()
     stream.settimeout(420 if remote else 30)
@@ -48,12 +59,16 @@ def worker():
             send(type="heartbeat")
 
     def read():
-        size = int.from_bytes(incoming.read(4), "big")
+        header = incoming.read(4)
+        if not header:
+            raise SystemExit(0)
+        size = int.from_bytes(header, "big")
         assert 0 < size < 1_000_000
         return json.loads(incoming.read(size))
 
     def snapshot():
-        launch = json.loads(Path("launch").read_text())
+        launch = dict(session_id="n-test", provider="fixture", provider_version="1",
+                      generation="fixture", cwd=arg("cwd"))
         send(type="snapshot", worker=dict(launch=launch,
             session_id="n-test", worker_epoch="epoch", generation="fixture",
             state="busy" if turn else "running", current_turn_id=turn,
@@ -74,7 +89,6 @@ def worker():
     if remote:
         threading.Thread(target=heartbeat, daemon=True).start()
         Path("registered").touch()
-    wait_for("adopted", 25 if remote else 5)
     snapshot()
     event("ready", agent_session_id=None)
     while True:
@@ -90,39 +104,46 @@ def worker():
         assert frame["type"] == "worker_command", frame["type"]
         cmd = frame["command"]
         ident = cmd["command_id"]
+        if cmd["command"] == "prompt":
+            name = {"one": "first", "two": "second"}[cmd["content"][0]["text"]]
+        else:
+            name = {"permission": "approve", "cancel_turn": "stop"}[cmd["command"]]
         with open("calls", "a", encoding="utf8") as log:
-            log.write(ident + "\n")
+            log.write(name + " " + ident + "\n")
         # Count receipt before application, including a repeated answer.
-        if ident == "approve" and ident in calls:
+        if name == "approve" and name in calls:
             continue
-        assert ident == expected[len(calls)]
-        calls.append(ident)
+        assert name == expected[len(calls)]
+        calls.append(name)
+        if Path("die").exists():
+            Path("dying").touch()
+            os.kill(os.getpid(), 9)
         send(type="command_ack", command_id=ident, accepted=True, session_id="n-test")
         if cmd["command"] == "prompt":
             assert turn is None
-            assert cmd["content"][0]["text"] == ("one" if ident == "first" else "two")
+            assert cmd["content"][0]["text"] == ("one" if name == "first" else "two")
             turn = cmd["turn_id"]
             assert turn == ident
             snapshot()
             event("turn_started", turn_id=turn, command_id=ident)
-            if remote and ident == "first":
+            if remote and name == "first":
                 wait_for("offline", 30)
             event("update", cmid=ident, update=dict(sessionUpdate="agent_message_chunk",
-                  content=dict(type="text", text="answer " + ident)))
-            if turn == "first":
+                  content=dict(type="text", text="answer " + name)))
+            if name == "first":
                 event("permission_request", request_id="ask", tool_call=dict(title="fixture"),
-                      options=[dict(optionId="yes", kind="allow_once")])
+                      options=[dict(option_id="yes", kind="allow_once")])
                 if remote:
                     Path("produced").touch()
         else:
             if cmd["command"] == "permission":
-                assert turn == "first" and cmd["request_id"] == "ask" and cmd["option_id"] == "yes"
+                assert turn and cmd["request_id"] == "ask" and cmd["option_id"] == "yes"
                 event("permission_resolved", request_id="ask", option_id="yes")
                 if stop_first:
                     continue
                 reason = "end_turn"
             else:
-                assert cmd["command"] == "cancel_turn" and turn == ("first" if stop_first else "second")
+                assert cmd["command"] == "cancel_turn" and turn
                 assert cmd["target"] == dict(worker_epoch="epoch", turn_id=turn)
                 reason = "cancelled"
             event("turn_ended", turn_id=turn, stop_reason=reason)

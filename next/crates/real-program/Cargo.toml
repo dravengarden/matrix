@@ -7,15 +7,19 @@ publish.workspace = true
 [lints]
 workspace = true
 
-[dependencies]
-serde_json.workspace = true
-session-core = { path = "../session-core" }
-
 [dev-dependencies]
-serde.workspace = true
+service = { path = "../service" }
+ledger = { path = "../ledger" }
+pack-host = { path = "../pack-host" }
+transcript = { path = "../transcript" }
+tempfile = "3"
+anyhow = "1"
+axum = { version = "0.8", default-features = false }
+tower = { version = "0.5", features = ["util"] }
+serde_json.workspace = true
 actor-contract.workspace = true
 machine-link = { path = "../machine-link" }
 machine-wire = { path = "../machine-wire" }
 machine-fake = { path = "../machine-fake" }
 account-authority = { path = "../account-authority" }
-tokio = { version = "1", features = ["rt", "time"] }
+tokio = { version = "1", features = ["rt", "time", "macros", "sync"] }

@@ -1,47 +1,20 @@
-//! Fixture policy and handover from machine-fake/src/account.rs at
-//! f5ea5aa25504b250a99d7f5315229877752baadc. Keep this fake account across
-//! endpoint deaths so an existing worker can still receive its next turn.
-use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step, Store, Taken};
-use std::{
-    fs,
-    sync::atomic::{AtomicU64, Ordering},
+//! Guest fixtures adapted from service/tests/joined.rs and join/account.rs
+//! at 0306707ed657b458a35b39188fa711c6d4807eb7.
+//! Fixture policy and clock adapted from machine-fake at 9362e1cecc.
+//! Exercise account authority on the very same ledger as the session.
+use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Step};
+use ledger::Journal;
+use machine_fake::{Guard, Store};
+use machine_link::{Admission, Error, Ledger, Request};
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
 };
+
 const ACCOUNT: &str = "fixture";
 const WRITE_MS: u64 = 40;
-
-// The supervisor waits for SIGKILL before reopening the trial. Also
-// exclude concurrent opens for the entire lifetime of this test authority.
-pub struct File {
-    _exclusive: fs::File,
-    owner: u64,
-}
-impl Store for File {
-    fn take(&self, account: &str) -> Result<Taken, String> {
-        assert_eq!(account, ACCOUNT);
-        let state = match fs::read("account") {
-            Ok(data) => Some(data),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-            Err(e) => return Err(e.to_string()),
-        };
-        Ok(Taken {
-            owner: self.owner,
-            state,
-        })
-    }
-    fn save(&self, account: &str, owner: u64, data: &[u8]) -> Result<(), String> {
-        assert_eq!((account, owner), (ACCOUNT, self.owner));
-        fs::write("account.new", data)
-            .and_then(|()| fs::rename("account.new", "account"))
-            .map_err(|e| e.to_string())
-    }
-    fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
-        assert_eq!((account, owner), (ACCOUNT, self.owner));
-        write();
-        true
-    }
-}
-
-pub struct Time(AtomicU64);
+#[derive(Clone)]
+pub struct Time(Arc<AtomicU64>);
 impl Clock for Time {
     fn now(&self) -> Now {
         let ms = self.0.fetch_add(1, Ordering::SeqCst);
@@ -59,25 +32,8 @@ pub fn place() -> Place {
         network: "network".into(),
     }
 }
-pub fn open() -> Authority<File, Time> {
-    let lock = fs::File::options()
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .open("exclusive")
-        .unwrap();
-    lock.try_lock().unwrap();
-    let restart = std::path::Path::new("account").exists();
-    let owner = if restart { 2 } else { 1 }; // One kill per fresh trial.
-
-    let authority = Authority::new(
-        File {
-            _exclusive: lock,
-            owner,
-        },
-        Time(AtomicU64::new(if restart { 2_000 } else { 1_000 })),
-    );
-    let policy = Policy {
+fn policy() -> Policy {
+    let host = Policy {
         start_gap_ms: 1,
         first_start_ms: 1,
         recovered_ms: 1000,
@@ -111,7 +67,7 @@ pub fn open() -> Authority<File, Time> {
         },
         admission_needed: true,
         confirm_needed: false,
-        places: [place()].into(),
+        places: Default::default(),
         signals: Default::default(),
         unlisted_signal_holds: true,
         longest_hold_ms: 10000,
@@ -120,39 +76,87 @@ pub fn open() -> Authority<File, Time> {
         write_ms: WRITE_MS,
         cut_ms: 5,
     };
-    authority.open(ACCOUNT, policy, &[], None).unwrap();
-    if restart {
-        authority.admission(ACCOUNT, Some(true)).unwrap();
-        return authority;
-    }
-    let carried = Carried {
-        holds: Some(vec![]),
-        usage_limits: Some(vec![]),
-        verification_open: Some(false),
-        admitted: Some(true),
-        stops_open: Some(false),
-        logins: vec![Login {
-            machine: "node".into(),
-            generation: 1,
-        }],
-        starts_last_hour: Some(0),
-        points_used: Some(0),
-        asides_last_hour: Some(0),
-        aside_unclear: Some(false),
-        sessions: Some(Default::default()),
+    let private = service::join::PrivatePlacement {
+        places: [place()].into(),
+        own_login_allowed: false,
     };
-    for step in [
-        Step::Disabled {
-            proof: "fixture".into(),
-        },
-        Step::TurnsEnded {
-            proof: "fixture".into(),
-        },
-        Step::Uncertain { items: vec![] },
-        Step::Recorded { carried },
-        Step::Enabled,
-    ] {
-        authority.handover(ACCOUNT, 1, step).unwrap();
-    }
+    service::join::account_policy(host, &Default::default(), Some(private)).unwrap()
+}
+pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
+    // Each reopen advances the fixture clock on the same simulated boot.
+    let start = if db.older(ACCOUNT).unwrap().is_some() || std::path::Path::new("reopened").exists()
+    {
+        100_000
+    } else {
+        1000
+    };
+    let time = Time(Arc::new(AtomicU64::new(start)));
+    let authority = Authority::new(db.clone(), time.clone());
     authority
+        .open(ACCOUNT, policy(), &[], db.older(ACCOUNT).unwrap())
+        .unwrap();
+    let completed = authority.state(ACCOUNT).unwrap().steps.len();
+    if completed < 5 {
+        let carried = Carried {
+            holds: Some(vec![]),
+            usage_limits: Some(vec![]),
+            verification_open: Some(false),
+            admitted: Some(true),
+            stops_open: Some(false),
+            logins: vec![Login {
+                machine: "node".into(),
+                generation: 1,
+            }],
+            starts_last_hour: Some(0),
+            points_used: Some(0),
+            asides_last_hour: Some(0),
+            aside_unclear: Some(false),
+            sessions: Some(Default::default()),
+        };
+        for step in [
+            Step::Disabled {
+                proof: "fixture".into(),
+            },
+            Step::TurnsEnded {
+                proof: "fixture".into(),
+            },
+            Step::Uncertain { items: vec![] },
+            Step::Recorded { carried },
+            Step::Enabled,
+        ]
+        .into_iter()
+        .skip(completed)
+        {
+            authority.handover(ACCOUNT, 1, step).unwrap();
+        }
+    }
+    // A fresh process must re-establish admission even when its handover survived.
+    authority.admission(ACCOUNT, Some(true)).unwrap();
+    service::join::MachineJournal::new(service, Route { transport, time }, Arc::new(authority))
+}
+
+pub type Adapter = service::join::MachineJournal<Route>;
+pub struct Route {
+    transport: Store,
+    time: Time,
+}
+impl service::join::MachineRoute for Route {
+    type Time = Time;
+    type Guard = Guard;
+    fn policy(&self) -> (Policy, Now) {
+        (policy(), self.time.now())
+    }
+    fn machine(&self) -> &str {
+        "node"
+    }
+    fn guard(&self, _: &Request) -> Result<Guard, Error> {
+        self.transport.guard()
+    }
+    fn admission(&self, r: &Request) -> Result<Admission, Error> {
+        self.transport.admission(r)
+    }
+    fn stop_workers(&self, account: &str) {
+        assert_eq!(account, ACCOUNT);
+        self.transport.pause();
+    }
 }

@@ -1,6 +1,6 @@
-# The supervisor coordinates fake-worker registration and the fault over
+# The supervisor coordinates the fault over
 # the VM consoles. Only the two guests' private network carries the link.
-{ pkgs, candidate, endpoint, python, silent }:
+{ pkgs, candidate, endpoint, python, worker, workerd, pack, silent }:
 let
   common = {
     virtualisation.memorySize = 1536;
@@ -11,7 +11,7 @@ let
       linger = true;
     };
     environment.etc."provider.py".source = ./provider.py;
-    environment.systemPackages = [ pkgs.iproute2 ];
+    environment.systemPackages = [ pkgs.iproute2 workerd pkgs.bash pkgs.util-linux ];
     boot.kernelModules = [ "sch_netem" ];
   };
 in pkgs.testers.runNixOSTest {
@@ -29,8 +29,6 @@ in pkgs.testers.runNixOSTest {
     };
   };
   testScript = ''
-    import hashlib
-    import shlex
     import time
 
     silent = ${if silent then "True" else "False"}
@@ -50,6 +48,7 @@ in pkgs.testers.runNixOSTest {
     def mark(node, marker):
         node.succeed(user + "touch " + home + "/" + marker)
 
+    service.succeed("cp -r ${pack} /etc/session-fixture")
     try:
         if silent:
             mark(service, "silent")
@@ -63,17 +62,8 @@ in pkgs.testers.runNixOSTest {
                      " --socket " + home + "/broker --provider-usage-socket " + home + "/usage "
                      "--state-dir " + home + "/state --workspace fixture=" + home + "/workspace "
                      "--spawn-mode systemd-user --desired-generation fixture "
-                     "--worker-command /run/current-system/sw/bin/false "
+                     "--worker-command ${worker} "
                      "--controller-url http://127.0.0.1:8101 --max-sessions 1")
-        wait(service, "launch")
-        spec = service.succeed("cat " + home + "/launch")
-        peer.succeed("echo " + shlex.quote(spec) + " >" + home + "/launch")
-        ns = hashlib.sha256((home + "/broker").encode()).hexdigest()[:12]
-        peer.succeed(launch + "cowboy-worker-" + ns + "-n-test ${python}/bin/python3 -u /etc/provider.py")
-        wait(peer, "registered")
-        mark(service, "registered")
-        wait(service, "adopted")
-        mark(peer, "adopted")
         wait(service, "queued-offline")
         if silent:
             for node in (peer, service):
@@ -90,7 +80,7 @@ in pkgs.testers.runNixOSTest {
         duration = 36 if silent else 300
         time.sleep(max(0, duration - (time.monotonic() - start)))
         assert time.monotonic() - start >= duration
-        assert peer.succeed("cat " + home + "/calls").splitlines() == ["first"]
+        assert peer.succeed("cut -d' ' -f1 " + home + "/calls").splitlines() == ["start", "first"]
         if silent:
             for node in (service, peer):
                 node.succeed("tc qdisc change dev eth1 root netem delay 100ms loss 0%")
@@ -99,7 +89,7 @@ in pkgs.testers.runNixOSTest {
         wait(service, "verified", 95)
         wait(peer, "complete")
         calls = peer.succeed("cat " + home + "/calls").splitlines()
-        assert calls == ["first", "approve", "second", "stop"], calls
+        assert calls == service.succeed("cat " + home + "/expected").splitlines(), calls
         print("worker calls after", duration, "seconds offline", calls)
         mark(service, "finish")
     finally:

@@ -1,11 +1,12 @@
 """Disposable guest. Machine launch adapted from 8193580b79fddb8ba9cffc661d2d8a38592e9741."""
 import contextlib
-import hashlib
+from concurrent.futures import ThreadPoolExecutor
 import os
 import json
 from pathlib import Path
 import queue
 import signal
+import sqlite3
 import subprocess
 import sys
 import threading
@@ -24,242 +25,282 @@ class UnexpectedCalls(AssertionError):
     pass
 
 
+DIGEST = "sha256:" + "a"*64
+
+
 class Trial:
-    def __init__(self, root, cut, stop_first, control=False):
-        self.root = root
-        self.stop_first = stop_first
-        # One revision for each binding, attempt or event in the expected order.
-        self.steps = ["bind", "create", "epoch", "ready", "first", "turn_started",
-                      "update", "permission_request", "approve", "permission_resolved"]
-        if not stop_first:
-            self.steps.extend(["turn_ended", "second", "turn_started", "update"])
-        self.steps.extend(["stop", "turn_ended"])
-        self.order = [step for step in self.steps if step in COMMANDS]
-        self.cut = cut
-        self.control = control
+    def __init__(self, root, cut, stop_first, mode="normal"):
+        self.root, self.cut, self.stop_first, self.mode = root, cut, stop_first, mode
+        self.order = ["start", "first", "approve"] + ([] if stop_first else ["second"]) + ["stop"]
         self.restarted = False
-        self.snapshot = None
         self.writes = []
-        self.control_acks = set()
-        self.commits = []
-        self.provider = None
+        self.commits = 0
         self.state = None
+        self.accepted = []
+        self.restored = []
+        self.snapshot = None
+        self.refusal = None
 
     def start(self):
-        # Joined service adapter replaces the guest endpoint executable here.
         self.driver = self.stack.enter_context(subprocess.Popen(
             [sys.argv[2]], cwd=self.root, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-            text=True))
-        self.stack.callback(self.driver.kill)
+            text=True, start_new_session=True))
+        def shutdown(child):
+            if child.poll() is None:
+                os.killpg(child.pid, signal.SIGKILL)
+        self.stack.callback(shutdown, self.driver)
+
+    def send(self, body):
+        packet = json.loads(body)
+        frame = packet.get("frame", {})
+        if frame.get("type") != "core_command":
+            self.ws.send(body)
+            return
+        cmd = frame["command"]
+        kind = cmd["command"]
+        name = self.order[len(self.writes)]
+        if kind == "ensure_session":
+            assert name == "start"
+            launch = cmd["session"]
+            assert launch["session_id"] == "n-test" and launch["provider"] == "fixture"
+            assert launch["provider_generation_digest"] == DIGEST
+            # Guest-only adapter. Empty selects the built-in fixture command.
+            if self.mode != "refuse":
+                launch["provider_generation_digest"] = ""
+            self.writes.append("start")
+        else:
+            assert kind == dict(first="prompt", second="prompt", approve="permission",
+                                stop="cancel_turn")[name]
+            self.writes.append(name + " " + cmd["command_id"])
+        self.ws.send(json.dumps(packet))
+        if self.cut == name and not self.restarted:
+            self.kill()
+        if name == "approve" and self.mode == "duplicate":
+            assert self.restarted
+            self.ws.send(body)
+
+    def kill(self):
+        os.killpg(self.driver.pid, signal.SIGKILL)
+        assert self.driver.wait(timeout=5) == -signal.SIGKILL
+        raise Cut
 
     def input(self, text):
-        driver = self.driver
-        print(text, file=driver.stdin, flush=True)
-        for line in driver.stdout:
+        print(text, file=self.driver.stdin, flush=True)
+        for line in self.driver.stdout:
             kind, body = line.rstrip().split(" ", 1)
-            if kind == "closed":
-                assert text == "disconnect" and body == "socket"
-                continue
-            if kind == "state":
+            if kind == "commit":
+                if not self.restarted:
+                    self.commits = int(body)
+            elif kind == "kill":
+                assert int(body) == self.cut and not self.restarted
+                self.kill()
+            elif kind == "send":
+                self.send(body)
+            elif kind == "closed":
+                assert text == "disconnect", text
+            elif kind == "state":
                 self.state = json.loads(body)
                 return
-            if kind == "send":
-                frame = json.loads(body).get("frame", {})
-                if frame.get("type") == "core_command":
-                    cmd = frame["command"]
-                    name = cmd.get("command_id", "create")
-                    assert name == self.order[len(self.writes)], (name, self.writes)
-                    self.writes.append(name)
-                    if name == "create":
-                        assert cmd["command"] == "ensure_session"
-                        self.register(cmd["session"])
-                self.ws.send(body)
-                if frame.get("type") == "core_command" and name != "create":
-                    if self.control and self.restarted and name == "approve":
-                        self.ws.send(body)
-                    self.checkpoint(("sent", self.steps.index(name) + 1))
-                continue
-            assert kind in ("before", "after")
-            step = (kind, int(body))
-            self.checkpoint(step)
-            print("continue", file=driver.stdin, flush=True)
-        raise AssertionError(("link exited", self.writes, text[:100], self.state))
+            elif kind == "answer":
+                return json.loads(body)
+            else:
+                assert kind == "ok"
+                return
+        raise AssertionError(("endpoint exited", self.writes, text[:100], self.state))
 
-    def register(self, launch):
-        (self.root / "launch").write_text(json.dumps(launch))
-        # A worker like the one surviving a broker restart. Register
-        # it before the Ensure reaches the broker for adoption.
-        ns = hashlib.sha256(bytes(self.root / "broker")).hexdigest()[:12]
-        unit = "cowboy-worker-" + ns + "-n-test"
-        self.provider = self.stack.enter_context(subprocess.Popen([
-            "systemd-run", "--user", "--pipe", "--quiet", "--collect",
-            "--unit=" + unit, "--working-directory=" + str(self.root),
-            "--setenv=PATH=" + os.environ["PATH"], sys.executable,
-            "/etc/provider.py"], stdout=subprocess.PIPE, text=True))
-        self.stack.callback(self.provider.kill)
-        self.stack.callback(subprocess.run, ["systemctl", "--user", "stop", unit],
-                            timeout=10, check=False)
-        assert self.provider.stdout.readline() == "registered\n"
-
-    def checkpoint(self, step):
-        self.commits.append(step)
-        if step == self.cut and not self.restarted:
-            self.driver.kill()
-            assert self.driver.wait(timeout=5) == -signal.SIGKILL
-            raise Cut
-
-    def receive(self):
-        raw = self.ws.recv(timeout=8)
-        inner = json.loads(raw).get("frame", {})
-        assert inner.get("accepted", True), inner.get("reason")
-        if inner.get("type") == "command_ack" and inner["command_id"] in ("approve", "stop"):
-            self.control_acks.add(inner["command_id"])
-        self.input(raw)
-        if inner.get("type") == "welcome":
+    def receive(self, timeout=8):
+        packet = json.loads(self.ws.recv(timeout=timeout))
+        inner = packet.get("frame", {})
+        kind = inner.get("type")
+        if kind == "welcome":
             workers = inner["workers"]
             assert len(workers) <= 1
             self.snapshot = workers[0] if workers else None
-        if inner.get("type") == "snapshot":
+        if kind == "snapshot":
             self.snapshot = inner["worker"]
-        if self.snapshot:
-            assert self.snapshot["worker_epoch"] == "epoch"
-        return inner.get("type")
+        if kind in ("snapshot", "welcome") and self.snapshot:
+            launch = self.snapshot.get("launch")
+            if launch and not launch.get("provider_generation_digest"):
+                assert launch["provider"] == "fixture" and launch["session_id"] == "n-test"
+                launch["provider_generation_digest"] = DIGEST
+        if not inner.get("accepted", True):
+            self.refusal = inner["reason"]
+        self.input(json.dumps(packet))
+        if kind == "worker_event" and inner["event"]["event"] == "turn_started":
+            # Queue the second input while the turn runs, before feeding the
+            # question. The dispatcher can still be processing the first frame.
+            deadline = time.monotonic() + 5
+            while True:
+                self.input("inspect")
+                if len(self.events()) >= inner["runtime_seq"]:
+                    break
+                assert time.monotonic() < deadline, self.state
+                time.sleep(.005)
+        return kind
 
     def connect(self, timeout=15):
         self.ws = self.connected.get(timeout=timeout)
         self.snapshot = None
         self.input("open")
-        for _ in range(80):
-            if self.receive() == "welcome":
-                return
-        raise AssertionError("missing broker welcome")
+        while self.receive() != "welcome":
+            pass
 
-    def duplicates(self):
-        prior = self.state
-        count = len(self.writes)
-        self.input("duplicates")
-        assert self.state == prior and len(self.writes) == count
-
-    def through(self, revision):
-        for _ in range(80):
-            if self.state["revision"] >= revision:
+    def until(self, condition):
+        deadline = time.monotonic() + 10
+        while True:
+            self.input("inspect")
+            if condition():
                 return
-            self.receive()
-        raise AssertionError(("missing event", revision))
+            assert time.monotonic() < deadline, (self.writes, self.state, self.snapshot)
+            try:
+                self.receive(.03)
+            except TimeoutError:
+                pass
+
+    def call(self, tag, operation, **fields):
+        body = dict(tag=tag, session="n-test", operation=operation, **fields)
+        answer = self.input("call " + json.dumps(body))
+        assert answer["tag"] == "accepted" and answer["operation"] == operation, answer
+        if operation not in self.accepted:
+            self.accepted.append(operation)
+        return answer
+
+    def events(self):
+        return [e["event"] for e in self.state["events"]]
 
     def queued(self):
-        """Optional interruption while the first turn is running."""
+        if self.mode == "duplicate" and not self.restarted:
+            self.kill()
 
     def story(self):
-        rev = self.state["revision"]
-        if rev < 2:
-            self.input("create")
-        if rev < 3:
-            self.input("bind")
-        if rev < 4:
-            if not self.snapshot:
-                while self.receive() != "snapshot":
-                    pass
-            (self.root / "adopted").touch()
-            self.through(4)
-        if rev < 5:
-            self.input("first")
-            assert self.writes == self.order[:2], self.state
-        self.through(6)
-        if rev <= 6 and not self.state["queued"]:
-            self.input("queue")
-        if rev <= 8:
-            self.input("drain")
-            assert self.state["queued"] == ["two"]
-            self.queued()
-            self.through(8)
-            assert self.writes == self.order[:2]
-            self.input("approve")
-        self.through(10)
-        if rev <= 10:
-            self.input("drain")
-            assert self.state["queued"] == ["two"]
+        self.call("create", "one", first="one", provider="fixture")
+        if self.mode in ("refuse", "die"):
+            self.failure()
+            return
+        self.until(lambda: "turn_started" in self.events())
+        self.call("prompt", "two", text="two")
+        self.input("inspect")
+        self.queued()
+        self.until(lambda: "permission_request" in self.events())
+        # Act on the HTTP view. A replay uses the existing receipt.
+        if "approval" not in self.restored:
+            self.until(lambda: self.state["items"][0]["state"].get("approval"))
+        self.call("approve", "approval", request="ask", epoch=1, sequence=1, option="yes")
+        self.until(lambda: "permission_resolved" in self.events())
         if not self.stop_first:
-            self.through(11)
-            if rev < 12:
-                while self.snapshot["state"] != "running":
-                    self.receive()
-                self.input("drain")
-                assert self.state["queued"] == []
-            self.through(14)
-        if rev < len(self.steps) - 1:
-            self.input("stop")
-        self.through(len(self.steps))
+            self.until(lambda: self.events().count("update") == 2)
+        if "cancel" not in self.restored:
+            self.until(lambda: self.state["items"][int(not self.stop_first)]["state"]["tag"] == "running")
+        self.call("stop", "cancel", prompt="one" if self.stop_first else "two")
+        self.until(lambda: self.events().count("turn_ended") == (1 if self.stop_first else 2))
         assert self.state["events"][-1]["stop_reason"] == "cancelled"
-        if self.stop_first:
-            self.input("drain")
-            assert self.state["queued"] == ["two"]
-        self.duplicates()
-        self.check(len(self.steps))
-        self.verify_calls(self.order)
+        self.until(lambda: self.state["items"][int(not self.stop_first)]["state"]["tag"] == "delivered")
+        self.check_history()
+        self.verify_calls()
 
-    def verify_calls(self, expected):
-        assert self.writes == expected, (self.writes, expected)
-        if expected == self.order:
-            for _ in range(100):
-                if (self.root / "complete").exists():
-                    break
-                time.sleep(.02)
-            assert (self.root / "complete").exists()
+    def pump(self, seconds):
+        end = time.monotonic() + seconds
+        while time.monotonic() < end:
+            self.input("inspect")
+            try:
+                self.receive(.05)
+            except TimeoutError:
+                pass
+
+    def failure(self):
+        self.pump(1.5)
+        assert self.snapshot["state"] == "crashed"
+        assert [i["text"] for i in self.state["items"]] == ["one"]
+        if self.mode == "refuse":
+            if not self.restarted:
+                assert self.refusal and "not installed" in self.refusal
+            assert self.state["sessions"][0]["start"]["tag"] == "unknown"
+            assert self.writes == ["start"] and not (self.root / "calls").exists()
+        else:
+            assert (self.root / "dying").is_file()
+            assert self.state["items"][0]["state"]["tag"] == "unknown"
+            assert len(self.writes) == 2
+            self.verify_calls()
+        if not self.restarted:
+            self.kill()
+        print("verified", self.mode, "unknown after restart", file=sys.stderr)
+
+    def check_history(self):
+        assert [s.split()[0] for s in self.writes] == self.order
+        assert [a[0] for a in self.state["attempts"]][1:] == [s.split()[1] for s in self.writes[1:]]
+        expected = ["ready", "turn_started", "update", "permission_request",
+                    "permission_resolved", "turn_ended"]
+        answers = ["answer first"]
+        if not self.stop_first:
+            expected.extend(["turn_started", "update", "turn_ended"])
+            answers.append("answer second")
+        assert self.events() == expected
+        assert [e["update"]["content"]["text"] for e in self.state["events"]
+                if e["event"] == "update"] == answers
+        items = self.state["items"]
+        assert [i["text"] for i in items] == ["one", "two"]
+        assert [i["state"]["reply"] for i in items if i["state"]["tag"] == "delivered"] == answers
+        if self.stop_first:
+            assert items[1]["state"]["tag"] == "waiting"
+
+    def verify_calls(self):
         log = self.root / "calls"
         actual = log.read_text().splitlines() if log.exists() else []
-        if actual != expected[1:]:
-            raise UnexpectedCalls(actual, expected[1:])
-
-    def check(self, rev):
-        assert self.state["revision"] == rev
-        prefix = self.steps[:rev]
-        written = set(self.control_acks)
-        if "ready" in prefix:
-            written.add("create")
-        if "turn_started" in prefix:
-            written.add("first")
-        if prefix.count("turn_started") == 2:
-            written.add("second")
-        assert self.state["attempts"] == [
-            [name, "written" if name in written else "unknown"]
-            for name in prefix if name in COMMANDS], (self.state["attempts"], written)
-        events = self.state["events"]
-        assert [e["event"] for e in events] == [name for name in prefix if name in EVENTS]
-        answers = ["answer first", "answer second"][:prefix.count("update")]
-        assert [e["update"]["content"]["text"] for e in events if e["event"] == "update"] == answers
-        queued = rev >= 7 or self.cut in (("after", 0), ("before", 7))
-        assert self.state["queued"] == (["two"] if queued and "second" not in prefix else [])
+        if actual != self.writes:
+            raise UnexpectedCalls(actual, self.writes)
 
     def recover(self):
         self.restarted = True
         self.ws.close()
+        (self.root / "cut").unlink(missing_ok=True)
+        # The dead process cannot race this independent admission check.
+        path = self.root / "journal/ledger.sqlite"
+        with contextlib.closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
+            ops = [r[0][8:] for r in db.execute(
+                "SELECT id FROM service_ops WHERE session='n-test' ORDER BY rowid")]
+            claims = db.execute("SELECT count(*) FROM attempts").fetchone()[0]
         self.start()
         self.input("inspect")
-        edge, index = self.cut
-        rev = 6 if index == 0 else index - (edge == "before")
-        self.check(rev)
+        self.restored = ops
+        assert all(op in ops for op in self.accepted), (ops, self.accepted)
+        texts = [x for x in ops if x in ("one", "two")]
+        assert [i["text"] for i in self.state["items"]] == texts, (ops, self.state)
+        if texts and len(self.state["attempts"]) < 2:
+            print("first visible before attempt", self.cut, file=sys.stderr)
         self.connect()
-        if rev >= 4:
-            assert self.snapshot and self.snapshot["session_id"] == "n-test"
-        if rev == len(self.steps):
-            # Killed after recording the last event but before sending its ACK.
-            # Feed its replay to the reopened link even though the log is full.
-            while self.receive() != "worker_event":
-                pass
-            self.check(rev)
-        self.duplicates()
-        if edge == "after" and index and self.steps[index-1] in COMMANDS:
-            # Committed before socket handoff. A new endpoint cannot tell
-            # this case from a lost response. Never manufacture a retry.
-            assert self.state["attempts"][-1] == [self.steps[index-1], "unknown"]
-            self.verify_calls([s for s in self.steps[:index-1] if s in COMMANDS])
-            print("held unknown", self.steps[index-1])
+        self.input("inspect")
+        if claims > len(self.writes):
+            # The claim committed just before the write. The service cannot
+            # distinguish this from a lost reply. Do not tell it which happened.
+            assert claims == len(self.writes) + 1
+            self.call("create", "one", first="one", provider="fixture")
+            if "two" in ops:
+                self.call("prompt", "two", text="two")
+            if "approval" in ops:
+                self.call("approve", "approval", request="ask", epoch=1, sequence=1, option="yes")
+            if "cancel" in ops:
+                self.call("stop", "cancel", prompt="one" if self.stop_first else "two")
+            self.pump(1.2)
+            assert len(self.writes) == claims - 1
+            assert len(self.state["attempts"]) == claims
+            assert [i["text"] for i in self.state["items"]] == texts
+            with contextlib.closing(sqlite3.connect(path.as_uri()+"?mode=ro", uri=True)) as db:
+                outcome, = db.execute("SELECT outcome FROM attempts WHERE number=?", (claims,)).fetchone()
+            assert json.loads(outcome)["tag"] == "unknown", outcome
+            action = self.order[claims - 1]
+            if action == "start":
+                assert self.state["sessions"][0]["start"]["tag"] == "unknown"
+            if action in ("first", "second"):
+                assert self.state["items"][int(action == "second")]["state"]["tag"] == "unknown"
+            self.verify_calls()
+            print("held unknown", self.cut, action, file=sys.stderr)
             return
         self.story()
 
     def run(self):
         self.root.mkdir(mode=0o700)
+        if self.mode == "die":
+            (self.root / "die").touch()
         if self.stop_first:
             (self.root / "stop-first").touch()
         state = self.root / "state"
@@ -283,24 +324,23 @@ class Trial:
                 "--provider-usage-socket", str(self.root / "usage"), "--state-dir", str(state),
                 "--workspace", "fixture=" + str(self.root.parent.parent / "workspace"),
                 "--spawn-mode", "systemd-user", "--desired-generation", "fixture",
-                "--worker-command", "/run/current-system/sw/bin/false",
+                "--worker-command", sys.argv[3],
                 "--controller-url", endpoint, "--max-sessions", "1"],
                 stdout=subprocess.DEVNULL))
             stack.callback(machine.kill)
             stack.callback(done.set)
-            self.start()
-            self.connect()
+            if self.cut:
+                (self.root / "cut").write_text(str(self.cut))
             try:
+                self.start()
+                self.connect()
                 self.story()
                 assert self.cut is None
             except Cut:
                 self.recover()
-            assert self.restarted == bool(self.cut)
+            assert self.restarted == (bool(self.cut) or self.mode != "normal")
             print("passed", self.cut, len(self.writes), "commands")
 
-
-COMMANDS = {"create", "first", "approve", "second", "stop"}
-EVENTS = {"ready", "turn_started", "update", "permission_request", "permission_resolved", "turn_ended"}
 
 
 if __name__ == "__main__":
@@ -308,28 +348,29 @@ if __name__ == "__main__":
     base = Path("/run/user/1000/story")
     base.mkdir(mode=0o700)
     (base / "workspace").mkdir(mode=0o700)
-    (base / "stop").mkdir(mode=0o700)
+    (base / "fail").mkdir()
+    for mode in ("refuse", "die"):
+        Trial(base / "fail" / mode, None, True, mode).run()
     try:
-        Trial(base / "stop" / "duplicate", ("before", 9), True, control=True).run()
+        Trial(base / "fail" / "negative", None, True, "duplicate").run()
     except UnexpectedCalls as mismatch:
-        assert mismatch.args == (["first", "approve", "approve", "stop"],
-                                 ["first", "approve", "stop"])
-        print("worker recorded duplicate approval after reconnect")
+        actual, expected = mismatch.args
+        assert actual == expected[:3] + expected[2:]
+        print("caught duplicate approval")
     else:
         raise AssertionError("duplicate escaped")
-    for stop_first in (True, False):
+
+    def sweep(stop_first):
         case = base / ("stop" if stop_first else "drain")
-        case.mkdir(mode=0o700, exist_ok=True)
+        case.mkdir(mode=0o700)
         normal = Trial(case / "normal", None, stop_first)
         normal.run()
-        # Zero labels the distinct queue commit after the first TurnStarted.
-        commits = list(range(1, len(normal.steps) + 1))
-        commits.insert(6, 0)
-        expected = [(edge, i) for i in commits for edge in ("before", "after")]
-        assert [c for c in normal.commits if c[0] != "sent"] == expected
-        assert [i for edge, i in normal.commits if edge == "sent"] == [
-            normal.steps.index(name) + 1 for name in normal.order[1:]]
-        for index, cut in enumerate(normal.commits):
-            print("testing", case.name, cut, file=sys.stderr)
-            Trial(case / str(index), cut, stop_first).run()
-        print(case.name, len(normal.commits), "cuts passed")
+        print("commits", normal.commits)
+        cuts = normal.order + list(range(1, normal.commits + 1))
+        for n in cuts:
+            print("testing", case.name, n, file=sys.stderr)
+            Trial(case / str(n), n, stop_first).run()
+        print(case.name, len(cuts), "cuts passed", file=sys.stderr)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        list(pool.map(sweep, (True, False)))

@@ -1,33 +1,23 @@
-//! Disposable guest test endpoint. The harness owns the WebSocket and cuts
-//! this process on either side of an atomic file replacement.
-
+//! Disposable guest only. One Joined, Journal and dispatcher across reconnects.
+#[path = "endpoint/account.rs"]
+mod account;
+#[path = "endpoint/api.rs"]
+mod api;
 use account_authority::Stream;
-use actor_contract::{AnswerPermission, AnswerPermissionTag, Attempt, Outcome, WorkerLink};
-
-use machine_link::{Action, Challenge, Channel, Error, Ledger, Link, Request, Session, Trust};
+use actor_contract::WorkerLink;
+use anyhow::{Result, ensure};
+use ledger::Journal;
+use machine_link::{Challenge, Channel, Error, Link, Session, Trust};
 use machine_wire::{MachineEnrollRequest, MachineEnrollResponse, MachineHello, StartSession};
 use serde_json::{Value, json};
-
+use service::join::{Joined, StartGate};
 use std::{
-    fs, io,
+    fs,
+    io::{self, BufRead},
     path::Path,
     task::{Context, Poll},
 };
-
-fn run<T>(future: impl Future<Output = T>) -> T {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_time()
-        .build()
-        .unwrap()
-        .block_on(future)
-}
-
-#[path = "endpoint/account.rs"]
-mod account;
-#[path = "endpoint/fixture.rs"]
-mod fixture;
-use fixture::Disk;
-
+type Line = Link<account::Adapter>;
 struct Socket;
 impl Drop for Socket {
     fn drop(&mut self) {
@@ -52,48 +42,10 @@ impl Trust for Guest {
     }
 }
 
-fn checkpoint(stage: &str, rev: u64) {
-    println!("{stage} {rev}");
-    let mut line = String::new();
-    io::stdin().read_line(&mut line).unwrap();
-    assert_eq!(line, "continue\n");
-}
-
 impl Channel for Socket {
     fn control(&mut self, text: &str) -> Result<(), Error> {
         println!("send {text}");
         Ok(())
-    }
-}
-
-fn request(i: usize) -> Request {
-    let (id, action) = match i {
-        1 => ("create", Action::Start),
-        2 => ("first", Action::Prompt("one".into())),
-        3 => (
-            "approve",
-            Action::Permission {
-                answer: "answer".into(),
-                request: "ask".into(),
-                option: "yes".into(),
-            },
-        ),
-        4 => ("second", Action::Prompt("two".into())),
-        5 => ("stop", Action::Cancel),
-        _ => panic!("bad operation"),
-    };
-    Request {
-        attempt: Attempt {
-            attempt_id: id.into(),
-            session: "n-test".into(),
-            epoch: 1,
-            number: if i == 5 && Path::new("stop-first").exists() {
-                4
-            } else {
-                i as u64
-            },
-        },
-        action,
     }
 }
 
@@ -114,107 +66,62 @@ fn session(worker: Option<String>) -> Session {
     }
 }
 
-fn issue(link: &Link<Disk>, i: usize) {
-    let Request { attempt, action } = request(i);
-    match action {
-        Action::Start => run(link.start(&attempt)),
-        Action::Prompt(text) => run(link.write(&attempt, &text)),
-        Action::Permission {
-            answer,
-            request,
-            option,
-        } => run(link.answer(&AnswerPermission {
-            tag: AnswerPermissionTag::AnswerPermission,
-            attempt,
-            answer_id: answer,
-            request_id: request,
-            option_id: option,
-        })),
-        Action::Cancel => run(link.stop(&attempt)),
-        _ => unreachable!(),
-    };
-}
-
-fn enqueue(events: &[Value]) {
-    let state = real_program::enqueue(events);
-    fs::write("incoming", serde_json::to_vec(&state).unwrap()).unwrap();
-    checkpoint("before", 0);
-    fs::rename("incoming", "queued").unwrap();
-    checkpoint("after", 0);
-}
-
-fn release(events: &[Value], stopped: bool) -> Option<String> {
-    let state = serde_json::from_slice(&fs::read("queued").unwrap()).unwrap();
-    real_program::release(
-        if stopped {
-            real_program::stop(state)
-        } else {
-            state
-        },
-        events,
-    )
-}
-
-fn inspect(disk: &Disk, link: &Link<Disk>) -> Value {
-    let revision = disk.revision();
-    let mut visible = vec![];
-    for i in 1..=5 {
-        let r = request(i);
-        let id = &r.attempt.attempt_id;
-        if let Some(saved) = disk.receipt(id).unwrap() {
-            assert!(saved.request == r);
-            visible.push(json!([
-                id,
-                match saved.outcome {
-                    Outcome::Written(_) => "written",
-                    Outcome::NotWritten(_) => "refused",
-                    Outcome::Unknown(_) => "unknown",
-                }
-            ]));
-        }
-    }
-    let events = if revision == 0 {
-        vec![]
+async fn inspect(db: &Journal, service: &Joined, link: &Line) -> Result<Value> {
+    let list = api::call(service, json!({"tag":"list"})).await?;
+    let items = if db.item("session:n-test", "command:one")?.is_some() {
+        api::call(service, json!({"tag":"history","session":"n-test"})).await?["items"].clone()
     } else {
-        run(link.follow("n-test", ""))
+        json!([])
+    };
+    let events = if db.read_with(|tx| {
+        Ok(transcript::Stream::new("n-test", "epoch")?
+            .position(tx)?
+            .received)
+    })? > 0
+    {
+        link.follow("n-test", "")
+            .await
             .unwrap()
             .events
             .into_iter()
             .map(|e| serde_json::from_str::<Value>(&e.payload).unwrap()["frame"]["event"].clone())
-            .collect()
-    };
-    let queued = if Path::new("queued").exists() && disk.receipt("second").unwrap().is_none() {
-        let cursor: Value = serde_json::from_slice(&fs::read("queued").unwrap()).unwrap();
-        cursor["queue"].clone()
+            .collect::<Vec<_>>()
     } else {
-        json!([])
+        vec![]
     };
-    json!({"revision":revision,"attempts":visible,"events":events,"queued":queued})
+    let attempts=db.read_with(|tx|{
+        let mut stmt=tx.prepare("SELECT attempt_id,action FROM attempts JOIN link_targets ON id=attempt_id ORDER BY number")?;
+        let mut rows=stmt.query([])?;
+        let mut out=vec![];
+        while let Some(row)=rows.next()?{
+            let action:Value=serde_json::from_slice(&row.get::<_,Vec<u8>>(1)?)?;
+            out.push(json!([row.get::<_,String>(0)?,action]));
+        }
+        Ok(out)
+    })?;
+    Ok(json!({"sessions":list["sessions"],"items":items,"events":events,"attempts":attempts}))
 }
 
-fn main() {
-    assert!(Path::new("/run/real-program-guest").is_file());
-    assert!(
-        std::env::current_dir()
-            .unwrap()
-            .starts_with("/run/user/1000/story")
-    );
-    let disk = Disk::open();
-    let link = Link::new("node".into(), disk.clone(), Guest);
-    let mut connection = None;
-    loop {
-        let mut line = String::new();
-        if io::stdin().read_line(&mut line).unwrap() == 0 {
-            return;
+async fn drive(db: &Journal, service: &Joined, link: &Line) -> Result<()> {
+    let (mut conn, mut serial) = (None, 0);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    std::thread::spawn(move || {
+        for line in io::stdin().lock().lines() {
+            if tx.send(line.unwrap()).is_err() {
+                break;
+            }
         }
-        match line.trim_end() {
+    });
+    while let Some(line) = rx.recv().await {
+        match line.as_str() {
             "open" => {
-                connection = Some(
+                serial += 1;
+                conn = Some(
                     link.connect(
                         Socket,
                         Challenge {
-                            id: "fixture".into(),
-                            nonce: "nonce".into(),
+                            id: format!("challenge-{serial}"),
+                            nonce: format!("nonce-{serial}"),
                             expires_at_ms: 4_000_000_000_000,
                         },
                         0,
@@ -222,40 +129,75 @@ fn main() {
                     .unwrap(),
                 );
             }
-            "disconnect" => link.disconnect(connection.take().unwrap()).unwrap(),
-            "create" => {
-                if disk.revision() == 0 {
-                    link.bind(session(None)).unwrap();
-                }
-                issue(&link, 1);
+            "disconnect" => link.disconnect(conn.take().unwrap()).unwrap(),
+            "inspect" => {
+                println!("state {}", inspect(db, service, link).await?);
+                continue;
             }
-            "bind" => link.bind(session(Some("epoch".into()))).unwrap(),
-            "first" => issue(&link, 2),
-            "approve" => issue(&link, 3),
-            "queue" => enqueue(inspect(&disk, &link)["events"].as_array().unwrap()),
-            "drain" => {
-                if let Some(text) = release(
-                    inspect(&disk, &link)["events"].as_array().unwrap(),
-                    disk.receipt("stop").unwrap().is_some(),
-                ) {
-                    run(link.write(&request(4).attempt, &text));
-                }
+            _ if line.starts_with("call ") => {
+                let result = api::call(service, serde_json::from_str(&line[5..])?).await?;
+                println!("answer {result}");
+                continue;
             }
-            "stop" => issue(&link, 5),
-            "duplicates" => {
-                for i in 1..=5 {
-                    if disk
-                        .receipt(&request(i).attempt.attempt_id)
-                        .unwrap()
-                        .is_some()
-                    {
-                        issue(&link, i);
+            _ => {
+                let input: Value = serde_json::from_str(&line)?;
+                let frame = &input["frame"];
+                if frame["type"] == "welcome" || frame["type"] == "snapshot" {
+                    let worker = if frame["type"] == "welcome" {
+                        &frame["workers"][0]
+                    } else {
+                        &frame["worker"]
+                    };
+                    if worker["worker_epoch"] == "epoch" {
+                        link.bind(session(Some("epoch".into()))).unwrap();
                     }
                 }
+                link.receive(conn.unwrap(), &line, 1).unwrap();
+                if frame["type"] == "welcome" {
+                    service.wake_dispatch();
+                }
             }
-            "inspect" => {}
-            text => link.receive(connection.unwrap(), text, 1).unwrap(),
         }
-        println!("state {}", inspect(&disk, &link));
+        println!("ok -");
     }
+    Ok(())
+}
+
+#[tokio::main(flavor = "current_thread")]
+async fn main() -> Result<()> {
+    ensure!(
+        Path::new("/run/real-program-guest").is_file()
+            && std::env::current_dir()?.starts_with("/run/user/1000/story"),
+        "guest only"
+    );
+    let path = Path::new("journal");
+    let witness = Path::new("witness");
+    let db = if path.exists() {
+        fs::write("reopened", [])?;
+        Journal::open(path, witness)?
+    } else {
+        Journal::create(path, witness)?
+    };
+    ensure!(!db.needs_review(), "unexpected review");
+    Joined::install_events(&db)?;
+    let service = Joined::new(db.clone(), api::catalog().await?, "fixture".into())
+        .with_clock(|| 0)
+        .with_admission(|_| StartGate::Open);
+    let adapter = account::adapter(db.clone(), service.clone(), machine_fake::Store::default());
+    let link = Link::new("node".into(), adapter, Guest);
+    if !db.read_with(|tx| {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM link_views WHERE session='n-test')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?)
+    })? {
+        link.bind(session(None)).unwrap();
+    }
+    let (_stop, rx) = tokio::sync::watch::channel(false);
+    tokio::try_join!(
+        service.dispatch_until(&link, rx),
+        drive(&db, &service, &link)
+    )?;
+    Ok(())
 }
