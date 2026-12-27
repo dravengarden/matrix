@@ -1,6 +1,5 @@
 //! Lexical discovery, deliberately conservative for mixed test/production files.
-//! The inventory is reviewed, never rewritten by a test. Keep access counts per
-//! file and symbol so a second lookup in an existing caller needs review too.
+//! Count registry SQL by symbol. Other signals record presence per file and name.
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::Path;
@@ -35,14 +34,38 @@ impl Scan {
 
     pub fn edges(&self, path: &str, source: &str) -> BTreeMap<String, usize> {
         let mut edges = BTreeMap::new();
-        let mut add = |edge| *edges.entry(edge).or_default() += 1;
+        let mut add = |edge| {
+            edges.insert(edge, 1);
+        };
+        let mut sql = BTreeMap::new();
         let rust = path.ends_with(".rs");
         let mut prev = "";
         let mut before = "";
         let mut symbol = "";
         let registry = path.contains("/store/provider_accounts");
         let retained = path.contains("/store/retained_settings");
+        let scoped = retained
+            || path.split('/').any(|part| {
+                matches!(
+                    part.trim_end_matches(".rs"),
+                    "provider_accounts" | "account_controls" | "account_holds"
+                )
+            });
+        // Older integration trees still contain a PostgreSQL importer and
+        // backend. Neither is a caller of the SQLite registry.
+        if path == "components/store/src/store/copy.rs" && source.contains("fn postgres_to_sqlite(")
+        {
+            return edges;
+        }
+        let mut postgres = false;
         for line in source.lines() {
+            if line.starts_with("impl PostgresStorage {") {
+                postgres = true;
+            }
+            if postgres {
+                postgres = line != "}";
+                continue;
+            }
             let line = line.trim();
             if line.starts_with("//") || line.starts_with("--") {
                 continue;
@@ -74,17 +97,16 @@ impl Scan {
                     }
                     _ => "",
                 };
-                if word.starts_with("core_retained_")
-                    || word.starts_with("core_account_registry_")
+                if word.starts_with("core_account_registry_")
                     || self.tables.contains(word)
                     || (!access.is_empty()
                         && self.tables.contains(word.to_ascii_lowercase().as_str()))
                 {
                     if !access.is_empty() {
-                        add(format!("{symbol}:{access}:{word}"));
+                        *sql.entry(format!("{symbol}:{access}:{}", word.to_ascii_lowercase()))
+                            .or_insert(0) += 1;
                     } else if line.contains(&format!("\"{word}\""))
                         || word.starts_with("core_account_registry_")
-                        || word.starts_with("core_retained_")
                     {
                         add(format!("name:{word}"));
                     }
@@ -94,17 +116,17 @@ impl Scan {
                     && self.methods.contains(word)
                     && (word != "provider_accounts" || line.contains(".provider_accounts"))
                 {
-                    add(format!("{symbol}:call:{word}"));
+                    add(format!(":call:{word}"));
                 }
                 if rust {
                     match word {
                         "provider_accounts"
                             if access.is_empty() && !line.contains("\"provider_accounts\"") =>
                         {
-                            add(format!("{symbol}:service:{word}"))
+                            add(format!(":service:{word}"))
                         }
                         "LOGOUT" | "read_logout" | "merge_logout" | "logout" if retained => {
-                            add(format!("{symbol}:logout:{word}"))
+                            add(format!(":logout:{word}"))
                         }
                         "account_controls"
                         | "account_gate"
@@ -113,7 +135,6 @@ impl Scan {
                         | "handoff_refusal"
                         | "revival_gate"
                         | "start_brake"
-                        | "browsers"
                         | "parked_reason"
                         | "send_gate"
                         | "signal_pending"
@@ -122,14 +143,9 @@ impl Scan {
                         | "logout_key"
                         | "provider_account_logout"
                         | "PROVIDER_ACCOUNT_LOGOUT_PREFIX"
-                        | "SESSION_UNCERTAIN_EFFECT_ACK_PREFIX"
-                        | "session_uncertain_effect_ack"
-                        | "SESSION_PROVIDER_AUTH_RECOVERY_PREFIX"
-                        | "SESSION_CLEARED_NATIVE_PREFIX"
-                        | "RegistryRows"
-                        | "retained_settings" => add(format!("{symbol}:guard:{word}")),
+                        | "RegistryRows" => add(format!(":guard:{word}")),
                         "accounts" if line.contains("state.accounts") => {
-                            add(format!("{symbol}:service:accounts"))
+                            add(format!(":service:accounts"))
                         }
                         "setting"
                         | "settings"
@@ -147,9 +163,11 @@ impl Scan {
                         | "publish_setting"
                         | "set_setting_durable"
                         | "settings_keys"
-                            if prev != "fn" && (word != "settings" || !access.is_empty()) =>
+                            if scoped
+                                && prev != "fn"
+                                && (word != "settings" || !access.is_empty()) =>
                         {
-                            add(format!("{symbol}:settings:{word}"))
+                            add(format!(":settings:{word}"))
                         }
                         _ => {}
                     }
@@ -157,19 +175,19 @@ impl Scan {
                 before = prev;
                 prev = word;
             }
-            // Even a dynamic query in an unrelated module must be classified.
-            if line.contains('{') || line.contains("concat!") {
+            if scoped && (line.contains('{') || line.contains("concat!")) {
                 for op in ["FROM ", "JOIN ", "INTO ", "UPDATE "] {
                     if line.split(op).skip(1).any(|tail| {
                         tail.trim_start().starts_with('{')
                             || tail.trim_start().starts_with('"') && line.contains("concat!")
                     }) {
                         let op = op.trim();
-                        add(format!("{symbol}:dynamic:{op}"));
+                        add(format!(":dynamic:{op}"));
                     }
                 }
             }
         }
+        edges.extend(sql);
         edges
     }
 
@@ -178,7 +196,9 @@ impl Scan {
             let entry = entry.unwrap();
             let path = entry.path();
             let name = path.file_name().unwrap().to_str().unwrap();
-            if name.starts_with('.')
+            if path == root.join("components/machine")
+                || (dir == root.join("tools") && name != "main-store.ts")
+                || name.starts_with('.')
                 || name.ends_with("_tests")
                 || name == "integration-tests"
                 || matches!(

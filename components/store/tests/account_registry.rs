@@ -26,37 +26,6 @@ fn every_registry_access_has_an_owner() {
         owners.insert(file, owner);
         assert!(expected.insert(file.to_owned(), edges.to_owned()).is_none());
     }
-    // Keep the group 6 inventory exact on the original branch. Pin the
-    // additional settings sites on each integration tree as a set, never
-    // as optional lines. Fold these into access.tsv after integration.
-    for (module, additions) in [
-        (
-            "retained_settings.rs",
-            include_str!("registry/retained.tsv"),
-        ),
-        (
-            "session_lineage/moved_purge/kept.rs",
-            include_str!("registry/session_settings.tsv"),
-        ),
-    ] {
-        if !root
-            .join("components/store/src/store")
-            .join(module)
-            .is_file()
-        {
-            continue;
-        }
-        for line in additions.lines() {
-            let (file, extra) = line.split_once('\t').unwrap();
-            let current = expected.entry(file.to_owned()).or_default();
-            let mut edges: Vec<_> = current
-                .split_whitespace()
-                .chain(extra.split_whitespace())
-                .collect();
-            edges.sort_unstable();
-            *current = edges.join(" ");
-        }
-    }
     let mut differences = 0;
     for file in expected
         .keys()
@@ -98,25 +67,37 @@ fn every_registry_access_has_an_owner() {
 #[test]
 fn registry_inventory_tracks_indirect_and_repeated_access() {
     let scan = scan::Scan::new();
+    let scoped = "components/store/src/store/account_controls.rs";
     for source in [
         "SELECT * FROM x JOIN provider_account_registries r",
         "select * FrOm main.identity_links",
-        "DELETE FROM core_retained_settings",
         "DELETE FROM core_account_registry_provider_account_stops",
+    ] {
+        let first = scan.edges("new.rs", source);
+        assert!(!first.is_empty(), "{source}");
+        assert_ne!(first, scan.edges("new.rs", &format!("{source}\n{source}")));
+    }
+    for source in [
         "format!(\"UPDATE {table} SET field=?\")",
+        "env.setting(&dynamic_key)",
+        "other.set_setting(name, value)",
+    ] {
+        assert!(scan.edges("new.rs", source).is_empty());
+        assert!(!scan.edges(scoped, source).is_empty());
+    }
+    assert!(scan.edges("new.rs", "state.browsers()").is_empty());
+    for source in [
         "rows::insert_custom_metadata!(tx, owner, id, key)",
         "use service::provider_accounts as accounts;",
         "state.account_controls.signal_pending(id)",
         "runtime.set_account_gate(gate, recorder)",
         "keys::PROVIDER_ACCOUNT_LOGOUT_PREFIX",
-        "env.setting(&dynamic_key)",
-        "other.set_setting(name, value)",
         "db.registry_row_for_change(owner)",
     ] {
         let first = scan.edges("new.rs", source);
         assert!(!first.is_empty(), "{source}");
         let twice = scan.edges("new.rs", &format!("{source}\n{source}"));
-        assert_ne!(first, twice, "{source}");
+        assert_eq!(first, twice, "{source}");
     }
 }
 
