@@ -372,7 +372,7 @@ export function decodeOutcome(raw: unknown): T_Outcome | Refusal {
   }
 }
 
-export type T_Outgoing = { readonly actor: T_Id; readonly input_id: T_Id; readonly input: T_Input };
+export type T_Outgoing = { readonly actor: T_Id; readonly input_id: T_Id; readonly input: T_Message };
 
 export function decodeOutgoing(raw: unknown): T_Outgoing | Refusal {
   if (!record(raw)) return refusal;
@@ -385,7 +385,7 @@ export function decodeOutgoing(raw: unknown): T_Outgoing | Refusal {
   const v_input_id = decodeId(raw["input_id"]);
   if (v_input_id instanceof Refusal) return v_input_id.at("input_id");
   if (!Object.hasOwn(raw, "input")) return new Refusal("input", "required");
-  const v_input = decodeInput(raw["input"]);
+  const v_input = decodeMessage(raw["input"]);
   if (v_input instanceof Refusal) return v_input.at("input");
   return { actor: v_actor, input_id: v_input_id, input: v_input };
 }
