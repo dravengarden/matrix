@@ -52,16 +52,29 @@ pub fn account_refusal(
     machine: &str,
     frame: &MachineFrame,
 ) -> Result<Option<AccountRefusal>, Error> {
-    classify(ledger, account, placed_machine, machine, frame, &|s,_|ledger.view(s), &|_,_,_| Ok(()))
+    classify(
+        ledger,
+        account,
+        placed_machine,
+        machine,
+        frame,
+        &|s, _| ledger.view(s),
+        &|_, _, _| Ok(()),
+    )
 }
 
-type Lookup<'a> = dyn Fn(&str,&str)->Result<Option<View>,Error> + 'a;
-type Pause<'a> = dyn Fn(&str,&str,u64)->Result<(),Error> + 'a;
+type Lookup<'a> = dyn Fn(&str, &str) -> Result<Option<View>, Error> + 'a;
+type Pause<'a> = dyn Fn(&str, &str, u64) -> Result<(), Error> + 'a;
 
 pub(super) fn classify(
-    ledger:&impl Ledger, account:&str,placed_machine:&str,machine:&str,frame:&MachineFrame,
-    lookup:&Lookup<'_>, pause:&Pause<'_>
-)->Result<Option<AccountRefusal>,Error>{
+    ledger: &impl Ledger,
+    account: &str,
+    placed_machine: &str,
+    machine: &str,
+    frame: &MachineFrame,
+    lookup: &Lookup<'_>,
+    pause: &Pause<'_>,
+) -> Result<Option<AccountRefusal>, Error> {
     if machine != placed_machine {
         return Err(Error::Untrusted);
     }
@@ -69,7 +82,9 @@ pub(super) fn classify(
         return Ok(None);
     };
     let source = Source {
-        ledger,lookup,pause,
+        ledger,
+        lookup,
+        pause,
         account,
         machine,
     };
@@ -88,26 +103,27 @@ pub(super) fn classify(
                 }),
             ..
         } => {
-            let Some(view) = source.view(session_id,worker_epoch)? else {
+            let Some(view) = source.view(session_id, worker_epoch)? else {
                 return Ok(None);
             };
             let b = &view.binding;
+            let bound = b.worker.as_ref() == Some(worker_epoch);
             if b.launch.agent_no != *agent_no
-                || *runtime_seq <= view.cursor()
+                || *runtime_seq == 0
+                || (bound && *runtime_seq <= view.cursor())
                 || worker_epoch.is_empty()
                 || view.previous_worker.as_ref() == Some(worker_epoch)
             {
                 return Ok(None);
             }
-            let bound = b.worker.as_ref() == Some(worker_epoch);
             if !bound && !source.starting(&view)? {
                 return Ok(None);
             }
-            let decision=provider_signals::event(&b.launch.provider,event);
-            if decision==Some(Decision::HoldSession) {
-                (source.pause)(session_id,worker_epoch,*runtime_seq)?;
+            let decision = provider_signals::event(&b.launch.provider, event);
+            if decision == Some(Decision::HoldSession) {
+                (source.pause)(session_id, worker_epoch, *runtime_seq)?;
             }
-            Ok(source.report(&view,decision,bound))
+            Ok(source.report(&view, decision, bound))
         }
         Frame::CommandAck {
             session_id,
@@ -116,7 +132,7 @@ pub(super) fn classify(
             reason,
             ..
         } if command_id == &format!("ensure:{session_id}") => {
-            let Some(view) = source.view(session_id,"")? else {
+            let Some(view) = source.view(session_id, "")? else {
                 return Ok(None);
             };
             if !source.starting(&view)? {
@@ -124,25 +140,42 @@ pub(super) fn classify(
             }
             // No epoch on an Ensure ack. Never attribute it to a newer sign-in
             // or use it to settle delivery of the start.
-            Ok(source.report(&view, Some(claude::failure(reason.as_deref())), false))
+            Ok(source.report(
+                &view,
+                provider_signals::failure(&view.binding.launch.provider, reason.as_deref()),
+                false,
+            ))
         }
         Frame::Snapshot { worker } => source.snapshot(worker),
         Frame::Welcome { workers, .. } => {
-            // One signal slot per account. A person hold outranks a known
-            // login, and a late report must not mask a newer generation.
-            let mut newest = None;
+            // Keep scanning for session holds even after an account refusal.
+            // A stop obligation outranks a person hold, then a known login,
+            // then a timed hold. A stale login cannot mask the newer one.
+            let mut strongest = None;
             for worker in workers {
                 if let Some(report) = source.snapshot(worker)? {
-                    let generation=report.signal.login.as_ref().map_or(u64::MAX,|login|login.generation);
-                    if newest
+                    let generation = report
+                        .signal
+                        .login
                         .as_ref()
-                        .is_none_or(|(_, prior)| generation > *prior)
+                        .map_or(u64::MAX, |login| login.generation);
+                    let priority = (
+                        report.stop_workers,
+                        !matches!(
+                            report.signal.name.as_str(),
+                            "serverOverloaded" | "usageLimitExceeded"
+                        ),
+                        generation,
+                    );
+                    if strongest
+                        .as_ref()
+                        .is_none_or(|(_, prior)| priority > *prior)
                     {
-                        newest = Some((report, generation));
+                        strongest = Some((report, priority));
                     }
                 }
             }
-            Ok(newest.map(|(report, _)| report))
+            Ok(strongest.map(|(report, _)| report))
         }
         _ => Ok(None),
     }
@@ -150,57 +183,62 @@ pub(super) fn classify(
 
 struct Source<'a, L> {
     ledger: &'a L,
-    lookup:&'a Lookup<'a>,
-    pause:&'a Pause<'a>,
+    lookup: &'a Lookup<'a>,
+    pause: &'a Pause<'a>,
     account: &'a str,
     machine: &'a str,
 }
 
 impl<L: Ledger> Source<'_, L> {
-    fn view(&self, id: &str,worker:&str) -> Result<Option<View>, Error> {
-        Ok((self.lookup)(id,worker)?.filter(|v| {
-            v.binding.account == self.account && v.binding.launch.session_id == id
-        }))
+    fn view(&self, id: &str, worker: &str) -> Result<Option<View>, Error> {
+        Ok((self.lookup)(id, worker)?
+            .filter(|v| v.binding.account == self.account && v.binding.launch.session_id == id))
     }
 
     fn starting(&self, v: &View) -> Result<bool, Error> {
         let b = &v.binding;
-        Ok(b.worker.is_none()
-            && claude::matches(&b.launch.provider)
-            && self.ledger.start_for(b)?.is_some_and(|r| {
-                !r.reviewed
-                    && r.worker.is_none()
-                    && matches!(r.outcome, actor_contract::Outcome::Unknown(_))
-            }))
+        // A person's settlement closes delivery, not the failure channel.
+        // End can install a synthetic worker and advance a local cursor.
+        let unbound = b.worker.is_none()
+            || (v.exited && b.worker.as_deref() == Some(&format!("unbound-start-{}", b.epoch)));
+        Ok(unbound
+            && self
+                .ledger
+                .start_for(b)?
+                .is_some_and(|r| r.worker.is_none()))
     }
 
     fn snapshot(&self, w: &WorkerSnapshot) -> Result<Option<AccountRefusal>, Error> {
-        let Some(decision) = claude::status(&w.state, w.exit_detail.as_deref()) else {
+        if w.state != WorkerState::Crashed {
             return Ok(None);
-        };
-        let Some(v) = self.view(&w.session_id,&w.worker_epoch)? else {
+        }
+        let Some(v) = self.view(&w.session_id, &w.worker_epoch)? else {
             return Ok(None);
         };
         let launch = &v.binding.launch;
-        if !claude::matches(&launch.provider)
-            || w.worker_epoch.is_empty()
+        if w.worker_epoch.is_empty()
             || v.previous_worker.as_ref() == Some(&w.worker_epoch)
-            || launch.agent_no != w.agent_no
-            || launch.generation != w.generation
-            || w.launch.as_ref() != Some(launch)
+            || !v.matches_launch(w)
         {
             return Ok(None);
         }
-        // After a crash the broker can report the saved launch in place
-        // of a live worker. It cannot establish a new worker binding.
-        if !v.accepts(w)
+        if v.binding.worker.as_ref() != Some(&w.worker_epoch)
             && w.worker_epoch != format!("broker-{}", w.session_id)
             && !self.starting(&v)?
         {
             return Ok(None);
         }
-        if decision==Decision::HoldSession {
-            (self.pause)(&w.session_id,&w.worker_epoch,w.last_runtime_seq)?;
+        let Some(decision) = provider_signals::event(
+            &launch.provider,
+            &RuntimeEvent::Status {
+                state: w.state.clone(),
+                detail: w.exit_detail.clone(),
+            },
+        ) else {
+            return Ok(None);
+        };
+        if decision == Decision::HoldSession {
+            (self.pause)(&w.session_id, &w.worker_epoch, w.last_runtime_seq)?;
         }
         Ok(self.report(&v, Some(decision), true))
     }
@@ -403,5 +441,68 @@ mod tests {
         let mut wrong = login;
         wrong["launch"]["provider"] = json!("other");
         assert!(welcome(vec![wrong]).is_none());
+    }
+
+    #[test]
+    fn settled_start_still_reports_account_refusals() {
+        for (provider, detail, name) in [
+            ("claude-code", VERIFY, "verification_required"),
+            (
+                "codex",
+                r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#,
+                "usageLimitExceeded",
+            ),
+            (
+                "antigravity",
+                r#"antigravity_backend_refusal:verification_required: {"cowboy":{"antigravity_backend":{"class":"verification_required"}}}"#,
+                "verification_required",
+            ),
+        ] {
+            let mut db = Store::default();
+            let old = bind(&mut db, "n-a", None, Some(4));
+            let mut v = old.clone();
+            v.binding.launch.provider = provider.into();
+            db.bind(&v, Some(&old), None).unwrap();
+            let mut r = Request {
+                action: Action::Start,
+                attempt: actor_contract::Attempt {
+                    attempt_id: "start".into(),
+                    session: "n-a".into(),
+                    epoch: 2,
+                    number: 1,
+                },
+            };
+            r.attempt = db.approve(r.clone());
+            drop(db.claim(&r, &v).unwrap());
+            db.confirm_review(
+                &r.attempt,
+                (
+                    "fixture".into(),
+                    account_authority::Report {
+                        session: "n-a".into(),
+                        id: "start".into(),
+                        number: r.attempt.number,
+                        what: account_authority::Reported::Ended,
+                    },
+                ),
+            )
+            .unwrap();
+            let mut closed = v.clone();
+            closed.exited = true;
+            closed.binding.worker = Some(closed.end_epoch());
+            closed.position = 1;
+            db.bind(&closed, Some(&v), None).unwrap();
+            for frame in [
+                json!({"type":"command_ack","session_id":"n-a","command_id":"ensure:n-a","accepted":false,"reason":detail}),
+                status("new", detail),
+                json!({"type":"snapshot","worker":crash(&v,"new",detail)}),
+            ] {
+                assert_eq!(
+                    report(&db, frame).map(|s| s.name).as_deref(),
+                    Some(name),
+                    "{provider}"
+                );
+            }
+        }
     }
 }

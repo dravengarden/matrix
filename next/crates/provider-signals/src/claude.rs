@@ -84,7 +84,7 @@ pub fn failure(detail: Option<&str>) -> Decision {
     UNKNOWN
 }
 
-fn unwrapped(ending: &str) -> &str {
+pub(super) fn unwrapped(ending: &str) -> &str {
     let mut error = ending.strip_prefix("error: ").unwrap_or(ending);
     error = error
         .strip_prefix("fallback after generation launch failed: ")

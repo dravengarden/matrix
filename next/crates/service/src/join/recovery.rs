@@ -32,6 +32,18 @@ impl Joined {
     }
 
     pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
+        if let Some(input_id) = self
+            .db
+            .read_with(|tx| machine::answer_refusal(tx, session))?
+        {
+            return Ok(Some(InputIssue {
+                input_id,
+                state: IssueState::Held,
+                reason:
+                    "The model refused to answer. Review this session before continuing its queue."
+                        .into(),
+            }));
+        }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
@@ -125,7 +137,7 @@ impl Joined {
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
         if self
             .db
-            .read_with(|tx| machine::unbound(tx, session))?
+            .read_with(|tx| machine::pending_review(tx, session))?
             .is_some()
         {
             return Ok(true);

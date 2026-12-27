@@ -124,6 +124,24 @@ fn known(provider: &str, name: &str) -> Option<Decision> {
         .find_map(|(code, result)| (*code == name).then_some(*result))
 }
 
+/// A rejected start or crash carries a diagnostic, sometimes inside
+/// Machine readiness framing. Only Claude treats every failure as a hold.
+pub fn failure(provider: &str, detail: Option<&str>) -> Option<Decision> {
+    if claude::matches(provider) {
+        return Some(claude::failure(detail));
+    }
+    let raw = claude::unwrapped(detail?);
+    diagnostic(provider, raw).filter(|d| matches!(d, Account { .. }))
+}
+
+fn diagnostic(provider: &str, raw: &str) -> Option<Decision> {
+    match provider {
+        "codex" => codex(raw),
+        "antigravity" => antigravity(raw),
+        _ => None,
+    }
+}
+
 /// Protocol 81. The join must select one report per failure. A bare Error
 /// can be a session diagnostic for Codex or Antigravity. Claude requires
 /// review even for an unknown bare error.
@@ -133,6 +151,10 @@ pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
         return claude::event(event);
     }
     let (raw, ending) = match event {
+        RuntimeEvent::Status {
+            state: machine_wire::WorkerState::Crashed,
+            detail,
+        } => return failure(provider, detail.as_deref()),
         RuntimeEvent::Error { message } => (message.as_str(), false),
         RuntimeEvent::TurnEnded { stop_reason, .. } => (stop_reason.strip_prefix("error: ")?, true),
         _ => return None,
@@ -140,11 +162,7 @@ pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
     if raw.starts_with("prompt blocked: ") {
         return ending.then_some(Conversation);
     }
-    let parsed = match provider {
-        "codex" => codex(raw),
-        "antigravity" => antigravity(raw),
-        _ => None,
-    };
+    let parsed = diagnostic(provider, raw);
     if ending {
         Some(parsed.unwrap_or(UNKNOWN))
     } else {

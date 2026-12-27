@@ -163,8 +163,11 @@ impl View {
         self.position
     }
     pub fn accepts(&self, s: &WorkerSnapshot) -> bool {
-        self.binding.worker.as_ref() == Some(&s.worker_epoch)
-            && s.session_id == self.binding.launch.session_id
+        self.binding.worker.as_ref() == Some(&s.worker_epoch) && self.matches_launch(s)
+    }
+    /// Broker crash placeholders carry the launch but no real worker epoch.
+    pub fn matches_launch(&self, s: &WorkerSnapshot) -> bool {
+        s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
             && s.launch.as_ref().is_some_and(|l| {

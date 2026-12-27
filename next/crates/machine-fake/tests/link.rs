@@ -2240,19 +2240,22 @@ fn anthropic_is_closed_in_the_link_even_with_google_evidence() {
 #[test]
 fn anthropic_pin_and_restored_start_cannot_use_google_or_bypass_cutover() {
     use machine_link::Vendor;
-    let (store,link)=setup(None);
-    let peer=Machine::new(&store,None);
-    open(&link,&peer,"line",vec![]).unwrap();
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "line", vec![]).unwrap();
     store.pin_vendor(Vendor::Anthropic);
-    let check=link.floor_reader();
+    let check = link.floor_reader();
     peer.allow_google();
     assert!(check(Vendor::Google).is_ok());
-    assert_eq!(check(Vendor::Anthropic),Err("No fresh observation".into()));
+    assert_eq!(check(Vendor::Anthropic), Err("No fresh observation".into()));
     peer.allow_anthropic();
-    assert_eq!(check(Vendor::Anthropic),Err("Provider not admitted".into()));
-    assert_eq!(link.bind(session("n-a",None)),Err(Error::Untrusted));
-    let a=commit(&store,"start",Action::Start);
-    waiting(run(link.start(&a)),"waiting-floor");
+    assert_eq!(
+        check(Vendor::Anthropic),
+        Err("Provider not admitted".into())
+    );
+    assert_eq!(link.bind(session("n-a", None)), Err(Error::Untrusted));
+    let a = commit(&store, "start", Action::Start);
+    waiting(run(link.start(&a)), "waiting-floor");
     assert!(store.receipt("start").unwrap().is_none());
     assert!(peer.commands().is_empty());
 }

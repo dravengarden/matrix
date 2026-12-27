@@ -40,7 +40,10 @@ impl<L: Ledger> Inner<L> {
         let Some(vendor) = required else {
             return Ok(());
         };
-        self.socket.as_ref().ok_or("Machine disconnected")?.floor(vendor)?;
+        self.socket
+            .as_ref()
+            .ok_or("Machine disconnected")?
+            .floor(vendor)?;
         if BEFORE_CUTOVER && vendor == Vendor::Anthropic {
             return Err("Provider not admitted".into());
         }

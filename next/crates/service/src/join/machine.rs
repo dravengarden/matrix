@@ -22,6 +22,10 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE TABLE IF NOT EXISTS service_late_events(id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, raw TEXT NOT NULL) STRICT;
         CREATE TABLE IF NOT EXISTS service_ends(session TEXT, epoch INTEGER, worker TEXT NOT NULL,
             target TEXT NOT NULL, effect TEXT UNIQUE NOT NULL, reported INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(session,epoch)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_answer_refusals(
+            id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
+            position INTEGER NOT NULL, UNIQUE(session,worker,position)
+        ) STRICT;
         CREATE TABLE IF NOT EXISTS service_unbound(
             id INTEGER PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL,
             position INTEGER NOT NULL, UNIQUE(session,worker,position)
@@ -205,6 +209,21 @@ pub(super) fn receipt(tx: &Transaction<'_>, scope: &str, id: &str) -> Result<Opt
 
 // A transcript position stays bound to the original evidence even if the
 // command ID is assigned later. Dismissal records a separate person receipt.
+pub(super) fn answer_refusal(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx.query_row(
+        "SELECT 'refusal:' || u.id FROM service_answer_refusals u WHERE u.session=? AND NOT EXISTS
+         (SELECT 1 FROM service_reviews r WHERE r.session=u.session AND r.input_id='refusal:' || u.id)
+         ORDER BY u.id LIMIT 1", [session], |r|r.get(0)
+    ).optional()?)
+}
+
+pub(super) fn pending_review(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    if let Some(id) = answer_refusal(tx, session)? {
+        return Ok(Some(id));
+    }
+    unbound(tx, session)
+}
+
 pub(super) fn unbound(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
     Ok(tx.query_row(
         "SELECT 'unbound:' || u.id FROM service_unbound u WHERE u.session=? AND NOT EXISTS
@@ -291,7 +310,7 @@ fn person_stop(tx: &Transaction<'_>, session: &str, item: &str) -> Result<bool> 
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
     if !matches!(request.action, Action::Cancel | Action::Hibernate)
-        && unbound(tx, &a.session)?.is_some()
+        && pending_review(tx, &a.session)?.is_some()
     {
         return Ok(false);
     }
@@ -446,7 +465,8 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<Option<(String, ac::Signal)>, Error> {
         let scope = &self.service.scope;
         let Some(report) = super::account::classify(
-            self,scope,
+            self,
+            scope,
             self.route.machine(),
             machine,
             frame,
@@ -459,7 +479,20 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                   match past {Some(bytes)=>Ok(Some(serde_json::from_slice(&bytes)?)),None=>view(tx,s)}
                }).map_err(storage)
             },
-            &|_,_,_| Ok(()),
+            &|session, worker, position| {
+                // Persist before ACK or replay advancement. Keep the key after
+                // dismissal so replay cannot recreate a reviewed pause.
+                self.db()
+                    .write_with(|tx| {
+                        tx.execute(
+                            "INSERT INTO service_answer_refusals(session,worker,position)
+                        VALUES(?,?,?) ON CONFLICT(session,worker,position) DO NOTHING",
+                            (session, worker, position),
+                        )?;
+                        Ok(())
+                    })
+                    .map_err(storage)
+            },
         )?
         else {
             return Ok(None);

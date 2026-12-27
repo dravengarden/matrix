@@ -112,3 +112,12 @@ fn floor_ping_on_connect_and_after_a_proven_withdrawal() {
     assert!(schedule.tick(next + Duration::from_millis(250)));
     assert!(!schedule.tick(next + Duration::from_secs(30)));
 }
+
+#[test]
+fn anthropic_needs_placement_as_well_as_a_valid_observation() {
+    let mut floor = Floor::open(None, "fixture", "line");
+    assert_eq!(floor.check(Vendor::Anthropic), Err(Refusal::Authorization));
+    assert_eq!(floor.check(Vendor::Google), Err(Refusal::Policy));
+    floor.anthropic = true;
+    assert_eq!(floor.check(Vendor::Anthropic), Err(Refusal::Policy));
+}

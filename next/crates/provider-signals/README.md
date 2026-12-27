@@ -77,7 +77,8 @@ and claude_refusal.rs at 68e580ad7a for the positive and negative samples.
 The last three are deliberately stricter here. A turn ending in
 `Refusal` or `refusal` returns `HoldSession` (docs/claude-refusals.md).
 The exact recycled crash marker `model refusal` has the same scope.
-The session owner must persist that pause before dispatching further work.
+The service persists that pause before acknowledging the frame. A person
+can dismiss the hold without removing queued text.
 Only EndTurn, MaxTokens, MaxTurnRequests and Cancelled (including their
 snake_case wire spellings) end without a signal. An unfamiliar ending
 requires account review. Text in updates cannot establish a refusal.

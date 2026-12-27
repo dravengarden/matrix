@@ -132,6 +132,13 @@ mod tests {
     #[test]
     fn matching_registration_cannot_admit_a_protected_launch() {
         assert!(Joined::permits_launch("fixture", "fixture"));
-        assert!(!Joined::permits_launch("claude-code", "claude-code"));
+        for name in [
+            "claude-code",
+            "claude-code.anthropic",
+            "claude-code.anthropic.subscription",
+            "matrix-pi.anthropic",
+        ] {
+            assert!(!Joined::permits_launch(name, name));
+        }
     }
 }

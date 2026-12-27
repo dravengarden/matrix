@@ -49,10 +49,10 @@ impl Joined {
         }
         // An unbound frame has already advanced the transcript. There is no
         // Pack input to discard and no command to repeat.
-        if q.input_id.starts_with("unbound:") {
+        if q.input_id.starts_with("unbound:") || q.input_id.starts_with("refusal:") {
             self.db.write_with(|tx| {
                 ensure!(
-                    machine::unbound(tx, session)?.as_ref() == Some(&q.input_id),
+                    machine::pending_review(tx, session)?.as_ref() == Some(&q.input_id),
                     "wrong held input"
                 );
                 record(tx)
