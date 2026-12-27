@@ -18,7 +18,7 @@ def checked(probe):
 
         def observe(self, frame):
             super().observe(frame)
-            kind = frame["type"]
+            kind = frame.get("type")
             if kind == "welcome":
                 self.welcomes += 1
             if kind == "command_ack" and self.ending and frame["command_id"] == self.ending:

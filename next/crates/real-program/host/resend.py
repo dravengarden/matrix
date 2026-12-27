@@ -36,12 +36,12 @@ def control(sweep):
             super().observe(frame)
             if not self.ending:
                 return
-            if frame["type"] == "snapshot":
+            if frame.get("type") == "snapshot":
                 worker = frame["worker"]
                 if worker["worker_epoch"] == self.old and worker["state"] == "exited":
                     assert worker["exit_detail"] == "hibernated"
                     self.exited = True
-            if frame["type"] == "command_ack" and frame["command_id"] == self.ending:
+            if frame.get("type") == "command_ack" and frame["command_id"] == self.ending:
                 assert self.exited and frame["accepted"]
                 self.confirmed = True
 
