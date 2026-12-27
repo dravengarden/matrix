@@ -282,7 +282,7 @@ impl Joined {
         if matches!(
             effect.kind.as_str(),
             "start_worker" | "write_prompt" | "answer_permission"
-        ) && self.check_provider(&reg).is_err()
+        ) && (self.check_provider(&reg).is_err() || self.login_block(session, &reg)?.is_some())
         {
             return Ok(None);
         }
