@@ -336,6 +336,9 @@ pub enum RuntimeEvent {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         materialized: bool,
     },
+    /// Only for authenticated receipt. Never evidence of a worker transition.
+    #[serde(skip)]
+    Malformed,
     /// An unused event with its exact enclosing text for private retention.
     #[serde(skip)]
     Unknown {

@@ -89,17 +89,16 @@ fn skip_frame(tx: &Transaction<'_>, q: &Dismiss, payload: &str) -> Result<()> {
         events::event_id(tx, session, sequence)? == q.input_id,
         "wrong held input"
     );
-    let raw: Value = serde_json::from_str(event.raw())?;
+    let body = body::Body::decode(event.raw())?;
     let held: Value = serde_json::from_str(payload)?;
-    let body = &raw["frame"]["event"];
+
     let ended = if let Some(id) = attempt {
-        let (expected, ended) = events::decision_event(session, id, sequence, epoch, body)?;
+        let (expected, ended) = events::decision_event(session, id, sequence, epoch, &body)?;
         ensure!(held == expected, "wrong held input");
         ended
     } else {
         ensure!(
-            body["event"] == "status"
-                && matches!(body["state"].as_str(), Some("exited" | "crashed"))
+            matches!(body, body::Body::Exit(_))
                 && held["tag"] == "exit"
                 && held["source"] == json!({"session":session,"sequence":sequence,"epoch":epoch}),
             "wrong held input"

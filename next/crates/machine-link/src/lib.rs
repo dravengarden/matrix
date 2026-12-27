@@ -8,7 +8,7 @@ mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
 pub use connection::{Challenge, Connection, Link, Trust};
-pub use view::{Action, Receipt, Request, Session, View};
+pub use view::{Action, Receipt, Request, Session, View, question_key};
 
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;

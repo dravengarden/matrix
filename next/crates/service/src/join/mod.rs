@@ -4,6 +4,7 @@ mod account;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod anyway;
+mod body;
 mod dismiss;
 mod dispatch;
 mod machine;

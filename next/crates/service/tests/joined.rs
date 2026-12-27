@@ -252,6 +252,13 @@ async fn story() -> Result<()> {
 
     send().await?;
     assert_eq!(peer.commands().len(), 4);
+    assert_eq!(
+        peer.commands()
+            .iter()
+            .filter(|cmd| cmd["command"] == "cancel_turn")
+            .count(),
+        1
+    );
     service.step("n-a", 6).await?;
     feed(event(
         4,

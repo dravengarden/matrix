@@ -85,6 +85,34 @@ fn retain_unknown(frame: &mut MachineFrame, text: &str) -> Result<(), Rule> {
     Ok(())
 }
 
+/// On an authenticated line retain an undecodable body only if the entire
+/// envelope, including its identity, sequence and diagnostics, still validates.
+/// Strict callers continue to reject malformed events.
+pub fn decode_report(text: &str) -> Result<MachineFrame, Rejected<'_>> {
+    match decode_from(FromPeer::Machine, text) {
+        Err(err) if err.rule == Rule::Shape => {
+            let mut value: serde_json::Value = parse(text)?;
+            let Some(body) = value.pointer_mut("/frame/event") else {
+                return Err(err);
+            };
+            *body = serde_json::json!({"event":"malformed"});
+            let Ok(mut report) = serde_json::from_value::<MachineFrame>(value) else {
+                return Err(err);
+            };
+            let MachineFrame::Runtime {
+                frame: Frame::WorkerEvent { event, .. },
+            } = &mut report
+            else {
+                return Err(err);
+            };
+            *event = RuntimeEvent::Malformed;
+            validate(&report).map_err(|rule| Rejected { rule, raw: text })?;
+            Ok(report)
+        }
+        other => other,
+    }
+}
+
 pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<'_>> {
     let frame = decode(text)?;
     let expected = match &frame {

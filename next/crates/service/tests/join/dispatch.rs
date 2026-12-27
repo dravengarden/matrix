@@ -155,7 +155,10 @@ async fn one_wake_drains_more_than_one_page() -> Result<()> {
         for n in 2..131 {
             stream.receive(
                 tx,
-                event(n, json!({"event":"update","update":{"progress":n}})),
+                event(
+                    n,
+                    json!({"event":"update","update":{"sessionUpdate":"progress","progress":n}}),
+                ),
             )?;
         }
         Ok(())
@@ -196,7 +199,7 @@ async fn reopen_drains_every_page_without_a_link() -> Result<()> {
         for (session,worker) in &sources {
             let stream=transcript::Stream::new(session,worker)?;
             for n in 1..=2 {
-                let raw=frame(json!({"type":"worker_event","session_id":session,"worker_epoch":worker,"runtime_seq":n,"event":{"event":"update","update":{"progress":n}}}));
+                let raw=frame(json!({"type":"worker_event","session_id":session,"worker_epoch":worker,"runtime_seq":n,"event":{"event":"update","update":{"sessionUpdate":"progress","progress":n}}}));
                 stream.receive(tx,raw)?;
             }
         }

@@ -259,14 +259,10 @@ impl Joined {
             )?)
         })?;
         let q = self.recorded_question(session, &attempt, sequence)?;
-        ensure!(q["request_id"] == *request, "wrong question");
-        let mut matches = q["options"]
-            .as_array()
-            .context("missing options")?
-            .iter()
-            .filter(|o| o["optionId"] == *option);
+        ensure!(q.request_id == *request, "wrong question");
+        let mut matches = q.options.iter().filter(|o| o.option_id == *option);
         Ok(matches!(
-            matches.next().and_then(|o| o["kind"].as_str()),
+            matches.next().and_then(|o| o.kind.as_deref()),
             Some("reject_once" | "reject_always")
         ) && matches.next().is_none())
     }
