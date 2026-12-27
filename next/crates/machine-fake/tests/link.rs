@@ -1774,11 +1774,25 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
     let a = commit(&store, "launch", Action::Start);
     unknown(run(link.start(&a)));
     let mut w = worker(0);
+    w["last_runtime_seq"] = json!(0);
+    w["launch"] = json!(session("n-a", None).launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    assert_eq!(
+        store
+            .view("n-a")
+            .unwrap()
+            .unwrap()
+            .binding
+            .worker
+            .as_deref(),
+        Some("w")
+    );
     w["state"] = json!("crashed");
     w["last_runtime_seq"] = json!(0);
     peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
         .unwrap();
-    link.bind(session("n-a", Some("w"))).unwrap();
+
     assert!(account(&store).sessions["n-a"].start.is_none());
     let mut next = session("n-a", None);
     next.epoch += 1;
@@ -1793,6 +1807,29 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
         },
         action: Action::Start,
     });
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}
+
+#[test]
+fn a_dead_snapshot_cannot_bind_but_the_unknown_start_can_be_reviewed() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "launch", vec![]).unwrap();
+    let a = commit(&store, "launch", Action::Start);
+    unknown(run(link.start(&a)));
+    let mut w = worker(0);
+    w["state"] = json!("crashed");
+    w["last_runtime_seq"] = json!(0);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    assert!(link.bind(session("n-a", Some("w"))).is_err());
+    assert!(account(&store).sessions["n-a"].start.is_some());
+    let view = store.view("n-a").unwrap().unwrap();
+    assert!(view.binding.worker.is_none() && !view.exited);
+    link.confirm_review(&a).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_none());
+    let b = commit(&store, "fresh", Action::Start);
     unknown(run(link.start(&b)));
     assert_eq!(peer.commands().len(), 2);
 }

@@ -341,6 +341,19 @@ impl<L: Ledger> Inner<L> {
 
     fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
         let id = worker.session_id.clone();
+        if worker.worker_epoch == format!("broker-{id}") {
+            // The broker knows the launch, but has no connection to a worker.
+            self.invalidate(&id);
+            self.workers.remove(&id);
+            return Ok(());
+        }
+        let mut view = self.ledger.view(&id)?;
+        if view
+            .as_ref()
+            .is_some_and(|v| v.previous_worker.as_ref() == Some(&worker.worker_epoch))
+        {
+            return Ok(());
+        }
         if worker.worker_epoch.is_empty()
             || self.workers.get(&id).is_some_and(|old| {
                 initial
@@ -354,7 +367,25 @@ impl<L: Ledger> Inner<L> {
             return Err(Error::Limit);
         }
         self.invalidate(&id);
-        let bound = self.ledger.view(&id)?.filter(|s| s.accepts(&worker));
+        // Select the worker under the same lock as the inventory. Only the
+        // subsequent committed Ready event can prove that the start succeeded.
+        if let Some(v) = view.as_mut()
+            && v.binding.worker.is_none()
+            && !v.exited
+            && wire::live(&worker)
+            && let Some(start) = self.ledger.start_for(&v.binding)?
+            && !start.reviewed
+            && !matches!(start.outcome, Outcome::NotWritten(_))
+            && worker.launch.as_ref() == Some(&v.binding.launch)
+        {
+            let mut bound = v.clone();
+            bound.binding.worker = Some(worker.worker_epoch.clone());
+            if bound.accepts(&worker) {
+                self.ledger.bind(&bound, Some(v), None)?;
+                *v = bound;
+            }
+        }
+        let bound = view.filter(|s| s.accepts(&worker));
         if let Some(v) = &bound {
             self.ledger.observe(v, worker.last_runtime_seq)?;
             if !wire::live(&worker) {

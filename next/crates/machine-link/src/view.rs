@@ -48,6 +48,9 @@ pub struct Receipt {
 #[serde(deny_unknown_fields)]
 pub struct View {
     pub binding: Session,
+    /// A reconnect can still list the worker that preceded this start.
+    #[serde(default)]
+    pub previous_worker: Option<String>,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -62,7 +65,10 @@ impl View {
         if session.account.is_empty()
             || !id.starts_with("n-")
             || id.len() <= 2
-            || session.worker.as_ref().is_some_and(String::is_empty)
+            || session
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.is_empty() || w == &format!("broker-{id}"))
             || session.launch.provider.is_empty()
             || session.launch.provider_version.is_empty()
             || session.launch.provider_generation_digest.is_empty()
@@ -73,6 +79,7 @@ impl View {
 
         Ok(Self {
             binding: session,
+            previous_worker: None,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),

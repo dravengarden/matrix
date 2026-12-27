@@ -21,6 +21,11 @@ impl<L: Ledger> Inner<L> {
             }
             if old.exited && next.binding.epoch > old.binding.epoch && next.binding.worker.is_none()
             {
+                next.previous_worker = old
+                    .binding
+                    .worker
+                    .clone()
+                    .or_else(|| old.previous_worker.clone());
                 // Keep an unknown start addressable until a person reviews it.
                 if self
                     .ledger
@@ -32,6 +37,11 @@ impl<L: Ledger> Inner<L> {
             } else if !old.exited
                 && old.binding.worker.is_none()
                 && next.binding.worker.is_some()
+                && next.binding.worker != old.previous_worker
+                && self
+                    .workers
+                    .get(&id)
+                    .is_none_or(|w| super::wire::live(w) && next.accepts(w))
                 && old.binding.epoch == next.binding.epoch
             {
                 next = View {
