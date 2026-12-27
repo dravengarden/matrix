@@ -134,6 +134,16 @@ pub struct Leaving {
     pub at: Stamp,
     /// A recovery began since, so it is no turn of that round.
     pub before_round: bool,
+    /// For what no person sends: what is used up once it has left. It is
+    /// worked out with the rules and the clock of the admission.
+    pub charge: Option<Charge>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Charge {
+    pub session: Used,
+    pub account: Used,
 }
 
 /// How the one write of an attempt ended.
@@ -347,13 +357,15 @@ pub struct State {
     /// The last opening was closed on purpose.
     pub closed: bool,
     /// The last openings after a crash. A loop is decided at the opening; once
-    /// it has ended, only another crash begins one.
+    /// it has ended, only another crash begins one. If the window becomes longer
+    /// before anything noticed the end, the loop lasts for the longer one.
     pub crashes: Vec<Stamp>,
     pub looping: bool,
     /// What the crashes were counted with.
     pub brake: Option<Brake>,
-    /// The brake became tighter since, so nobody knows whether it would have
-    /// held. No start without a person until one has looked.
+    /// Nobody knows whether the brake would have held: it became tighter since,
+    /// or the last boot cannot be told from this one. Nothing leaves without a
+    /// person until one has looked.
     pub brake_unseen: bool,
     /// How long the account was open when that was last stored.
     pub lasted_ms: u64,

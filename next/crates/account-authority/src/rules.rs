@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::policy::{LONGEST_MS, Lift, Place, Points, Policy, SignalRule};
 use crate::state::{
-    Attempt, Brake, By, Carried, CarriedSession, End, Entry, Hold, Kind, Leaving, Login, Now,
-    Owner, Report, Reported, Round, Session, Signal, SignedIn, Stage, Stamp, State, Step, Used,
+    Attempt, Brake, By, Carried, CarriedSession, Charge, End, Entry, Hold, Kind, Leaving, Login,
+    Now, Owner, Report, Reported, Round, Session, Signal, SignedIn, Stage, Stamp, State, Step,
+    Used,
 };
 
 const HOUR_MS: u64 = 60 * 60 * 1000;
@@ -54,7 +55,8 @@ pub enum Op {
         session: Option<String>,
         by: By,
     },
-    /// Somebody looked at the crashes after the brake became tighter.
+    /// Somebody looked at the crashes after the brake became tighter, or after
+    /// a restart that cannot tell its boot from the last one.
     BrakeSeen {
         by: By,
     },
@@ -215,7 +217,7 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
         Op::Admit { attempt } => admit(state, policy, now, attempt),
         Op::Left { end } => {
             let stamp = state.stamp(now);
-            left(state, policy, now, *end, Some(stamp));
+            left(state, now, *end, Some(stamp));
             Ok(Answer::Done)
         }
         Op::Report { report } => report_of(state, now, report),
@@ -239,6 +241,10 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
         }
         Op::Refill { session, by } => {
             person(*by)?;
+            if state.leaving.is_some() {
+                // Its end would take the points away again.
+                return Err(wait(Reason::Leaving, 1));
+            }
             let used = match session {
                 None => &mut state.used,
                 Some(id) => match state.sessions.get_mut(id) {
@@ -349,7 +355,7 @@ fn brake_unseen(state: &State, policy: &Policy) -> bool {
     state.brake_unseen || state.brake.is_some_and(tighter)
 }
 
-fn see_brake(state: &mut State, policy: &Policy) {
+pub(crate) fn see_brake(state: &mut State, policy: &Policy) {
     state.brake_unseen = brake_unseen(state, policy);
     state.brake = Some(Brake {
         crashes: policy.brake_crashes,
@@ -375,6 +381,7 @@ fn open(
     }
     state.lasted_ms = 0;
     see_brake(state, policy);
+    state.brake_unseen |= !first && now.boot.is_none();
     if !first && !state.closed {
         // Times of another boot cannot be compared, so they count.
         state.crashes.retain(|at| {
@@ -393,7 +400,7 @@ fn open(
     // It has to be told again: what was true may have changed meanwhile.
     state.admitted = None;
     // Whether and when it left was known only to the process before.
-    left(state, policy, now, End::Unknown, None);
+    left(state, now, End::Unknown, None);
     if let Some(number) = older {
         lose(state, now, number);
     }
@@ -512,29 +519,27 @@ fn admit(
     let session = state.session(&attempt.session);
     session.used.spent |= spent;
     session.last = attempt.number;
+    let used = session.used.clone();
+    let charge = uses_points(attempt).then(|| Charge {
+        session: use_point(state, now, policy.alone.session, used),
+        account: use_point(state, now, policy.alone.account, state.used.clone()),
+    });
     state.leaving = Some(Leaving {
         attempt: attempt.clone(),
         at: state.stamp(now),
         before_round: false,
+        charge,
     });
     Ok(Answer::Done)
 }
 
 /// The write of the admitted attempt is over. Only now it counts, as of its
-/// first byte. If nobody knows when that was, each rule takes the time that
-/// makes it stricter.
-pub(crate) fn left(
-    state: &mut State,
-    policy: &Policy,
-    now: &Now,
-    end: End,
-    first_byte: Option<Stamp>,
-) {
+/// first byte. If nobody knows when that was, it counts as of now.
+pub(crate) fn left(state: &mut State, now: &Now, end: End, first_byte: Option<Stamp>) {
     let Some(leaving) = state.leaving.take() else {
         return;
     };
     let attempt = leaving.attempt;
-    let early = first_byte.clone().unwrap_or(leaving.at);
     let at = first_byte.unwrap_or_else(|| state.stamp(now));
     let stage = match end {
         End::NotWritten => return,
@@ -551,20 +556,18 @@ pub(crate) fn left(
     if attempt.by == By::Person && attempt.kind == Kind::Start {
         session.person_run = Some(run);
     }
-    let (points, all) = (policy.alone.session, policy.alone.account);
-    let mut used = session.used.clone();
     *session.slot(attempt.kind) = Some(Entry {
         attempt: attempt.clone(),
         stage,
     });
-    if uses_points(&attempt) {
-        use_point(state, points, &mut used, &early, &at);
-        if let Some(session) = state.sessions.get_mut(&attempt.session) {
-            session.used = used;
-        }
-        let mut used = state.used.clone();
-        use_point(state, all, &mut used, &early, &at);
-        state.used = used;
+    if let Some(charge) = leaving.charge {
+        // Nothing comes back before it has left.
+        let as_of = |used| Used {
+            at: Some(at.clone()),
+            ..used
+        };
+        session.used = as_of(charge.session);
+        state.used = as_of(charge.account);
     }
     if paced(state, &attempt) {
         state.last_start = Some(at.clone());
@@ -668,7 +671,7 @@ fn crash_loop(
     session: &Session,
     attempt: &Attempt,
 ) -> Result<(), Refusal> {
-    if attempt.kind == Kind::Start && attempt.by != By::Person && brake_unseen(state, policy) {
+    if attempt.by != By::Person && brake_unseen(state, policy) {
         return Err(Reason::CrashLoop.into());
     }
     if !in_loop(state, policy, now) {
@@ -730,18 +733,12 @@ fn has_point(state: &State, now: &Now, points: Points, used: &Used) -> bool {
     !used.spent && debt(state, now, used).saturating_add(points.back_ms) <= all
 }
 
-/// `early` decides what was used up then, and from `at` on it comes back.
-fn use_point(state: &State, points: Points, used: &mut Used, early: &Stamp, at: &Stamp) {
-    let then = Now {
-        boot: early.boot.clone(),
-        up_ms: early.up_ms,
-        day_ms: 0,
-    };
-    used.ms = debt(state, &then, used).saturating_add(points.back_ms);
-    used.at = Some(early.clone());
+fn use_point(state: &State, now: &Now, points: Points, mut used: Used) -> Used {
+    used.ms = debt(state, now, &used).saturating_add(points.back_ms);
+    used.at = Some(state.stamp(now));
     // Kept now, so that no later time or restart forgets it.
-    used.spent |= !has_point(state, &then, points, used);
-    used.at = Some(at.clone());
+    used.spent |= !has_point(state, now, points, &used);
+    used
 }
 
 fn aside(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
