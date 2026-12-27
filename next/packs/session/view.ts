@@ -18,7 +18,9 @@ interface View {
     readonly notice: S.T_Notice;
     readonly status: S.T_Status;
   }[];
-  readonly waitingForPerson: readonly S.T_Decision[];
+  readonly waitingForPerson: readonly (S.T_Decision & {
+    readonly question: S.T_Question & { readonly text: string | undefined };
+  })[];
   readonly unconfirmed: readonly S.T_Notice[];
   readonly packAvailable: boolean;
 }
@@ -53,13 +55,27 @@ export function view(data: string, raw: unknown): View | S.Refusal {
     s.cursor.stopped ||
     s.cursor.missing_until !== 0
       ? []
-      : s.decisions.filter((d) => d.answer_id === undefined);
-  const answers =
-    s?.decisions.flatMap((decision) =>
+      : s.decisions
+          .filter((d) => d.answer_id === undefined)
+          .map((d) => {
+            const q = d.question;
+            const match = native.questions?.filter(
+              (n) =>
+                n.source.session === native.session &&
+                n.source.epoch === q.source.epoch &&
+                n.source.sequence === q.source.sequence &&
+                n.source.attempt_id === q.source.attempt_id &&
+                n.request === q.request,
+            );
+            const text = match?.length === 1 ? match[0]?.text : undefined;
+            return { ...d, question: { ...q, text } };
+          });
+  const answers = [...(native.answers ?? []), ...(s?.decisions ?? [])].flatMap(
+    (decision) =>
       decision.answer_id === undefined
         ? []
         : [{ decision, status: status(decision.answer_id) }],
-    ) ?? [];
+  );
   const notices = native.notices.map((notice) => ({
     notice,
     status: status(notice.id),

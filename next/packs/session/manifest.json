@@ -1,6 +1,6 @@
 {
   "id": "session",
-  "version": "3",
+  "version": "4",
   "actors": ["session"],
   "contract_version": "1",
   "requested_rights": ["start_worker", "write_prompt", "stop", "answer_permission", "notify"],
