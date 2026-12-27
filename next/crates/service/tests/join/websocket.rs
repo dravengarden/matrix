@@ -1,0 +1,230 @@
+use super::*;
+use account_authority::{Authority, Clock, Login, Now, Step};
+use machine_fake::{Machine, Store};
+#[path = "policy.rs"]
+mod settings;
+
+struct Time;
+impl Clock for Time {
+    fn now(&self) -> Now {
+        Now {
+            boot: Some(
+                fs::read_to_string("/proc/sys/kernel/random/boot_id")
+                    .unwrap()
+                    .trim()
+                    .into(),
+            ),
+            up_ms: (fs::read_to_string("/proc/uptime")
+                .unwrap()
+                .split_whitespace()
+                .next()
+                .unwrap()
+                .parse::<f64>()
+                .unwrap()
+                * 1000.) as u64,
+            day_ms: std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis() as u64,
+        }
+    }
+}
+fn policy() -> account_authority::Policy {
+    let mut policy = settings::policy();
+    policy.own_login_allowed = true;
+    policy.places = [account_authority::Place {
+        machine: "fixture".into(),
+        ..settings::place()
+    }]
+    .into();
+    policy
+}
+fn account() -> Value {
+    json!({"policy":policy(),"plugin":{},"place":policy().places.first(),"login":1,"admitted":true,
+    "provider":"fixture","provider_account_id":"default","provider_version":"1","provider_generation_digest":"digest",
+    "generation":"build","cwd":"/"})
+}
+#[test]
+fn private_settings_required() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    for key in ["places", "own_login_allowed"] {
+        cfg["account"] = account();
+        fs::write(&path, cfg.to_string())?;
+        Config::read(&path)?;
+        cfg["account"]["policy"]
+            .as_object_mut()
+            .unwrap()
+            .remove(key);
+        fs::write(&path, cfg.to_string())?;
+        assert!(Config::read(&path).is_err());
+    }
+    Ok(())
+}
+fn prepare(root: &Path) -> Result<PathBuf> {
+    let path = setup(root)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["account"] = account();
+    let session = PathBuf::from(std::env::var("SESSION_FIXTURE")?).canonicalize()?;
+    let replay = root.join("samples");
+    fs::write(&replay, include_str!("replay.jsonl"))?;
+    cfg["plugins"][0] = json!({"directory":session,"digest":Directory::read(&session)?.digest(),"replay":replay,
+        "effects":{"start_worker":"lookup","write_prompt":"lookup","stop":"never_repeat","answer_permission":"never_repeat","notify":"never_repeat"}});
+    fs::write(&path, cfg.to_string())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&path)
+            .status()?
+            .success()
+    );
+    let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+    let auth = Authority::new(db, Time);
+    auth.open("fixture", policy(), &[], None).unwrap();
+    auth.handover(
+        "fixture",
+        1,
+        Step::OwnLogin {
+            approval: "test".into(),
+        },
+    )
+    .unwrap();
+    auth.logged_in(
+        "fixture",
+        Login {
+            machine: "fixture".into(),
+            generation: 1,
+        },
+    )
+    .unwrap();
+    auth.close().unwrap();
+    let expires = Time.now().day_ms / 1000 + 300;
+    fs::write(
+        root.join("auth/persons")
+            .join(format!("{:x}", Sha256::digest(b"synthetic"))),
+        json!({"issuer":cfg["signin"]["issuer"],"subject":"person","expires":expires}).to_string(),
+    )?;
+    Ok(path)
+}
+async fn api(host: &Process, command: &Value) -> Result<Value> {
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, reply) = host
+        .request(service::PATH, Some(&command.to_string()), &headers)
+        .await?;
+    ensure!(status == 200, "{command} {status} {reply}");
+    Ok(serde_json::from_str(&reply)?)
+}
+async fn send(socket: &mut Socket, frame: Value) -> Result<()> {
+    socket
+        .send(Message::Text(
+            json!({"type":"runtime","frame":frame}).to_string().into(),
+        ))
+        .await?;
+    Ok(())
+}
+async fn event(socket: &mut Socket, seq: u64, body: Value) -> Result<()> {
+    send(socket,json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w","runtime_seq":seq,"event":body})).await
+}
+async fn command(
+    socket: &mut Socket,
+    store: &Store,
+    fake: &mut Machine,
+    kind: &str,
+) -> Result<Value> {
+    loop {
+        let frame = read(socket).await.context(format!("waiting for {kind}"))?;
+        if frame["frame"]["type"] != "core_command" {
+            continue;
+        }
+        assert_eq!(frame["frame"]["command"]["command"], kind);
+        let text = frame.to_string();
+        let _record = store.guard().unwrap();
+        std::future::poll_fn(|cx| account_authority::Stream::poll_write(fake, cx, text.as_bytes()))
+            .await?;
+        return Ok(frame["frame"]["command"].clone());
+    }
+}
+#[tokio::test]
+#[ignore = "requires the staged session Pack"]
+async fn dispatch_across_kill() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let key = root.path().join("key");
+    let encryption = STANDARD.encode([1; 32]);
+    let enrollment = serde_json::to_string(&EnrollmentRequest {
+        token: TOKEN,
+        public_key: &keypair(&key)?,
+        encryption_public_key: &encryption,
+    })?;
+    assert_eq!(
+        host.http("/api/machine/enroll", Some(&enrollment)).await?.0,
+        200
+    );
+    let store = Store::default();
+    let mut fake = Machine::new(&store, None);
+    let create = json!({"tag":"create","session":"n-a","operation":"one","provider":"fixture","first":"first text"});
+    api(&host, &create).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
+    let mut worker = json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":start["session"],"state":"running","last_runtime_seq":1,
+        "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],"pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false});
+    send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
+    event(&mut ws, 1, json!({"event":"ready"})).await?;
+    let prompt = command(&mut ws, &store, &mut fake, "prompt").await?;
+    assert_eq!(prompt["content"][0]["text"], "first text");
+    let id = &prompt["command_id"];
+    // No proof reached the host before it died.
+    host.child.kill().await?;
+    drop(ws);
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    api(&host, &create).await?;
+    worker["last_runtime_seq"] = json!(2);
+    send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
+    let history = json!({"tag":"history","session":"n-a"});
+    timeout(Duration::from_secs(4), async {
+        while api(&host, &history).await?["items"][0]["state"]["tag"] != "running" {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    api(&host, &second).await?;
+    event(&mut ws,3,json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]})).await?;
+    let approve = json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"});
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    api(&host, &approve).await?;
+    command(&mut ws, &store, &mut fake, "permission").await?;
+    event(
+        &mut ws,
+        4,
+        json!({"event":"permission_resolved","request_id":"request","option_id":"yes"}),
+    )
+    .await?;
+    let stop = json!({"tag":"stop","session":"n-a","operation":"cancel","prompt":"one"});
+    api(&host, &stop).await?;
+    command(&mut ws, &store, &mut fake, "cancel_turn").await?;
+    for request in [create, second, approve, stop] {
+        api(&host, &request).await?;
+    }
+    assert!(
+        timeout(
+            Duration::from_millis(1100),
+            command(&mut ws, &store, &mut fake, "cancel_turn")
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(fake.commands().len(), 4);
+    assert_eq!(api(&host, &history).await?["items"][1]["text"], "queued");
+    host.stop().await
+}

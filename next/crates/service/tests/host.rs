@@ -731,3 +731,6 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
     fs::write(&path, original.to_string())?;
     service::host::initialize(&Config::read(&path)?).await
 }
+
+#[path = "join/websocket.rs"]
+mod websocket;

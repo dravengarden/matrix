@@ -1,6 +1,6 @@
 //! Fixture policy and clock adapted from machine-fake at 9362e1cecc.
 //! Exercise account authority on the very same ledger as the session.
-use account_authority::{Authority, Carried, Clock, Login, Now, Place, Policy, Signal, Step};
+use account_authority::{Authority, Carried, Clock, Login, Now, Policy, Signal, Step};
 use ledger::Journal;
 use machine_fake::{Guard, Store};
 use machine_link::{Admission, Error, Ledger, Request};
@@ -10,7 +10,7 @@ use std::sync::{
 };
 
 const ACCOUNT: &str = "fixture";
-const WRITE_MS: u64 = 40;
+
 #[derive(Clone)]
 pub struct Time(Arc<AtomicU64>);
 impl Clock for Time {
@@ -23,58 +23,9 @@ impl Clock for Time {
         }
     }
 }
-pub fn place() -> Place {
-    Place {
-        machine: "node".into(),
-        exit: "exit".into(),
-        network: "network".into(),
-    }
-}
-fn policy() -> Policy {
-    Policy {
-        start_gap_ms: 1,
-        first_start_ms: 1,
-        recovered_ms: 1000,
-        brake_crashes: 3,
-        brake_window_ms: 10000,
-        brake_lets_person: false,
-        limits: account_authority::Limits {
-            sessions_at_once: 8,
-            turns_at_once: 2,
-            starts_per_hour: 16,
-            sessions_kept: 16,
-        },
-        alone: account_authority::Alone {
-            account: account_authority::Points {
-                full: 8,
-                back_ms: 100,
-            },
-            session: account_authority::Points {
-                full: 4,
-                back_ms: 100,
-            },
-            recovery_gap_ms: 1,
-            unasked_gap_ms: 1,
-            unasked_in_row: 2,
-            restarts: 1,
-        },
-        aside: account_authority::Aside {
-            gap_ms: 1,
-            after_failure_ms: 1,
-            per_hour: 1,
-        },
-        admission_needed: true,
-        confirm_needed: false,
-        places: [place()].into(),
-        signals: Default::default(),
-        unlisted_signal_holds: true,
-        longest_hold_ms: 10000,
-        own_login_allowed: false,
-        lease_ms: 1000,
-        write_ms: WRITE_MS,
-        cut_ms: 5,
-    }
-}
+#[path = "policy.rs"]
+mod settings;
+use settings::policy;
 pub fn adapter(db: Journal, service: service::join::Joined, transport: Store) -> Adapter {
     // Each reopen advances the fixture clock on the same simulated boot.
     static START: AtomicU64 = AtomicU64::new(1000);
@@ -144,8 +95,8 @@ pub fn state(db: &Journal) -> anyhow::Result<account_authority::State> {
 impl service::join::MachineRoute for Route {
     type Time = Time;
     type Guard = Guard;
-    fn policy(&self) -> (Policy, Now) {
-        (policy(), self.time.now())
+    fn policy(&self) -> Option<(Policy, Now)> {
+        Some((policy(), self.time.now()))
     }
     fn machine(&self) -> &str {
         "node"
