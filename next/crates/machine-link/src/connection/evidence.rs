@@ -11,6 +11,32 @@ impl<L: Ledger> Inner<L> {
         let id = next.binding.launch.session_id.clone();
         let prior = self.ledger.view(&id)?;
         if let Some(old) = &prior {
+            // The host constructs the launch from placement. Supply only the
+            // thread from the same persisted session and provider binding.
+            let resume = old.exited && next.binding.epoch > old.binding.epoch;
+            let thread = if resume {
+                if old.missing_conversation() {
+                    return Err(Error::Conflict);
+                }
+                old.native.as_ref().filter(|_| old.materialized)
+            } else {
+                old.binding.launch.agent_session_id.as_ref()
+            };
+            if let Some(id) = thread {
+                if next
+                    .binding
+                    .launch
+                    .agent_session_id
+                    .as_ref()
+                    .is_some_and(|other| other != id)
+                {
+                    return Err(Error::Conflict);
+                }
+                next.binding.launch.agent_session_id = Some(id.clone());
+                next.thread(id, true);
+            } else if resume && next.binding.launch.agent_session_id.is_some() {
+                return Err(Error::Conflict);
+            }
             if old.binding == next.binding {
                 return self.replay_bound(&id, old);
             }
@@ -259,7 +285,25 @@ impl<L: Ledger> Inner<L> {
         next.position = source.position;
         let mut report = None;
         match source.event {
-            Some(Event::Ready { .. }) if !v.exited => {
+            Some(Event::AgentSessionId {
+                agent_session_id,
+                materialized,
+            }) if !v.exited => {
+                next.thread(agent_session_id, *materialized);
+            }
+            Some(
+                Event::Ready { .. }
+                | Event::Status {
+                    state: WorkerState::Running,
+                    ..
+                },
+            ) if !v.exited && v.ready.is_none() => {
+                if let Some(Event::Ready {
+                    agent_session_id: Some(id),
+                }) = source.event
+                {
+                    next.thread(id, false);
+                }
                 if let Some(start) = self.ledger.start_for(&v.binding)?
                     && !start.reviewed
                     && !matches!(start.outcome, Outcome::NotWritten(_))
@@ -276,6 +320,8 @@ impl<L: Ledger> Inner<L> {
                     next.held = true;
                 }
                 next.turn = Some(turn_id.clone());
+                next.conversation = true;
+                next.materialized = next.native.is_some();
                 if turn_id == command_id
                     && let Some(r) = self.prompt(v, command_id)?
                 {

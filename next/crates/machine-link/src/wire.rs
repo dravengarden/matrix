@@ -85,11 +85,23 @@ pub fn command(
                 observe_subagents: false,
                 acknowledged_uncertain_sequence: None,
             },
-            Action::Hibernate if idle => CoreCommand::HibernateSession {
-                session_id,
-                command_id,
-                expected_worker_epoch: Some(worker_epoch),
-            },
+            Action::Hibernate
+                if idle
+                    && stream.permissions.is_empty()
+                    && !s.native_cycle_active
+                    && s.native_cycle_id.is_none()
+                    && (if s.reports_worker_pins {
+                        s.worker_pinned_background_tasks
+                    } else {
+                        s.background_tasks
+                    }) == Some(0) =>
+            {
+                CoreCommand::HibernateSession {
+                    session_id,
+                    command_id,
+                    expected_worker_epoch: Some(worker_epoch),
+                }
+            }
             Action::Cancel => {
                 let turn_id = stream.turn().ok_or(Error::Stale)?.to_owned();
                 CoreCommand::CancelTurn {

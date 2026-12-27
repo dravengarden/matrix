@@ -2,6 +2,7 @@ mod absence;
 mod delivery;
 mod evidence;
 mod silence;
+mod snapshot;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
@@ -411,6 +412,12 @@ impl<L: Ledger> Inner<L> {
         if !bound.accepts(&worker) {
             return self.isolate(&id);
         }
+        if !bound.exited
+            && worker.last_runtime_seq >= bound.position
+            && let Some(native) = &worker.agent_session_id
+        {
+            bound.thread(native, worker.native_thread_materialized != Some(false));
+        }
         bound.worker_fault = false;
         bound.unreachable = !bound.exited && !wire::live(&worker);
         if bound != old {
@@ -609,6 +616,11 @@ impl<L: Ledger> Inner<L> {
                 return Err(Error::Conflict);
             }
         } else {
+            if runtime_seq >= worker.last_runtime_seq
+                && let Some(e) = event
+            {
+                snapshot::observe(worker, e);
+            }
             self.invalidate(&session_id);
             self.append(&stream, source)?;
         }

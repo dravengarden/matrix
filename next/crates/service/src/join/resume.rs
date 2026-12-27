@@ -36,6 +36,13 @@ impl Joined {
             return Ok(None);
         }
         ensure!(
+            !self
+                .db
+                .read_with(|tx| machine::view(tx, session))?
+                .is_some_and(|v| v.missing_conversation()),
+            "not accepted: the previous provider conversation cannot be resumed"
+        );
+        ensure!(
             matches!((self.gate)(session), StartGate::Open),
             "not accepted: start waiting for admission"
         );

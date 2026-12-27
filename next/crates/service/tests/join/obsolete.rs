@@ -32,8 +32,13 @@ impl Scene {
         unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
         link.bind(session(SESSION, Some("w"))).unwrap();
         peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
-        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
-            .unwrap();
+        peer.deliver(
+            &link,
+            c,
+            &event(0, json!({"event":"status","state":"running"})),
+            4,
+        )
+        .unwrap();
         lab.service.recover(5).await?;
         let p = lab.service.reserve(SESSION)?.unwrap();
         let turn = p.request().attempt.attempt_id.clone();

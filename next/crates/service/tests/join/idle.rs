@@ -46,7 +46,7 @@ async fn scenario(
     s.record_result(&start.request().attempt, &outcome)?;
     drop(start);
     s.step("n-a", 1).await?;
-    let ready = event(0, json!({"event":"ready"}));
+    let ready = event(0, json!({"event":"status","state":"running"}));
     Joined::receive(
         &db,
         &machine_link::Source {

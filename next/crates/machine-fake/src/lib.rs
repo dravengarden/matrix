@@ -325,20 +325,30 @@ impl Machine {
         let value: Value = serde_json::from_str(text).map_err(|_| Error::Protocol)?;
         if value["frame"]["type"] == "core_command" {
             assert!(self.store.leased());
+            assert!(!matches!(
+                value["frame"]["command"]["command"].as_str(),
+                Some(
+                    "stop_session"
+                        | "drain_crashed_worker"
+                        | "quiesce_account_session"
+                        | "drain_session"
+                )
+            ));
+        }
+        let cut = self
+            .trace
+            .lock()
+            .unwrap()
+            .cross(Direction::Outgoing, text)?;
+        if value["frame"]["type"] == "core_command" {
             self.store
                 .0
                 .lock()
                 .unwrap()
                 .broker
                 .command(&value["frame"]["command"]);
-            assert_ne!(value["frame"]["command"]["command"], "stop_session");
         }
-        if self
-            .trace
-            .lock()
-            .unwrap()
-            .cross(Direction::Outgoing, text)?
-        {
+        if cut {
             return Err(Error::Closed);
         }
         Ok(())

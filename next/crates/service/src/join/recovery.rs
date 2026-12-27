@@ -41,6 +41,10 @@ impl Joined {
                         .into(),
                 }));
             }
+            if v.exited && v.missing_conversation() {
+                return Ok(Some(InputIssue{input_id:format!("thread:{}",v.binding.epoch),state:IssueState::Held,
+                    reason:"The previous provider conversation cannot be resumed. No new worker was started.".into()}));
+            }
             if v.worker_fault {
                 return Ok(Some(InputIssue {
                 input_id: format!("worker:{}", v.binding.epoch),
@@ -281,6 +285,7 @@ impl Joined {
         }
         if !self.db.needs_review() {
             self.retire_closed(now, &mut pending).await?;
+            self.end_account_workers(&mut pending)?;
             self.continue_ends(&mut pending)?;
         }
         pending.sort();

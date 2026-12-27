@@ -63,7 +63,15 @@ impl Broker {
                 w["last_runtime_seq"] = f["runtime_seq"].clone();
                 let e = &f["event"];
                 match e["event"].as_str() {
-                    Some("turn_started") => w["current_turn_id"] = e["turn_id"].clone(),
+                    Some("turn_started") => {
+                        w["current_turn_id"] = e["turn_id"].clone();
+                        w["pending_prompt_count"] = json!(
+                            w["pending_prompt_count"]
+                                .as_u64()
+                                .unwrap_or_default()
+                                .saturating_sub(1)
+                        );
+                    }
                     Some("turn_ended") if w["current_turn_id"] == e["turn_id"] => {
                         w["current_turn_id"] = Value::Null
                     }
@@ -160,5 +168,53 @@ fn deletion_survives_another_ensure_and_reset_does_not_delete() {
             b.replies.last().unwrap().contains("session was deleted"),
             id == "stop"
         );
+    }
+}
+
+#[test]
+fn a_control_needs_the_matching_idle_worker_and_known_pins() {
+    for (cmd, state) in [
+        ("hibernate_session", "running"),
+        ("drain_crashed_worker", "crashed"),
+    ] {
+        let request = json!({"command":cmd,"session_id":"n-a","command_id":"one","worker_epoch":"w","expected_worker_epoch":"w","acknowledged_uncertain_sequence":0});
+        let mut b = Broker::default();
+        b.command(&request);
+        assert!(b.replies.pop().unwrap().contains("no live worker"));
+        let w = json!({"session_id":"n-a","worker_epoch":"w","state":state,"pending_permissions":[],"pending_prompt_count":0,"background_tasks":0});
+        for (key, value) in [
+            ("worker_epoch", json!("other")),
+            ("state", json!("busy")),
+            ("current_turn_id", json!("turn")),
+            ("pending_permissions", json!(["question"])),
+            ("pending_prompt_count", json!(1)),
+            ("background_tasks", Value::Null),
+            ("background_tasks", json!(1)),
+            ("reports_worker_pins", json!(true)),
+            ("native_cycle_id", json!("cycle")),
+            ("native_cycle_active", json!(true)),
+            ("uncertain_effect", json!({"sequence":1})),
+            ("crashed_drain_active", json!(true)),
+        ] {
+            if state == "running" && matches!(key, "uncertain_effect" | "crashed_drain_active") {
+                continue;
+            }
+            let mut busy = w.clone();
+            busy[key] = value;
+            b.snapshot(&busy);
+            b.command(&request);
+            let reply = b.replies.pop().unwrap();
+            assert_eq!(
+                serde_json::from_str::<Value>(&reply).unwrap()["frame"]["accepted"],
+                false,
+                "{cmd} {key}"
+            );
+            assert!(b.workers.contains_key("n-a"));
+        }
+        b.snapshot(&w);
+        b.command(&request);
+        assert_eq!(b.replies.len(), 2);
+        assert!(!b.workers.contains_key("n-a"));
+        assert!(b.deleted.is_empty());
     }
 }
