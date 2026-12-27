@@ -2279,3 +2279,30 @@ fn anthropic_pin_and_restored_start_cannot_use_google_or_bypass_cutover() {
     assert!(store.receipt("start").unwrap().is_none());
     assert!(peer.commands().is_empty());
 }
+
+#[test]
+fn google_login_checks_the_current_floor_for_begin_and_code() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let conn = open(&link, &peer, "a", vec![]).unwrap();
+    let begin = |method: &str| {
+        serde_json::from_value(json!({"command":"begin_native_login","provider":"antigravity","request_id":"first","account_id":"11111111-2222-3333-4444-555555555555","spec":{"generation":1,"method":method,"provider_version":"v","generation_digest":"d"}})).unwrap()
+    };
+    let code = || machine_wire::MachineCommand::SubmitLoginCode {
+        request_id: "first".into(),
+        code: "sample".into(),
+    };
+    assert!(link.login(conn, begin("google-subscription")).is_err());
+    peer.allow_google();
+    assert!(link.login(conn, begin("chatgpt-subscription")).is_err());
+    link.login(conn, begin("google-subscription")).unwrap();
+    peer.deliver(&link, conn, "matrix.egress_facts.v1:{}", 3)
+        .unwrap();
+    assert!(link.login(conn, code()).is_err());
+    peer.allow_google();
+    link.login(conn, code()).unwrap();
+    assert_eq!(
+        peer.sent().last().unwrap()["command"]["command"],
+        "submit_login_code"
+    );
+}

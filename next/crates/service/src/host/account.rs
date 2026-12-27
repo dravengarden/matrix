@@ -49,10 +49,10 @@ impl Route {
             Command::AdoptLogin(_)
             | Command::BeginLogin(_)
             | Command::LoginStatus(_)
+            | Command::SubmitLoginCode(_)
             | Command::CancelLogin(_) => {
                 login = machines.login(self, cmd, who).map_err(|_| Code::CONFLICT)?;
             }
-            Command::SubmitLoginCode(_) => return Err(Code::BAD_REQUEST),
             Command::ReleaseHold(q) => {
                 let state = read()?;
                 let h = state

@@ -84,7 +84,10 @@ impl Account {
             );
         }
         ensure!(
-            cfg.execution.as_ref().is_none_or(|t| cfg.machines.len() == 2 && t.worker == self.place.machine) && cfg.machines.contains_key(&self.place.machine)
+            cfg.execution
+                .as_ref()
+                .is_none_or(|t| cfg.machines.len() == 2 && t.worker == self.place.machine)
+                && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
                 && matches!(self.provider.as_str(), "codex" | "antigravity")
@@ -375,7 +378,11 @@ pub(super) fn connect(
         }
         if route.account.is_some() {
             ensure!(
-                route.service.floor.set(machines.link(&route.machine).floor_reader()).is_ok(),
+                route
+                    .service
+                    .floor
+                    .set(machines.link(&route.machine).floor_reader())
+                    .is_ok(),
                 "duplicate floor reader"
             );
         }

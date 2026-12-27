@@ -7,13 +7,20 @@ const URL: &str = "https://auth.openai.com/codex/device";
 #[path = "../../../tests/join/native.rs"]
 mod native;
 fn fixture(root: &Path) -> Result<(Route, Journal)> {
-    let (version, digest) = native::package(root)?;
+    provider_fixture(root, "codex")
+}
+fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
+    let (version, digest) = if provider == "codex" {
+        native::package(root)?
+    } else {
+        native::named(root, provider)?
+    };
     let mut policy = settings::policy();
     policy.own_login_allowed = true;
     let mut a: Account = serde_json::from_value(
         json!({"policy":policy,"place":settings::place(),"plugin":{},
         "provider_policy":root.join("grant"),"provider_directory":root,"auth_contract_fingerprint":"native",
-        "admitted":true,"provider":"codex","provider_account_id":UUID,"provider_version":version,
+        "admitted":true,"provider":provider,"provider_account_id":UUID,"provider_version":version,
         "provider_generation_digest":digest,"generation":"build","cwd":"/"}),
     )?;
     let path = root.join("ledger");
@@ -41,7 +48,7 @@ fn fixture(root: &Path) -> Result<(Route, Journal)> {
         .unwrap();
     }
     auth.admission("scope", Some(a.admitted)).unwrap();
-    login.inventory(&[serde_json::from_value(json!({"plugin_id":"codex","plugin_version":version,
+    login.inventory(&[serde_json::from_value(json!({"plugin_id":provider,"plugin_version":version,
         "plugin_kind":"agent_provider","generation_digest":digest,"contract_fingerprint":"contract",
         "state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}))?]);
     a.native = Some(login);
@@ -82,7 +89,13 @@ fn op(route: &Route, value: Value, send: &SendFrame) -> Result<LoginView> {
     route
         .login()
         .unwrap()
-        .operate(route, serde_json::from_value(value)?, "person", true, send)?
+        .operate(
+            route,
+            serde_json::from_value(value)?,
+            "person:owner",
+            true,
+            send,
+        )?
         .context("missing record")
 }
 #[test]
@@ -462,5 +475,142 @@ fn adoption_needs_the_current_observation_even_after_restart() -> Result<()> {
     observe(1)?;
     assert_eq!(login.current(), Some(1));
     assert_eq!(op(&route, cmd, &send)?.state, "completed");
+    Ok(())
+}
+
+const GOOGLE: &str = "https://accounts.google.com/o/oauth2/v2/auth?state=synthetic-state";
+fn challenge(url: &str, expires: u64) -> Value {
+    json!({"event":"login_challenge","request_id":"first","provider":"antigravity","verification_url":url,"input_required":true,"secret_input":false,"expires_at_ms":expires})
+}
+fn code() -> Value {
+    json!({"tag":"submit_login_code","request_id":"first","code":"synthetic-answer"})
+}
+
+#[test]
+fn google_code_once_and_only_profile_completes() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (route, db) = provider_fixture(root.path(), "antigravity")?;
+    let login = route.login().unwrap();
+    let frames = RefCell::new(Vec::new());
+    let send = |f| {
+        frames.borrow_mut().push(f);
+        true
+    };
+    assert!(
+        login
+            .operate(
+                &route,
+                serde_json::from_value(begin())?,
+                "local",
+                true,
+                &send
+            )
+            .is_err()
+    );
+    op(&route, begin(), &send)?;
+    op(&route, begin(), &send)?;
+    assert!(op(&route, code(), &send).is_err());
+    event(
+        &route,
+        challenge(
+            "https://accounts.google.com.example.invalid/",
+            now() + 30000,
+        ),
+    )?;
+    assert!(op(&route, code(), &send).is_err());
+    let valid = challenge(GOOGLE, now() + 30000);
+    event(&route, valid.clone())?;
+    let v = op(&route, begin(), &send)?;
+    assert_eq!(v.input_required, Some(true));
+    assert!(v.user_code.is_none() && v.verification_url.as_deref() == Some(GOOGLE));
+    assert!(
+        login
+            .operate(
+                &route,
+                serde_json::from_value(code())?,
+                "person:other",
+                true,
+                &send
+            )
+            .is_err()
+    );
+    let mut invalid = code();
+    invalid["code"] = json!("one\ntwo");
+    assert!(op(&route, invalid, &send).is_err());
+    let view = op(&route, code(), &send)?;
+    assert!(view.verification_url.is_none());
+    event(&route, valid)?;
+    assert!(op(&route, code(), &send).is_err());
+    assert!(
+        matches!(frames.borrow().as_slice(),[Out::BeginNativeLogin{request_id,provider,spec,..},Out::SubmitLoginCode{request_id:id,code}] if request_id=="first" && id==request_id && provider=="antigravity" && spec.method=="google-subscription" && code=="synthetic-answer")
+    );
+    event(
+        &route,
+        json!({"event":"command_result","request_id":"first","accepted":true}),
+    )?;
+    assert!(login.current().is_none());
+    login.disconnected();
+    login.reconnect(&send)?;
+    assert!(
+        matches!(frames.borrow().as_slice(),[_,_,Out::QueryNativeProfile{login_request_id,..}] if login_request_id=="first")
+    );
+    let mut proof = profile(&route);
+    proof["provider_id"] = json!("antigravity");
+    proof["method"] = json!("google-subscription");
+    let query = serde_json::to_value(&frames.borrow()[2])?["request_id"].clone();
+    event(
+        &route,
+        json!({"event":"native_profile_observed","request_id":query,"profile":proof}),
+    )?;
+    assert_eq!(login.current(), Some(1));
+    let copies = tempfile::tempdir()?;
+    for file in [
+        db.backup(copies.path())?,
+        root.path().join("ledger/ledger.sqlite"),
+        root.path().join("ledger/ledger.sqlite-wal"),
+    ] {
+        if file.exists() {
+            let bytes = fs::read(file)?;
+            for text in ["synthetic-answer", "synthetic-state"] {
+                assert!(!bytes.windows(text.len()).any(|w| w == text.as_bytes()));
+            }
+        }
+    }
+    Ok(())
+}
+#[test]
+fn google_input_ends_with_the_line_or_challenge() -> Result<()> {
+    for edge in ["expired", "cancel", "disconnect", "uncertain", "refused"] {
+        let root = tempfile::tempdir()?;
+        let (route, _) = provider_fixture(root.path(), "antigravity")?;
+        op(&route, begin(), &|_| true)?;
+        let frame = challenge(GOOGLE, if edge == "expired" { 1 } else { now() + 30000 });
+        event(&route, frame.clone())?;
+        match edge {
+            "disconnect" => route.login().unwrap().disconnected(),
+            "cancel" => {
+                op(
+                    &route,
+                    json!({"tag":"cancel_login","request_id":"first"}),
+                    &|_| true,
+                )?;
+            }
+            "refused" => {
+                op(&route, code(), &|_| true)?;
+                event(
+                    &route,
+                    json!({"event":"command_result","request_id":"first","accepted":false,"detail":"login request is not accepting a code"}),
+                )?;
+                assert_eq!(
+                    op(&route, begin(), &|_| panic!("repeated begin"))?.state,
+                    "sent"
+                );
+            }
+            "uncertain" => assert!(op(&route, code(), &|_| false).is_err()),
+            _ => {}
+        }
+        event(&route, frame)?;
+        assert!(op(&route, code(), &|_| panic!("unexpected code on {edge}")).is_err());
+    }
     Ok(())
 }

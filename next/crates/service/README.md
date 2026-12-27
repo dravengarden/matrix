@@ -365,17 +365,15 @@ brake-seen
 
 Use `open` only for an approved first independent login. Both the catalog and
 the package grant must allow `start_worker` and `login`. The Machine must
-report the exact active release. A fresh login uses the native
-`chatgpt-subscription` method for Codex.
-
-After an approved handover, a person can adopt a named login already on
-its Machine. Send `{"tag":"adopt","account_id":"UUID","generation":7,"request_id":"ORIGINAL_ID"}`
-with the original values. This queries the native receipt only. A missing,
-unrelated or mismatched receipt leaves admission closed. The same requester
-can check again with `login-status`. Reconnect also queries the receipt.
-The service never reads a credential file or starts a login to recover an
-adoption. Antigravity uses receipt adoption with `google-subscription`.
-Its live use also requires the separate network policy and handover approvals.
+report the exact active release. Codex uses `chatgpt-subscription`.
+Antigravity uses `google-subscription` with a fresh Machine floor observation.
+Only the signed-in person who started that request can submit the Google
+code through the page. The local socket cannot operate this login.
+The challenge expires on disconnect, cancellation or timeout. The service
+consumes it before sending the code once with the original request ID.
+A code acknowledgement leaves login pending until verified profile evidence
+arrives. After a lost response use **Check status**.
+Receipt adoption remains separate. Live use requires network policy and handover approvals.
 
 **Before signing in again**, old Codex conversations remain readable but
 cannot resume with a changed login. Start a new session after changing it.

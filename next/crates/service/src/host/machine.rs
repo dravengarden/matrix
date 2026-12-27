@@ -214,13 +214,20 @@ impl Machines {
         let active = state
             .active
             .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review());
-        route.login().context("login unavailable")?.operate(
-            route,
-            cmd,
-            who,
-            active.is_some(),
-            &|c| active.is_some_and(|id| peer.link.login(id, c).is_ok()),
-        )
+        // Do not reserve a Google login while its connection lacks evidence.
+        // Link checks again at the write itself. Status remains available.
+        use crate::account_client::generated::AccountCommand;
+        let login = route.login().context("login unavailable")?;
+        let needs_floor = login.google()
+            && matches!(
+                cmd,
+                AccountCommand::BeginLogin(_) | AccountCommand::SubmitLoginCode(_)
+            );
+        let online = active.is_some()
+            && (!needs_floor || peer.link.floor_reader()(machine_link::Vendor::Google).is_ok());
+        login.operate(route, cmd, who, online, &|c| {
+            active.is_some_and(|id| peer.link.login(id, c).is_ok())
+        })
     }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers

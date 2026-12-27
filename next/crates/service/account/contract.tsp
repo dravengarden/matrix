@@ -9,6 +9,7 @@ alias AdoptTag = "adopt";
 alias BeginTag = "begin_login";
 alias QueryTag = "login_status";
 alias CancelTag = "cancel_login";
+alias LoginCode = Text<4096>;
 alias CodeTag = "submit_login_code";
 alias ReleaseTag = "release";
 alias HandoverTag = "handover";
@@ -19,7 +20,7 @@ model AdoptLogin { tag: AdoptTag; account_id: Id; generation: Count; request_id:
 model BeginLogin { tag: BeginTag; operation: Id; }
 model LoginStatus { tag: QueryTag; request_id?: Id; }
 model CancelLogin { tag: CancelTag; request_id: Id; }
-model SubmitLoginCode { tag: CodeTag; request_id: Id; code: Detail; }
+model SubmitLoginCode { tag: CodeTag; request_id: Id; code: LoginCode; }
 model ReleaseHold { tag: ReleaseTag; id: Id; reason: Body; }
 alias StepJson = NonBlankText<60000>;
 model Handover { tag: HandoverTag; number: Count; step: StepJson; }
@@ -28,6 +29,6 @@ union AccountCommand { AccountStatus, OpenAccount, AdoptLogin, BeginLogin, Login
 alias Flag = Bool;
 model AccountHold { id: Id; reason: Body; releasable: Flag; group?: Body; }
 alias Holds = List<AccountHold, 1024>;
-model LoginView { request_id: Id; generation: Count; state: Id; detail?: Detail; verification_url?: Detail; user_code?: Detail; input_required?: Flag; expires_at_ms: Count; }
+model LoginView { request_id: Id; generation: Count; state: Id; detail?: Detail; verification_url?: Body; user_code?: Detail; input_required?: Flag; expires_at_ms: Count; }
 model AccountView { login?: LoginView; owner: Id; login_confirmed: Flag; brake_unseen: Flag; holds: Holds; }
 model Contract { command: AccountCommand; state: AccountView; }
