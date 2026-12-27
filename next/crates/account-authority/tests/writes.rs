@@ -382,6 +382,8 @@ fn a_state_that_cannot_be_read_opens_nothing_and_stays() {
         "not a state".to_owned(),
         good.replacen("account-authority/v1", "account-authority/v2", 1),
         good.replacen('{', "{\"more\":1,", 1),
+        // As an earlier version would have written it.
+        good.replacen("\"lost\":0,", "", 1),
     ] {
         let kept = Kept::default();
         kept.put(text.clone().into_bytes());

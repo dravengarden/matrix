@@ -8,7 +8,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use crate::policy::{Extra, Policy};
-use crate::rules::{Answer, Op, Reason, Refusal, apply, left, look};
+use crate::rules::{Answer, Op, Reason, Refusal, apply, left, look, see_brake};
 use crate::state::{Attempt, By, End, Login, Now, Report, Signal, Stamp, State, Step};
 
 /// What a new owner finds.
@@ -126,7 +126,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl Inner {
     /// How the send ended, if it did or if its time is over.
-    fn end(&self, now: &Now) -> Option<(End, Stamp)> {
+    fn end(&self, now: &Now) -> Option<(End, Option<Stamp>)> {
         let live = self.live.as_ref()?;
         let late = |at: Option<&Stamp>, ms| at.is_some_and(|at| self.state.since(at, now) >= ms);
         let end = match live.phase {
@@ -141,21 +141,29 @@ impl Inner {
             }
             Phase::Writing => return None,
         };
-        let at = live.first_byte.clone();
-        Some((end, at.unwrap_or_else(|| self.state.stamp(now))))
+        Some((end, live.first_byte.clone()))
     }
 
     fn settled(&self, now: &Now) -> State {
         let mut state = self.state.clone();
         if let Some((end, at)) = self.end(now) {
-            left(&mut state, &self.policy, now, end, at);
+            left(&mut state, now, end, at);
         }
         state
     }
 
-    /// Takes over the end of the send. After that it cannot write.
+    /// Takes over the end of the send. After that it cannot write. While a
+    /// change is being stored the end waits for the next one, because the
+    /// state that is stored does not have it.
     fn settle(&mut self, now: &Now) {
-        if self.end(now).is_some() {
+        if let Some((end, _)) = self.end(now) {
+            if self.changing {
+                if let Some(live) = &mut self.live {
+                    live.phase = Phase::Ended(end);
+                }
+                self.wake();
+                return;
+            }
             self.state = self.settled(now);
             if let Some(waker) = self.live.take().and_then(|live| live.waker) {
                 waker.wake();
@@ -347,7 +355,8 @@ impl<S: Store, C: Clock> Authority<S, C> {
     /// Begins to use an account and ends the right of whoever used it before.
     /// `host` is complete; `extras` of plugins and settings only make it
     /// stricter. `older`: the stored state may not be the last one, and all
-    /// numbers of attempts and handovers up to this one may have been used.
+    /// numbers of attempts, handovers and sign-ins up to this one may have been
+    /// used. Whatever is new has to have a higher one.
     ///
     /// # Errors
     /// The account stays closed.
@@ -392,23 +401,41 @@ impl<S: Store, C: Clock> Authority<S, C> {
         Ok(())
     }
 
-    /// Other plugins or settings. What the host said stays.
+    /// Other plugins or settings. What the host said stays. If the crash brake
+    /// becomes tighter, that is stored first.
     ///
     /// # Errors
-    /// The policy that was there stays.
+    /// The policy that was there stays. If it could not be stored, the account
+    /// is closed until something can.
     pub fn configure(&self, account: &str, extras: &[Extra]) -> Result<(), Failed> {
         let account = self.account(account)?;
         let _writer = lock(&account.writer);
+        let (policy, next) = {
+            let mut inner = lock(&account.inner);
+            let policy = effective(&inner.host, extras)?;
+            inner.settle(&self.clock.now());
+            let mut next = inner.state.clone();
+            see_brake(&mut next, &policy);
+            inner.state.brake_unseen = next.brake_unseen;
+            inner.changing = true;
+            (policy, next)
+        };
+        let saved = account.save(&*self.store, &next);
         let writing = {
             let mut inner = lock(&account.inner);
-            inner.policy = effective(&inner.host, extras)?;
+            inner.changing = false;
+            inner.unsaved = saved.is_err();
+            if saved.is_ok() {
+                inner.state = next;
+                inner.policy = policy;
+            }
             inner.wake();
             inner.writing()
         };
         if let Some(writing) = writing {
             account.wait_for(writing);
         }
-        Ok(())
+        saved.map_err(Failed::NotStored)
     }
 
     /// Asks for one attempt. It is stored as one that may have left before the
@@ -474,12 +501,23 @@ impl<S: Store, C: Clock> Authority<S, C> {
     }
 
     /// Gives back the points of the account, or of one session.
+    /// While something of the account leaves it is refused with
+    /// [`Reason::Leaving`]; ask again.
     ///
     /// # Errors
     /// They stay used.
     pub fn refill(&self, account: &str, session: Option<&str>, by: By) -> Result<Answer, Failed> {
         let session = session.map(Into::into);
         self.change(account, &Op::Refill { session, by })
+    }
+
+    /// A person looked at the crashes, after the brake became tighter or after
+    /// a restart that cannot tell its boot from the last one.
+    ///
+    /// # Errors
+    /// Nothing leaves without a person.
+    pub fn brake_seen(&self, account: &str, by: By) -> Result<Answer, Failed> {
+        self.change(account, &Op::BrakeSeen { by })
     }
 
     /// # Errors
