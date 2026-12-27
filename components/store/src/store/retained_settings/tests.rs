@@ -373,7 +373,6 @@ fn only_completed_records_can_follow_the_newest_revision() {
     }
 }
 
-#[path = "refusals.rs"]
 mod refusals;
 
 #[test]

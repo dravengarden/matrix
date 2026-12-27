@@ -148,7 +148,7 @@ pub async fn move_home(store: &Store, home: &Path, ledger: &Ledger, floor: &Path
     // Never let an old release infer the historical boundary from later calls.
     let before = snapshot(store).await?;
     logout::check(&before, None)?;
-    settings(before)?.cutoff()?;
+    decode_rows(before)?.cutoff()?;
     store
         .move_domain::<Tables>(home, ledger, floor, writes)
         .await
@@ -192,10 +192,10 @@ pub struct Settings {
 /// # Errors
 /// Refuse unreadable values and uncertain ownership.
 pub async fn read(store: &Store) -> Result<Settings> {
-    settings(snapshot(store).await?)
+    decode_rows(snapshot(store).await?)
 }
 
-fn settings(snapshot: Rows) -> Result<Settings> {
+fn decode_rows(snapshot: Rows) -> Result<Settings> {
     let mut rows = BTreeMap::new();
     for (key, text, revision, _) in snapshot {
         let value = if key.starts_with(LOGOUT) {
