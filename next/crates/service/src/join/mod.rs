@@ -84,6 +84,7 @@ pub struct Joined {
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    notice_gate: Arc<dyn Fn(&str) -> bool + Send + Sync>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
@@ -195,6 +196,7 @@ impl Joined {
             runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
+            notice_gate: Arc::new(|_| true),
             gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
@@ -267,6 +269,10 @@ impl Joined {
         self
     }
 
+    pub fn with_notice_gate(mut self, gate: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.notice_gate = Arc::new(gate);
+        self
+    }
     /// One service clock for command deadlines and the dispatcher.
     pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
         self.now = Arc::new(now);
@@ -426,21 +432,22 @@ impl Joined {
                     ensure!(by == "person", "person required");
                     body["after_stop"] = json!(choice);
                 }
-                let start = if self.db.item(&key(session), &command(op))?.is_some() {
-                    let old = self.message(session, &command(op))?;
-                    if let Some(epoch) = old.get("defer") {
-                        body["defer"] = epoch.clone();
-                    }
-                    old.get("start").cloned()
-                } else {
-                    self.check_login(session, reg)?;
-                    if let Some(epoch) = self.db.read_with(|tx| waking::pending(tx, session))? {
-                        body["defer"] = json!(epoch);
-                        None
+                let start =
+                    if notice.is_none() && self.db.item(&key(session), &command(op))?.is_some() {
+                        let old = self.message(session, &command(op))?;
+                        if let Some(epoch) = old.get("defer") {
+                            body["defer"] = epoch.clone();
+                        }
+                        old.get("start").cloned()
                     } else {
-                        self.restart_gate(session, reg)?
-                    }
-                };
+                        self.check_login(session, reg)?;
+                        if let Some(epoch) = self.db.read_with(|tx| waking::pending(tx, session))? {
+                            body["defer"] = json!(epoch);
+                            None
+                        } else {
+                            self.restart_gate(session, reg)?
+                        }
+                    };
                 if let Some(start) = start {
                     body["start"] = start;
                 }
@@ -479,6 +486,17 @@ impl Joined {
         } else {
             Default::default()
         };
+        // A deferred write has a durable NotWritten proof. Re-submit the
+        // same prompt under a fresh internal input, retaining one receipt.
+        let mut input_id = command(op);
+        if notice.is_some() {
+            let retired=self.db.read_with(|tx| Ok(tx.query_row(
+                "SELECT max(rowid) FROM service_retired WHERE session=? AND item=? AND reason='notice-deferred'",
+                (session,&input_id), |r|r.get::<_,Option<u64>>(0))?))?;
+            if let Some(row) = retired {
+                input_id = format!("command:notice-retry/{row}");
+            }
+        }
         let intake = Intake {
             call,
             notice,
@@ -491,7 +509,7 @@ impl Joined {
             }),
             registration: reg.clone(),
             caller,
-            id: command(op),
+            id: input_id,
             create,
             choice: match request {
                 Request::Prompt(c) => c.after_stop.clone(),
@@ -612,7 +630,15 @@ impl Backend for Joined {
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
         let _submission = self.entering(&owner, &request)?;
-        let result = if let Request::SetOption(q) = &request {
+        let result = if let Request::Withdraw(q) = &request
+            && let Some(id) = q.prompt.strip_prefix("notice:")
+        {
+            match self.withdraw_owed(&owner, q, id) {
+                Ok(Some(receipt)) => Ok(receipt),
+                Ok(None) => self.accept(owner, &request).await,
+                Err(e) => Err(e),
+            }
+        } else if let Request::SetOption(q) = &request {
             self.store_option(&owner, q)
         } else if let Request::Steer(q) = &request {
             self.steer(&owner, q)

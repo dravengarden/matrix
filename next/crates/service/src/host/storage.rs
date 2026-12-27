@@ -350,6 +350,10 @@ pub(super) fn connect(
         let key = scope.clone();
         let configured = account.clone();
         let logins = account.clone();
+        let notices_account = account.clone();
+        let notices_auth = authority.clone();
+        let notices_key = scope.clone();
+        let notices_time = time.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_steer(cfg.steer)
@@ -361,6 +365,29 @@ pub(super) fn connect(
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
             .hosted(&cfg.scope)
+            .with_notice_gate(move |session| {
+                let Some(a) = &notices_account else {
+                    return false;
+                };
+                let Ok(state) = notices_auth.state(&notices_key) else {
+                    return false;
+                };
+                state.notice_fits(
+                    &a.policy,
+                    &notices_time.now(),
+                    &ac::Attempt {
+                        id: "preview".into(),
+                        number: 0,
+                        worker: None,
+                        session: session.into(),
+                        place: a.place.clone(),
+                        login: 0,
+                        groups: None,
+                        by: ac::By::Unasked,
+                        kind: ac::Kind::Turn,
+                    },
+                )
+            })
             .with_admission(move |_| {
                 let Some(a) = &configured else {
                     return StartGate::Held;

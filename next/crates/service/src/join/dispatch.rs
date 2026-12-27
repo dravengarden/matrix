@@ -226,7 +226,12 @@ impl Joined {
                         "wrong start"
                     );
                     by = if input["tag"] == "submit" {
-                        self.prompt_by(session, reg, &turn.input_id, &input["prompt"], intake)?
+                        let original = if turn.input_id.starts_with("command:notice-retry/") {
+                            command(string(&input["prompt"], "id")?)
+                        } else {
+                            turn.input_id.clone()
+                        };
+                        self.prompt_by(session, reg, &original, &input["prompt"], intake)?
                     } else if input["tag"] == "idle_wake" {
                         // The internal wake has no sender of its own. Charge the
                         // queued prompt, including a person writing to a child.

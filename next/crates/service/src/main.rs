@@ -54,6 +54,7 @@ async fn run() -> Result<()> {
         )
     };
     match mode.as_str() {
+        "--check-call-rollback" => check_call_rollback(Path::new(file)),
         "--config" => serve(Config::read(Path::new(file))?).await,
         "--init" => {
             let cfg = Config::read(Path::new(file))?;
@@ -86,5 +87,36 @@ async fn fixture(provider: &str, person: bool) -> Result<()> {
     let app =
         router(Fake::new(provider.to_owned(), Fixture::Normal)).layer(axum::Extension(caller));
     axum::serve(socket, app).await?;
+    Ok(())
+}
+
+/// Run with the service stopped, before switching to a reader without calls.
+fn check_call_rollback(path: &Path) -> Result<()> {
+    let dir = std::fs::File::open(path)?;
+    dir.try_lock()?;
+    let db = rusqlite::Connection::open_with_flags(
+        path.join("ledger.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    let mut q = db.prepare(
+        "SELECT DISTINCT c.caller FROM agent_calls c
+        LEFT JOIN service_ops o ON o.session=c.caller AND o.id='command:notice:'||c.call
+        LEFT JOIN attempts a ON a.attempt_id=o.attempt
+        LEFT JOIN service_dropped d ON d.id=o.id AND d.session=o.session
+        WHERE c.notice='queued' AND d.id IS NULL AND a.outcome IS NULL
+        UNION SELECT r.session FROM service_retired r JOIN effects e ON e.effect_id=r.effect
+        WHERE r.reason='notice-deferred' AND (r.pending OR NOT EXISTS(
+          SELECT 1 FROM deliveries WHERE recipient='session:'||r.session AND consumed IS NOT NULL
+          AND input_id IN ('result:refused:'||r.effect,'outcome:refused:'||e.rowid))) ORDER BY 1",
+    )?;
+    let parents = q
+        .query_map([], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    if !parents.is_empty() {
+        bail!(
+            "Drain pending call notices before rollback for {}",
+            parents.join(", ")
+        )
+    }
     Ok(())
 }

@@ -84,7 +84,9 @@ impl TurnHost for Host {
         if self.intake.as_ref().is_some_and(|i| i.notice.is_some()) {
             let prior: Value = serde_json::from_str(&state)?;
             ensure!(
-                !prior["cursor"]["stop_id"].is_string()
+                prior["cursor"]["current"].is_null()
+                    && prior["cursor"]["queue"] == json!([])
+                    && !prior["cursor"]["stop_id"].is_string()
                     && (prior["cursor"]["stopped"] != true
                         || (prior["normal_idle"] == true
                             && db.read_with(|tx| Joined::confirmed_idle(tx, &self.session))?)),
@@ -311,6 +313,9 @@ impl Ledger for Host {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
                 if let Some(n)=&i.notice{
+                    // Do not enqueue behind another turn. Its completion might
+                    // spend the last point or advance a person’s waiting text.
+                    ensure!(link.is_some() || start.is_some(),"notice waiting for idle parent");
                     n.save(tx,&service.scope,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }

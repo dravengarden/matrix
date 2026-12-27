@@ -436,6 +436,7 @@ impl Joined {
     pub async fn recover(&self, now: u64) -> Result<Vec<String>> {
         let mut pending = Vec::new();
         if !self.db.needs_review() {
+            self.defer_notices()?;
             self.finish_retirements(&mut pending)?;
         }
         let mut work = BTreeMap::<String, Vec<String>>::new();

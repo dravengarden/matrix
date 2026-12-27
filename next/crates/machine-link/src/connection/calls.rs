@@ -217,14 +217,20 @@ impl<L: Ledger> Inner<L> {
     }
     fn call_reply(&mut self, request_id: String, response: Value) -> Result<(), Error> {
         if self.pending.is_some() && self.controls.len() >= 64 {
-            return Err(Error::Limit);
+            // The caller times out as unknown. Never tear down a partial write for a reply.
+            return Ok(());
         }
-        self.send(MachineFrame::Command {
+        let frame = MachineFrame::Command {
             command: MachineCommand::ManagedCallReply {
                 request_id,
                 response,
             },
-        })
+        };
+        // Encoding can also exceed the frame limit. No bytes have left.
+        let Ok(text) = wire::encode(&frame) else {
+            return Ok(());
+        };
+        self.write(&text)
     }
     pub(super) fn call(&mut self, event: MachineEvent) -> Result<(), Error> {
         let MachineEvent::ManagedCall {

@@ -1294,3 +1294,34 @@ fn record(state: &mut State, policy: &Policy, now: &Now, carried: &Carried) -> R
     }
     Ok(())
 }
+
+impl State {
+    /// Read-only queue preview, including while a worker is asleep. Admission
+    /// and the last look still check identity, worker, holds and every limit.
+    pub fn notice_fits(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> bool {
+        let known = self.sessions.get(&attempt.session);
+        if known.is_none_or(|s| s.start.is_none()) {
+            let mut start = attempt.clone();
+            start.kind = Kind::Start;
+            if limits(self, policy, now, &start).is_err()
+                || pace(self, policy, now, &start).is_err()
+            {
+                return false;
+            }
+        }
+        attempt.kind == Kind::Turn
+            && attempt.by == By::Unasked
+            && self.leaving.is_none()
+            && crash_loop(
+                self,
+                policy,
+                now,
+                known.unwrap_or(&Session::default()),
+                attempt,
+            )
+            .is_ok()
+            && alone(self, policy, now, known, attempt).is_ok()
+            && limits(self, policy, now, attempt).is_ok()
+            && pace(self, policy, now, attempt).is_ok()
+    }
+}

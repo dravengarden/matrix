@@ -272,3 +272,6 @@ async fn continuation(purpose: &str) -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "notice_limits.rs"]
+mod notice_limits;
