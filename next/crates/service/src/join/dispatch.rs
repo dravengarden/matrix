@@ -522,7 +522,8 @@ impl Joined {
     ) -> Result<()> {
         while !*stop.borrow() && stop.has_changed().is_ok() {
             if !self.db.needs_review() {
-                if suspended() {
+                // Hosted suspension waits for a non-deleting link control.
+                if suspended() && self.recovered.is_none() {
                     self.end_account_workers()?;
                 }
                 let pending = self.recover((self.now)()).await?;

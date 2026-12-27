@@ -1,4 +1,6 @@
 //! A service scope has one native placement. No implicit account or handover.
+#[path = "account.rs"]
+mod admin;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -163,23 +165,22 @@ impl MachineRoute for Route {
     }
     fn guard(&self, r: &Request) -> Result<Guard, Error> {
         let a = self.account.as_ref().ok_or(Error::Account)?;
-        if !self.guard.valid()
+        if matches!(r.action, Action::StopSession)
+            || !self.guard.valid()
             || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
         {
             return Err(Error::Busy);
         }
         // The link serializes controls with signal handling. Starts and prompts
         // also pass the authority's last check at the writer.
-        if !matches!(
-            r.action,
-            Action::Cancel | Action::StopSession | Action::Hibernate
-        ) && (!a.admitted
-            || !self
-                .authority
-                .state(&self.scope)
-                .map_err(|_| Error::Account)?
-                .holds
-                .is_empty())
+        if !matches!(r.action, Action::Cancel | Action::Hibernate)
+            && (!a.admitted
+                || !self
+                    .authority
+                    .state(&self.scope)
+                    .map_err(|_| Error::Account)?
+                    .holds
+                    .is_empty())
             && !self.service.is_denial(r).unwrap_or(false)
         {
             return Err(Error::Busy);
@@ -220,7 +221,7 @@ pub(super) fn connect(
     db: Journal,
     catalog: Arc<pack_host::Catalog>,
     stop: watch::Receiver<bool>,
-) -> Result<(Joined, Arc<Machines>)> {
+) -> Result<(Joined, Arc<Machines>, axum::Router)> {
     let time = Time::new();
     let authority = Arc::new(Authority::new(db.clone(), time.clone()));
     let scope = cfg.scope.clone();
@@ -261,7 +262,6 @@ pub(super) fn connect(
             if !gate.valid()
                 || !a.admitted
                 || state.owner != ac::Owner::New
-                || !state.holds.is_empty()
                 || !state
                     .logins
                     .get(&a.place.machine)
@@ -269,12 +269,15 @@ pub(super) fn connect(
             {
                 return StartGate::Held;
             }
+            if !state.holds.is_empty() {
+                return StartGate::AccountHold;
+            }
             if state.looping || state.brake_unseen {
                 return StartGate::Brake;
             }
             StartGate::Open
         });
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Route {
+    let route = |id: &str| Route {
         machine: id.into(),
         service: service.clone(),
         scope: scope.clone(),
@@ -282,14 +285,20 @@ pub(super) fn connect(
         time: time.clone(),
         guard: guard.clone(),
         authority: authority.clone(),
-    })?;
+    };
+    let controls = admin::routes(
+        cfg,
+        route(account.as_ref().map_or("", |a| a.place.machine.as_str())),
+    )?;
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), route)?;
     if let Some(a) = account {
         let peers = machines.clone();
         let joined = service.clone();
         tokio::spawn(async move {
             let link = peers.link(&a.place.machine);
             let bind = |request: &Request| {
-                if !guard.valid()
+                if request.action == Action::StopSession
+                    || !guard.valid()
                     || joined.provider_id(&request.attempt.session).as_ref().ok()
                         != Some(&a.provider)
                 {
@@ -315,7 +324,7 @@ pub(super) fn connect(
             }
         });
     }
-    Ok((service, machines))
+    Ok((service, machines, controls))
 }
 
 #[cfg(test)]
@@ -385,7 +394,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
     assert!(!allowed(&route, Action::Start));
     assert!(!allowed(&route, Action::Prompt("text".into())));
     assert!(allowed(&route, Action::Cancel));
-    assert!(allowed(&route, Action::StopSession));
+    assert!(!allowed(&route, Action::StopSession));
     let holds = route.authority.state(scope).unwrap().holds;
     assert!(holds.iter().any(|h| h.reason == END_WORKERS));
     for hold in holds {
@@ -405,6 +414,6 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
     Arc::make_mut(route.account.as_mut().unwrap()).admitted = false;
     assert!(!allowed(&route, Action::Start));
     assert!(allowed(&route, Action::Cancel));
-    assert!(allowed(&route, Action::StopSession));
+    assert!(!allowed(&route, Action::StopSession));
     Ok(())
 }

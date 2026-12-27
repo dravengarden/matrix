@@ -212,7 +212,9 @@ async fn read(socket: &mut Socket) -> Result<Value> {
     let text = timeout(Duration::from_secs(4), socket.next())
         .await?
         .context("closed")??;
-    Ok(serde_json::from_str(text.to_text()?)?)
+    let frame: Value = serde_json::from_str(text.to_text()?)?;
+    assert_ne!(frame["frame"]["command"]["command"], "stop_session");
+    Ok(frame)
 }
 fn keypair(path: &Path) -> Result<String> {
     ensure!(

@@ -14,6 +14,13 @@ fn main() -> Result<()> {
 
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
+    if let [cmd, file, rest @ ..] = args.as_slice()
+        && cmd == "account"
+    {
+        let cfg = Config::read(Path::new(file))?;
+        return service::account(&cfg.signin.state_dir.join("account.sock"), rest)
+            .map_err(anyhow::Error::from_boxed);
+    }
     if let [cmd, file, action, kind, name] = args.as_slice()
         && cmd == "credentials"
     {
@@ -26,7 +33,7 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME"
+            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE ACTION"
         )
     };
     match mode.as_str() {

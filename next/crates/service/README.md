@@ -304,11 +304,38 @@ current turn. The binding supplies the provider. The [shared classifier](../prov
 lists local errors, including bad requests, tool and sandbox failures,
 and Codex context exhaustion. Display text and arbitrary update fields
 cannot set account policy. An unknown error ending reaches the authority
-as `unknown_refusal`. A suspension or policy violation also requires the
-host to stop the account's workers. The host holds new work and queues one native
-end per bound worker epoch. The hold survives restart and covers workers
-whose first snapshot arrives later. A claimed end is never sent again.
-Only the worker's exit proves it ended.
+as `unknown_refusal`. A suspension or policy violation holds new work across
+restarts. Stop and denial remain available. The host refuses worker End
+until the link supports confirmed non-deleting shutdown.
+
+## Operating the account
+
+A signed-in person can POST JSON to `/v1/account` using the generated
+`account/contract.tsp` types. Send `{"tag":"status"}` alongside session history
+to see current holds, even if the session started successfully. To release
+a releasable hold send `{"tag":"release","id":"1","reason":"..."}` with the
+exact ID and reason shown. Refresh status after a conflict or lost response.
+A login hold requires a newer confirmed login.
+
+The local operator can use the same live authority through its private
+socket under the sign-in state directory. As the service user, run
+`service account FILE` or `cli account SOCKET` followed by one of
+
+```
+status
+open NUMBER APPROVAL
+login GENERATION
+release ID REASON
+handover NUMBER STEP_JSON
+brake-seen
+```
+
+Use `open` only for an approved first independent login. Confirm the
+configured generation on the configured Machine with `login`. For a transfer,
+supply the authority step as one JSON string and keep the same number
+through all steps. Bearer credentials have no account access. Releasing a
+hold does not request a restart. A session created during the hold keeps
+its initial start pending until admission opens.
 
 ## Reading joined sessions
 
@@ -322,17 +349,8 @@ After a stop, the person uses `resume OPERATION SESSION` to release the
 queue once the stop is settled. A completed turn leaves the worker ready.
 An exit closes that worker. Neither event makes a sent prompt unsent.
 
-For an unknown prompt or start with a bound worker, a person can use
-`end-worker OPERATION SESSION ATTEMPT_ID` (HTTP tag `end_worker`). Use
-the original attempt ID from history or lookup. Repeating the operation
-returns the same receipt. Acceptance records a request for that worker
-only. Wait for its exit and the rest of its transcript before using
-`resume` with a fresh operation ID. An acknowledgement alone cannot
-release the session. The unknown text stays in history.
-
-Both commands use the signed-in `POST /v1/commands` route. End and Resume
-require a person. Host and session credential files identify programs,
-even when a person runs the CLI.
+The signed-in `POST /v1/commands` route requires a person for Resume and
+returns a visible refusal for `end_worker`. An unknown attempt stays in history.
 
 On a cold session, including a held creation or a proven unwritten start,
 Resume asks the Pack to start under current admission and the current

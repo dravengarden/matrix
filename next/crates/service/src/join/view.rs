@@ -74,6 +74,12 @@ impl Joined {
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
+                    None if matches!((self.gate)(session), StartGate::AccountHold) => {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Account is on hold.".into(),
+                        })
+                    }
                     None | Some((_, _, None)) => Start::Starting(Starting {
                         tag: StartingTag::Starting,
                         reason: "Waiting for worker readiness.".into(),

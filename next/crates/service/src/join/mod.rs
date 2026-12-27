@@ -38,6 +38,8 @@ use std::{collections::BTreeMap, sync::Arc};
 pub enum StartGate {
     Open,
     Held,
+    /// Keep a first start pending until the authority opens.
+    AccountHold,
     Spacing,
     Brake,
 }
@@ -259,7 +261,7 @@ impl Joined {
                     let original = self.message(session, &command(op))?;
                     (original["provider"].clone(), original["admission"].clone())
                 } else {
-                    (idle::provider_data(reg), self.admission(session))
+                    (idle::provider_data(reg), self.admission(session, true))
                 };
                 let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {

@@ -142,6 +142,10 @@ fn suspension_target(tx: &Transaction<'_>, b: &machine_link::Session) -> Result<
 impl Joined {
     pub(super) fn end_worker(&self, owner: &Principal, q: &EndWorker) -> Result<Response> {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
+        ensure!(
+            self.recovered.is_none(),
+            "not accepted: worker end unavailable"
+        );
         let s = &q.session;
         self.registration(s)?;
         let principal = serde_json::to_vec(&("end_worker", owner))?;

@@ -66,6 +66,9 @@ fn prepare(root: &Path) -> Result<PathBuf> {
     prepare_for(root, "fixture")
 }
 fn prepare_for(root: &Path, provider: &str) -> Result<PathBuf> {
+    setup_account(root, provider, true)
+}
+fn setup_account(root: &Path, provider: &str, seed: bool) -> Result<PathBuf> {
     let path = setup(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg["account"] = account();
@@ -95,26 +98,28 @@ fn prepare_for(root: &Path, provider: &str) -> Result<PathBuf> {
             .status()?
             .success()
     );
-    let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
-    let auth = Authority::new(db, Time);
-    auth.open("fixture", policy(), &[], None).unwrap();
-    auth.handover(
-        "fixture",
-        1,
-        Step::OwnLogin {
-            approval: "test".into(),
-        },
-    )
-    .unwrap();
-    auth.logged_in(
-        "fixture",
-        Login {
-            machine: "fixture".into(),
-            generation: 1,
-        },
-    )
-    .unwrap();
-    auth.close().unwrap();
+    if seed {
+        let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+        let auth = Authority::new(db, Time);
+        auth.open("fixture", policy(), &[], None).unwrap();
+        auth.handover(
+            "fixture",
+            1,
+            Step::OwnLogin {
+                approval: "test".into(),
+            },
+        )
+        .unwrap();
+        auth.logged_in(
+            "fixture",
+            Login {
+                machine: "fixture".into(),
+                generation: 1,
+            },
+        )
+        .unwrap();
+        auth.close().unwrap();
+    }
     let expires = Time.now().day_ms / 1000 + 300;
     fs::write(
         root.join("auth/persons")
@@ -281,7 +286,7 @@ async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
 
 #[tokio::test]
 #[ignore = "requires the staged session Pack"]
-async fn suspension_ends_each_worker_once() -> Result<()> {
+async fn suspension_survives_restart_without_deleting_workers() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare_for(root.path(), "antigravity")?;
     let mut host = Process::start(&cfg).await?;
@@ -289,7 +294,7 @@ async fn suspension_ends_each_worker_once() -> Result<()> {
     let mut ws = online(&host, &key, &encryption).await?;
     let store = Store::default();
     let mut fake = Machine::new(&store, None);
-    let mut workers = Vec::new();
+
     for session in ["n-a", "n-b", "n-c"] {
         api(
             &host,
@@ -298,7 +303,7 @@ async fn suspension_ends_each_worker_once() -> Result<()> {
         .await?;
         let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
         let worker = snapshot(&start);
-        workers.push(worker.clone());
+
         if session != "n-c" {
             send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
             send(&mut ws,json!({"type":"worker_event","session_id":session,"worker_epoch":"w","runtime_seq":1,"event":{"event":"ready"}})).await?;
@@ -319,55 +324,43 @@ async fn suspension_ends_each_worker_once() -> Result<()> {
     .await?;
     let detail = json!({"cowboy":{"antigravity_backend":{"class":"suspended"}}});
     event(&mut ws,3,json!({"event":"turn_ended","turn_id":id,"stop_reason":format!("error: antigravity_backend_refusal:suspended: {detail}")})).await?;
-    let mut ended = Vec::new();
-    for _ in 0..2 {
-        ended.push(
-            command(&mut ws, &store, &mut fake, "stop_session").await?["session_id"]
-                .as_str()
-                .unwrap()
-                .to_owned(),
-        );
-    }
-    ended.sort();
-    assert_eq!(ended, ["n-a", "n-b"]);
-    host.child.kill().await?;
-    drop(ws);
-    // A damaged older session must not prevent dispatch for n-c on restart.
-    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
-    db.write_with(|tx| {
-        tx.execute(
-            "INSERT INTO service_runs(session, revision, epoch) VALUES('n-0',1,1)",
-            [],
-        )?;
-        tx.execute("INSERT INTO link_views VALUES('n-0',x'00')", [])?;
-        Ok(())
-    })?;
-    drop(db);
-    let host = Process::start(&cfg).await?;
-    let mut ws = online(&host, &key, &encryption).await?;
-    workers[0]["last_runtime_seq"] = json!(3);
-    for worker in workers {
-        send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
-    }
-    send(&mut ws,json!({"type":"worker_event","session_id":"n-c","worker_epoch":"w","runtime_seq":1,"event":{"event":"ready"}})).await?;
+    let holds = wait_holds(&host).await?;
+    assert!(holds.iter().any(|h| h["releasable"] == true));
+    api(&host,&json!({"tag":"create","session":"n-new","operation":"create","provider":"antigravity","first":"held"})).await?;
+    let history = json!({"tag":"history","session":"n-new"});
     assert_eq!(
-        command(&mut ws, &store, &mut fake, "stop_session").await?["session_id"],
-        "n-c"
+        api(&host, &history).await?["summary"]["start"]["tag"],
+        "held"
     );
     assert!(
         timeout(
             Duration::from_millis(1100),
-            command(&mut ws, &store, &mut fake, "stop_session")
+            command(&mut ws, &store, &mut fake, "ensure_session")
         )
         .await
         .is_err()
     );
-    host.stop().await
+    host.stop().await?;
+    host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    assert_eq!(wait_holds(&host).await?, holds);
+    for hold in holds {
+        let mut body = json!({"tag":"release","id":hold["id"],"reason":"wrong"});
+        assert!(account_request(&host, body.clone()).await.is_err());
+        body["reason"] = hold["reason"].clone();
+        account_request(&host, body.clone()).await?;
+        assert!(account_request(&host, body).await.is_err());
+    }
+    assert_eq!(
+        command(&mut ws, &store, &mut fake, "ensure_session").await?["session"]["session_id"],
+        "n-new"
+    );
+    host.stop().await?;
+    Ok(())
 }
-
 #[tokio::test]
 #[ignore = "requires the staged session Pack"]
-async fn person_ends_then_resumes_over_http() -> Result<()> {
+async fn end_refused_until_safe_control_is_available() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare(root.path())?;
     let host = Process::start(&cfg).await?;
@@ -396,33 +389,17 @@ async fn person_ends_then_resumes_over_http() -> Result<()> {
         assert_eq!(status, 409, "{body}");
         assert!(body.contains("person required"), "{body}");
     }
-    api(&host, &end).await?;
-    api(&host, &end).await?;
-    command(&mut ws, &store, &mut fake, "stop_session").await?;
-    assert!(api(&host, &resume).await.is_err());
-    event(&mut ws, 2, json!({"event":"status","state":"exited"})).await?;
-    timeout(Duration::from_secs(4), async {
-        while api(&host, &resume).await.is_err() {
-            tokio::time::sleep(Duration::from_millis(25)).await;
-        }
-    })
-    .await?;
-    api(&host, &resume).await?;
-    let fresh = command(&mut ws, &store, &mut fake, "ensure_session").await?;
-    assert_eq!(fresh["session"]["session_id"], "n-a");
-    assert_eq!(fake.commands().len(), 4);
     assert!(
-        timeout(
-            Duration::from_millis(1100),
-            command(&mut ws, &store, &mut fake, "ensure_session")
-        )
-        .await
-        .is_err()
+        api(&host, &end)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("worker end unavailable")
     );
-    host.stop().await
+    host.stop().await?;
+    Ok(())
 }
 
-// Two live turns. The refusal is in the first, the control is for the second.
 #[tokio::test]
 #[ignore = "requires the staged session Pack"]
 async fn h1_controls_during_suspension() -> Result<()> {
@@ -459,17 +436,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
         })
         .await??;
         event(&mut ws,3,json!({"event":"turn_ended","turn_id":turns[0],"stop_reason":r#"error: Internal error: {"codexErrorInfo":"misalignmentPolicyViolation"}"#})).await?;
-        let mut ended = Vec::new();
-        for _ in 0..2 {
-            ended.push(
-                command(&mut ws, &store, &mut fake, "stop_session").await?["session_id"]
-                    .as_str()
-                    .unwrap()
-                    .to_owned(),
-            );
-        }
-        ended.sort();
-        assert_eq!(ended, ["n-a", "n-b"]);
+        wait_holds(&host).await?;
         if control == "stop" {
             api(
                 &host,
@@ -598,3 +565,132 @@ async fn provider_kind_required_at_intake_and_dispatch() -> Result<()> {
 
 #[path = "websocket_workers.rs"]
 mod workers;
+
+async fn account_request(host: &Process, body: Value) -> Result<Value> {
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (code, text) = host
+        .request("/v1/account", Some(&body.to_string()), &headers)
+        .await?;
+    ensure!(code == 200, "account {code}: {text}");
+    Ok(serde_json::from_str(&text)?)
+}
+
+async fn wait_holds(host: &Process) -> Result<Vec<Value>> {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let reply = account_request(host, json!({"tag":"status"})).await?;
+            let holds = reply["holds"].as_array().unwrap();
+            if !holds.is_empty() {
+                return Ok(holds.clone());
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?
+}
+
+#[tokio::test]
+#[ignore = "requires the staged session Pack and source manifests"]
+async fn installed_behavior_allows_ready() -> Result<()> {
+    for provider in ["codex", "antigravity"] {
+        let root = tempfile::tempdir()?;
+        let cfg = prepare_for(root.path(), provider)?;
+        let host = Process::start(&cfg).await?;
+        let (key, encryption) = enroll(&host, root.path()).await?;
+        let mut ws = online(&host, &key, &encryption).await?;
+        let store = Store::default();
+        let mut fake = Machine::new(&store, None);
+        api(&host,&json!({"tag":"create","session":"n-a","operation":"first","provider":provider,"first":"hello"})).await?;
+        let start = command(&mut ws, &store, &mut fake, "ensure_session").await?;
+        let mut worker = snapshot(&start);
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../../plugins")
+            .join(provider)
+            .join("provider.json");
+        let manifest: Value = serde_json::from_slice(&fs::read(source)?)?;
+        let mut behavior = manifest["runtime"]["behavior"].clone();
+        // Provider SDK defaults are explicit on the Machine wire.
+        for rule in behavior["error_rules"].as_array_mut().unwrap() {
+            for field in ["keep_worker_alive", "retry_once_without_visible_update"] {
+                rule.as_object_mut()
+                    .unwrap()
+                    .entry(field)
+                    .or_insert(json!(false));
+            }
+        }
+        assert!(behavior.is_object());
+        worker["launch"]["provider_behavior"] = behavior;
+        send(&mut ws, json!({"type":"snapshot","worker":worker})).await?;
+        event(&mut ws, 1, json!({"event":"ready"})).await?;
+        command(&mut ws, &store, &mut fake, "prompt").await?;
+        host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "requires staged session Pack"]
+async fn only_people_administer_the_live_account() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = setup_account(root.path(), "codex", false)?;
+    let host = Process::start(&cfg).await?;
+    let (key, encryption) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    let open = json!({"tag":"open","number":1,"approval":"own login"});
+    let login = json!({"tag":"login","generation":1});
+    let brake = json!({"tag":"brake_seen"});
+    let status = json!({"tag":"status"});
+    let back = json!({"tag":"handover","number":1,"step":r#"{"step":"given_back"}"#});
+    let release = json!({"tag":"release","id":"1","reason":"hold"});
+    for kind in ["host", "session"] {
+        let token = admin(&cfg, "issue", kind, "test").await?;
+        for body in [&status, &open, &login, &brake, &back, &release] {
+            assert_eq!(
+                host.request(
+                    "/v1/account",
+                    Some(&body.to_string()),
+                    &format!("Authorization: Bearer {token}\r\n")
+                )
+                .await?
+                .0,
+                403
+            );
+        }
+    }
+    let initial = account_request(&host, status.clone()).await?;
+    assert_eq!(initial["login_confirmed"], false);
+    assert_ne!(initial["owner"], "new");
+    assert_eq!(account_request(&host, open).await?["owner"], "new");
+    assert!(
+        account_request(&host, json!({"tag":"login","generation":2}))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        account_request(&host, login).await?["login_confirmed"],
+        true
+    );
+    assert_eq!(account_request(&host, brake).await?["brake_unseen"], false);
+    let local = Command::new(BIN)
+        .arg("account")
+        .arg(&cfg)
+        .arg("status")
+        .output()?;
+    assert!(local.status.success(), "{:?}", local.stderr);
+    assert_eq!(
+        serde_json::from_slice::<Value>(&local.stdout)?,
+        account_request(&host, status).await?
+    );
+    assert_eq!(account_request(&host, back).await?["owner"], "old");
+    let store = Store::default();
+    let mut fake = Machine::new(&store, None);
+    assert!(
+        timeout(
+            Duration::from_millis(1100),
+            command(&mut ws, &store, &mut fake, "ensure_session")
+        )
+        .await
+        .is_err()
+    );
+    host.stop().await
+}
