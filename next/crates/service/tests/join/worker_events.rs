@@ -205,3 +205,6 @@ async fn foreign_command_cannot_hide_the_current_turn_end() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "launch.rs"]
+mod launch;
