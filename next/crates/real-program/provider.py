@@ -1,0 +1,109 @@
+"""Fake worker implementing the broker protocol of 68e580ad7ad79c634f211474a3e522253b27a265."""
+import json
+import os
+from pathlib import Path
+import socket
+import subprocess
+import time
+import sys
+
+
+def guest_only():
+    if (not __debug__ or os.getuid() != 1000 or
+            not Path("/run/real-program-guest").is_file()):
+        raise SystemExit("requires disposable test guest")
+    subprocess.run(["systemd-detect-virt", "--vm"], stdout=subprocess.DEVNULL, check=True, timeout=5)
+
+
+def worker():
+    stream = socket.socket(socket.AF_UNIX)
+    stream.settimeout(15)
+    stream.connect("broker")
+    incoming = stream.makefile("rb")
+    history = []
+    turn = None
+    calls = []
+
+    def send(**frame):
+        data = json.dumps(frame).encode()
+        stream.sendall(len(data).to_bytes(4, "big") + data)
+
+    def read():
+        size = int.from_bytes(incoming.read(4), "big")
+        assert 0 < size < 1_000_000
+        return json.loads(incoming.read(size))
+
+    def snapshot():
+        launch = json.loads(Path("launch").read_text())
+        send(type="snapshot", worker=dict(launch=launch,
+            session_id="n-test", worker_epoch="epoch", generation="fixture",
+            state="busy" if turn else "running", current_turn_id=turn,
+            supports_current_turn=True, delivery_controls=dict(version=2, next_checkpoint=False),
+            last_runtime_seq=len(history), pending_permissions=[],
+            pending_prompt_count=0, drain_requested=False))
+
+    def event(name, **fields):
+        history.append(dict(type="worker_event", session_id="n-test", worker_epoch="epoch",
+                            runtime_seq=len(history)+1, event=dict(event=name, **fields)))
+        send(**history[-1])
+
+    send(type="hello", role="worker", min_protocol=1, max_protocol=13, build="fixture",
+         session_id="n-test", worker_epoch="epoch", generation="fixture")
+    welcome = read()
+    assert welcome["type"] == "welcome", welcome.get("reason")
+    print("registered", flush=True)
+    for _ in range(500):
+        if Path("adopted").exists():
+            break
+        time.sleep(.01)
+    assert Path("adopted").exists()
+    snapshot()
+    event("ready", agent_session_id=None)
+    while True:
+        frame = read()
+        if frame["type"] == "ack":
+            if frame["runtime_seq"] == len(history) and len(calls) == 4:
+                Path("complete").touch()
+            continue
+        if frame["type"] == "replay":
+            for prior in history[frame["after_runtime_seq"]:]:
+                send(**prior)
+            continue
+        assert frame["type"] == "worker_command", frame["type"]
+        cmd = frame["command"]
+        ident = cmd["command_id"]
+        print("provider received", ident, file=sys.stderr)
+        with open("calls", "a", encoding="utf8") as log:
+            log.write(ident + "\n")
+        assert ident == ["first", "approve", "second", "stop"][len(calls)]
+        calls.append(ident)
+        send(type="command_ack", command_id=ident, accepted=True, session_id="n-test")
+        if cmd["command"] == "prompt":
+            assert turn is None
+            assert cmd["content"][0]["text"] == ("one" if ident == "first" else "two")
+            turn = cmd["turn_id"]
+            assert turn == ident
+            snapshot()
+            event("turn_started", turn_id=turn, command_id=ident)
+            event("update", cmid=ident, update=dict(sessionUpdate="agent_message_chunk",
+                  content=dict(type="text", text="answer " + ident)))
+            if turn == "first":
+                event("permission_request", request_id="ask", tool_call=dict(title="fixture"),
+                      options=[dict(optionId="yes", kind="allow_once")])
+        else:
+            if cmd["command"] == "permission":
+                assert turn == "first" and cmd["request_id"] == "ask" and cmd["option_id"] == "yes"
+                event("permission_resolved", request_id="ask", option_id="yes")
+                reason = "end_turn"
+            else:
+                assert cmd["command"] == "cancel_turn" and turn == "second"
+                assert cmd["target"] == dict(worker_epoch="epoch", turn_id=turn)
+                reason = "cancelled"
+            event("turn_ended", turn_id=turn, stop_reason=reason)
+            turn = None
+            snapshot()
+
+
+if __name__ == "__main__":
+    guest_only()
+    worker()

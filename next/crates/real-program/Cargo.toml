@@ -1,0 +1,20 @@
+[package]
+name = "real-program"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+serde_json.workspace = true
+session-core = { path = "../session-core" }
+
+[dev-dependencies]
+actor-contract.workspace = true
+machine-link = { path = "../machine-link" }
+machine-wire = { path = "../machine-wire" }
+machine-fake = { path = "../machine-fake" }
+account-authority = { path = "../account-authority" }
+tokio = { version = "1", features = ["rt", "time"] }
