@@ -396,20 +396,22 @@ impl Joined {
         intake: Option<Intake>,
     ) -> Result<a::Commit> {
         if let Some(i) = intake {
-            let _pin = if i.restart.is_some() {
+            let _pin = if let Some(r) = &i.restart {
                 let pin = self.catalog.pin("session")?;
-                let result = self
-                    .evaluate(
-                        session,
-                        now,
-                        None,
-                        Some(i.clone()),
-                        String::new(),
-                        Arc::default(),
-                    )
-                    .await?;
-                if result != a::Commit::Committed {
-                    return Ok(result);
+                while !r.done() {
+                    let result = self
+                        .evaluate(
+                            session,
+                            now,
+                            None,
+                            Some(i.clone()),
+                            String::new(),
+                            Arc::default(),
+                        )
+                        .await?;
+                    if result != a::Commit::Committed {
+                        return Ok(result);
+                    }
                 }
                 Some(pin)
             } else {

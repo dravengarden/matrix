@@ -100,11 +100,16 @@ impl Request {
 
     /// Answered with a stored receipt, without the session's Pack.
     pub(crate) fn is_stored(&self) -> bool {
-        matches!(self, Self::Rename(_) | Self::SetOption(_))
+        matches!(
+            self,
+            Self::Trash(_) | Self::Restore(_) | Self::Rename(_) | Self::SetOption(_)
+        )
     }
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::Trash(x) => Some((&x.operation, &x.session)),
+            Self::Restore(x) => Some((&x.operation, &x.session)),
             Self::Rename(x) => Some((&x.operation, &x.session)),
             Self::SetOption(x) => Some((&x.operation, &x.session)),
             Self::Create(x) => Some((&x.operation, &x.session)),
@@ -220,7 +225,7 @@ impl Request {
             }
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
-            Self::ListSessions(_) => Ok(()),
+            Self::ListSessions(_) | Self::Trash(_) | Self::Restore(_) => Ok(()),
         }
     }
 }
@@ -306,6 +311,7 @@ impl Response {
                             steer: None,
                             options: None,
                             mode: None,
+                            trashed_ms: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

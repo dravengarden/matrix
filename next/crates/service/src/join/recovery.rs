@@ -273,11 +273,7 @@ impl Joined {
         Ok(self.failure(session)?.is_some_and(|r| r.blocks))
     }
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
-        if self
-            .db
-            .read_with(|tx| machine::pending_review(tx, session))?
-            .is_some()
-        {
+        if self.db.read_with(|tx| manage::resting(tx, session))? {
             return Ok(true);
         }
         // During a person's re-evaluation, resume has reopened the same row.

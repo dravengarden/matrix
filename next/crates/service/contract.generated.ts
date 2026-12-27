@@ -1,7 +1,77 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Body, decodeBody, type T_SteerState, decodeSteerState, type T_Detail, decodeDetail, array, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, type T_Id, decodeId, type T_CallView, decodeCallView, type T_Count, decodeCount, type T_SteerTarget, decodeSteerTarget, type T_SessionOptions, decodeSessionOptions, type T_Detail, decodeDetail, type T_Activity, decodeActivity, type T_UsageContext, decodeUsageContext, type T_Start, decodeStart, type T_InputIssue, decodeInputIssue, type T_WorkerView, decodeWorkerView, type T_Body, decodeBody, array, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand, type T_UploadDigest, decodeUploadDigest } from "./contract.part2.generated.ts";
 
+
+export type T_Summary = { readonly parent?: T_Id; readonly call?: T_CallView; readonly calls_open?: T_Count; readonly steer?: T_SteerTarget; readonly options?: T_SessionOptions; readonly mode?: T_Id; readonly trashed_ms?: T_Count; readonly title: T_Detail; readonly created_ms: T_Count; readonly changed_ms: T_Count; readonly last: T_Count; readonly activity: T_Activity; readonly approvals: T_Count; readonly questions: T_Count; readonly queued: T_Count; readonly context?: T_UsageContext; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly start: T_Start; readonly issue?: T_InputIssue; readonly worker?: T_WorkerView };
+
+export function decodeSummary(raw: unknown): T_Summary | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["parent", "call", "calls_open", "steer", "options", "mode", "trashed_ms", "title", "created_ms", "changed_ms", "last", "activity", "approvals", "questions", "queued", "context", "session", "provider", "project", "start", "issue", "worker"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
+  if (v_parent instanceof Refusal) return v_parent.at("parent");
+  const v_call = Object.hasOwn(raw, "call") ? decodeCallView(raw["call"]) : undefined;
+  if (v_call instanceof Refusal) return v_call.at("call");
+  const v_calls_open = Object.hasOwn(raw, "calls_open") ? decodeCount(raw["calls_open"]) : undefined;
+  if (v_calls_open instanceof Refusal) return v_calls_open.at("calls_open");
+  const v_steer = Object.hasOwn(raw, "steer") ? decodeSteerTarget(raw["steer"]) : undefined;
+  if (v_steer instanceof Refusal) return v_steer.at("steer");
+  const v_options = Object.hasOwn(raw, "options") ? decodeSessionOptions(raw["options"]) : undefined;
+  if (v_options instanceof Refusal) return v_options.at("options");
+  const v_mode = Object.hasOwn(raw, "mode") ? decodeId(raw["mode"]) : undefined;
+  if (v_mode instanceof Refusal) return v_mode.at("mode");
+  const v_trashed_ms = Object.hasOwn(raw, "trashed_ms") ? decodeCount(raw["trashed_ms"]) : undefined;
+  if (v_trashed_ms instanceof Refusal) return v_trashed_ms.at("trashed_ms");
+  if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
+  const v_title = decodeDetail(raw["title"]);
+  if (v_title instanceof Refusal) return v_title.at("title");
+  if (!Object.hasOwn(raw, "created_ms")) return new Refusal("created_ms", "required");
+  const v_created_ms = decodeCount(raw["created_ms"]);
+  if (v_created_ms instanceof Refusal) return v_created_ms.at("created_ms");
+  if (!Object.hasOwn(raw, "changed_ms")) return new Refusal("changed_ms", "required");
+  const v_changed_ms = decodeCount(raw["changed_ms"]);
+  if (v_changed_ms instanceof Refusal) return v_changed_ms.at("changed_ms");
+  if (!Object.hasOwn(raw, "last")) return new Refusal("last", "required");
+  const v_last = decodeCount(raw["last"]);
+  if (v_last instanceof Refusal) return v_last.at("last");
+  if (!Object.hasOwn(raw, "activity")) return new Refusal("activity", "required");
+  const v_activity = decodeActivity(raw["activity"]);
+  if (v_activity instanceof Refusal) return v_activity.at("activity");
+  if (!Object.hasOwn(raw, "approvals")) return new Refusal("approvals", "required");
+  const v_approvals = decodeCount(raw["approvals"]);
+  if (v_approvals instanceof Refusal) return v_approvals.at("approvals");
+  if (!Object.hasOwn(raw, "questions")) return new Refusal("questions", "required");
+  const v_questions = decodeCount(raw["questions"]);
+  if (v_questions instanceof Refusal) return v_questions.at("questions");
+  if (!Object.hasOwn(raw, "queued")) return new Refusal("queued", "required");
+  const v_queued = decodeCount(raw["queued"]);
+  if (v_queued instanceof Refusal) return v_queued.at("queued");
+  const v_context = Object.hasOwn(raw, "context") ? decodeUsageContext(raw["context"]) : undefined;
+  if (v_context instanceof Refusal) return v_context.at("context");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
+  const v_provider = decodeId(raw["provider"]);
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
+  if (!Object.hasOwn(raw, "start")) return new Refusal("start", "required");
+  const v_start = decodeStart(raw["start"]);
+  if (v_start instanceof Refusal) return v_start.at("start");
+  const v_issue = Object.hasOwn(raw, "issue") ? decodeInputIssue(raw["issue"]) : undefined;
+  if (v_issue instanceof Refusal) return v_issue.at("issue");
+  const v_worker = Object.hasOwn(raw, "worker") ? decodeWorkerView(raw["worker"]) : undefined;
+  if (v_worker instanceof Refusal) return v_worker.at("worker");
+  return { ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_call === undefined ? {} : { call: v_call }), ...(v_calls_open === undefined ? {} : { calls_open: v_calls_open }), ...(v_steer === undefined ? {} : { steer: v_steer }), ...(v_options === undefined ? {} : { options: v_options }), ...(v_mode === undefined ? {} : { mode: v_mode }), ...(v_trashed_ms === undefined ? {} : { trashed_ms: v_trashed_ms }), title: v_title, created_ms: v_created_ms, changed_ms: v_changed_ms, last: v_last, activity: v_activity, approvals: v_approvals, questions: v_questions, queued: v_queued, ...(v_context === undefined ? {} : { context: v_context }), session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), start: v_start, ...(v_issue === undefined ? {} : { issue: v_issue }), ...(v_worker === undefined ? {} : { worker: v_worker }) };
+}
+
+export type T_SteerState = "waiting" | "sending" | "taken" | "not_delivered" | "unclear";
+
+export function decodeSteerState(raw: unknown): T_SteerState | Refusal {
+  return raw === "waiting" || raw === "sending" || raw === "taken" || raw === "not_delivered" || raw === "unclear" ? raw : new Refusal("", "waiting | sending | taken | not_delivered | unclear", raw);
+}
 
 export type T_SteerView = { readonly operation: T_Id; readonly text: T_Body; readonly state: T_SteerState; readonly reason?: T_Detail };
 

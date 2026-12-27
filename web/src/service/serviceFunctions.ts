@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename";
+type PageOffer = "rename" | "trash";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -80,10 +80,12 @@ export const SERVICE_RULES = {
   "session.move": session,
   "session.mute": session,
   "session.hibernate": session,
-  "session.trash": session,
+  "session.trash": { scope: "session", offer: "trash" },
+  "session.deletePermanently": session,
   // The rest of the page
   "page.folders": page,
-  "page.trash": page,
+  "page.trash": { scope: "page", offer: "trash" },
+  "page.emptyTrash": page,
   "page.browsers": page,
   "page.documents": page,
   "page.drafts": page,
@@ -134,7 +136,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "rename") {
+  if (rule.offer === "rename" || rule.offer === "trash") {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   return rule.reason ?? SERVICE_LATER;

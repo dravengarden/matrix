@@ -203,6 +203,25 @@ at most 160 characters. The receipt and the title are one write, so the same
 operation changes it once. The first prompt names only a session without a
 title. An earlier release shows the stored title.
 
+## Trash
+
+The optional top-level `trash` flag defaults to false and is reported by
+`GET /v1/projects`. A person's `trash` marks a session and `restore` removes
+the mark. The receipt and the mark are one write. `trashed_ms` in the summary
+separates the two lists. Nothing deletes a conversation or a worktree.
+
+A running turn, a start on its way, an open question, background work and a
+worker that needs a decision refuse the command with their reason. The
+dispatcher then ends the idle worker with the control of automatic
+hibernation, which frees its place and survives a crash at every step. While
+the mark exists, no start, prompt, addition, call or notice leaves the session,
+and prompts wait in their order.
+
+Restoring sends nothing by itself. A start that never went out continues. After
+a stop, the next prompt of a person goes behind the waiting ones and starts the
+worker on the same conversation. An earlier release ignores the mark.
+`--check-call-rollback` names each session that it would continue.
+
 ## Account placement
 
 The required top-level `service_id` fixes the enrollment identity independently

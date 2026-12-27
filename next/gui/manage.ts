@@ -8,12 +8,16 @@ export interface Rename {
   readonly kind: "rename";
   readonly title: string;
 }
-export type Change = Rename;
+/** Trash keeps the conversation and its worktree. Nothing deletes them yet. */
+export interface Trash {
+  readonly kind: "trash" | "restore";
+}
+export type Change = Rename | Trash;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
 }
-const NAMES = ["rename"] as const satisfies readonly (Change["kind"] & T_Request["tag"])[];
+const NAMES = ["rename", "trash"] as const satisfies readonly (Change["kind"] & T_Request["tag"])[];
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {

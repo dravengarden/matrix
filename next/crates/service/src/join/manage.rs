@@ -7,6 +7,29 @@ use rusqlite::{OptionalExtension, Transaction};
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Offers {
     pub rename: bool,
+    pub trash: bool,
+}
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_trash(session TEXT PRIMARY KEY,since INTEGER NOT NULL) STRICT;",
+    )?;
+    Ok(())
+}
+
+pub(super) fn trashed(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>> {
+    Ok(tx
+        .query_row(
+            "SELECT since FROM service_trash WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Nothing new goes to the worker of such a session.
+pub(super) fn resting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(trashed(tx, session)?.is_some() || machine::pending_review(tx, session)?.is_some())
 }
 
 impl Joined {
@@ -84,6 +107,108 @@ impl Joined {
                 (&q.session, &q.title),
             )?;
             Ok(())
+        })
+    }
+
+    /// Only marks the session. The dispatcher then ends its idle worker the
+    /// way automatic hibernation does, so a prompt can start it again.
+    pub(super) fn trash(&self, caller: &Principal, q: &Trash) -> Result<Response> {
+        let s = &q.session;
+        self.check_person(caller, s)?;
+        ensure!(self.offers.trash, "not accepted: Trash is not available");
+        let prior = self.db.read(&key(s), None)?.context("unknown session")?;
+        let state: Value = serde_json::from_str(&prior.proposal.state)?;
+        self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
+            ensure!(
+                tx.query_row(
+                    "SELECT max(revision)=? FROM log WHERE actor=?",
+                    (prior.expected_rev + 1, key(s)),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                BUSY
+            );
+            self.check_rest(tx, s, &state["cursor"])?;
+            tx.execute(
+                "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
+                (s, (self.now)()),
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn restore(&self, caller: &Principal, q: &Restore) -> Result<Response> {
+        self.check_person(caller, &q.session)?;
+        ensure!(self.offers.trash, "not accepted: Trash is not available");
+        self.store_once(caller, ("restore", &q.operation, &q.session), q, |tx| {
+            tx.execute("DELETE FROM service_trash WHERE session=?", [&q.session])?;
+            Ok(())
+        })
+    }
+
+    /// Refuses what the end of the worker could interrupt or leave unclear.
+    fn check_rest(&self, tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<()> {
+        let v = machine::view(tx, s)?.filter(|v| !v.exited);
+        let active: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_cursor WHERE session=? AND active IS NOT NULL)",
+            [s],
+            |r| r.get(0),
+        )?;
+        let phase = cursor["phase"].as_str();
+        ensure!(
+            !active
+                && v.as_ref().is_none_or(|v| v.turn.is_none())
+                && !matches!(phase, Some("running" | "writing")),
+            "not accepted: a turn is running, stop it first"
+        );
+        if phase == Some("starting") {
+            let sent: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=?)",
+                [cursor["attempt_id"].as_str()],
+                |r| r.get(0),
+            )?;
+            ensure!(!sent, "not accepted: the session is starting, retry then");
+            return Ok(());
+        }
+        ensure!(
+            phase != Some("uncertain"),
+            "not accepted: an outcome is unknown, review it first"
+        );
+        let Some(v) = v.filter(|v| v.binding.worker.is_some()) else {
+            return Ok(());
+        };
+        let ending: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?)",
+            (s, v.binding.epoch),
+            |r| r.get(0),
+        )?;
+        if ending {
+            return Ok(());
+        }
+        ensure!(
+            !v.crashed
+                && !v.unreachable
+                && !v.worker_fault
+                && !v.held
+                && !v.uncertain_effect
+                && !v.missing_conversation(),
+            "not accepted: the worker needs a decision, end it first"
+        );
+        if let Some(reason) = &v.end_refusal {
+            bail!("not accepted: {reason}")
+        }
+        Ok(())
+    }
+
+    /// Sessions in Trash whose worker still holds a place.
+    pub(super) fn trashed_workers(&self) -> Result<Vec<String>> {
+        self.db.read_with(|tx| {
+            let mut q = tx.prepare(
+                "SELECT session FROM service_trash JOIN service_runs r USING(session)
+ WHERE r.exited=0 AND NOT EXISTS(
+ SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)",
+            )?;
+            Ok(q.query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
         })
     }
 }

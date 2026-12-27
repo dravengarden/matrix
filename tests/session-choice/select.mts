@@ -10,7 +10,7 @@ import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
-import { chromium, webkit, type BrowserContext, type Page } from "playwright";
+import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, Questions } from "./answers.mts";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -42,6 +42,9 @@ const modes = [
 ];
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
+const trashed = new Map<string, number>();
+/** The session with a running turn, which only a stop ends. */
+let running: string | undefined;
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -56,7 +59,8 @@ function summary(id: string): Json {
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     last: 1 + 3 * prompts.length,
-    activity: "idle",
+    activity: id === running ? "busy" : "idle",
+    ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
     approvals: 0,
     questions: 0,
     queued: 0,
@@ -97,12 +101,14 @@ function transcript(id: string, after = 0): Json {
   return { events: events.slice(after, after + 128), first: 1, last: events.length };
 }
 function page(id: string): Json {
-  const items = (sessions.get(id) ?? []).map(({ operation, text }) => ({
+  const items: Json[] = (sessions.get(id) ?? []).map(({ operation, text }) => ({
     prompt: operation,
     text,
     state: { tag: "ended", reason: "done" },
   }));
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
+  if (id === running)
+    items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
 async function command(asked: Json): Promise<readonly [number, Json]> {
@@ -132,6 +138,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, { tag: "accepted", session: id, operation }];
     case "stop":
       asks.stop();
+      running = undefined;
       changed();
       return [200, { tag: "accepted", session: id, operation }];
     case "set_option":
@@ -140,6 +147,16 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, { tag: "stored", session: id, operation }];
     case "rename":
       titles.set(id, String(asked["title"]));
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
+    case "trash":
+      if (id === running)
+        return [409, { tag: "error", field: "operation", rule: "not accepted: a turn is running, stop it first", value: "" }];
+      trashed.set(id, Date.now());
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
+    case "restore":
+      trashed.delete(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "history":
@@ -181,6 +198,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ],
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("rename") ? { rename: true } : {}),
+      ...(offers.has("trash") ? { trash: true } : {}),
     });
   if (path === "/v1/watch") {
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write("{}\n");
@@ -398,6 +416,53 @@ const cases: Readonly<
     await page.getByRole("menuitem", { name: /^Rename/ }).click();
     await renamed(page, "From a key", "From its tab");
   },
+  // To Trash and back. Deleting for good stays disabled, also in Trash.
+  async trash(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const entry = (menu: Locator) => menu.getByRole("menuitem", { name: /^Move to Trash/ });
+    let menu = await rowMenu(page, phone, "n-second");
+    assert.equal(await entry(menu).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["trash"]);
+    const sent = () => commands.map((row) => row["tag"]).filter((tag) => ["stop", "trash", "restore"].includes(String(tag)));
+    menu = await rowMenu(page, phone, "n-second");
+    commands = [];
+    await entry(menu).click();
+    const confirm = page.locator("[data-session-trash-confirm]");
+    if (!phone) await confirm.click();
+    await until("trash", () => sent().join() === "trash");
+    await rowOf(page, "n-second").waitFor({ state: "detached" });
+    // A running turn: asked first, then stopped, then moved.
+    running = "n-third";
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
+    await rowOf(page, "n-third").locator("[data-session-activity=true]").first().waitFor();
+    menu = await rowMenu(page, phone, "n-third");
+    commands = [];
+    await entry(menu).click();
+    await page.getByText(/^Stop “Title n-third” and move it to Trash\?$/).waitFor();
+    assert.deepEqual(sent(), []);
+    await confirm.click();
+    await until("stop and trash", () => sent().join() === "stop,trash");
+    await rowOf(page, "n-third").waitFor({ state: "detached" });
+    // The list, and what stays disabled in it.
+    await openTrash(page, phone);
+    const row = page.locator('[data-desktop-item="trash:session:n-second"]').filter({ visible: true });
+    await row.waitFor();
+    assert.equal(await page.getByText(/Deleted permanently|^\d+d$/).count(), 0);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    const empty = page.getByRole("button", { name: /^Empty Trash/ });
+    assert.equal(await empty.getAttribute("aria-disabled"), "true");
+    await page.getByRole("button", { name: /^Close(\s*Esc)?$/ }).last().click();
+    await row.click();
+    assert.equal(
+      await page.getByRole("button", { name: /^Delete permanently/ }).getAttribute("aria-disabled"),
+      "true",
+    );
+    commands = [];
+    await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
+    await until("restore", () => sent().join() === "restore");
+    await row.waitFor({ state: "detached" });
+    assert.deepEqual([...trashed.keys()], ["n-third"]);
+  },
   // Every form and approval of the released Codex adapter, answered by hand.
   async answers(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -460,11 +525,21 @@ async function line(
   assert.equal(await notice.count(), 0, "the notice goes away");
 }
 
+async function openTrash(page: Page, phone: boolean): Promise<void> {
+  if (!phone) {
+    await page.getByRole("button", { name: /^Navigator/ }).click();
+    await page.getByRole("menuitemradio", { name: /^Trash/ }).click();
+  }
+  const root = page.locator("[data-session-trash-root]").filter({ visible: true });
+  await root.waitFor();
+  if ((await root.getAttribute("aria-expanded")) !== "true") await root.click();
+}
 const rowOf = (page: Page, id: string) =>
   page.locator(`[data-desktop-item="${id}"]`).filter({ visible: true }).first();
 async function rowMenu(page: Page, phone: boolean, id: string) {
   if (phone) {
-    await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    const drawer = page.getByRole("button", { name: /^Open sessions$/ });
+    if (await drawer.isVisible()) await drawer.click();
     await page.getByRole("button", { name: `row actions ${id}`, exact: true }).click();
   } else {
     await rowOf(page, id).focus();
@@ -502,6 +577,8 @@ async function opened(
   offers = new Set(offered);
   chosenModes.clear();
   titles.clear();
+  trashed.clear();
+  running = undefined;
   held = 0;
   slow = undefined;
   requests = [];

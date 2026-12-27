@@ -415,7 +415,7 @@ pub(super) fn person_command(tx: &Transaction<'_>, session: &str, item: &str) ->
 fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> Result<bool> {
     let a = &request.attempt;
     if !matches!(request.action, Action::Cancel | Action::Hibernate)
-        && pending_review(tx, &a.session)?.is_some()
+        && super::manage::resting(tx, &a.session)?
     {
         return Ok(false);
     }

@@ -42,8 +42,8 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
 const cut = (): Response => new Response("", { status: 502 });
 
 test("an older service offers nothing", () => {
-  expect(offered(undefined)).toEqual({ rename: false });
-  expect(offered({ accounts: [], rename: true })).toEqual({ rename: true });
+  expect(offered(undefined)).toEqual({ rename: false, trash: false });
+  expect(offered({ accounts: [], rename: true })).toEqual({ rename: true, trash: false });
 });
 
 test("a lost answer is asked for again under the same operation", async () => {
@@ -87,4 +87,29 @@ test("the page shows the stored title, and a child its own one for renaming", as
     title: "Task open · New",
     next_title: "New",
   });
+});
+
+test("a session moves to Trash and back under its own receipts", async () => {
+  const sent: Json[] = [];
+  let row = summary;
+  const { it, asked } = service([
+    (one) => {
+      row = { ...summary, trashed_ms: 9 };
+      return stored(one);
+    },
+    () => Response.json({ tag: "error", field: "operation", rule: "not accepted: a turn is running, stop it first", value: "" }, { status: 409 }),
+    (one) => {
+      row = summary;
+      return stored(one);
+    },
+  ], () => row);
+  const line = new Matrix(it);
+  await line.connect((message) => sent.push(message));
+  const shown = () => sent.findLast((m) => m["type"] === "session_updated")?.["session"];
+  expect(await line.manage(SESSION, { kind: "trash" })).toEqual({ state: "done" });
+  expect(asked[0]).toEqual({ tag: "trash", session: SESSION, operation: asked[0]?.["operation"] });
+  expect(shown()).toMatchObject({ trashed_at_ms: 9 });
+  expect((await line.manage(SESSION, { kind: "trash" })).state).toBe("refused");
+  expect(await line.manage(SESSION, { kind: "restore" })).toEqual({ state: "done" });
+  expect(shown()).not.toHaveProperty("trashed_at_ms");
 });

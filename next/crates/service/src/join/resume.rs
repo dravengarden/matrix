@@ -1,13 +1,14 @@
 //! Evaluate Resume and Start against one revision. Only the combined decision
 //! reaches the journal. Losing a proposal leaves the old hold intact.
 use super::*;
-use std::sync::OnceLock;
+use std::sync::Mutex;
 
 #[derive(Clone)]
 pub(super) struct Restart {
     revision: u64,
-    start: Value,
-    resumed: Arc<OnceLock<String>>,
+    /// The commands of this decision, each with the state it leaves.
+    steps: Vec<Value>,
+    staged: Arc<Mutex<Vec<String>>>,
 }
 
 impl Joined {
@@ -76,15 +77,45 @@ impl Joined {
         let start = json!({"tag":"start","provider":idle::provider_data(reg),"admission":self.admission(session,false)});
         Ok(Some(Restart {
             revision: turn.expected_rev + 1,
-            start,
-            resumed: Arc::default(),
+            steps: vec![json!({"tag":"resume","by":"person"}), start],
+            staged: Arc::default(),
         }))
     }
 }
 
+impl Joined {
+    /// Trash ended the worker after a stop. The queue still waits for a
+    /// person, whose next prompt goes behind it and starts the worker.
+    pub(super) fn rested(&self, session: &str) -> Result<bool> {
+        if !self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch)
+                 WHERE session=? AND effect GLOB 'end:idle:*')",
+                [session],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })? {
+            return Ok(false);
+        }
+        let Some(turn) = self.db.read(&key(session), None)? else {
+            return Ok(false);
+        };
+        let state: Value = serde_json::from_str(&turn.proposal.state)?;
+        Ok(state["cursor"]["stopped"] == true && state["normal_idle"] != true)
+    }
+}
+
 impl Restart {
+    /// Take this prompt first, all in one decision.
+    pub(super) fn after(mut self, prompt: &Value) -> Self {
+        self.steps.insert(0, prompt.clone());
+        self
+    }
     pub(super) fn gate(&self) -> &Value {
-        &self.start
+        &self.steps[self.steps.len() - 1]
+    }
+    pub(super) fn done(&self) -> bool {
+        self.staged.lock().unwrap().len() + 1 >= self.steps.len()
     }
     pub(super) fn prepare(
         &self,
@@ -93,20 +124,18 @@ impl Restart {
         input: &mut a::Input,
     ) -> Result<()> {
         ensure!(revision == self.revision, CHANGED);
-        let payload = if let Some(resumed) = self.resumed.get() {
-            state.clone_from(resumed);
-            self.start.to_string()
-        } else {
-            json!({"tag":"resume","by":"person"}).to_string()
-        };
+        let staged = self.staged.lock().unwrap();
+        if let Some(prior) = staged.last() {
+            state.clone_from(prior);
+        }
         *input = a::Input::Message(a::Message {
             tag: a::MessageTag::Message,
-            payload,
+            payload: self.steps[staged.len()].to_string(),
         });
         Ok(())
     }
     pub(super) fn stage(&self, proposal: &a::Proposal) -> Result<bool> {
-        if self.resumed.get().is_some() {
+        if self.done() {
             ensure!(
                 proposal
                     .effects
@@ -120,9 +149,7 @@ impl Restart {
             proposal.effects.is_empty(),
             "unexpected action on cold resume"
         );
-        self.resumed
-            .set(proposal.state.clone())
-            .map_err(|_| anyhow::anyhow!("already resumed"))?;
+        self.staged.lock().unwrap().push(proposal.state.clone());
         Ok(true)
     }
 }

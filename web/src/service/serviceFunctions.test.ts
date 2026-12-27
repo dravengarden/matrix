@@ -102,6 +102,12 @@ describe("in the page of the new service", () => {
     expect(heldRow("rename", "n-1")).toBeUndefined();
     expect(commandHeld("item.rename", null)).toBeUndefined();
     expect(heldRow("rename", undefined)).toBe(SERVICE_LATER);
+    offer({ trash: true });
+    expect(heldRow("trash", "n-1")).toBeUndefined();
+    expect(heldView("trash")).toBeUndefined();
+    expect(commandHeld("sessions.view.trash")).toBeUndefined();
+    for (const fn of ["page.emptyTrash", "session.deletePermanently"] as const)
+      expect(heldReason(fn, "n-1")).toBe(SERVICE_LATER);
   });
 
   test("settings, views, delivery and rows follow the same list", () => {

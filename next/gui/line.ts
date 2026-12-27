@@ -248,6 +248,7 @@ export class Matrix {
             next_title: named,
           }),
       created_at_ms: summary.created_ms,
+      ...(summary.trashed_ms === undefined ? {} : { trashed_at_ms: summary.trashed_ms }),
       status: status(summary),
       origin: "web",
       ...(needsPerson
@@ -590,8 +591,13 @@ export class Matrix {
         return;
       }
       case "cancel": {
-        const running = this.#known(session).record?.items.filter(active);
-        const item = running?.length === 1 ? running[0] : undefined;
+        // A row of the list can be stopped without ever having been opened.
+        const record =
+          this.#known(session).record ?? (await this.#history(session).catch(() => undefined));
+        if (record === undefined)
+          return this.#error(session, "Could not read the session. Nothing was stopped.");
+        const running = record.items.filter(active);
+        const item = running.length === 1 ? running[0] : undefined;
         if (item === undefined) return this.#error(session, "Nothing is running.");
         await this.#act(session, {
           tag: "stop",

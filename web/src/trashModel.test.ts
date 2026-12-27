@@ -4,6 +4,7 @@ import type { SessionMeta } from "./protocol";
 import type { DraftMetadata } from "./documents/model";
 import type { SessionFolder, SessionFoldersValue } from "./sessionFolders";
 import { effectiveSessionFolder } from "./sessionFolders";
+import { sidebarDescendantCount } from "./sessions/sessionChildGroups";
 import {
   buildTrashTree,
   DAY_MS,
@@ -204,4 +205,20 @@ test("passive-only daemon sessions still require background-work Trash protectio
   assertEquals(sessionIsWorking(session("daemon", {
     status: "running", background_tasks: 1, passive_background_tasks: 1,
   })), true);
+});
+
+test("the new Matrix never deletes, and moves only the session itself", () => {
+  const child = { parent_session_id: "n-a", parent_relation: "spawned" as const };
+  const tree = buildTrashTree(
+    [session("n-b", { trashed_at_ms: 2_000, ...child }), session("loose", { trashed_at_ms: 3_000 })],
+    { folders: [], placement: {} }, [], new Set(), 30,
+  );
+  // A child moved alone can be found and restored.
+  assertEquals(tree.rows.map((row) => row.key), ["trash:session:loose", "trash:session:n-b"]);
+  assertEquals(tree.soonest, 3_000 + 30 * DAY_MS);
+  assertEquals(emptiableTrash(tree, value).sessions.map((item) => item.id), ["loose"]);
+  // Background work of the old kind would offer to delete for good instead.
+  assertEquals(sessionIsWorking(session("n-a", { background_tasks: 1 })), false);
+  assertEquals(sessionIsWorking(session("n-a", { status: "busy" })), true);
+  assertEquals(sidebarDescendantCount("n-a", [session("n-a"), session("n-b", child)], value), 0);
 });

@@ -106,6 +106,10 @@ impl Joined {
         let Some(head) = state["cursor"]["queue"][0].as_str() else {
             return Ok(());
         };
+        // After a stop only a person's next prompt starts the worker again.
+        if cold && state["normal_idle"] != true {
+            return Ok(());
+        }
         let mut reg = self.registration(s)?;
         if !self.host_idle(&reg) || self.login_block(s, &reg)?.is_some() {
             return Ok(());

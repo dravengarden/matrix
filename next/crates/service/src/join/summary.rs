@@ -78,6 +78,7 @@ impl Joined {
     pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            row.trashed_ms = manage::trashed(tx, &row.session)?;
             self.describe_mode(tx, row, reg)
         })?;
         let session = &row.session;

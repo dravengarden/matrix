@@ -237,3 +237,5 @@ async fn terminal_before_hibernation_snapshot() -> Result<()> {
 
 #[path = "idle_recovery.rs"]
 mod idle_recovery;
+#[path = "trash.rs"]
+mod trash;

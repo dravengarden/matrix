@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) rename: bool,
     #[serde(default)]
+    pub(super) trash: bool,
+    #[serde(default)]
     pub(super) steer: bool,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
@@ -92,6 +94,7 @@ impl Config {
     pub(super) fn offers(&self) -> crate::join::manage::Offers {
         crate::join::manage::Offers {
             rename: self.rename,
+            trash: self.trash,
         }
     }
 

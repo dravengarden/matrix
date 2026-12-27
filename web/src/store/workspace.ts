@@ -1,7 +1,7 @@
 import type { SessionActionOwner } from "../sessionActionWait";
 import { joinedSession } from "../joinedSession";
 import { heldReason } from "../service/serviceFunctions";
-import { manageSession } from "../service/manageSession";
+import { manageJoined, manageSession } from "../service/manageSession";
 import { productSessionSignal } from "../productSessionEnd";
 import { readUsage, startUsageRefresh } from "../usageApi";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
@@ -187,7 +187,9 @@ export async function stopAndTrashSession(sessionId: string, owner?: SessionActi
 
 /** Move sessions and folders to Trash. Rejects with the Controller's reason
  *  (for example a working session) and leaves everything in place. */
-export function trashItems(items: TrashSelection, owner?: SessionActionOwner): Promise<void> {
+export async function trashItems(all: TrashSelection, owner?: SessionActionOwner): Promise<void> {
+  const items = { ...all, sessions: await manageJoined(all.sessions ?? [], "trash") };
+  if (items.sessions.length === 0 && !items.folders?.length) return;
   return trashCommand(
     "trash_items",
     items,
@@ -199,7 +201,9 @@ export function trashItems(items: TrashSelection, owner?: SessionActionOwner): P
   );
 }
 
-export function restoreItems(items: TrashSelection): Promise<void> {
+export async function restoreItems(all: TrashSelection): Promise<void> {
+  const items = { ...all, sessions: await manageJoined(all.sessions ?? [], "restore") };
+  if (items.sessions.length === 0 && !items.folders?.length) return;
   return trashCommand(
     "restore_items",
     items,

@@ -14,7 +14,7 @@ async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec<Value>> {
     }
     Ok(out)
 }
-async fn line(host: &Process, key: &Path, enc: &str, w: Vec<Value>) -> Result<Socket> {
+pub(super) async fn line(host: &Process, key: &Path, enc: &str, w: Vec<Value>) -> Result<Socket> {
     let mut ws = dial(host, key, enc).await?;
     let hello = read(&mut ws).await?;
     read(&mut ws).await?;
@@ -29,25 +29,48 @@ fn kinds(f: &[Value]) -> Vec<String> {
         .map(|c| c["command"].as_str().unwrap().to_owned())
         .collect()
 }
-struct Lab {
+pub(super) struct Lab {
     _root: tempfile::TempDir,
-    cfg: PathBuf,
-    host: Process,
-    key: PathBuf,
-    enc: String,
-    ws: Socket,
-    start: Value,
+    pub(super) cfg: PathBuf,
+    pub(super) host: Process,
+    pub(super) key: PathBuf,
+    pub(super) enc: String,
+    pub(super) ws: Socket,
+    pub(super) start: Value,
+}
+impl Lab {
+    pub(super) fn root(&self) -> &Path {
+        self._root.path()
+    }
 }
 // One finished turn: worker "w", sequence 4, thread "thread".
 async fn lab(idle: u64) -> Result<Lab> {
     lab_owned(idle, false).await
 }
 async fn lab_owned(idle: u64, child: bool) -> Result<Lab> {
+    let mut l = lab_with(idle, child, false).await?;
+    finish(&mut l).await?;
+    Ok(l)
+}
+pub(super) async fn finish(l: &mut Lab) -> Result<()> {
+    let id = &l.start["turn"];
+    event(
+        &mut l.ws,
+        4,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await
+}
+// As above, with the turn still running.
+pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path(), Some(idle), 1)?;
-    if child {
+    if child || trash {
         let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
-        settings["agent_calls"] = json!({"mode":"tasks"});
+        if child {
+            settings["agent_calls"] = json!({"mode":"tasks"});
+        }
+        settings["trash"] = json!(trash);
         fs::write(&cfg, settings.to_string())?;
     }
     let host = Process::start(&cfg).await?;
@@ -81,12 +104,8 @@ async fn lab_owned(idle: u64, child: bool) -> Result<Lab> {
         json!({"event":"turn_started","command_id":id,"turn_id":id}),
     )
     .await?;
-    event(
-        &mut ws,
-        4,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
-    )
-    .await?;
+    let mut start = start;
+    start["turn"] = id.clone();
     Ok(Lab {
         _root: root,
         cfg,
@@ -97,23 +116,23 @@ async fn lab_owned(idle: u64, child: bool) -> Result<Lab> {
         start,
     })
 }
-fn worker(start: &Value, seq: u64) -> Value {
+pub(super) fn worker(start: &Value, seq: u64) -> Value {
     let mut w = snapshot(start);
     w["last_runtime_seq"] = json!(seq);
     w["agent_session_id"] = json!("thread");
     w
 }
-fn slept(start: &Value, seq: u64) -> Value {
+pub(super) fn slept(start: &Value, seq: u64) -> Value {
     let mut w = worker(start, seq);
     w["state"] = json!("exited");
     w["exit_detail"] = json!("hibernated");
     w
 }
-fn more(op: &str) -> Value {
+pub(super) fn more(op: &str) -> Value {
     json!({"tag":"prompt","session":"n-a","operation":op,"text":op})
 }
 
-async fn quiet(ws: &mut Socket) -> Result<()> {
+pub(super) async fn quiet(ws: &mut Socket) -> Result<()> {
     let seen = kinds(&frames(ws, 350).await?);
     ensure!(seen.is_empty(), "{seen:?}");
     Ok(())

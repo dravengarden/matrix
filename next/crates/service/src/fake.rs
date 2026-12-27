@@ -333,6 +333,7 @@ impl Session {
             steer: None,
             options: None,
             mode: None,
+            trashed_ms: None,
             title: self
                 .items
                 .first()

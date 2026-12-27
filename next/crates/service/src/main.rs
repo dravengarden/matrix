@@ -171,6 +171,16 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         "SELECT session FROM service_modes WHERE desired<>'\"agent-full-access\"' ORDER BY 1",
         &[],
     )?;
+    // The older reader has no Trash. It would send what waits here or keep
+    // the worker's place.
+    let trashed = named(
+        "SELECT session FROM service_trash t WHERE NOT EXISTS(
+          SELECT 1 FROM service_runs r WHERE r.session=t.session AND r.exited=1)
+        OR EXISTS(SELECT 1 FROM service_idle_queue q WHERE q.session=t.session)
+        OR EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=t.session AND c.notice='owed')
+        ORDER BY 1",
+        &[],
+    )?;
     let blocked: Vec<_> = [
         (
             "Let the answer to a question reach its worker before rollback",
@@ -182,6 +192,10 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         (
             "The older version runs with Full access, choose it or keep this version",
             modes,
+        ),
+        (
+            "The older version has no Trash and would continue these, restore them or keep this version",
+            trashed,
         ),
         ("Settle additions to a running turn before rollback", steers),
         (

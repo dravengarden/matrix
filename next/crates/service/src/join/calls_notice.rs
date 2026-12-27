@@ -95,7 +95,7 @@ impl Notice {
 }
 
 fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
-    if machine::pending_review(tx, parent)?.is_some() {
+    if manage::resting(tx, parent)? {
         return Ok(false);
     }
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs r WHERE r.session=? AND

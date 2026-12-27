@@ -1,4 +1,4 @@
-import { serviceMark } from "./service/serviceFunctions";
+import { newServiceOnly, serviceMark } from "./service/serviceFunctions";
 import { usePinnedDocLibrary } from "./pinnedDocs/library";
 import { dayLabel, rowTitle } from "./TrashItemDetails";
 // Sessions Trash chrome (docs/sessions-folders.md#trash), shared by the Mobile
@@ -30,6 +30,7 @@ import {
   formatTrashRemaining,
   TRASH_ROOT_KEY,
   TRASH_URGENT_MS,
+  staysInTrash,
   trashDeadline,
   type TrashRow,
   type TrashTree,
@@ -243,7 +244,7 @@ function SessionTrashRow({
         <Typography variant="caption" color="warning.main" sx={{ flexShrink: 0 }}>
           Kept
         </Typography>
-      ) : !row.sharesDeadline && (
+      ) : !row.sharesDeadline && !(row.kind === "trash-session" && staysInTrash(row.session)) && (
         <Countdown trashedAt={row.trashedAt} retentionDays={retentionDays} now={now} />
       )}
       <IconButton
@@ -342,8 +343,9 @@ export function SessionTrashSection({
       {open && tree.rows.length === 0 && (
         <Box sx={[rowSx(1) as object, { py: 1, color: "text.disabled" }]}>
           <Typography variant="caption" sx={{ fontStyle: "italic" }}>
-            Trash is empty. Deleted sessions, documents and folders stay here for{" "}
-            {dayLabel(retentionDays)}.
+            {newServiceOnly()
+              ? "Trash is empty. Sessions stay here until you restore them."
+              : `Trash is empty. Deleted sessions, documents and folders stay here for ${dayLabel(retentionDays)}.`}
           </Typography>
         </Box>
       )}

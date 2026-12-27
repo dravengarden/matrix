@@ -473,7 +473,12 @@ impl Joined {
                         old.get("start").cloned()
                     } else {
                         self.check_login(session, reg)?;
-                        if let Some(epoch) = self.db.read_with(|tx| waking::pending(tx, session))? {
+                        if caller.signed_in() && notice.is_none() && self.rested(session)? {
+                            restart = self.resume_start(session, reg)?.map(|r| r.after(&body));
+                            restart.as_ref().map(|r| r.gate().clone())
+                        } else if let Some(epoch) =
+                            self.db.read_with(|tx| waking::pending(tx, session))?
+                        {
                             body["defer"] = json!(epoch);
                             None
                         } else {
@@ -563,6 +568,12 @@ impl Joined {
         if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
+                ensure!(
+                    self.db
+                        .read_with(|tx| manage::trashed(tx, session))?
+                        .is_none(),
+                    "not accepted: this session is in Trash, restore it first"
+                );
                 ensure!(
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"
@@ -678,6 +689,10 @@ impl Joined {
                 Ok(None) => self.accept(owner, &request).await,
                 Err(e) => Err(e),
             }
+        } else if let Request::Trash(q) = &request {
+            self.trash(&owner, q)
+        } else if let Request::Restore(q) = &request {
+            self.restore(&owner, q)
         } else if let Request::Rename(q) = &request {
             self.rename(&owner, q)
         } else if let Request::SetOption(q) = &request {

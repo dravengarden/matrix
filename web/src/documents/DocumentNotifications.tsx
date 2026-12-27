@@ -1,3 +1,4 @@
+import { serviceMark } from "../service/serviceFunctions";
 import { Close, History, Undo } from "@mui/icons-material";
 import { Alert, Button, IconButton, Snackbar, Tooltip } from "@mui/material";
 import { useRef, useState, useSyncExternalStore } from "react";
@@ -188,6 +189,7 @@ function DesktopDocumentNotice({
                   shortcut: desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.undoHistory),
                   disabled: busy,
                   onClick: history,
+                  attributes: { ...serviceMark("page.undo") },
                 },
               ]
             : undefined
@@ -286,7 +288,8 @@ function MobileDocumentNotice({
                   size="small"
                   disabled={busy}
                   sx={{ color: tokens.text.secondary, "&:hover": { color: tokens.text.primary } }}
-                  onClick={history}
+                  {...serviceMark("page.undo")}
+              onClick={history}
                 >
                   <History fontSize="small" />
                 </IconButton>

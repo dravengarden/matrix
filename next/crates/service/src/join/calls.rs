@@ -301,7 +301,7 @@ fn live(tx: &Transaction<'_>, parent: &str, hosted: bool) -> Result<()> {
             "ending worker"
         );
     }
-    ensure!(machine::pending_review(tx,parent)?.is_none() && !tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND parked AND consumed IS NULL)",[key(parent)],|r|r.get::<_,bool>(0))?,"session held");
+    ensure!(!manage::resting(tx,parent)? && !tx.query_row("SELECT EXISTS(SELECT 1 FROM deliveries WHERE recipient=? AND parked AND consumed IS NULL)",[key(parent)],|r|r.get::<_,bool>(0))?,"session held");
     Ok(())
 }
 
