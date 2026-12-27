@@ -7,7 +7,7 @@ export type Field = {
 };
 
 export type Shape =
-  | { readonly kind: "text"; readonly max: number }
+  | { readonly kind: "text"; readonly max: number; readonly nonblank?: boolean }
   | { readonly kind: "token"; readonly max: number; readonly first: string; readonly rest: string }
   | { readonly kind: "int"; readonly min: number; readonly max: number }
   | { readonly kind: "bool" | "int64" | "finite" }

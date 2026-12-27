@@ -57,7 +57,25 @@ alias Log = List<LogText, 128>;
 alias Messages = List<Outgoing, 128>;
 alias Timers = List<Schedule, 128>;
 alias Effects = List<Effect, 128>;
-model Proposal { state: State; log: Log; messages: Messages; timers: Timers; effects: Effects; }
+// Only references cross into Pack state. Native storage retains the full
+// original even for not_sent and resolves the complete reply by ID.
+model PromptRef { prompt: Id; text_id: Id; }
+model ReplyRef { prompt: Id; reply_id: Id; }
+enum PromptState { waiting, being_sent, running, answered, ended_without_reply, not_sent, `unknown` }
+enum StartState { held, waiting, starting, ready, refused, `unknown` }
+
+alias ResumeTag = "resume";
+model Resume { tag: ResumeTag; operation: Id; session: Id; }
+alias AcceptedTag = "accepted";
+alias NotAcceptedTag = "not_accepted";
+alias Reason = NonBlankText<512>;
+model Accepted { tag: AcceptedTag; }
+model NotAccepted { tag: NotAcceptedTag; reason: Reason; }
+union CommandAnswer { Accepted, NotAccepted }
+
+// Events can omit answer. A command requires an explicit answer before
+// admission. A not_accepted command never creates a waiting item.
+model Proposal { answer?: CommandAnswer; state: State; log: Log; messages: Messages; timers: Timers; effects: Effects; }
 model Turn { actor: Id; input_id: Id; source_pos: Number; expected_rev: Number; proposal: Proposal; }
 enum Commit { committed, already_applied, stale }
 alias Events = List<WorkerEvent, 128>;

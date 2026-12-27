@@ -1,0 +1,37 @@
+{
+  "PromptRef": [
+    [true, {"prompt":"p","text_id":"texts/1"}],
+    [false, {"prompt":"p","text":"inline"}],
+    [false, {"prompt":"p","text_id":""}]
+  ],
+  "ReplyRef": [
+    [true, {"prompt":"p","reply_id":"transcript/123"}],
+    [false, {"prompt":"p","reply_id":"transcript/123","reply":"inline"}]
+  ],
+  "CommandAnswer": [
+    [true, {"tag":"accepted"}],
+    [true, {"tag":"not_accepted","reason":"Queue full 🦀"}],
+    [false, {"tag":"not_accepted"}],
+    [false, {"tag":"not_accepted","reason":"  "}],
+    [false, {"tag":"not_accepted","reason":"full","state":"waiting"}]
+  ],
+  "Proposal": [
+    [true, {"state":"","log":[],"messages":[],"timers":[],"effects":[],"answer":{"tag":"not_accepted","reason":"full"}}],
+    [true, {"state":"","log":[],"messages":[],"timers":[],"effects":[],"answer":{"tag":"accepted"}}],
+    [false, {"state":"","log":[],"messages":[],"timers":[],"effects":[],"answer":null}]
+  ],
+  "Resume": [
+    [true, {"tag":"resume","operation":"op","session":"s"}],
+    [false, {"tag":"resume","session":"s"}],
+    [false, {"tag":"resume","operation":"op","session":"s","by":"person"}]
+  ],
+  "PromptState": [
+    [true,"waiting"], [true,"being_sent"], [true,"running"], [true,"answered"],
+    [true,"ended_without_reply"], [true,"not_sent"], [true,"unknown"],
+    [false,"refused"], [false,"delivered"], [false,"kept"]
+  ],
+  "StartState": [
+    [true,"held"], [true,"waiting"], [true,"starting"], [true,"ready"],
+    [true,"refused"], [true,"unknown"], [false,"running"]
+  ]
+}
