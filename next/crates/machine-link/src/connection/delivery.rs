@@ -359,3 +359,47 @@ impl<L: Ledger> Inner<L> {
         })))
     }
 }
+impl<L: Ledger> Link<L> {
+    /// Send only native device-login controls on the exact proven line.
+    /// Never queue a begin behind a partially written attempt.
+    pub fn login(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::MachineCommand::*;
+        let allowed = match &command {
+            BeginNativeLogin {
+                provider,
+                account_id,
+                spec,
+                ..
+            } => {
+                provider == "codex"
+                    && !account_id.is_default()
+                    && spec.generation > 0
+                    && spec.method == "chatgpt-subscription"
+            }
+            QueryNativeProfile {
+                provider,
+                account_id,
+                generation,
+                ..
+            } => provider == "codex" && !account_id.is_default() && *generation > 0,
+            CancelLoginRequest { .. } => true,
+            _ => false,
+        };
+        if !allowed {
+            return Err(Error::Protocol);
+        }
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+}

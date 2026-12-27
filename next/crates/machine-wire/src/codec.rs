@@ -313,3 +313,54 @@ impl<'de> Visitor<'de> for Scan<'_> {
         Ok(())
     }
 }
+
+/// Optional extensions are recognized only after proof. A malformed known
+/// envelope, duplicate key or foreign identity is still a protocol error.
+pub fn extension(text: &str, machine: &str) -> bool {
+    if text.len() > MAX_FRAME_BYTES {
+        return false;
+    }
+    let floor = text.strip_prefix("matrix.egress_facts.v1:");
+    if floor == Some("") {
+        return true;
+    }
+    let Ok(value) = parse::<serde_json::Value>(floor.unwrap_or(text)) else {
+        return false;
+    };
+    let matches_identity =
+        |v: &serde_json::Value| v.get("machine_id").is_none_or(|id| id == machine);
+    if !value.is_object() || !matches_identity(&value) {
+        return false;
+    }
+    if floor.is_some() {
+        return true;
+    }
+    let tag = |v: &serde_json::Value| {
+        v.get("type")
+            .and_then(|x| x.as_str())
+            .filter(|s| !s.trim().is_empty())
+            .map(String::from)
+    };
+    match tag(&value).as_deref() {
+        Some("runtime")=>value.get("frame").is_some_and(|f|matches_identity(f) && matches!(tag(f).as_deref(),Some(t) if !matches!(t,"hello"|"welcome"|"reject"|"heartbeat"|"core_command"|"worker_event"|"command_ack"|"snapshot"|"ack"|"replay"))),
+        Some(t)=>!matches!(t,"hello"|"challenge"|"welcome"|"reject"|"command"|"event"|"heartbeat"),
+        None=>false,
+    }
+}
+
+impl MachineEvent {
+    /// These replies must never enter opaque event storage.
+    pub fn private_reply(&self) -> bool {
+        matches!(
+            self,
+            Self::NativeProfileCompleted { .. }
+                | Self::NativeProfileObserved { .. }
+                | Self::LoginState { .. }
+                | Self::LoginChallenge { .. }
+                | Self::CommandResult { .. }
+                | Self::ServiceAuthCandidate { .. }
+                | Self::ProviderAuthRefreshCandidate { .. }
+                | Self::ProviderAuthReceipt { .. }
+        )
+    }
+}
