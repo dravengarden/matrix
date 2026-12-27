@@ -339,33 +339,73 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
 
-    fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
-        let id = worker.session_id.clone();
-        if worker.worker_epoch.is_empty()
-            || self.workers.get(&id).is_some_and(|old| {
-                initial
-                    || (old.worker_epoch == worker.worker_epoch
-                        && old.last_runtime_seq > worker.last_runtime_seq)
-            })
+    // Never acknowledge a rejected worker frame. Remove its route before
+    // returning to the shared socket, including during a pending first byte.
+    fn isolate(&mut self, id: &str) -> Result<(), Error> {
+        self.invalidate(id);
+        self.workers.remove(id);
+        if let Some(old) = self.ledger.view(id)?
+            && !old.worker_fault
         {
-            return Err(Error::Conflict);
-        }
-        if !self.workers.contains_key(&id) && self.workers.len() >= 64 {
-            return Err(Error::Limit);
-        }
-        self.invalidate(&id);
-        let bound = self.ledger.view(&id)?.filter(|s| s.accepts(&worker));
-        if let Some(v) = &bound {
-            self.ledger.observe(v, worker.last_runtime_seq)?;
-            if !wire::live(&worker) {
-                self.worker_gone(v)?;
-            }
-        }
-        self.workers.insert(id.clone(), worker);
-        if let Some(v) = bound {
-            self.replay(&id, v.cursor())?;
+            let mut held = old.clone();
+            held.worker_fault = true;
+            self.ledger.bind(&held, Some(&old), None)?;
         }
         Ok(())
+    }
+
+    fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
+        let id = worker.session_id.clone();
+        if worker.worker_epoch == format!("broker-{id}") {
+            self.invalidate(&id);
+            self.workers.remove(&id);
+            return Ok(());
+        }
+        let Some(old) = self.ledger.view(&id)? else {
+            // An unplaced worker must still prevent a conflicting start.
+            if self.workers.len() < 64 || self.workers.contains_key(&id) {
+                self.workers.insert(id, worker);
+            }
+            return Ok(());
+        };
+        if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
+            return Ok(());
+        }
+        self.invalidate(&id);
+        if worker.worker_epoch.is_empty()
+            || self.workers.get(&id).is_some_and(|prior| {
+                initial
+                    || (prior.worker_epoch == worker.worker_epoch
+                        && prior.last_runtime_seq > worker.last_runtime_seq)
+            })
+            || (!self.workers.contains_key(&id) && self.workers.len() >= 64)
+        {
+            return self.isolate(&id);
+        }
+        let mut bound = old.clone();
+        if bound.binding.worker.is_none() {
+            if !wire::live(&worker) || bound.exited {
+                self.workers.insert(id, worker);
+                return Ok(());
+            }
+            if !self
+                .ledger
+                .start_for(&bound.binding)?
+                .is_some_and(|r| !r.reviewed && !matches!(r.outcome, Outcome::NotWritten(_)))
+            {
+                return self.isolate(&id);
+            }
+            bound.binding.worker = Some(worker.worker_epoch.clone());
+        }
+        if !bound.accepts(&worker) {
+            return self.isolate(&id);
+        }
+        bound.worker_fault = false;
+        if bound != old {
+            self.ledger.bind(&bound, Some(&old), None)?;
+        }
+        self.workers.insert(id.clone(), worker);
+        self.replay_bound(&id, &bound)
     }
 
     fn receive(&mut self, text: &str) -> Result<(), Error> {
@@ -385,12 +425,14 @@ impl<L: Ledger> Inner<L> {
             Ok(MachineFrame::Runtime {
                 frame: Frame::Welcome { workers, .. },
             }) if self.phase == Phase::Inventory => {
-                // A missing worker or empty replay cannot settle an open attempt.
-
-                for worker in workers {
-                    self.snapshot(worker, true)?;
-                }
+                // The link lock covers the complete inventory. Enable replay
+                // for each matched worker before accepting further frames.
                 self.phase = Phase::Online;
+                for worker in workers {
+                    let id = worker.session_id.clone();
+                    let result = self.snapshot(worker, true);
+                    self.session_result(&id, result)?;
+                }
                 Ok(())
             }
             Ok(MachineFrame::Event { .. }) => self.ledger.keep(text),
@@ -411,7 +453,30 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
+    fn session_result(&mut self, id: &str, result: Result<(), Error>) -> Result<(), Error> {
+        match result {
+            Err(Error::Conflict | Error::Stale | Error::Limit | Error::Cursor)
+                if self.phase != Phase::Closed =>
+            {
+                self.isolate(id)
+            }
+            other => other,
+        }
+    }
+
     fn runtime(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
+        let id = match &frame {
+            Frame::Snapshot { worker } => worker.session_id.clone(),
+            Frame::CommandAck { session_id, .. } | Frame::WorkerEvent { session_id, .. } => {
+                session_id.clone()
+            }
+            _ => return self.handle(frame, text),
+        };
+        let result = self.handle(frame, text);
+        self.session_result(&id, result)
+    }
+
+    fn handle(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
         match frame {
             Frame::Snapshot { worker } => self.snapshot(*worker, false),
             Frame::CommandAck {
@@ -488,7 +553,7 @@ impl<L: Ledger> Inner<L> {
         }
         let cursor = stream.cursor();
         worker.last_runtime_seq = worker.last_runtime_seq.max(runtime_seq);
-        if runtime_seq > cursor + 1 {
+        if runtime_seq > cursor.saturating_add(1) {
             self.ledger.observe(&stream, runtime_seq)?;
             return self.replay(&session_id, cursor);
         }

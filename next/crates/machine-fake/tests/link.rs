@@ -85,7 +85,7 @@ fn hello(id: &str) -> Value {
     }})
 }
 fn worker(seq: u64) -> Value {
-    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","state":"running","last_runtime_seq":seq+1,
+    json!({"session_id":"n-a","worker_epoch":"w","generation":"build","launch":session("n-a",None).launch,"state":"running","last_runtime_seq":seq+1,
         "delivery_controls":{"version":1,"next_checkpoint":false},"pending_permissions":[],
         "pending_prompt_count":0,"supports_current_turn":true,"drain_requested":false})
 }
@@ -209,7 +209,7 @@ fn duplicate_start_and_lost_start_stay_unknown() {
     unknown(run(restarted.start(&a)));
     waiting(
         run(restarted.start(&commit(&store, "second", Action::Start))),
-        "waiting-attempt",
+        "waiting-worker",
     );
     assert_eq!(peer.commands().len(), 1);
     assert_eq!(peer.commands()[0]["command"], "ensure_session");
@@ -271,7 +271,7 @@ fn late_proof_is_scoped_to_one_attempt_and_epoch() {
             &started(1, "b").replace("\"w\"", "\"retired\""),
             7
         )
-        .is_err()
+        .is_ok()
     );
     unknown(run(link.lookup("b")));
     let c = open(&link, &peer, "three", vec![worker(1)]).unwrap();
@@ -656,7 +656,8 @@ fn replay_ignores_layout_but_never_overwrites_a_committed_event() {
     peer.deliver(&link, c, &text, 3).unwrap();
     peer.deliver(&link, c, &format!("  {text}\n"), 4).unwrap();
     let other = event(1, json!({"event":"error","message":"other"}));
-    assert_eq!(peer.deliver(&link, c, &other, 5), Err(Error::Conflict));
+    peer.deliver(&link, c, &other, 5).unwrap();
+    assert!(store.view("n-a").unwrap().unwrap().worker_fault);
     assert_eq!(store.kept(), [other]);
     let page = run(link.follow("n-a", "1")).unwrap();
     assert_eq!(page.events.len(), 1);
@@ -1027,14 +1028,6 @@ fn early_and_unplaced_events_wait_for_binding_without_ack() {
     peer.deliver(&link, c, &early, 2).unwrap();
     assert_eq!(peer.sent().len(), before);
     peer.deliver(&link, c, &inventory(vec![]), 3).unwrap();
-    unknown(run(link.start(&commit(&store, "init", Action::Start))));
-    peer.deliver(
-        &link,
-        c,
-        &frame(json!({"type":"snapshot","worker":worker(0)})),
-        3,
-    )
-    .unwrap();
     let ready = event(0, json!({"event":"ready"}));
     let other = ready.replace("n-a", "leftover");
     let sent = peer.sent().len();
@@ -1042,7 +1035,15 @@ fn early_and_unplaced_events_wait_for_binding_without_ack() {
     peer.deliver(&link, c, &other, 5).unwrap();
     assert_eq!(store.kept(), [early, ready.clone(), other]);
     assert_eq!(peer.sent().len(), sent);
-    link.bind(session("n-a", Some("w"))).unwrap();
+    unknown(run(link.start(&commit(&store, "init", Action::Start))));
+    peer.deliver(
+        &link,
+        c,
+        &frame(json!({"type":"snapshot","worker":worker(0)})),
+        5,
+    )
+    .unwrap();
+
     assert_eq!(peer.sent().last().unwrap()["frame"]["after_runtime_seq"], 0);
     peer.deliver(&link, c, &ready, 6).unwrap();
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 1);
@@ -1053,7 +1054,6 @@ fn opaque_events_still_require_an_intact_frame_and_the_right_worker() {
     let future = event(1, json!({"event":"future","opaque":{"key":1}}));
     for bad in [
         future.replace("\"key\":1", "\"key\":1,\"key\":2"),
-        future.replace("\"w\"", "\"other\""),
         future.replace("worker_event", "future_frame"),
         future.replace("\"runtime_seq\":2", "\"runtime_seq\":0"),
         event(1, json!({"event":"turn_started","command_id":"p"})),
@@ -1090,7 +1090,8 @@ fn lost_opaque_commit_reply_never_acks_or_duplicates_the_event() {
         assert_eq!(store.kept(), [text]);
         assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
         let changed = event(1, json!({"event":"future","opaque":2}));
-        assert_eq!(peer.deliver(&link, c, &changed, 7), Err(Error::Conflict));
+        peer.deliver(&link, c, &changed, 7).unwrap();
+        assert!(store.view("n-a").unwrap().unwrap().worker_fault);
     }
 }
 
@@ -1847,11 +1848,25 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
     let a = commit(&store, "launch", Action::Start);
     unknown(run(link.start(&a)));
     let mut w = worker(0);
+    w["last_runtime_seq"] = json!(0);
+    w["launch"] = json!(session("n-a", None).launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    assert_eq!(
+        store
+            .view("n-a")
+            .unwrap()
+            .unwrap()
+            .binding
+            .worker
+            .as_deref(),
+        Some("w")
+    );
     w["state"] = json!("crashed");
     w["last_runtime_seq"] = json!(0);
     peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
         .unwrap();
-    link.bind(session("n-a", Some("w"))).unwrap();
+
     assert!(account(&store).sessions["n-a"].start.is_none());
     let mut next = session("n-a", None);
     next.epoch += 1;
@@ -1871,6 +1886,29 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
 }
 
 #[test]
+fn a_dead_snapshot_cannot_bind_but_the_unknown_start_can_be_reviewed() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "launch", vec![]).unwrap();
+    let a = commit(&store, "launch", Action::Start);
+    unknown(run(link.start(&a)));
+    let mut w = worker(0);
+    w["state"] = json!("crashed");
+    w["last_runtime_seq"] = json!(0);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    assert!(link.bind(session("n-a", Some("w"))).is_err());
+    assert!(account(&store).sessions["n-a"].start.is_some());
+    let view = store.view("n-a").unwrap().unwrap();
+    assert!(view.binding.worker.is_none() && !view.exited);
+    link.confirm_review(&a).unwrap();
+    assert!(account(&store).sessions["n-a"].start.is_none());
+    let b = commit(&store, "fresh", Action::Start);
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}
+
+#[test]
 fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -1883,3 +1921,5 @@ fn a_placeholder_is_not_proof_but_allows_personal_confirmation() {
     link.confirm_gone(&session("n-a", Some("w"))).unwrap();
     assert!(account(&store).sessions["n-a"].start.is_none());
 }
+#[path = "link/workers.rs"]
+mod workers;

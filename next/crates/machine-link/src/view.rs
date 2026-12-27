@@ -48,6 +48,12 @@ pub struct Receipt {
 #[serde(deny_unknown_fields)]
 pub struct View {
     pub binding: Session,
+    /// A reconnect can still list the worker that preceded this start.
+    #[serde(default)]
+    pub previous_worker: Option<String>,
+    /// Only a matching snapshot can re-establish this session's route.
+    #[serde(default)]
+    pub worker_fault: bool,
     pub position: u64,
     pub turn: Option<String>,
     pub permissions: BTreeSet<String>,
@@ -62,7 +68,10 @@ impl View {
         if session.account.is_empty()
             || !id.starts_with("n-")
             || id.len() <= 2
-            || session.worker.as_ref().is_some_and(String::is_empty)
+            || session
+                .worker
+                .as_ref()
+                .is_some_and(|w| w.is_empty() || w == &format!("broker-{id}"))
             || session.launch.provider.is_empty()
             || session.launch.provider_version.is_empty()
             || session.launch.provider_generation_digest.is_empty()
@@ -73,6 +82,8 @@ impl View {
 
         Ok(Self {
             binding: session,
+            previous_worker: None,
+            worker_fault: false,
             position: 0,
             turn: None,
             permissions: BTreeSet::new(),
@@ -89,9 +100,7 @@ impl View {
             && s.session_id == self.binding.launch.session_id
             && s.agent_no == self.binding.launch.agent_no
             && s.generation == self.binding.launch.generation
-            && s.launch
-                .as_ref()
-                .is_none_or(|launch| launch == &self.binding.launch)
+            && s.launch.as_ref() == Some(&self.binding.launch)
     }
     pub fn turn(&self) -> Option<&str> {
         self.turn.as_deref()

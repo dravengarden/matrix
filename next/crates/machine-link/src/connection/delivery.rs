@@ -251,7 +251,7 @@ impl<L: Ledger> Inner<L> {
         let Some(stream) = self.ledger.view(session)? else {
             return Ok(Err(not_written("waiting-binding")));
         };
-        if stream.binding.epoch != req.attempt.epoch || stream.held {
+        if stream.binding.epoch != req.attempt.epoch || stream.held || stream.worker_fault {
             return Ok(Err(not_written("waiting-binding")));
         }
         let account = stream.binding.account.clone();
