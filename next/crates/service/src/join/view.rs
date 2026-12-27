@@ -420,7 +420,7 @@ impl Joined {
             let mut out=Vec::new();
             while let Some(row)=rows.next()?{
                 let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
-                if can_read(owner,&reg){
+                if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
                     out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
                     if out.len()==65 {break;}
                 }
@@ -434,7 +434,8 @@ impl Joined {
         let sessions = directory
             .into_iter()
             .map(|(_, session, reg)| {
-                let mut summary = self.summary(&session, &reg)?;
+                let service = self.reader(&reg);
+                let mut summary = service.summary(&session, &reg)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })

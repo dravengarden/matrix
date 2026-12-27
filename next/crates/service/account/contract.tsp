@@ -5,6 +5,7 @@ alias Body = Text<8192>;
 alias Detail = Text<512>;
 alias StatusTag = "status";
 alias OpenTag = "open";
+alias AdoptTag = "adopt";
 alias BeginTag = "begin_login";
 alias QueryTag = "login_status";
 alias CancelTag = "cancel_login";
@@ -14,6 +15,7 @@ alias HandoverTag = "handover";
 alias BrakeSeenTag = "brake_seen";
 model AccountStatus { tag: StatusTag; }
 model OpenAccount { tag: OpenTag; number: Count; approval: Detail; }
+model AdoptLogin { tag: AdoptTag; account_id: Id; generation: Count; request_id: Id; }
 model BeginLogin { tag: BeginTag; operation: Id; }
 model LoginStatus { tag: QueryTag; request_id?: Id; }
 model CancelLogin { tag: CancelTag; request_id: Id; }
@@ -22,7 +24,7 @@ model ReleaseHold { tag: ReleaseTag; id: Id; reason: Body; }
 alias StepJson = NonBlankText<60000>;
 model Handover { tag: HandoverTag; number: Count; step: StepJson; }
 model BrakeSeen { tag: BrakeSeenTag; }
-union AccountCommand { AccountStatus, OpenAccount, BeginLogin, LoginStatus, CancelLogin, SubmitLoginCode, ReleaseHold, Handover, BrakeSeen }
+union AccountCommand { AccountStatus, OpenAccount, AdoptLogin, BeginLogin, LoginStatus, CancelLogin, SubmitLoginCode, ReleaseHold, Handover, BrakeSeen }
 alias Flag = Bool;
 model AccountHold { id: Id; reason: Body; releasable: Flag; group?: Body; }
 alias Holds = List<AccountHold, 1024>;

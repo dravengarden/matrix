@@ -1,4 +1,6 @@
 import { askQueue, waitingTexts } from "./after-stop.ts";
+import { el, line, button } from "./dom.ts";
+import { loginPanel } from "./login-panel.ts";
 import type { History as T_RecordPage, WorkerView } from "./worker.ts";
 import { accountPanel } from "./account.ts";
 import {
@@ -27,29 +29,6 @@ import {
   Refused,
   InProgress,
 } from "./api.ts";
-function el<T extends HTMLElement = HTMLElement>(id: string): T {
-  const node = document.querySelector<T>("#" + id);
-  if (node === null) throw new Error("Missing " + id);
-  return node;
-}
-function line(tag: string, text: string, style = ""): HTMLElement {
-  const node = document.createElement(tag);
-  node.textContent = text;
-  node.className = style;
-  return node;
-}
-function button(
-  text: string,
-  action: () => void,
-  style = "",
-): HTMLButtonElement {
-  const b = document.createElement("button");
-  b.type = "button";
-  b.className = style;
-  b.textContent = text;
-  b.onclick = action;
-  return b;
-}
 function show(id: string, message: string) {
   const node = el(id);
   node.hidden = message === "";
@@ -136,7 +115,11 @@ phone.onchange = () => drawer(!phone.matches);
 el("toggle").onclick = () => drawer(!document.body.classList.contains("open"));
 el("shade").onclick = el("close").onclick = () => drawer(false);
 document.addEventListener("keydown", (e) => {
-  if (e.key === "Escape" && phone.matches) {
+  if (
+    e.key === "Escape" &&
+    phone.matches &&
+    !el<HTMLDialogElement>("login").open
+  ) {
     drawer(false);
     el("toggle").focus();
   }
@@ -521,7 +504,7 @@ function render() {
           : "Ctrl / ⌘ + Enter to send";
 }
 
-const refreshAccount = accountPanel(el("account"));
+const refreshAccount = accountPanel(el("account"), loginPanel(el));
 async function refresh() {
   clearTimeout(timer);
   const token = ++revision;

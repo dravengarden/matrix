@@ -18,7 +18,24 @@ async fn run() -> Result<()> {
         && cmd == "account"
     {
         let cfg = Config::read(Path::new(file))?;
-        return service::account(&cfg.signin.state_dir.join("account.sock"), rest)
+        let (socket, rest) = match rest {
+            [flag, id, action @ ..] if flag == "--scope" => {
+                if id == &cfg.scope {
+                    ("account.sock".to_owned(), action)
+                } else if !id.is_empty()
+                    && id.len() <= 48
+                    && id
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c))
+                {
+                    (format!("account-{id}.sock"), action)
+                } else {
+                    bail!("invalid scope")
+                }
+            }
+            _ => ("account.sock".to_owned(), rest),
+        };
+        return service::account(&cfg.signin.state_dir.join(socket), rest)
             .map_err(anyhow::Error::from_boxed);
     }
     if let [cmd, file, action, kind, name] = args.as_slice()
@@ -33,7 +50,7 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE ACTION"
+            "usage: service --config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
         )
     };
     match mode.as_str() {

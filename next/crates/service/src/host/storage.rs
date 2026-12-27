@@ -39,6 +39,9 @@ pub(super) struct Account {
 // first authenticated snapshot arrives after the refusal.
 const END_WORKERS: &str = "end_account_workers";
 impl Account {
+    pub(super) fn uuid(&self) -> &str {
+        self.provider_account_id.as_str()
+    }
     fn effective(&self) -> Result<ac::Policy> {
         // Check the host setting before a plugin can mask an unsafe default.
         ensure!(
@@ -69,6 +72,7 @@ impl Account {
             .into(),
             ..Default::default()
         });
+        ensure!(policy.unlisted_signal_holds, "unlisted signals must hold");
         policy.check().map_err(anyhow::Error::msg)?;
         Ok(policy)
     }
@@ -80,15 +84,10 @@ impl Account {
             );
         }
         ensure!(
-            cfg.machines.len() == 1 + usize::from(cfg.execution.is_some())
-                && cfg
-                    .execution
-                    .as_ref()
-                    .is_none_or(|t| t.worker == self.place.machine)
-                && cfg.machines.contains_key(&self.place.machine)
+            cfg.execution.as_ref().is_none_or(|t| cfg.machines.len() == 2 && t.worker == self.place.machine) && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
-                && self.provider == "codex"
+                && matches!(self.provider.as_str(), "codex" | "antigravity")
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
                 && !self.auth_contract_fingerprint.trim().is_empty()
@@ -163,10 +162,12 @@ impl Gate for Guard {
     }
 }
 type Authority = ac::Authority<Journal, Time>;
-pub(super) type Adapter = MachineJournal<Route>;
+#[path = "placed.rs"]
+mod placed;
+pub(super) type Adapter = placed::Placed;
 #[derive(Clone)]
 pub(super) struct Route {
-    machine: String,
+    pub(super) machine: String,
     scope: String,
     service: Joined,
     guard: Guard,
@@ -178,7 +179,7 @@ impl Route {
     pub(super) fn login(&self) -> Option<&login::Login> {
         self.account.as_ref()?.native.as_deref()
     }
-    pub fn journal(&self) -> Adapter {
+    pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
     pub fn wake(&self) {
@@ -254,143 +255,237 @@ pub(super) fn connect(
     stop: watch::Receiver<bool>,
 ) -> Result<(Joined, Arc<Machines>, axum::Router)> {
     let time = Time::new();
-    let scope = cfg.scope.clone();
-
-    let mut account = cfg.account.clone().filter(|_| !db.needs_review());
-    if let Some(a) = &account {
-        let pin = catalog.pin(&a.provider)?;
-        if !cfg
-            .provider_kinds()
-            .any(|(d, k)| d == pin.digest() && k == join::ProviderKind::Codex)
-        {
-            account = None;
+    let mut configured = cfg.accounts.clone();
+    if let Some(a) = &cfg.account {
+        configured.insert(cfg.scope.clone(), a.clone());
+    }
+    if !db.needs_review() {
+        let matched = pin_routes(&db, cfg, &configured)?;
+        for (scope, a) in &mut configured {
+            if !matched.contains(scope) {
+                eprintln!("Account placement changed, admission closed");
+                continue;
+            }
+            match prepare(a, scope, cfg, &catalog, &db) {
+                Ok(native) => a.native = Some(Arc::new(native)),
+                Err(_) => eprintln!("Account placement unavailable"),
+            }
         }
     }
-    let mut store = db.clone();
-    if let Some(a) = &mut account {
-        let native = Arc::new(login::Login::open(a, db.clone(), &scope)?);
-        store = native.store();
-        a.native = Some(native);
-    }
+    let store = login::Login::store(
+        db.clone(),
+        configured.values().filter_map(|a| a.native.as_deref()),
+    );
     let authority = Arc::new(Authority::new(store, time.clone()));
-    if let Some(a) = &mut account {
-        let provider = catalog.pin(&a.provider)?;
-        ensure!(
-            provider.manifest().machine_program.is_some()
-                && provider.manifest().version == a.provider_version
-                && ["start_worker", "login"].iter().all(|right| provider
-                    .manifest()
-                    .requested_rights
-                    .iter()
-                    .any(|s| s == right)),
-            "unavailable provider"
+    let mut routes = std::collections::BTreeMap::new();
+    let mut members = std::collections::BTreeMap::new();
+    for (scope, a) in configured {
+        let provider = a.provider.clone();
+        let machine = a.place.machine.clone();
+        let account = if a.native.is_some()
+            && authority
+                .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
+                .is_ok()
+            && authority.admission(&scope, Some(a.admitted)).is_ok()
+        {
+            Some(a)
+        } else {
+            None
+        };
+        let catalog = catalog.clone();
+        let account = account.map(Arc::new);
+        let guard = Guard { stop: stop.clone() };
+        let gate = guard.clone();
+        let auth = authority.clone();
+        let key = scope.clone();
+        let configured = account.clone();
+        let logins = account.clone();
+        let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_login_generation(move || logins.as_ref()?.generation())
+            .with_provider_kinds(cfg.provider_kinds())
+            .with_clock(now)
+            .hosted()
+            .with_admission(move |_| {
+                let Some(a) = &configured else {
+                    return StartGate::Held;
+                };
+                let Ok(state) = auth.state(&key) else {
+                    return StartGate::Held;
+                };
+                if !gate.valid()
+                    || !a.admitted
+                    || state.admitted != Some(true)
+                    || state.owner != ac::Owner::New
+                    || !state
+                        .logins
+                        .get(&a.place.machine)
+                        .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
+                {
+                    return StartGate::Held;
+                }
+                if !state.holds.is_empty() {
+                    return StartGate::AccountHold;
+                }
+                if state.looping || state.brake_unseen {
+                    return StartGate::Brake;
+                }
+                StartGate::Open
+            });
+
+        let service = match &cfg.execution {
+            Some(target) if !db.needs_review() => service.with_execution(target.clone())?,
+            _ => service,
+        };
+        members.insert(scope.clone(), (provider, service.clone()));
+        routes.insert(
+            scope.clone(),
+            Route {
+                machine,
+                service,
+                scope,
+                account,
+                time: time.clone(),
+                guard,
+                authority: authority.clone(),
+            },
         );
-        a.policy = a.effective()?;
-        authority
-            .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
-            .map_err(|_| anyhow::anyhow!("account unavailable"))?;
-        authority
-            .admission(&scope, Some(a.admitted))
-            .map_err(|_| anyhow::anyhow!("admission unavailable"))?;
     }
-    let account = account.map(Arc::new);
-    let guard = Guard { stop: stop.clone() };
-    let gate = guard.clone();
-    let auth = authority.clone();
-    let key = scope.clone();
-    let configured = account.clone();
-    let logins = account.clone();
-    let service = Joined::new(db.clone(), catalog, scope.clone())
-        .with_login_generation(move || logins.as_ref()?.generation())
+    let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
-        .hosted()
-        .with_admission(move |_| {
-            let Some(a) = &configured else {
-                return StartGate::Held;
-            };
-            let Ok(state) = auth.state(&key) else {
-                return StartGate::Held;
-            };
-            if !gate.valid()
-                || !a.admitted
-                || state.admitted != Some(true)
-                || state.owner != ac::Owner::New
-                || !state
-                    .logins
-                    .get(&a.place.machine)
-                    .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
-            {
-                return StartGate::Held;
-            }
-            if !state.holds.is_empty() {
-                return StartGate::AccountHold;
-            }
-            if state.looping || state.brake_unseen {
-                return StartGate::Brake;
-            }
-            StartGate::Open
-        });
-    let service = match &cfg.execution {
-        Some(target) if !db.needs_review() => service.with_execution(target.clone())?,
-        _ => service,
-    };
-    let route = |id: &str| Route {
+        .directory(members);
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         machine: id.into(),
-        service: service.clone(),
-        scope: scope.clone(),
-        account: account.clone().filter(|a| a.place.machine == id),
-        time: time.clone(),
-        guard: guard.clone(),
-        authority: authority.clone(),
-    };
-    let machines = Machines::new(cfg, db.clone(), stop.clone(), route)?;
-    if let Some(a) = &cfg.account {
-        ensure!(
-            service
-                .floor
-                .set(machines.link(&a.place.machine).floor_reader())
-                .is_ok(),
-            "duplicate floor reader"
-        );
-    }
-    let controls = admin::routes(
-        cfg,
-        machines.clone(),
-        route(account.as_ref().map_or("", |a| a.place.machine.as_str())),
-    )?;
-
-    if let Some(a) = account {
-        let peers = machines.clone();
-        let joined = service.clone();
-        tokio::spawn(async move {
-            let link = peers.link(&a.place.machine);
-            let bind = |request: &Request| {
-                if request.action == Action::StopSession
-                    || !guard.valid()
-                    || joined.provider_id(&request.attempt.session).as_ref().ok()
-                        != Some(&a.provider)
+        db: db.clone(),
+        auth: authority.clone(),
+        routes: routes
+            .iter()
+            .filter(|(_, r)| r.account.is_some() && r.machine == id)
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect(),
+    })?;
+    let mut controls = axum::Router::new();
+    let mut tasks = Vec::new();
+    for (scope, route) in routes {
+        if scope != cfg.scope || !cfg.accounts.is_empty() {
+            controls = controls.nest(
+                &format!("/accounts/{scope}"),
+                crate::http::router(service.selected(&scope)),
+            );
+        }
+        if route.account.is_some() {
+            ensure!(
+                route.service.floor.set(machines.link(&route.machine).floor_reader()).is_ok(),
+                "duplicate floor reader"
+            );
+        }
+        controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
+        let Route {
+            account,
+            service,
+            guard,
+            ..
+        } = route;
+        let stop = stop.clone();
+        if let Some(a) = account {
+            let peers = machines.clone();
+            let joined = service.clone();
+            tasks.push(tokio::spawn(async move {
+                let link = peers.link(&a.place.machine);
+                let bind = |request: &Request| {
+                    if request.action == Action::StopSession
+                        || !guard.valid()
+                        || joined.provider_id(&request.attempt.session).as_ref().ok()
+                            != Some(&a.provider)
+                    {
+                        return false;
+                    }
+                    request.action != Action::Start
+                        || (a.generation().is_some() && link.bind(a.binding(&scope, request)).is_ok())
+                };
+                let mut stop = stop;
+                while joined
+                    .dispatch_bound(link, stop.clone(), bind)
+                    .await
+                    .is_err()
                 {
-                    return false;
+                    eprintln!("Machine recovery pending");
+                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
                 }
-                request.action != Action::Start
-                    || (a.generation().is_some() && link.bind(a.binding(&scope, request)).is_ok())
-            };
-            let mut stop = stop;
-            while joined
-                .dispatch_bound(link, stop.clone(), bind)
-                .await
-                .is_err()
-            {
-                eprintln!("Machine recovery pending");
-                tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
-            }
-            if authority.close().is_err() {
-                eprintln!("account close incomplete")
-            }
-        });
+
+            }));
+        }
     }
+    tokio::spawn(async move {
+        for t in tasks {
+            let _ = t.await;
+        }
+        if authority.close().is_err() {
+            eprintln!("account close incomplete")
+        }
+    });
     Ok((service, machines, controls))
+}
+fn prepare(
+    a: &mut Account,
+    scope: &str,
+    cfg: &Config,
+    catalog: &pack_host::Catalog,
+    db: &Journal,
+) -> Result<login::Login> {
+    let pin = catalog.pin(&a.provider)?;
+    let kind = if a.provider == "codex" {
+        join::ProviderKind::Codex
+    } else {
+        join::ProviderKind::Antigravity
+    };
+    ensure!(
+        cfg.provider_kinds()
+            .any(|(d, k)| d == pin.digest() && k == kind)
+            && pin.manifest().machine_program.is_some()
+            && pin.manifest().version == a.provider_version
+            && ["start_worker", "login"].iter().all(|right| pin
+                .manifest()
+                .requested_rights
+                .iter()
+                .any(|s| s == right)),
+        "unavailable provider"
+    );
+    a.policy = a.effective()?;
+    login::Login::open(a, db.clone(), scope)
+}
+fn pin_routes(
+    db: &Journal,
+    cfg: &Config,
+    accounts: &std::collections::BTreeMap<String, Account>,
+) -> Result<std::collections::BTreeSet<String>> {
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS service_routes(
+                scope TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL UNIQUE,machine TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS service_identity(
+                id INTEGER PRIMARY KEY,service TEXT NOT NULL,original TEXT NOT NULL
+             ) STRICT;"
+        )?;
+        let service = cfg.service_id.as_ref().unwrap_or(&cfg.public_name);
+        tx.execute("INSERT OR IGNORE INTO service_identity VALUES(1,?,?)", (service, &cfg.scope))?;
+        let same:bool=tx.query_row("SELECT service=? AND original=? FROM service_identity WHERE id=1",
+            (service,&cfg.scope),|r|r.get(0))?;
+        ensure!(same,"changed service identity");
+        Joined::pin_legacy(tx,&cfg.scope)?;
+        let mut matched=std::collections::BTreeSet::new();
+        for (scope,a) in accounts {
+            let values=(scope,&a.provider,a.uuid(),&a.place.machine);
+            tx.execute("INSERT OR IGNORE INTO service_routes VALUES(?,?,?,?)",values)?;
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_routes WHERE scope=? AND provider=? AND account=? AND machine=?)",
+                values, |r|r.get::<_,bool>(0))? {
+                matched.insert(scope.clone());
+            }
+        }
+        Ok(matched)
+    })
 }
 
 #[cfg(test)]

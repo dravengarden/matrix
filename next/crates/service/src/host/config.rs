@@ -24,6 +24,9 @@ pub struct Config {
     #[serde(default)]
     pub(super) floors: BTreeMap<String, FloorPolicy>,
     pub(super) execution: Option<crate::execution::Target>,
+    pub(super) service_id: Option<String>,
+    #[serde(default)]
+    pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
     plugins: Vec<Plugin>,
@@ -154,8 +157,37 @@ impl Config {
                 "invalid execution route"
             );
         }
-        if let Some(account) = &cfg.account {
+        if let Some(id) = &cfg.service_id {
+            ensure!(
+                id.strip_prefix("svc-").is_some_and(
+                    |hex| hex.len() == 32 && hex.bytes().all(|c| c.is_ascii_hexdigit())
+                ),
+                "invalid service id"
+            );
+        }
+        ensure!(
+            !cfg.accounts.contains_key(&cfg.scope),
+            "duplicate account scope"
+        );
+        let mut names = BTreeSet::new();
+        for (scope, account) in cfg
+            .account
+            .iter()
+            .map(|a| (&cfg.scope, a))
+            .chain(&cfg.accounts)
+        {
+            if scope != &cfg.scope || !cfg.accounts.is_empty() {
+                ensure!(
+                    !scope.is_empty()
+                        && scope.len() <= 48
+                        && scope
+                            .bytes()
+                            .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
+                    "invalid account scope"
+                );
+            }
             account.validate(&cfg)?;
+            ensure!(names.insert(account.uuid()), "repeated named account");
         }
         Ok(cfg)
     }
