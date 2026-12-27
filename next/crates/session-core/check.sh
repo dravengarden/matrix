@@ -2,11 +2,13 @@
 # Run from next/ once the workspace dependencies are ready.
 set -euo pipefail
 core=crates/session-core
-bash "$core/generate.sh" --check
-cargo fmt -p session-core --check
+if [[ ${1:-} != --wasm-only ]]; then
+    bash "$core/generate.sh" --check
+    cargo fmt -p session-core --check
+    cargo clippy --locked -p session-core --all-targets -- -D warnings
+    cargo test --locked -p session-core
+fi
 rustfmt --edition 2024 --check "$core/wasm.rs"
-cargo clippy --locked -p session-core --all-targets -- -D warnings
-cargo test --locked -p session-core
 wasm=$(bash "$core/build-wasm.sh")
 echo "$wasm"
 node "$core/tests/replay.mjs" "$wasm"

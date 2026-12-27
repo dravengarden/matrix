@@ -39,8 +39,8 @@ accepted ID and its full text to its attempt, and provide the current start ID,
 receipt statuses and original session key. The service must still serve this
 history if the Pack itself cannot run. History is a read-only input, never
 a message or an actor state field. A missing referenced receipt stays unknown.
-Only supply not_written when the bridge proves it holds no copy. For a draft
-held by the bridge, project held_as_draft and use a proof of that name or an
+Only supply not_written when the Machine proves it holds no copy. For a draft
+held by the Machine, project held_as_draft and use a proof of that name or an
 unknown effect result. Show a link to the original session without a send action.
 
 Restore mismatch must precede normal inbox delivery. This version keeps
