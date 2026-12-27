@@ -35,3 +35,24 @@ CREATE TABLE IF NOT EXISTS transcript_opaque (
     PRIMARY KEY(session, epoch, seq),
     FOREIGN KEY(session, epoch, seq) REFERENCES transcript_events(session, epoch, seq)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS transcript_streams (
+    ordinal INTEGER PRIMARY KEY,
+    session TEXT NOT NULL,
+    epoch TEXT NOT NULL,
+    UNIQUE(session, epoch),
+    FOREIGN KEY(session, epoch) REFERENCES transcript_heads(session, epoch)
+) STRICT;
+
+CREATE INDEX IF NOT EXISTS transcript_session_order ON transcript_streams(session, ordinal);
+
+CREATE TRIGGER IF NOT EXISTS transcript_stream_created
+AFTER INSERT ON transcript_heads BEGIN
+    INSERT INTO transcript_streams(session, epoch) VALUES(NEW.session, NEW.epoch);
+END;
+
+-- Older development stores have no creation times. Index them once in key order.
+INSERT INTO transcript_streams(session, epoch)
+SELECT session, epoch FROM transcript_heads
+WHERE NOT EXISTS (SELECT 1 FROM transcript_streams)
+ORDER BY session, epoch;

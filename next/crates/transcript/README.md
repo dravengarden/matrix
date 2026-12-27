@@ -67,3 +67,21 @@ such observations without a session number or effects. Their original
 classification survives a decoder upgrade. Malformed known kinds and
 duplicate fields are rejected. The temporary worker envelope decoder
 tracks the link until machine-wire provides this operation.
+
+## Finding work after restart
+
+Before relying on a connected worker list, call
+`streams(tx, Streams::Pending, 0, 128)` in a read snapshot. Use the last
+entry's ordinal as the exclusive cursor until the page is empty. For
+each entry, use `entry.stream()?` and drain `next` through the normal
+turn transaction, even when the worker has disappeared. Recheck the
+current position in that transaction. Restart each pass at zero so
+earlier streams that gained events can be found again.
+
+`Streams::All` includes settled streams and gaps. `Streams::Session(id)`
+lists all epochs for one session. Each entry reports its positions and
+`has_pending()` means there is contiguous work (`through < received`).
+A gap alone needs replay. Ordinals follow first observation or receipt,
+whichever created the stream. Development stores predating the index
+have no recorded creation order, so installation indexes those streams
+in session and epoch key order before assigning any new ordinals.

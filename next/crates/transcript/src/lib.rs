@@ -81,6 +81,18 @@ pub struct Position {
     pub observed: u64,
 }
 
+impl Position {
+    fn checked(self) -> Result<Self> {
+        if self.through > self.received
+            || self.received > self.observed
+            || self.received - self.through > MAX_PENDING
+        {
+            return Err(Error::Damaged);
+        }
+        Ok(self)
+    }
+}
+
 pub struct Page {
     pub events: Vec<Event>,
     pub position: Position,
@@ -144,13 +156,7 @@ impl<'a> Stream<'a> {
                 observed: row.get(2)?,
             }),
         ).optional()?.unwrap_or_default();
-        if pos.through > pos.received
-            || pos.received > pos.observed
-            || pos.received - pos.through > MAX_PENDING
-        {
-            return Err(Error::Damaged);
-        }
-        Ok(pos)
+        pos.checked()
     }
 
     /// Remember a snapshot or replay request even if no frame came with it.
@@ -367,4 +373,72 @@ impl<'a> Stream<'a> {
         }
         Ok(Page { events, position })
     }
+}
+
+pub enum Streams<'a> {
+    All,
+    Pending,
+    Session(&'a str),
+}
+
+#[derive(Debug)]
+pub struct StreamEntry {
+    pub ordinal: u64,
+    pub session: String,
+    pub epoch: String,
+    pub position: Position,
+}
+
+impl StreamEntry {
+    pub fn stream(&self) -> Result<Stream<'_>> {
+        Stream::new(&self.session, &self.epoch)
+    }
+
+    pub fn has_pending(&self) -> bool {
+        self.position.through < self.position.received
+    }
+}
+
+/// Start at zero, then pass the last ordinal returned. Pending selects
+/// only contiguous work. Restart each new recovery pass at zero.
+pub fn streams(
+    tx: &Transaction<'_>,
+    scope: Streams<'_>,
+    after: u64,
+    limit: u16,
+) -> Result<Vec<StreamEntry>> {
+    if !(1..=128).contains(&limit) || i64::try_from(after).is_err() {
+        return Err(Error::Invalid);
+    }
+    let (filter, session) = match scope {
+        Streams::All => ("", None),
+        Streams::Pending => ("AND applied < received", None),
+        Streams::Session(id) => ("AND session=?3", Some(id)),
+    };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT ordinal,session,epoch,applied,received,observed
+         FROM transcript_streams JOIN transcript_heads USING(session,epoch)
+         WHERE ordinal>?1 {filter} ORDER BY ordinal LIMIT ?2"
+    ))?;
+    stmt.raw_bind_parameter(1, after)?;
+    stmt.raw_bind_parameter(2, limit)?;
+    if let Some(id) = session {
+        stmt.raw_bind_parameter(3, id)?;
+    }
+    let mut rows = stmt.raw_query();
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        entries.push(StreamEntry {
+            ordinal: row.get(0)?,
+            session: row.get(1)?,
+            epoch: row.get(2)?,
+            position: Position {
+                through: row.get(3)?,
+                received: row.get(4)?,
+                observed: row.get(5)?,
+            }
+            .checked()?,
+        });
+    }
+    Ok(entries)
 }
