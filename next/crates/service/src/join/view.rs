@@ -83,7 +83,7 @@ impl Joined {
             },
         };
         Ok(Summary {
-            issue: self.issue(session)?,
+            issue: self.issue(session, &reg.provider)?,
             session: session.into(),
             provider: reg.provider.clone(),
             start,

@@ -143,17 +143,22 @@ impl Joined {
     }
 
     fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
+        self.db.read_with(|tx| Self::registration_in(tx, session))
+    }
+
+    fn registration_in(
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+    ) -> Result<Option<Registration>> {
         use rusqlite::OptionalExtension;
-        self.db.read_with(|tx| {
-            let bytes = tx
-                .query_row(
-                    "SELECT registration FROM service_sessions WHERE session=?",
-                    [session],
-                    |r| r.get::<_, Vec<u8>>(0),
-                )
-                .optional()?;
-            Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
-        })
+        let bytes = tx
+            .query_row(
+                "SELECT registration FROM service_sessions WHERE session=?",
+                [session],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
     }
 
     fn provider(&self, reg: &Registration) -> Result<Pinned> {
