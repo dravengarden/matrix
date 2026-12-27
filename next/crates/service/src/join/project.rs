@@ -1,6 +1,7 @@
 //! A session owns its Machine checkout for its entire lifetime. The
 //! registration and source pin are committed together, before preparation.
 use super::*;
+pub(crate) mod colocated;
 use rusqlite::{OptionalExtension, Transaction};
 
 #[derive(Clone, Deserialize)]
@@ -29,6 +30,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         session TEXT PRIMARY KEY REFERENCES service_projects(session),
         name TEXT UNIQUE NOT NULL, candidate TEXT, ticket TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS service_colocated(session TEXT PRIMARY KEY REFERENCES service_projects(session),binding BLOB NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS service_tree_names(name TEXT PRIMARY KEY) STRICT;
     INSERT OR IGNORE INTO service_worktrees
         SELECT session,session,NULL,'worktree-'||lower(hex(randomblob(16))) FROM service_projects p WHERE NOT EXISTS(SELECT 1 FROM service_worktrees w WHERE w.session=p.session);",
@@ -203,6 +205,7 @@ pub(crate) fn finish(
 // Hello always carries the list, including when it is empty. Partial
 // inventories without workspaces leave the last advertisement intact.
 pub(super) struct Roots {
+    workspaces: Vec<machine_wire::MachineWorkspace>,
     paths: std::collections::BTreeSet<String>,
     legacy: Option<String>,
     account: Option<String>,
@@ -243,6 +246,7 @@ impl Joined {
             _ => legacy.clone(),
         };
         *self.roots.write().unwrap() = Some(Roots {
+            workspaces: roots.to_vec(),
             paths,
             legacy,
             account,

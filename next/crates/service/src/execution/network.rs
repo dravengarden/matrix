@@ -182,7 +182,9 @@ impl Network {
                 && r.online(&table.lines)
             {
                 launch.cwd = binding.runtime.cwd.clone();
-                launch.execution_binding = Some(Box::new(binding.clone()));
+                launch.execution_binding = Some(Box::new(
+                    machine_wire::execution::LaunchBinding::Split(binding.clone()),
+                ));
                 return Ok(());
             }
             return Err(Error::Busy);

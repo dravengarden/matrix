@@ -104,7 +104,7 @@ impl<L: Ledger> Inner<L> {
             && id
                 .bytes()
                 .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
-            && b.launch.execution_binding.is_none()
+            && b.launch.split_binding().is_none()
             && !v.exited
             && !v.held
             && !v.crashed

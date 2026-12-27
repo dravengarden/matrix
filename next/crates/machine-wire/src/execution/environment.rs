@@ -156,7 +156,7 @@ impl BindingV1 {
     }
 }
 
-fn valid_id(value: &str) -> bool {
+pub(super) fn valid_id(value: &str) -> bool {
     !value.is_empty()
         && value.len() <= 256
         && value
@@ -164,7 +164,7 @@ fn valid_id(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || b"-_.:/".contains(&byte))
 }
 
-fn valid_path(value: &str) -> bool {
+pub(super) fn valid_path(value: &str) -> bool {
     value.starts_with('/')
         && value.len() <= 4096
         && !value.chars().any(char::is_control)

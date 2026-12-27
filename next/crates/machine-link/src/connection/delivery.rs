@@ -315,7 +315,7 @@ impl<L: Ledger> Inner<L> {
             None
         } else {
             let route = self.ledger.session_execution(&stream.binding)?;
-            if route.is_some() != stream.binding.launch.execution_binding.is_some()
+            if route.is_some() != stream.binding.launch.split_binding().is_some()
                 || route
                     .as_ref()
                     .is_some_and(|r| !r.allowed(session, req.action == Action::Start))
@@ -571,6 +571,36 @@ impl<L: Ledger> Link<L> {
                         session_id: session.into(),
                         base_session_id: None,
                     },
+                },
+            })
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    pub fn attest_workspace(
+        &self,
+        conn: Connection,
+        request_id: String,
+        pending: machine_wire::execution::ColocatedPendingV1,
+        expected_cwd: String,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if pending.machine_id != i.machine || !pending.valid() {
+                return Err(Error::Untrusted);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AttestExistingColocated {
+                    request_id,
+                    pending: Box::new(pending),
+                    expected_cwd,
+                    allow_in_place: false,
                 },
             })
         })

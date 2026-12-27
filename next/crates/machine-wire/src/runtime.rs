@@ -122,7 +122,7 @@ pub struct StartSession {
     pub provider_behavior: Option<ProviderBehaviorContract>,
     pub cwd: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub execution_binding: Option<Box<crate::execution::BindingV1>>,
+    pub execution_binding: Option<Box<crate::execution::LaunchBinding>>,
     pub agent_session_id: Option<String>,
     pub system: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -462,4 +462,21 @@ impl std::fmt::Debug for RuntimeEvent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str("RuntimeEvent(..)")
     }
+}
+
+#[test]
+fn colocated_launch_preserves_the_machine_attestation() {
+    let mut launch = serde_json::to_value(StartSession::default()).unwrap();
+    launch["execution_binding"] = serde_json::json!({
+        "schema":1,"phase":"colocated_v1",
+        "pending":{"schema":1,"phase":"colocated_pending_v1","preparation_id":"prep",
+            "machine_id":"worker","workspace_id":"project","session_id":"n-test",
+            "source_path":"/src","account_id":"00000000-0000-4000-8000-000000000001"},
+        "workspace":{"id":"project","worktree_id":"n-test","source_path":"/src","cwd":"/trees/n-test"},
+        "worktree_incarnation":"first"
+    });
+    let decoded = serde_json::from_value::<StartSession>(launch.clone()).unwrap();
+    assert_eq!(serde_json::to_value(decoded).unwrap(), launch);
+    launch["execution_binding"]["mode"] = "in_place_non_git".into();
+    assert!(serde_json::from_value::<StartSession>(launch).is_err());
 }

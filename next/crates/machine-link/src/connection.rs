@@ -536,7 +536,7 @@ impl<L: Ledger> Inner<L> {
             self.retry_reports()?;
         }
         if let Some(router) = self.ledger.execution()
-            && bound.binding.launch.execution_binding.is_some()
+            && bound.binding.launch.split_binding().is_some()
         {
             router.worker(&self.line(), &bound)?;
         }

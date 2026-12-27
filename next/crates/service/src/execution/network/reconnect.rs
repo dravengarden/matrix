@@ -178,7 +178,7 @@ impl Network {
         if r.state == State::Recovering {
             return if v.exited { Ok(()) } else { Err(Error::Stale) };
         }
-        if r.binding.as_ref() != v.binding.launch.execution_binding.as_deref()
+        if r.binding.as_ref() != v.binding.launch.split_binding()
             || r.binding.is_none()
             || epoch.is_empty()
             || epoch.len() > 256

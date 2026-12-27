@@ -509,7 +509,7 @@ pub(super) fn connect(
                     }
                     request.action != Action::Start
                         || (a.generation().is_some()
-                            && peers.prepared(&a.place.machine,&joined,&request.attempt.session)
+                            && peers.prepared(&a.place.machine,&joined,&request.attempt.session,(&a.provider=="antigravity").then_some(&a.provider_account_id))
                             && link.bind(a.binding(&scope, request)).is_ok())
                 };
                 let mut stop = stop;
