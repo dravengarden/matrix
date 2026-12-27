@@ -229,6 +229,24 @@ const cases: Readonly<
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id);
   },
+  // Opened before the live list: the choices come by themselves once connected.
+  async createEarly(context, url, phone) {
+    const page = await opened(context, url, phone);
+    held = 4000;
+    await page.reload();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByRole("button", { name: /new session|create/i }).first().click();
+    const form = page.locator("[data-service-create]");
+    await form.getByText("Cannot load choices", { exact: false }).waitFor();
+    await form.locator('select[aria-label="Project"] option').first().waitFor({ state: "attached" });
+    assert.equal(await form.locator("[role=status]").textContent(), "");
+    commands = [];
+    held = 0;
+    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
+    await settle(page, phone, id);
+  },
   async link(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = "n-elsewhere";

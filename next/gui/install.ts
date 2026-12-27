@@ -10,7 +10,7 @@ import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 import { connecting, settled } from "./waiting.ts";
-import { installPlacements, supported } from "./placements.ts";
+import { CONNECTED, installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { LATER } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
@@ -397,6 +397,7 @@ class Line extends EventTarget {
     if (!this.#both.up.has("new")) return;
     confirmed = 0;
     settled();
+    globalThis.dispatchEvent(new Event(CONNECTED));
   }
 
   #emit(message: Json): void {

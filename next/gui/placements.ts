@@ -23,6 +23,8 @@ interface Ports {
   readonly create: (request: Request, remember?: () => void) => Promise<Response>;
 }
 const pending = "pending-create";
+/** Sent on the page's global scope whenever the live line is complete. */
+export const CONNECTED = "matrix-connected";
 function fill(field: HTMLSelectElement, items: readonly string[]): void {
   field.replaceChildren(...Array.from(new Set(items), (name) => new Option(name, name)));
 }
@@ -84,6 +86,8 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
   const { form, status, provider, account, project, submit, settings } = controls(close);
   let options: Placement[] = [];
   let busy = false;
+  let missed = false;
+  let online = false;
   const matching = () =>
     options.filter((o) => o.provider === provider.value && o.account === account.value);
   function projects() {
@@ -120,18 +124,22 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
     for (const input of [provider, account, project]) input.disabled = true;
     status.textContent = message;
   }
-  async function load() {
+  async function load(): Promise<void> {
     if ((ports.saved.load(pending) ?? "") !== "") {
       ready("A previous creation is unconfirmed. Check its result before starting another.");
       return;
     }
+    missed = true;
+    online = false;
     wait("Loading choices…");
     const response = await ports.call("/v1/projects", { signal: AbortSignal.timeout(30_000) });
     if (!response.ok) {
       ready("Cannot load choices. Check your sign-in and connection.");
-      return;
+      // The line can have completed while this answer was on its way.
+      return online ? load() : undefined;
     }
     const offer: unknown = await response.json();
+    missed = false;
     settings.show(record(offer) && offer["session_options"] === true);
     options = placements(offer);
     fill(
@@ -202,6 +210,12 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
   }
   const failed = () =>
     ready("Could not confirm the result. Check your connection and device storage.");
+  function connected() {
+    if (!form.isConnected) return removeEventListener(CONNECTED, connected);
+    online = true;
+    if (missed && !busy) load().catch(failed);
+  }
+  addEventListener(CONNECTED, connected);
   form.onsubmit = (event) => {
     event.preventDefault();
     send().catch(failed);
