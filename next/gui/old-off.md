@@ -44,4 +44,12 @@ Do not forward unmatched paths to the retired service.
 opens the page against a stand-in service whose list can be late. On phone and
 desktop, in Chromium and WebKit, it creates, opens and reloads a conversation
 that the saved list lacks. It compares the session of each arriving prompt with
-the conversation on the screen. Run it for every changed page.
+the conversation on the screen. It also opens the page with 1.5 and 3 seconds
+for every answer, with four seconds for every third answer, and with a list
+that never comes. Run it for every changed page.
+
+While the page connects, each answer of the service has 15 seconds. The
+sign-in and the watch do not wait for each other. A sign-in that was just
+confirmed is not asked for again. After three seconds without a live
+list the page says that it is connecting. Without an answer in time it counts
+as disconnected and tries again. It sends only after the live list.
