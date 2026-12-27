@@ -258,9 +258,6 @@ async fn closed_turn_releases_controls_even_on_reopen() -> Result<()> {
             .await?;
             assert_eq!(receipt["not_written"], "turn-ended");
             call(svc, prompt()).await?;
-            if kind == "stop" {
-                call(svc, resume()).await?;
-            }
             s.drive("prompt").await?;
             assert_eq!(s.peer.commands().len(), 3);
         }
@@ -570,5 +567,54 @@ async fn concurrent_posts(svc: &Joined) -> Result<()> {
         }
     }
     assert!(accepted >= 1);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn after_stop_the_person_decides_the_exact_queue_once() -> Result<()> {
+    for action in ["empty", "send_all", "drop"] {
+        let mut s = Scene::new().await?;
+        if action != "empty" {
+            call(&s.lab.service, prompt()).await?;
+        }
+        s.queue("stop").await?;
+        s.reconnect(2);
+        s.feed(&ended(2, &s.turn));
+        let svc = &s.lab.service;
+        svc.recover(10).await?;
+        assert!(svc.reserve(SESSION)?.is_none());
+        let mut fresh =
+            json!({"tag":"prompt","session":SESSION,"operation":"fresh","text":"fresh"});
+        if action != "empty" {
+            assert_eq!(
+                history(svc).await?["stopped_queue"]["prompts"],
+                json!(["next"])
+            );
+            fresh["after_stop"] = json!({"action":action,"prompts":["next"]});
+        }
+        call(svc, fresh.clone()).await?;
+        call(svc, fresh).await?;
+        let r = svc
+            .reserve(SESSION)?
+            .expect("new person prompt releases Stop");
+        let expected = if action == "send_all" {
+            "next"
+        } else {
+            "fresh"
+        };
+        assert!(matches!(&r.request().action, Action::Prompt(t) if t==expected));
+        if action == "drop" {
+            drop(r);
+            drop(s.link);
+            let reopened = s.lab.reopen();
+            let h = history(&reopened.service).await?;
+            assert_eq!(h["items"][1]["state"]["tag"], "kept");
+            assert_eq!(h["items"][1]["text"], "next");
+            assert!(
+                matches!(&reopened.service.reserve(SESSION)?.unwrap().request().action,Action::Prompt(t) if t=="fresh")
+            );
+        }
+    }
     Ok(())
 }

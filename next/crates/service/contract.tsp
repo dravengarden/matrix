@@ -14,7 +14,11 @@ alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
 model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; first?: Body; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; }
+alias StoppedQueue = List<Id, 128>;
+enum QueueAction { send_all, drop }
+model QueueView { prompts: StoppedQueue; }
+model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; after_stop?: QueueChoice; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
@@ -87,7 +91,7 @@ alias RecordTag = "record";
 alias ErrorTag = "error";
 model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
 model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
-model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; }
+model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
