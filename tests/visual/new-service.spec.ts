@@ -253,10 +253,17 @@ test("the list shows the mark of each provider", async ({ page }) => {
   await start(page);
   await openList(page);
   for (const name of ["Codex", "Antigravity"])
-    await expect(page.getByRole("img", { name, exact: true }).last()).toBeVisible();
+    // A row is one button, so the mark has no role of its own there.
+    await expect(
+      page.locator(`svg[aria-label="${name}"]`).filter({ visible: true }).first(),
+    ).toBeVisible();
 });
 
 test("a lost connection is not called a missing function", async ({ page }) => {
+  // The pinned WebKit has no push of its own.
+  await page.addInitScript(() => {
+    if (!("PushManager" in window)) Object.assign(window, { PushManager: class {} });
+  });
   await start(page, { pushLost: true });
   await SURFACES["account"]?.(page);
   await expect(page.getByText(/^Connection problem: the new Matrix did not answer/)).toBeVisible();

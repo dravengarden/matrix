@@ -173,13 +173,13 @@ async function type(page: Page, phone: boolean, text: string): Promise<void> {
   if (!phone) await page.keyboard.press("i");
   await page.keyboard.insertText(text);
 }
-/** Everything a person can do to send. A refused attempt must not throw here. */
+/** Everything a person can do to send. A refused attempt must not throw here.
+ *  The menu names the plain send after the queue, so its command is asked for. */
 async function send(page: Page, phone: boolean, timeout: number): Promise<void> {
   const button = page.getByRole("button", { name: phone ? /^send$/i : /Choose delivery mode/ });
   try {
     await button.first().click({ timeout });
-    if (!phone)
-      await page.getByRole("menuitem", { name: "Send", exact: true }).click({ timeout });
+    if (!phone) await page.locator("[role=menuitem][data-delivery-command=next]").click({ timeout });
   } catch {
     if (!phone) await page.keyboard.press("Escape");
   }
