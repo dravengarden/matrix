@@ -329,8 +329,9 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
         }
         // An input owns at most one effect. After a refused start and
         // Resume, the original prompt still owns its first start, even
-        // though service_runs now points to the Resume command.
-        let start_input = if let Some((id, _)) = &link {
+        // though service_runs now points to the Resume command. A prompt
+        // that released a stopped queue owns the write of the first one.
+        let owner = if let Some((id, _)) = &link {
             let revision: u64 = self.service.db.read_with(|tx| {
                 Ok(tx.query_row(
                     "SELECT revision FROM log WHERE actor=? AND input_id=?",
@@ -341,19 +342,14 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
             self.service
                 .db
                 .read(&turn.actor, Some(revision))?
-                .filter(|t| {
-                    t.proposal
-                        .effects
-                        .first()
-                        .is_some_and(|e| e.kind == "start_worker")
-                })
+                .filter(|t| !t.proposal.effects.is_empty())
                 .map(|t| t.input_id)
         } else {
             None
         };
         let binds = link
             .as_ref()
-            .filter(|(id, _)| start_input.as_ref() != Some(id))
+            .filter(|(id, _)| owner.as_ref() != Some(id))
             .map(|(id, effect)| (effect.as_str(), id.as_str()))
             .into_iter()
             .collect::<Vec<_>>();

@@ -604,6 +604,21 @@ async fn after_stop_the_person_decides_the_exact_queue_once() -> Result<()> {
             "fresh"
         };
         assert!(matches!(&r.request().action, Action::Prompt(t) if t==expected));
+        if action == "send_all" {
+            // The new prompt follows when the waiting one is done.
+            let id = r.request().attempt.attempt_id.clone();
+            unknown(r.send(&s.link).await?);
+            s.feed(&ack(&id, true));
+            s.feed(&event(
+                3,
+                json!({"event":"turn_started","turn_id":id,"command_id":id}),
+            ));
+            s.feed(&ended(4, &id));
+            svc.recover(11).await?;
+            let r = svc.reserve(SESSION)?.expect("new prompt");
+            assert!(matches!(&r.request().action, Action::Prompt(t) if *t==*"fresh"));
+            continue;
+        }
         if action == "drop" {
             drop(r);
             drop(s.link);
