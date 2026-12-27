@@ -1,0 +1,779 @@
+use super::*;
+use a::Outcome;
+use ledger::Status;
+
+fn unknown(session: &str, id: &str) -> Unknown {
+    Unknown {
+        reason: None,
+        tag: UnknownTag::Unknown,
+        attempt_id: id.into(),
+        link: format!("/sessions/{session}"),
+    }
+}
+fn starting(id: &str) -> Start {
+    Start::Starting(Starting {
+        tag: StartingTag::Starting,
+        reason: "Waiting for worker readiness.".into(),
+        attempt_id: id.into(),
+    })
+}
+fn waiting(reason: Wait) -> Visible {
+    Visible::Waiting(Waiting {
+        tag: WaitingTag::Waiting,
+        reason,
+    })
+}
+fn can_read(owner: &Principal, reg: &Registration) -> bool {
+    owner == &reg.owner || matches!(owner, Principal::Person(_))
+}
+
+impl Joined {
+    pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        let first = self
+            .db
+            .read(&key(session), Some(self.run_revision(session)?))?;
+        let floor = self.floor_reason(reg);
+        let start = match first {
+            None => Start::Pending(Pending {
+                tag: PendingTag::Waiting,
+                reason: "waiting for admission".into(),
+            }),
+            Some(t) => match t.proposal.effects.first() {
+                None => {
+                    let input = self.message(session, &command(&reg.creation))?;
+                    let gate = &input["admission"];
+                    if gate["held"] == true {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Account is on hold.".into(),
+                        })
+                    } else if gate["spaced"] == false || gate["brake"] == true {
+                        Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: if gate["spaced"] == false {
+                                "Waiting for the next permitted start."
+                            } else {
+                                "Starts are paused."
+                            }
+                            .into(),
+                        })
+                    } else {
+                        Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Start requires review.".into(),
+                        })
+                    }
+                }
+                Some(e) if e.kind != "start_worker" => bail!("unexpected start effect"),
+                Some(e) => match self.db.attempt(&e.effect_id)? {
+                    Some((scope, attempt, _))
+                        if scope != self.scope
+                            || attempt.session != session
+                            || attempt.attempt_id != e.effect_id =>
+                    {
+                        bail!("foreign start")
+                    }
+                    Some((_, _, Some(Outcome::Written(_)))) => Start::Ready(Ready {
+                        tag: ReadyTag::Ready,
+                    }),
+                    Some((_, _, Some(Outcome::NotWritten(n)))) => Start::Refused(Refused {
+                        tag: RefusedTag::Refused,
+                        reason: n.proof,
+                    }),
+                    Some((_, _, Some(Outcome::Unknown(_))))
+                        if self.live_start(session, &e.effect_id) =>
+                    {
+                        starting(&e.effect_id)
+                    }
+                    Some((_, _, Some(Outcome::Unknown(_)))) => {
+                        Start::Unknown(unknown(session, &e.effect_id))
+                    }
+                    None if floor.is_some() => Start::Held(Held {
+                        tag: HeldTag::Held,
+                        reason: floor.clone().unwrap_or_default(),
+                    }),
+                    None => match (self.gate)(session) {
+                        StartGate::CrashUntil(ms) => Start::Pending(Pending {
+                            tag: PendingTag::Waiting,
+                            reason: format!(
+                                "waiting after crashes until {:02}:{:02} UTC",
+                                ms / 3_600_000 % 24,
+                                ms / 60_000 % 60
+                            ),
+                        }),
+                        StartGate::Brake => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Crash brake needs a person to review it.".into(),
+                        }),
+                        StartGate::LoginPending => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Waiting for login confirmation before starting.".into(),
+                        }),
+                        StartGate::AccountHold => Start::Held(Held {
+                            tag: HeldTag::Held,
+                            reason: "Account is on hold.".into(),
+                        }),
+                        _ => self
+                            .waiting_start(session, &e.effect_id)
+                            .unwrap_or_else(|| starting(&e.effect_id)),
+                    },
+                    Some((_, _, None)) => starting(&e.effect_id),
+                },
+            },
+        };
+        let workspace = self.workspace_reason(session, reg)?;
+        let mut start = if let Some(reason) = self
+            .project_reason(
+                session,
+                reg,
+                matches!(start, Start::Starting(_)) && workspace.is_none(),
+            )?
+            .or_else(|| {
+                workspace.clone().filter(|_| {
+                    matches!(
+                        start,
+                        Start::Starting(_) | Start::Pending(_) | Start::Held(_)
+                    )
+                })
+            }) {
+            Start::Held(Held {
+                tag: HeldTag::Held,
+                reason,
+            })
+        } else {
+            start
+        };
+        let mut issue = self.issue(session, reg)?;
+        if let Some(i) = &issue
+            && let Some(detail) = i.reason.strip_prefix("Machine start failed. ")
+        {
+            match &mut start {
+                Start::Refused(r) if i.input_id == r.reason => r.reason = detail.into(),
+                Start::Unknown(u) if i.input_id == u.attempt_id => u.reason = Some(detail.into()),
+                _ => {}
+            }
+        }
+        if issue.is_none() && reg.project().is_some() {
+            issue = self.project_issue(session)?;
+        }
+        if issue.is_none() {
+            issue = workspace.map(|reason| InputIssue {
+                input_id: "workspace".into(),
+                state: IssueState::Held,
+                reason,
+            });
+        }
+        let mut summary = Summary {
+            parent: None,
+            call: None,
+            calls_open: None,
+            steer: None,
+            options: None,
+            title: String::new(),
+            created_ms: 0,
+            changed_ms: 0,
+            last: 0,
+            activity: Activity::Idle,
+            approvals: 0,
+            questions: 0,
+            queued: 0,
+            context: None,
+            project: reg.project().map(str::to_owned),
+            worker: None,
+            issue: issue.or_else(|| {
+                floor.map(|reason| InputIssue {
+                    input_id: "floor".into(),
+                    state: IssueState::Held,
+                    reason,
+                })
+            }),
+            session: session.into(),
+            provider: reg.provider.clone(),
+            start,
+        };
+        self.describe(&mut summary, reg)?;
+        self.option_issue(&mut summary)?;
+        Ok(summary)
+    }
+
+    pub(super) fn open_question(&self, session: &str, id: &str, d: &Value) -> Result<bool> {
+        let q = &d["question"];
+        Ok((d["closed"].is_null() || d["closed"] == false)
+            && (d["answer_id"].is_null() || self.reopen_answer(session, d)?)
+            && q["source"]["attempt_id"] == id
+            && !self.closed(
+                session,
+                id,
+                q["request"].as_str().unwrap_or_default(),
+                q["source"]["sequence"].as_u64().unwrap_or(u64::MAX),
+            )?)
+    }
+
+    fn visible(&self, session: &str, status: Status, state: &Value) -> Result<Visible> {
+        let unavailable = |s: &str| {
+            waiting(Wait::Unavailable(Unavailable {
+                tag: UnavailableTag::Unavailable,
+                reason: s.into(),
+            }))
+        };
+        Ok(match status {
+            Status::Waiting | Status::Evaluated(_)
+                if state.is_null() || self.catalog.pin("session").is_err() =>
+            {
+                unavailable("session Pack unavailable")
+            }
+            Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
+                unavailable("stopped, waiting for a person to resume")
+            }
+            Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
+                tag: QueuedTag::Queued,
+            })),
+            Status::Held(reason) => Visible::Held(Held {
+                tag: HeldTag::Held,
+                reason: reason.trim().chars().take(512).collect(),
+            }),
+            Status::Possible(attempt) => Visible::Sending(Sending {
+                tag: SendingTag::Sending,
+                attempt_id: attempt.attempt_id,
+            }),
+            Status::Recorded(attempt, Outcome::Unknown(_)) => {
+                Visible::Unknown(unknown(session, &attempt.attempt_id))
+            }
+            Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
+                tag: KeptTag::Kept,
+                reason: if n.proof == machine::UNDELIVERED {
+                    "The worker did not send this prompt. You can decide whether to send it again."
+                        .into()
+                } else {
+                    n.proof
+                },
+            }),
+            Status::Recorded(attempt, Outcome::Written(_)) => {
+                let id = attempt.attempt_id;
+                let ended = self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
+                        (session, &id),
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })?;
+                if ended {
+                    match self.answer(session, &id, 0) {
+                        Ok(Some(reply)) => {
+                            return Ok(Visible::Delivered(Delivered {
+                                tag: DeliveredTag::Delivered,
+                                reply: reply.text,
+                                reference: Some(reply.reference),
+                            }));
+                        }
+                        Err(_) => return Ok(Visible::Unknown(unknown(session, &id))),
+                        Ok(None) => {}
+                    }
+                    return Ok(Visible::Ended(Ended {
+                        tag: EndedTag::Ended,
+                        reason: "sent, turn ended without a reply".into(),
+                    }));
+                }
+                // A question the worker closed itself must not hide a later one.
+                let mut open = None;
+                for d in state["decisions"].as_array().into_iter().flatten() {
+                    if self.open_question(session, &id, d)? {
+                        open = Some(d);
+                        break;
+                    }
+                }
+                let approval = match open {
+                    Some(d) => match self.approval(
+                        session,
+                        &id,
+                        &d["question"],
+                        d["answer_id"].is_string(),
+                    ) {
+                        Ok(q) => Some(q),
+                        Err(_) => {
+                            return Ok(Visible::Held(Held {
+                                tag: HeldTag::Held,
+                                reason: "Question unavailable. Review this turn.".into(),
+                            }));
+                        }
+                    },
+                    None => None,
+                };
+                Visible::Running(Running {
+                    tag: RunningTag::Running,
+                    approval,
+                })
+            }
+        })
+    }
+
+    pub(super) fn prompt_status(&self, session: &str, id: &str) -> Result<Status> {
+        let effect: Option<String> = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT attempt FROM service_ops WHERE session=? AND id=?",
+                (session, id),
+                |row| row.get(0),
+            )?)
+        })?;
+        if let Some(effect) = effect
+            && let Some((scope, attempt, result)) = self.db.attempt(&effect)?
+        {
+            ensure!(
+                scope == self.scope && attempt.session == session,
+                "wrong scope"
+            );
+            return Ok(match result {
+                Some(o) => Status::Recorded(attempt, o),
+                None => Status::Possible(attempt),
+            });
+        }
+        Ok(if self.db.needs_review() {
+            Status::Held("review required".into())
+        } else {
+            Status::Waiting
+        })
+    }
+
+    fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
+        let mut operations=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
+             AND NOT EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
+             ORDER BY o.rowid LIMIT 33")?;
+            Ok(stmt.query_map((session,after),|row|Ok((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,row.get::<_,bool>(2)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        let mut next = (operations.len() > 32).then(|| PageCursor {
+            position: operations[31].0,
+        });
+        operations.truncate(32);
+        let actor = key(session);
+        let state = match self.db.read(&actor, None)? {
+            Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
+            None => json!({}),
+        };
+        let summary = self.summary(session, reg)?;
+        let held = summary
+            .issue
+            .as_ref()
+            .filter(|i| i.state == IssueState::Held)
+            .map(|i| i.reason.clone());
+        let mut items = Vec::new();
+        // Leave space for replies and approval details even on pages with
+        // long, heavily escaped prompts. Resume before the first omitted row.
+        let mut budget = crate::MAX_RESPONSE / 2;
+        for (position, id, dropped) in operations {
+            let op = id.strip_prefix("command:").context("invalid operation")?;
+            let data = self.message(session, &id)?;
+            let Some(text) = data["first"]["text"]
+                .as_str()
+                .or_else(|| data["prompt"]["text"].as_str())
+            else {
+                continue;
+            };
+            let more = self.more(session, &id, text)?;
+            let text =
+                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
+            let content = more.and_then(|m| m.content);
+            let steers = self.steers(session, op)?;
+            let size = serde_json::to_vec(&(&text, &content, &steers))?.len();
+            if size > budget && !items.is_empty() {
+                next = Some(PageCursor {
+                    position: position - 1,
+                });
+                break;
+            }
+            budget = budget.saturating_sub(size);
+            let origin = if op.starts_with("notice:") {
+                self.db
+                    .read_with(|tx| calls_notice::origin(tx, session, op))?
+            } else {
+                None
+            };
+            if dropped {
+                items.push(Entry {
+                    content,
+                    origin,
+                    steers: None,
+                    prompt: op.into(),
+                    text,
+                    state: Visible::Kept(Kept {
+                        tag: KeptTag::Kept,
+                        reason: "Removed from the queue by a person.".into(),
+                    }),
+                });
+                continue;
+            }
+            let mut status = self.prompt_status(session, &id)?;
+            if let Some(reason) = &held
+                && matches!(status, Status::Waiting)
+            {
+                status = Status::Held(reason.clone());
+            }
+            let mut visible = match (&summary.start, &status) {
+                (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
+                    tag: KeptTag::Kept,
+                    reason: r.reason.clone(),
+                }),
+                _ => self.visible(session, status, &state)?,
+            };
+            // A pending cancellation still needs a way to deny a question.
+            // Keep the hold on the summary. The route checks the selected
+            // option against the original Machine frame before any write.
+            let question_during_cancel =
+                matches!(&visible, Visible::Running(r) if r.approval.is_some())
+                    && held.is_some()
+                    && summary.issue == self.end_issue(session)?
+                    && self.db.read_with(|tx| {
+                        let Some(v) = machine::view(tx, session)? else {
+                            return Ok(false);
+                        };
+                        Ok(!v.unreachable && !v.exited && tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=?
+                         AND worker=? AND target=? AND effect GLOB 'cancel:*')",
+                        (session,v.binding.epoch,&v.binding.worker,&v.turn),|r|r.get::<_,bool>(0))?)
+                    })?;
+            if let Some(reason) = &held
+                && !summary
+                    .issue
+                    .as_ref()
+                    .is_some_and(|i| i.input_id == "floor")
+                && !question_during_cancel
+                && matches!(visible, Visible::Running(_))
+            {
+                visible = Visible::Held(Held {
+                    tag: HeldTag::Held,
+                    reason: reason.clone(),
+                });
+            }
+            items.push(Entry {
+                content,
+                origin,
+                steers,
+                prompt: op.into(),
+                text,
+                state: visible,
+            });
+        }
+        let stopped_queue = if state["paused_by_stop"] == true && state["cursor"]["stopped"] == true
+        {
+            Some(QueueView {
+                prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
+            })
+        } else {
+            None
+        };
+        Ok(RecordPage {
+            queue: serde_json::from_value(state["cursor"]["queue"].clone())
+                .ok()
+                .map(|prompts| QueueView { prompts }),
+            stopped_queue,
+            next,
+            tag: RecordTag::Record,
+            summary,
+            items,
+        })
+    }
+
+    // Only unsettled attempts need a text comparison. Do not materialize
+    // completed turns and their transcript pages to accept a command.
+    fn check_prompt(&self, session: &str, text: &str) -> Result<()> {
+        use rusqlite::OptionalExtension;
+        let mut after = 0;
+        loop {
+            let page = self.db.unresolved(after, 64)?;
+            if page.is_empty() {
+                return Ok(());
+            }
+            for row in page {
+                after = row.cursor;
+                if row.attempt.session != session {
+                    continue;
+                }
+                let id = self.db.read_with(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT id FROM service_ops WHERE session=? AND attempt=? AND NOT EXISTS(SELECT 1 FROM link_targets WHERE id=service_ops.attempt AND reviewed=1)",
+                            (session, &row.attempt.attempt_id),
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?)
+                })?;
+                if let Some(id) = id {
+                    let body = self.message(session, &id)?;
+                    let original = body["first"]["text"]
+                        .as_str()
+                        .or_else(|| body["prompt"]["text"].as_str())
+                        .context("missing prompt")?;
+                    ensure!(
+                        self.effective_text(
+                            session,
+                            &id,
+                            self.more(session, &id, original)?
+                                .as_ref()
+                                .map_or(original, |m| &m.text)
+                        )? != text,
+                        "unknown attempt"
+                    );
+                }
+            }
+        }
+    }
+
+    pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
+        match r {
+            Request::Withdraw(_) | Request::Reorder(_) => return Ok(()),
+            Request::Replace(x) => return self.check_prompt(session, &x.text),
+            Request::Prompt(x) => return self.check_prompt(session, &x.text),
+            Request::Resume(_) => {
+                ensure!(
+                    !self.db.read_with(|tx| Ok(
+                        machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited)
+                    ))?,
+                    "worker not resolved"
+                );
+                return Ok(());
+            }
+            Request::Stop(_) | Request::Approve(_) => ensure!(
+                self.unreachable_epoch(session)?.is_none(),
+                "not accepted: Worker is not reachable. Use End to check whether the worker stopped."
+            ),
+            _ => bail!("invalid action"),
+        }
+        let latest = self
+            .db
+            .read(&key(session), None)?
+            .context("missing session")?;
+        let state: Value = serde_json::from_str(&latest.proposal.state)?;
+        let current = state["cursor"]["current"].as_str().context("not running")?;
+        let status = self.prompt_status(session, &command(current))?;
+        let Visible::Running(turn) = self.visible(session, status, &state)? else {
+            bail!("not running")
+        };
+        match r {
+            Request::Stop(x) => ensure!(x.prompt == current, "not running"),
+            Request::Approve(x) => ensure!(
+                turn.approval.is_some_and(|q| q.epoch == x.epoch
+                    && q.sequence == x.sequence
+                    && q.request == x.request
+                    && q.options.contains(&x.option)),
+                "stale approval"
+            ),
+            _ => bail!("invalid action"),
+        }
+        Ok(())
+    }
+
+    fn listing(&self, owner: &Principal, after: u64) -> Result<Response> {
+        let mut directory=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT rowid,session,registration FROM service_sessions WHERE rowid>? ORDER BY rowid")?;
+            let mut rows=stmt.query([after])?;
+            let mut out=Vec::new();
+            while let Some(row)=rows.next()?{
+                let reg=serde_json::from_slice(&row.get::<_,Vec<u8>>(2)?)?;
+                if can_read(owner,&reg) && (self.selected.is_none() || self.member(&reg).is_some()){
+                    out.push((row.get::<_,u64>(0)?,row.get::<_,String>(1)?,reg));
+                    if out.len()==201 {break;}
+                }
+            }
+            Ok(out)
+        })?;
+        let next = (directory.len() > 200).then(|| PageCursor {
+            position: directory[199].0,
+        });
+        directory.truncate(200);
+        let sessions = directory
+            .into_iter()
+            .map(|(_, session, reg)| {
+                let service = self.reader(&reg);
+                let mut summary = service.summary(&session, &reg)?;
+                Self::private_issue(owner, &mut summary);
+                Ok(summary)
+            })
+            .collect::<Result<_>>()?;
+        Ok(Response::Listing(Listing {
+            tag: ListingTag::Listing,
+            sessions,
+            next,
+        }))
+    }
+
+    pub(super) fn read(&self, owner: &Principal, r: &Request) -> Result<Response> {
+        let session = match r {
+            Request::ListSessions(q) => {
+                return self.listing(owner, q.after.as_ref().map_or(0, |c| c.position));
+            }
+            Request::ReadReply(h) => &h.session,
+            Request::History(h) => &h.session,
+            Request::Lookup(h) => &h.session,
+            Request::Reasons(h) => &h.session,
+            _ => bail!("not a read"),
+        };
+        let reg = self
+            .find_registration(session)?
+            .filter(|r| can_read(owner, r))
+            .context("missing session")?;
+        if let Request::ReadReply(q) = r {
+            if let Some(reference) = q
+                .reference
+                .strip_prefix(&format!("/sessions/{session}/question/"))
+            {
+                let (seq, attempt) = reference.split_once('/').context("wrong reference")?;
+                let (_, page) = self.question_page(session, attempt, seq.parse()?, q.offset)?;
+                ensure!(page.reference == q.reference, "wrong reference");
+                return Ok(Response::ReplyPage(page));
+            }
+            let prefix = format!("/sessions/{session}/transcript/");
+            let id = q
+                .reference
+                .strip_prefix(&prefix)
+                .context("wrong reference")?;
+            return self
+                .answer(session, id, q.offset)?
+                .map(Response::ReplyPage)
+                .context("missing reply");
+        }
+        let after = match r {
+            Request::History(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Reasons(q) => q.after.as_ref().map_or(0, |c| c.position),
+            Request::Lookup(q) => {
+                // Check receipt existence before reading the page. A restored
+                // journal awaiting review cannot prove non-acceptance.
+                let mut target = command(&q.operation);
+                let receipt = self.db.item(&key(session), &target)?;
+                if let Some(prompt) = self.steer_prompt(session, &q.operation)? {
+                    target = command(&prompt);
+                }
+                let known = q.operation == reg.creation
+                    || self.review_exists(session, &q.operation)?
+                    || receipt.is_some()
+                    || self
+                        .db
+                        .attempt(&q.operation)?
+                        .is_some_and(|(_, a, _)| a.session == *session);
+                if !known {
+                    ensure!(!self.db.needs_review(), "review required");
+                    bail!("never accepted");
+                }
+                // An edit does not add a second prompt to history. Anchor
+                // lookup at the edited submission, even after later edits.
+                if let Some(item) = receipt
+                    && let a::Input::Message(m) = item.input
+                {
+                    let body: Value = serde_json::from_str(&m.payload)?;
+                    if matches!(body["tag"].as_str(), Some("replace" | "withdraw")) {
+                        target = command(body["prompt"].as_str().context("missing prompt")?);
+                    }
+                }
+                self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT coalesce(min(rowid)-1,0) FROM service_ops
+                         WHERE session=? AND (attempt=? OR id=?)",
+                        (session, &q.operation, target),
+                        |row| row.get(0),
+                    )?)
+                })?
+            }
+            _ => 0,
+        };
+        let mut page = self.page(session, &reg, after)?;
+        if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
+            page.summary.worker = self.worker_view(session)?;
+            if page.summary.activity == Activity::Busy {
+                page.summary.steer = self.steer_target(session, &reg)?;
+            }
+            if let Some(worker) = &mut page.summary.worker
+                && worker.state == WorkerState::Ended
+                && self.finishing_end(session)?
+            {
+                worker.state = WorkerState::Ending;
+            }
+        }
+        Self::private_issue(owner, &mut page.summary);
+        if matches!(owner, Principal::Agent(_)) {
+            for entry in &mut page.items {
+                if let Visible::Held(h) = &mut entry.state
+                    && !page
+                        .summary
+                        .issue
+                        .as_ref()
+                        .is_some_and(|i| i.reason == h.reason)
+                {
+                    h.reason = "Person review required.".into();
+                }
+            }
+        }
+        if let Request::Lookup(x) = r {
+            return Ok(Response::LookupResult(LookupResult {
+                not_written: self.not_written(session, &x.operation)?,
+                tag: LookupResultTag::LookupResult,
+                operation: x.operation.clone(),
+                record: page,
+            }));
+        }
+        if matches!(r, Request::Reasons(_)) {
+            page.items
+                .retain(|i| !matches!(i.state, Visible::Delivered(_)))
+        }
+        Ok(Response::RecordPage(page))
+    }
+}
+
+impl Joined {
+    // Use the same target check as End. A prompt ID from the page alone
+    // cannot identify a worker. The command checks again inside its commit.
+    pub(super) fn worker_view(&self, s: &str) -> Result<Option<WorkerView>> {
+        if self.db.needs_review() {
+            return Ok(None);
+        }
+        use rusqlite::OptionalExtension;
+        let target = self.end_target(s)?;
+        self.db.read_with(|tx| {
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            let Some(w) = &v.binding.worker else {
+                return Ok(None);
+            };
+            if v.binding.account != self.scope || v.worker_fault {
+                return Ok(None);
+            }
+            let end: Option<String> = tx
+                .query_row(
+                    "SELECT target FROM service_ends e JOIN service_runs USING(session,epoch)
+                     WHERE session=? AND epoch=? AND e.worker=?",
+                    (s, v.binding.epoch, w),
+                    |row| row.get(0),
+                )
+                .optional()?;
+            if v.exited {
+                let confirmed = tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_hibernated WHERE session=? AND worker=?)",
+                    (s, w),
+                    |r| r.get::<_, bool>(0),
+                )?;
+                if !confirmed && anyway::closed(tx, s, w)? {
+                    return Ok(None);
+                }
+                return Ok(end.map(|attempt_id| WorkerView {
+                    attempt_id,
+                    state: WorkerState::Ended,
+                    reason: None,
+                }));
+            }
+            let Some(id) = end.clone().or(target) else {
+                return Ok(None);
+            };
+            let state = if v.unreachable {
+                WorkerState::Unknown
+            } else if end.is_some() {
+                WorkerState::Ending
+            } else {
+                WorkerState::Available
+            };
+            Ok(Some(WorkerView {
+                attempt_id: id,
+                state,
+                reason: None,
+            }))
+        })
+    }
+}

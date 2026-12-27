@@ -1,0 +1,141 @@
+import { array, record, decodeId, Refusal } from "../crates/service/contract.generated.ts";
+import type { Json } from "./wire.ts";
+
+export interface Choice {
+  readonly model?: string;
+  readonly effort?: string;
+  readonly project: string;
+  readonly account: string;
+  readonly machine: string;
+}
+
+const id = (x: unknown): x is string => typeof x === "string" && !(decodeId(x) instanceof Refusal);
+
+export function choices(raw: unknown, provider: string): Choice[] {
+  if (!record(raw) || !array(raw["projects"]) || !array(raw["accounts"])) return [];
+  const names = new Set<string>();
+  const projects: { name: string; machine: string }[] = [];
+  for (const p of raw["projects"]) {
+    if (!record(p) || !id(p["name"]) || !id(p["machine"]) || names.has(p["name"])) return [];
+    projects.push({ name: p["name"], machine: p["machine"] });
+    names.add(p["name"]);
+  }
+  const scopes = new Set<string>();
+  const options: Choice[] = [];
+  for (const a of raw["accounts"]) {
+    if (!record(a) || !id(a["provider"]) || !id(a["machine"])) return [];
+    const account = a["scope"];
+    if (
+      typeof account !== "string" ||
+      !/^[A-Za-z0-9_-]{1,48}$/.test(account) ||
+      scopes.has(account)
+    )
+      return [];
+    scopes.add(account);
+    if (a["provider"] === provider)
+      for (const p of projects)
+        if (a["machine"] === p.machine)
+          options.push({ account, project: p.name, machine: p.machine });
+  }
+  return options;
+}
+
+// The present dialog can already supply an exact selection. Otherwise let
+// the person select from actual placements, never translate a source path.
+export function preferences(form: HTMLElement) {
+  const box = document.createElement("fieldset");
+  box.hidden = true;
+  const field = (name: string) => {
+    const input = document.createElement("input");
+    input.placeholder = name + " (optional)";
+    input.setAttribute("aria-label", name);
+    input.style.cssText =
+      "display:block;box-sizing:border-box;width:100%;min-height:44px;font-size:16px";
+    input.maxLength = 256;
+    box.append(input);
+    return input;
+  };
+  const model = field("Model"),
+    effort = field("Effort");
+  form.append(box);
+  return {
+    show: (enabled: boolean): void => {
+      box.hidden = !enabled;
+    },
+    read: () =>
+      box.hidden === true
+        ? {}
+        : {
+            ...(model.value.trim() !== "" ? { model: model.value.trim() } : {}),
+            ...(effort.value.trim() !== "" ? { effort: effort.value.trim() } : {}),
+          },
+  };
+}
+export async function choose(
+  options: readonly Choice[],
+  body: Json,
+  signal: AbortSignal,
+  enabled = false,
+): Promise<Choice | undefined> {
+  if (body["project"] !== undefined)
+    return options.find(
+      (o) =>
+        o.project === body["project"] &&
+        o.account === body["provider_account_id"] &&
+        o.machine === body["machine_id"],
+    );
+  if (options.length === 0 || signal.aborted) return undefined;
+  const dialog = document.createElement("dialog");
+  const form = document.createElement("form");
+  form.method = "dialog";
+  const heading = document.createElement("h2");
+  heading.textContent = "New Codex session";
+  form.append(heading);
+  function select(label: string) {
+    const field = document.createElement("label");
+    const input = document.createElement("select");
+    field.append(label + " ", input);
+    form.append(field, document.createElement("br"));
+    return input;
+  }
+  const projects = select("Project");
+  const accounts = select("Account");
+  const machine = document.createElement("p");
+  for (const project of new Set(options.map((o) => o.project)))
+    projects.add(new Option(project, project));
+  function update() {
+    const matches = options.filter((o) => o.project === projects.value);
+    accounts.replaceChildren(...matches.map((o) => new Option(o.account, o.account)));
+    machine.textContent = "Machine · " + (matches[0]?.machine ?? "");
+  }
+  projects.onchange = update;
+  update();
+  const cancel = document.createElement("button");
+  cancel.type = "button";
+  cancel.textContent = "Cancel";
+  const close = () => dialog.close();
+  cancel.onclick = close;
+  const create = document.createElement("button");
+  create.value = "create";
+  create.textContent = "Create in this project";
+  const settings = preferences(form);
+  settings.show(enabled);
+  form.append(machine, cancel, create);
+  dialog.append(form);
+  document.body.append(dialog);
+  try {
+    dialog.showModal();
+    signal.addEventListener("abort", close, { once: true });
+    await new Promise<void>((resolve) =>
+      dialog.addEventListener("close", () => resolve(), { once: true }),
+    );
+    const choice =
+      dialog.returnValue === "create" && !signal.aborted
+        ? options.find((o) => o.project === projects.value && o.account === accounts.value)
+        : undefined;
+    return choice === undefined ? undefined : { ...choice, ...settings.read() };
+  } finally {
+    signal.removeEventListener("abort", close);
+    dialog.remove();
+  }
+}

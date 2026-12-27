@@ -1,0 +1,346 @@
+//! A session owns its Machine checkout for its entire lifetime. The
+//! registration and source pin are committed together, before preparation.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(crate) struct Project {
+    pub name: String,
+    pub machine: String,
+    pub source_path: String,
+}
+
+pub(crate) enum Checkout {
+    Legacy,
+    Prepare(String, String),
+    Ready(String),
+    Failed(String),
+}
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_projects(
+        session TEXT PRIMARY KEY REFERENCES service_sessions(session),
+        machine TEXT NOT NULL, root TEXT NOT NULL, cwd TEXT, failure TEXT,
+        UNIQUE(machine,cwd), CHECK(cwd IS NULL OR failure IS NULL)
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS service_worktrees(
+        session TEXT PRIMARY KEY REFERENCES service_projects(session),
+        name TEXT UNIQUE NOT NULL, candidate TEXT, ticket TEXT NOT NULL
+    ) STRICT;
+    CREATE TABLE IF NOT EXISTS service_tree_names(name TEXT PRIMARY KEY) STRICT;
+    INSERT OR IGNORE INTO service_worktrees
+        SELECT session,session,NULL,'worktree-'||lower(hex(randomblob(16))) FROM service_projects p WHERE NOT EXISTS(SELECT 1 FROM service_worktrees w WHERE w.session=p.session);",
+    )?;
+    Ok(())
+}
+
+impl Registration {
+    // The previous binary understands foreign scopes but not projects. An
+    // encoded placement must never fall back to its fixed working directory.
+    fn project_scope(&self) -> Option<(&str, &str)> {
+        self.scope
+            .as_deref()?
+            .strip_prefix("project/")?
+            .split_once('/')
+    }
+    pub(super) fn account(&self) -> Option<&str> {
+        self.project_scope().map(|x| x.0).or(self.scope.as_deref())
+    }
+    pub(super) fn project(&self) -> Option<&str> {
+        self.project_scope().map(|x| x.1)
+    }
+}
+
+impl Joined {
+    pub(crate) fn with_projects(mut self, projects: &[Project], machine: &str) -> Self {
+        if !projects.is_empty() {
+            self.projects = Some(Arc::new(
+                projects
+                    .iter()
+                    .filter(|p| p.machine == machine)
+                    .map(|p| (p.name.clone(), p.clone()))
+                    .collect(),
+            ));
+        }
+        self
+    }
+
+    pub(super) fn create_scope(&self, c: &Create) -> Result<Option<String>> {
+        match (&self.projects, &c.project) {
+            (None, None) => Ok((self.scope != self.original).then(|| self.scope.clone())),
+            (Some(projects), Some(name)) if projects.contains_key(name) => {
+                ensure!(
+                    self.execution.is_none(),
+                    "not accepted: project requires a local workspace on the worker Machine"
+                );
+                ensure!(
+                    c.session
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b == b'-'),
+                    "invalid session"
+                );
+                Ok(Some(format!("project/{}/{name}", self.scope)))
+            }
+            (Some(_), None) => bail!("not accepted: choose a project"),
+            _ => bail!("not accepted: project unavailable on this Machine"),
+        }
+    }
+    pub(super) fn pin_project(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        reg: &Registration,
+    ) -> Result<()> {
+        ensure!(
+            !tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_tree_names WHERE name=?)",
+                [s],
+                |r| r.get::<_, bool>(0)
+            )?,
+            "reserved worktree name"
+        );
+        if let Some(name) = reg.project() {
+            let p = self
+                .projects
+                .as_ref()
+                .and_then(|ps| ps.get(name))
+                .context("unknown project")?;
+            tx.execute(
+                "INSERT INTO service_projects(session,machine,root) VALUES(?,?,?)",
+                (s, &p.machine, &p.source_path),
+            )?;
+            tx.execute("INSERT INTO service_worktrees VALUES(?1,?1,NULL,'worktree-'||lower(hex(randomblob(16))))",[s])?;
+        }
+        Ok(())
+    }
+    pub(crate) fn checkout(&self, s: &str) -> Result<Checkout> {
+        self.db.read_with(|tx| Self::checkout_in(tx, s))
+    }
+    pub(super) fn checkout_in(tx: &Transaction<'_>, s: &str) -> Result<Checkout> {
+        // A link binding may precede Create. Claim always requires a registration
+        // and checks the committed project again before the first byte.
+        if !Self::registration_in(tx, s)?.is_some_and(|reg| reg.project().is_some()) {
+            return Ok(Checkout::Legacy);
+        }
+        tx.query_row(
+            "SELECT root,cwd,failure,name FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
+            [s],
+            |r| {
+                Ok(if let Some(reason) = r.get(2)? {
+                    Checkout::Failed(reason)
+                } else if let Some(cwd) = r.get(1)? {
+                    Checkout::Ready(cwd)
+                } else {
+                    Checkout::Prepare(r.get(0)?,r.get(3)?)
+                })
+            },
+        )
+        .optional()?
+        .context("missing project binding")
+    }
+    pub(super) fn project_reason(
+        &self,
+        s: &str,
+        reg: &Registration,
+        starting: bool,
+    ) -> Result<Option<String>> {
+        if reg.project().is_none() {
+            return Ok(None);
+        }
+        Ok(match self.checkout(s)? {
+            Checkout::Failed(reason) => Some(reason),
+            Checkout::Prepare(..) if starting => {
+                Some("Preparing the session Git worktree on the Machine.".into())
+            }
+            _ => None,
+        })
+    }
+}
+
+pub(crate) fn finish(
+    db: &Journal,
+    s: &str,
+    machine: &str,
+    root: &str,
+    name: &str,
+    result: Result<(String, bool), String>,
+) -> Result<()> {
+    db.write_with(|tx| {
+        let mut candidate=None;
+        let (cwd, error) = match result {
+            Ok((path,true)) => (Some(path), None),
+            Ok((path,false))=>{
+                let reason=format!("The worktree existed already and may be incomplete. Check it, then choose use or fresh with the issue ID. {path}");
+                candidate=Some(path);
+                (None,Some(reason.chars().take(512).collect()))
+            },
+            Err(reason) => (
+                None,
+                Some(
+                    format!("Worktree preparation failed. Fix the cause and retry with the issue ID. {}", reason.trim())
+                        .chars()
+                        .take(512)
+                        .collect::<String>(),
+                ),
+            ),
+        };
+        ensure!(tx.execute("UPDATE service_worktrees SET candidate=?, ticket='worktree-'||lower(hex(randomblob(16))) WHERE session=? AND name=?",
+            (candidate,s,name))?==1,"stale workspace name");
+        ensure!(
+            tx.execute(
+                "UPDATE service_projects SET cwd=?,failure=?
+            WHERE session=? AND machine=? AND root=? AND cwd IS NULL AND failure IS NULL",
+                (cwd, error, s, machine, root)
+            )? == 1,
+            "stale worktree response"
+        );
+        Ok(())
+    })
+}
+
+// Hello always carries the list, including when it is empty. Partial
+// inventories without workspaces leave the last advertisement intact.
+pub(super) struct Roots {
+    paths: std::collections::BTreeSet<String>,
+    legacy: Option<String>,
+    account: Option<String>,
+}
+
+fn outside(path: &str) -> String {
+    format!("{}{path}", machine_link::UNTRUSTED_WORKSPACE)
+        .chars()
+        .take(512)
+        .collect()
+}
+
+impl Joined {
+    pub(crate) fn advertise(&self, cwd: &str, roots: &[machine_wire::MachineWorkspace]) {
+        if self.execution.is_some() {
+            return;
+        }
+        let paths: std::collections::BTreeSet<_> = roots
+            .iter()
+            .map(|r| r.canonical_path.as_str())
+            .filter(|p| *p == "/" || project_path(p))
+            .map(str::to_owned)
+            .collect();
+        let legacy = (!std::path::Path::new(cwd)
+            .ancestors()
+            .any(|p| p.to_str().is_some_and(|p| paths.contains(p)))
+            || std::path::Path::new(cwd)
+                .components()
+                .any(|c| c == std::path::Component::ParentDir))
+        .then(|| outside(cwd));
+        // Project placements use the exact source root for preparation.
+        // The Machine manages its own separate worktree directory.
+        let account = match &self.projects {
+            Some(projects) if !projects.is_empty() => projects
+                .values()
+                .all(|p| !paths.contains(&p.source_path))
+                .then(|| outside(&projects.first_key_value().unwrap().1.source_path)),
+            _ => legacy.clone(),
+        };
+        *self.roots.write().unwrap() = Some(Roots {
+            paths,
+            legacy,
+            account,
+        });
+        self.wake_dispatch();
+    }
+
+    pub(crate) fn workspace_hold(&self) -> Option<String> {
+        self.roots.read().unwrap().as_ref()?.account.clone()
+    }
+
+    pub(super) fn workspace_reason(&self, s: &str, reg: &Registration) -> Result<Option<String>> {
+        if reg.project().is_none() {
+            return Ok(self
+                .roots
+                .read()
+                .unwrap()
+                .as_ref()
+                .and_then(|r| r.legacy.clone()));
+        }
+        let root: String = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT root FROM service_projects WHERE session=?",
+                [s],
+                |r| r.get(0),
+            )?)
+        })?;
+        Ok(self
+            .roots
+            .read()
+            .unwrap()
+            .as_ref()
+            .filter(|r| !r.paths.contains(&root))
+            .map(|_| outside(&root)))
+    }
+}
+pub(crate) fn project_path(path: &str) -> bool {
+    path.len() <= 4096
+        && !path.contains(char::is_control)
+        && path
+            .strip_prefix('/')
+            .is_some_and(|p| p.split('/').all(|part| !matches!(part, "" | "." | "..")))
+}
+
+impl Joined {
+    pub(super) fn project_issue(&self, s: &str) -> Result<Option<InputIssue>> {
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+            "SELECT ticket,failure FROM service_projects JOIN service_worktrees USING(session)
+             WHERE session=? AND failure IS NOT NULL",[s],|r|Ok(InputIssue{
+                 input_id:r.get(0)?,state:IssueState::Held,reason:r.get(1)?
+             })).optional()?)
+        })
+    }
+
+    // Bind a person's decision and receipt to this one preparation result.
+    pub(super) fn choose_tree(
+        tx: &Transaction<'_>,
+        s: &str,
+        choice: &str,
+        ticket: &str,
+    ) -> Result<()> {
+        let candidate: Option<String> = tx
+            .query_row(
+                "SELECT candidate FROM service_projects JOIN service_worktrees USING(session)
+             WHERE session=? AND ticket=? AND failure IS NOT NULL AND cwd IS NULL",
+                (s, ticket),
+                |r| r.get(0),
+            )
+            .optional()?
+            .context("stale worktree decision")?;
+        let cwd = match (choice, candidate) {
+            ("use", Some(path)) => Some(path),
+            ("fresh", Some(_)) => {
+                // Reserve the name even if a later choice abandons this checkout.
+                // No user-selected session may inherit its directory.
+                let name: String =
+                    tx.query_row("SELECT 'n-tree-'||lower(hex(randomblob(16)))", [], |r| {
+                        r.get(0)
+                    })?;
+                ensure!(
+                    tx.execute(
+                        "INSERT INTO service_tree_names SELECT ?1 WHERE NOT EXISTS
+                    (SELECT 1 FROM service_sessions WHERE session=?1)",
+                        [&name]
+                    )? == 1,
+                    "worktree name taken"
+                );
+                tx.execute(
+                    "UPDATE service_worktrees SET name=?,candidate=NULL WHERE session=?",
+                    (&name, s),
+                )?;
+                None
+            }
+            ("retry", None) => None,
+            _ => bail!("wrong worktree decision"),
+        };
+        ensure!(tx.execute("UPDATE service_projects SET cwd=?, failure=NULL WHERE session=? AND cwd IS NULL AND failure IS NOT NULL",(cwd,s))?==1,"worktree changed");
+        Ok(())
+    }
+}

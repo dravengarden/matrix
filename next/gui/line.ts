@@ -1,0 +1,713 @@
+import { Actions, type Outcome } from "./actions.ts";
+// The GUI keeps its connection code. This object stands where its server line was
+// and answers from the new service instead.
+import { array } from "../crates/service/contract.generated.ts";
+import { prepare } from "./uploads.ts";
+import type {
+  T_Approval,
+  T_Entry,
+  T_RecordPage,
+  T_PageCursor,
+  T_Summary,
+} from "../crates/service/contract.generated.ts";
+import { CallChildren, newSession, Service } from "./service.ts";
+import {
+  type Json,
+  type Frame,
+  type Page,
+  Projection,
+  shown,
+  edgeKey,
+  priorEdges,
+} from "./wire.ts";
+
+type Send = (message: Json) => void;
+interface Known {
+  /** Last transcript position handed to the GUI. */
+  position: number;
+  projection: Projection;
+  pending: Promise<void>;
+  notices: Map<string, T_Entry>;
+  record: T_RecordPage | undefined;
+  context: Json;
+  options: unknown;
+}
+
+const waitingApproval = (item: T_Entry): T_Approval | undefined => {
+  if (item.state.tag === "running") return item.state.approval;
+  return item.state.tag === "waiting" && item.state.reason.tag === "approval"
+    ? item.state.reason
+    : undefined;
+};
+const active = (item: T_Entry): boolean =>
+  item.state.tag === "running" ||
+  item.state.tag === "sending" ||
+  waitingApproval(item) !== undefined;
+const queued = (item: T_Entry): boolean =>
+  item.state.tag === "held" ||
+  (item.state.tag === "waiting" &&
+    item.state.reason.tag !== "approval" &&
+    item.state.reason.tag !== "unknown");
+// Text the service kept without sending. Shown as a draft, so it can be read and sent again.
+const kept = (item: T_Entry): boolean => item.state.tag === "kept" && item.origin === undefined;
+const row = async (item: T_Entry, service: Service): Promise<Json> => ({
+  id: item.prompt,
+  text: item.text,
+  content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
+  ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
+  ...(item.origin === undefined
+    ? { cmid: item.prompt }
+    : { origin: { kind: "cowboy", source: "call" } }),
+});
+
+// A doubtful send is neither a draft nor a queued prompt. Keep its text
+// beside the warning without making it available to the queue dispatcher.
+function waitingReason({ state, text, origin }: T_Entry): string[] {
+  if (origin !== undefined && state.tag === "kept")
+    return ["Call notice retained. " + state.reason + " " + text];
+  const evidence = state.tag === "waiting" ? state.reason : state;
+  switch (evidence.tag) {
+    case "unknown":
+      return ["Delivery unconfirmed. Check before sending again. " + text];
+    case "held":
+    case "kept":
+    case "unavailable":
+      return [evidence.reason];
+    case "queued":
+    case "approval":
+    case "delivered":
+    case "sending":
+    case "running":
+    case "ended":
+      return [];
+  }
+}
+
+function status(summary: T_Summary): string {
+  switch (summary.start.tag) {
+    case "refused":
+    case "unknown":
+      return "crashed";
+    case "held":
+    case "waiting":
+    case "starting":
+      return "starting";
+    case "ready":
+      if (summary.activity === "busy" || summary.activity === "stopping") return "busy";
+      if (summary.activity === "starting") return "starting";
+      return summary.worker?.state === "ended" ? "exited" : "running";
+  }
+}
+
+type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
+
+export class Matrix {
+  readonly #receipts: Receipts | undefined;
+  readonly #service: Service;
+  readonly #actions: Actions;
+  readonly #sessions = new Map<string, Known>();
+  readonly #children = new CallChildren();
+  readonly #opened = new Set<string>();
+  readonly #pending = new Map<string, string>();
+  readonly #posted = new Set<string>();
+  #generation = 0;
+  #version = Date.now();
+  #send: Send | undefined;
+
+  constructor(service: Service, receipts?: Receipts) {
+    this.#receipts = receipts;
+    this.#service = service;
+    this.#actions = new Actions(service);
+  }
+
+  #known(session: string): Known {
+    const found = this.#sessions.get(session);
+    if (found !== undefined) return found;
+    const fresh: Known = {
+      position: 0,
+      projection: new Projection(),
+      pending: Promise.resolve(),
+      notices: new Map(),
+      record: undefined,
+      context: {},
+      options: undefined,
+    };
+    this.#sessions.set(session, fresh);
+    return fresh;
+  }
+
+  // Snapshot, live tail and command confirmations share one cursor per session.
+  #serial<T>(session: string, run: () => Promise<T>): Promise<T> {
+    if (!newSession(session)) throw new Error("Invalid new session.");
+    const known = this.#known(session);
+    const result = known.pending.then(run);
+    known.pending = result.then(
+      () => {},
+      () => {},
+    );
+    return result;
+  }
+
+  async #history(session: string): Promise<T_RecordPage> {
+    let after: T_PageCursor | undefined;
+    const items: T_Entry[] = [];
+    for (;;) {
+      const answer = await this.#service.command({
+        tag: "history",
+        session,
+        ...(after === undefined ? {} : { after }),
+      });
+      if (
+        answer.tag !== "ok" ||
+        answer.response.tag !== "record" ||
+        answer.response.summary.session !== session
+      )
+        throw new Error("Session history is unavailable.");
+      const page = answer.response;
+      items.push(...page.items);
+      if (page.next === undefined) {
+        const complete = { ...page, items };
+        const known = this.#known(session);
+        known.record = complete;
+        for (const item of items)
+          if (item.origin !== undefined) known.notices.set(item.prompt, item);
+        return complete;
+      }
+      if (page.next.position <= (after?.position ?? 0)) throw new Error("Invalid history cursor.");
+      after = page.next;
+    }
+  }
+
+  #meta(summary: T_Summary): Json {
+    const { approvals, questions, context, start } = summary;
+    const call = this.#children.observe(summary) ? summary.call : undefined;
+    const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
+    let title: string = summary.title.length > 0 ? summary.title : summary.session;
+    const reasons = new Set(
+      this.#sessions.get(summary.session)?.record?.items.flatMap(waitingReason),
+    );
+    if (call !== undefined) {
+      const state = call.state === "needs_person" ? "needs a person" : call.state;
+      title = (call.purpose === "review" ? "Review" : "Task") + " " + state + " · " + title;
+      if (needsPerson)
+        reasons.add(
+          call.state === "unclear"
+            ? "Call outcome unclear. A person must look."
+            : "Call needs a person.",
+        );
+      if (call.notice === "owed") reasons.add("Call notice pending.");
+      if (call.notice === "dropped") reasons.add("Call notice was not sent.");
+    }
+    for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])
+      for (const steer of item.steers ?? [])
+        reasons.add(
+          "Steer · " +
+            steer.state.replaceAll("_", " ") +
+            (steer.reason !== undefined ? " · " + steer.reason : "") +
+            " · " +
+            steer.text,
+        );
+    if (summary.issue !== undefined) reasons.add(summary.issue.reason);
+    if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
+    if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
+    return {
+      ...this.#actions.show(summary),
+      id: summary.session,
+      provider: summary.provider,
+      machine_id: "local",
+      cwd: summary.project ?? "",
+      workspace_name: summary.project ?? summary.provider,
+      title,
+      ...(call === undefined
+        ? {}
+        : { parent_session_id: summary.parent, parent_relation: "spawned" }),
+      created_at_ms: summary.created_ms,
+      status: status(summary),
+      origin: "web",
+      ...(needsPerson
+        ? { attention: { approvals, questions, other: 1 } }
+        : approvals + questions === 0
+          ? {}
+          : { attention: { approvals, questions } }),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
+      ...this.#sessions.get(summary.session)?.context,
+      ...(context === undefined ? {} : { context_used: context.used, context_size: context.size }),
+    };
+  }
+
+  // Missing rows cause the GUI to prune drafts. Publish only a complete listing.
+  async #listing(): Promise<T_Summary[]> {
+    const rows = new Map<string, T_Summary>();
+    let after: T_PageCursor | undefined;
+    for (;;) {
+      const result = await this.#service.command({
+        tag: "list",
+        ...(after === undefined ? {} : { after }),
+      });
+      if (result.tag !== "ok" || result.response.tag !== "listing")
+        throw new Error("Session list unavailable.");
+      for (const row of result.response.sessions) {
+        if (!newSession(row.session) || rows.has(row.session))
+          throw new Error("Invalid session list.");
+        rows.set(row.session, row);
+      }
+      const next = result.response.next;
+      if (next === undefined) return [...rows.values()];
+      if (next.position <= (after?.position ?? 0)) throw new Error("Invalid list cursor.");
+      after = next;
+    }
+  }
+
+  async #queue(record: T_RecordPage, confirmed: readonly string[]): Promise<Json> {
+    this.#version += 1;
+    return {
+      type: "sync_patch",
+      state: `queue:${record.summary.session}`,
+      version: this.#version,
+      value: {
+        queue: await Promise.all(
+          record.items.filter(queued).map((item) => row(item, this.#service)),
+        ),
+        drafts: await Promise.all(
+          record.items.filter(kept).map((item) => row(item, this.#service)),
+        ),
+      },
+      confirmed,
+    };
+  }
+
+  async connect(send: Send, offers?: unknown): Promise<void> {
+    this.#actions.reset(offers);
+    const generation = ++this.#generation;
+    const rows = await this.#listing();
+    if (generation !== this.#generation) return;
+    send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    send({ type: "machines", revision: 1, machines: [], resync: true });
+    for (const [state, value] of [
+      ["title", {}],
+      ["order", []],
+      ["workspace-order", []],
+      ["folders", { folders: [], placement: {} }],
+    ] as const)
+      send({ type: "sync_patch", state, version: 1, value, confirmed: [], resync: true });
+    this.#send = send;
+    send({ type: "bootstrap_complete" });
+  }
+
+  close(): void {
+    this.#generation++;
+    this.#send = undefined;
+  }
+
+  async *watch(signal: AbortSignal): AsyncGenerator<string | null> {
+    let initial = true;
+    for await (const notice of this.#service.watch(signal)) {
+      if (signal.aborted) return;
+      if (initial && notice !== null) throw new Error("Missing watch greeting.");
+      if (!initial && notice === null) {
+        const rows = await this.#listing();
+        if (signal.aborted) return;
+        this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+        for (const row of rows) {
+          if (signal.aborted) return;
+          if (!this.#opened.has(row.session)) continue;
+          const known = this.#known(row.session);
+          if (
+            row.last > known.position ||
+            JSON.stringify(row) !== JSON.stringify(known.record?.summary)
+          )
+            await this.changed(row.session);
+        }
+      }
+      initial = false;
+      yield notice;
+    }
+  }
+
+  async #prior(session: string, from: number, missing: Set<string>) {
+    const projection = new Projection();
+    let before = from;
+    while (missing.size !== 0) {
+      const page = await this.#service.transcript(session, { before });
+      for (const frame of page.events.toReversed()) {
+        const result = shown(session, frame);
+        if (result.tag !== "envelope") continue;
+        const key = edgeKey(result.envelope);
+        if (key !== undefined && missing.delete(key))
+          projection.keep(result.envelope, result.notice);
+      }
+      before = page.events[0]?.position ?? page.first;
+      if (before <= page.first) break;
+    }
+    return projection;
+  }
+
+  // A metadata-only page must not make earlier rows unreachable.
+  async #window(session: string, before?: number) {
+    const pages: Page[] = [];
+    for (;;) {
+      const page = await this.#service.transcript(session, before === undefined ? {} : { before });
+      pages.unshift(page);
+      const from = page.events[0]?.position ?? page.first;
+      const reached = from <= page.first;
+      const rows = page.events.flatMap((event) => {
+        const result = this.#shown(session, event);
+        return result.tag === "envelope" ? [result.envelope] : [];
+      });
+      if (reached) return { pages, from, reached, projection: new Projection() };
+      if (rows.length > 0) {
+        const projection = await this.#prior(session, from, priorEdges(rows));
+        const check = projection.copy();
+        if (rows.some((row) => check.keep(row))) return { pages, from, reached, projection };
+      }
+      before = from;
+    }
+  }
+
+  // Only a service receipt establishes origin. A prefix is a hint that
+  // history may have advanced while the transcript request was in flight.
+  async #noticeHistory(session: string, pages: readonly Page[]): Promise<void> {
+    const known = this.#known(session);
+    if (
+      !pages.some((page) =>
+        page.events.some(
+          (e) =>
+            e.prompt?.startsWith("notice:") === true &&
+            known.record?.items.some((item) => item.prompt === e.prompt) !== true,
+        ),
+      )
+    )
+      return;
+    await this.#history(session);
+  }
+
+  #shown(session: string, event: Frame) {
+    const entry =
+      event.prompt === undefined
+        ? undefined
+        : this.#sessions.get(session)?.notices.get(event.prompt);
+    return shown(
+      session,
+      event,
+      entry?.origin === undefined
+        ? undefined
+        : { entry, href: this.#children.link(session, entry.origin.child) },
+    );
+  }
+
+  async bootstrap(session: string): Promise<Json | undefined> {
+    return this.#serial(session, async () => {
+      const history = await this.#history(session);
+      const { pages, reached, projection } = await this.#window(session);
+      await this.#noticeHistory(session, pages);
+      this.#known(session).projection = projection;
+      const events = pages.flatMap((page) => this.#take(session, page, false));
+      this.#opened.add(session);
+      const known = this.#known(session);
+      if ("options" in history.summary && history.summary.last >= known.position)
+        known.options = history.summary.options;
+      const { options } = known;
+      return {
+        messages: [
+          { type: "snapshot", session_id: session, events, reached_start: reached },
+          ...(options === undefined
+            ? []
+            : [{ type: "config_options", session_id: session, options }]),
+          await this.#queue(history, []),
+          { type: "session_updated", session: this.#meta(history.summary) },
+        ],
+      };
+    });
+  }
+
+  async older(session: string, before: number): Promise<Json> {
+    const { pages, from, reached, projection } = await this.#window(session, before);
+    await this.#noticeHistory(session, pages);
+    return {
+      events: pages.flatMap((page) =>
+        page.events.flatMap((event) => {
+          const result = this.#shown(session, event);
+          return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
+            ? [result.envelope]
+            : [];
+        }),
+      ),
+      next_before_seq: reached ? null : from,
+      reached_start: reached,
+    };
+  }
+
+  #take(session: string, page: Page, live: boolean): Json[] {
+    const known = this.#known(session);
+    const events: Json[] = [];
+    for (const event of page.events) {
+      const result = this.#shown(session, event);
+      switch (result.tag) {
+        case "envelope":
+          if (!known.projection.keep(result.envelope, result.notice)) break;
+          if (live) this.#send?.({ type: "event", envelope: result.envelope });
+          else events.push(result.envelope);
+          break;
+        case "options":
+          known.options = result.options;
+          if (live)
+            this.#send?.({ type: "config_options", session_id: session, options: result.options });
+          break;
+        case "context":
+          known.context = {
+            context_used: result.used,
+            context_size: result.size,
+            usage: {
+              used: result.used,
+              size: result.size,
+              raw: result.raw,
+              observed_at_ms: result.at,
+            },
+          };
+          break;
+        case "error":
+          if (live) this.#error(session, result.message);
+          break;
+        case "nothing":
+          break;
+      }
+      known.position = Math.max(known.position, event.position);
+    }
+    return events;
+  }
+
+  async changed(session: string): Promise<void> {
+    const generation = this.#generation;
+    return this.#serial(session, async () => {
+      const known = this.#known(session);
+      if (this.#opened.has(session)) {
+        let until: number | undefined;
+        for (;;) {
+          const page = await this.#service.transcript(session, { after: known.position });
+          if (this.#generation !== generation) return;
+          await this.#noticeHistory(session, [page]);
+          if (this.#generation !== generation) return;
+          until ??= page.last;
+          this.#take(session, page, true);
+          if (known.position >= until) break;
+          if (page.events.length === 0) throw new Error("Transcript moved backwards.");
+        }
+      }
+      const history = await this.#history(session);
+      if (this.#generation !== generation) return;
+      const summary = history.summary;
+      if (
+        "options" in summary &&
+        summary.last >= known.position &&
+        JSON.stringify(summary.options) !== JSON.stringify(known.options)
+      ) {
+        known.options = summary.options;
+        this.#send?.({ type: "config_options", session_id: session, options: known.options });
+      }
+      this.#send?.({ type: "session_updated", session: this.#meta(summary) });
+      this.#send?.(await this.#queue(history, []));
+    });
+  }
+
+  async receive(message: Json): Promise<void> {
+    const session = message["session_id"];
+    if (message["type"] === "connection_probe") {
+      this.#send?.(message);
+      return;
+    }
+    if (typeof session !== "string" || !newSession(session)) return;
+    try {
+      await this.#receive(session, message);
+    } catch {
+      this.#error(session, "Unconfirmed. Check the conversation first.");
+    }
+  }
+
+  async #receive(session: string, message: Json): Promise<void> {
+    switch (message["type"]) {
+      case "submit":
+        return this.#submit(session, message);
+      case "set_config_option": {
+        const reason = await this.#actions.set(session, message);
+        if (reason !== undefined) this.#error(session, reason);
+        return;
+      }
+      case "permission": {
+        const matches = this.#known(session).record?.items.filter(
+          (entry) => waitingApproval(entry)?.request === message["request_id"],
+        );
+        const item = matches?.length === 1 ? matches[0] : undefined;
+        const question = item === undefined ? undefined : waitingApproval(item);
+        if (
+          question === undefined ||
+          !question.options.some((option) => option === message["option_id"])
+        )
+          return this.#error(session, "No single open question matches this choice.");
+        await this.#act(session, {
+          tag: "approve",
+          operation: `c-${crypto.randomUUID()}`,
+          session,
+          epoch: question.epoch,
+          sequence: question.sequence,
+          request: question.request,
+          option: message["option_id"],
+        });
+        return;
+      }
+      case "cancel": {
+        const running = this.#known(session).record?.items.filter(active);
+        const item = running?.length === 1 ? running[0] : undefined;
+        if (item === undefined) return this.#error(session, "Nothing is running.");
+        await this.#act(session, {
+          tag: "stop",
+          operation: `c-${crypto.randomUUID()}`,
+          session,
+          prompt: item.prompt,
+        });
+        return;
+      }
+      case "open_session":
+        return;
+      default:
+        // Never silent: what the service cannot do yet is said, not swallowed.
+        return this.#error(session, "Not available in the new system yet.");
+    }
+  }
+
+  async steer(session: string, prompt: string, text: string, operation: string): Promise<Outcome> {
+    try {
+      return await this.#actions.steer(
+        session,
+        prompt,
+        text,
+        operation,
+        this.#receipts ?? window.localStorage,
+      );
+    } catch {
+      return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
+    }
+  }
+  async #submit(session: string, message: Json): Promise<void> {
+    const operation = message["cmid"];
+    if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
+    const reject = (reason: string): void =>
+      this.#send?.({
+        type: "command_result",
+        session_id: session,
+        cmid: operation,
+        outcome: "rejected",
+        message: reason,
+      });
+    const content = message["content"];
+    if (message["force"] === true || message["front"] === true || message["wrap_up"] === true)
+      return reject("Only submission for the next turn is supported.");
+    // The GUI can replay its outbox even after a page restart. Mark before
+    // calling fetch. A cut, including one before the write, permits lookup only.
+    const key = "matrix.submit." + JSON.stringify([session, operation]);
+    const storage =
+      this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
+    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    // Mark an attachment synchronously, before hashing yields to another
+    // outbox replay. A replay missing any block must not post just the text.
+    const pending = (): string | undefined =>
+      storage?.getItem(key) === "" ? undefined : (storage?.getItem(key) ?? this.#pending.get(key));
+    const markPending = (mark: string): void => {
+      storage?.setItem(key, mark);
+      this.#pending.set(key, mark);
+    };
+    const hasParts = array(content) && content.length > 0;
+    if (
+      !sent() &&
+      !this.#actions.uploads &&
+      (hasParts ||
+        (typeof message["text"] === "string" &&
+          new TextEncoder().encode(message["text"]).length > 8192))
+    )
+      return reject("Attachments and long prompts are unavailable. Nothing sent.");
+    if (!sent() && pending() === undefined && hasParts) markPending("upload");
+    if (!sent() && pending() !== undefined && !hasParts)
+      return reject("Missing attachments. Nothing sent.");
+    const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
+    if (parts === undefined)
+      return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
+    const refs = parts.map((p) => p.part);
+    if (!sent()) {
+      const previous = pending();
+      const mark = JSON.stringify(refs);
+      if (
+        previous !== undefined &&
+        (refs.length === 0 || (previous.startsWith("[") && previous !== mark))
+      )
+        return reject("Attachments changed. Nothing sent.");
+      if (parts.length > 0) markPending(mark);
+      for (const part of parts)
+        if (!(await this.#service.upload(part))) {
+          if (sent()) break;
+          return reject(
+            "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
+          );
+        }
+    }
+    const already = sent();
+    if (!already) {
+      storage?.setItem(key, "1");
+      this.#posted.add(key);
+      this.#pending.delete(key);
+    }
+    const answer = await this.#service.command(
+      already
+        ? { tag: "lookup", operation, session }
+        : {
+            tag: "prompt",
+            operation,
+            session,
+            text: message["text"],
+            ...(refs.length > 0 ? { content: refs } : {}),
+          },
+    );
+    if (!already && answer.tag === "signed_out") {
+      this.#posted.delete(key);
+      if (storage?.removeItem !== undefined) storage.removeItem(key);
+      else storage?.setItem(key, "");
+      return reject("Sign in again. Your prompt was not sent.");
+    }
+    if (!already && answer.tag === "refused") return reject(answer.reason);
+    const response = answer.tag === "ok" ? answer.response : undefined;
+    const confirmed = already
+      ? response?.tag === "lookup_result" &&
+        response.operation === operation &&
+        response.record.summary.session === session &&
+        response.record.items.some(
+          (item) =>
+            item.prompt === operation &&
+            item.text === message["text"] &&
+            JSON.stringify(item.content ?? []) === JSON.stringify(refs),
+        )
+      : response?.tag === "accepted" &&
+        response.operation === operation &&
+        response.session === session;
+    if (!confirmed)
+      return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+    await this.#serial(session, async () => {
+      const history = await this.#history(session);
+      this.#send?.(await this.#queue(history, [operation]));
+    });
+  }
+
+  async #act(session: string, request: Json): Promise<void> {
+    const answer = await this.#service.command(request);
+    if (answer.tag === "refused") return this.#error(session, answer.reason);
+    if (
+      answer.tag !== "ok" ||
+      answer.response.tag !== "accepted" ||
+      answer.response.operation !== request["operation"] ||
+      answer.response.session !== session
+    )
+      return this.#error(session, "Unconfirmed. Check the conversation first.");
+    await this.changed(session);
+  }
+
+  #error(session: string, message: string): void {
+    this.#send?.({ type: "error", session_id: session, message });
+  }
+}

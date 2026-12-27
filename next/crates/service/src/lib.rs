@@ -1,0 +1,341 @@
+//! Public HTTP contract shared by the transport and its clients.
+mod account_client;
+#[cfg(feature = "server")]
+pub mod execution;
+pub mod generated;
+pub use account_client::account;
+pub use account_client::generated as account_contract;
+use generated::*;
+
+#[cfg(feature = "server")]
+pub mod fake;
+#[cfg(feature = "server")]
+pub mod host;
+#[cfg(feature = "server")]
+pub mod http;
+#[cfg(feature = "server")]
+pub mod join;
+#[cfg(feature = "server")]
+mod presentation;
+
+pub const PATH: &str = "/v1/commands";
+pub const MAX_RESPONSE: usize = 4 * 1024 * 1024;
+
+pub fn problem(field: &str, rule: &str, value: &str) -> Problem {
+    Problem {
+        tag: ErrorTag::Error,
+        field: field.into(),
+        rule: rule.into(),
+        value: value.chars().take(120).collect(),
+    }
+}
+
+fn id(field: &str, value: &str) -> Result<(), Problem> {
+    if value.len() <= 128
+        && value
+            .as_bytes()
+            .first()
+            .is_some_and(u8::is_ascii_alphanumeric)
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"_.:-".contains(&b))
+    {
+        Ok(())
+    } else {
+        Err(problem(
+            field,
+            "1..128 ASCII letters, digits or _ . : - starting with a letter or digit",
+            value,
+        ))
+    }
+}
+
+const MAX_COUNT: u64 = 9_007_199_254_740_991;
+
+fn text(field: &str, value: &str) -> Result<(), Problem> {
+    if value.trim().is_empty() || value.chars().count() > 8192 {
+        return Err(problem(
+            field,
+            "nonblank, at most 8192 characters",
+            &format!("{} bytes", value.len()),
+        ));
+    }
+    Ok(())
+}
+
+fn prompt_text(value: &str, content: Option<&Attachments>) -> Result<(), Problem> {
+    if value.len() > 262144
+        || (value.trim().is_empty() && content.is_none_or(Vec::is_empty))
+        || content
+            .is_some_and(|c| c.is_empty() || c.len() > 8 || c.iter().any(|p| p.digest.len() != 64))
+    {
+        return Err(problem(
+            "text",
+            "expected prompt up to 256 KiB or valid attachments",
+            "",
+        ));
+    }
+    Ok(())
+}
+impl Request {
+    fn edited_order(&self, mut order: Vec<Id>) -> Option<Vec<Id>> {
+        match self {
+            Self::Withdraw(x) => {
+                order.remove(order.iter().position(|id| id == &x.prompt)?);
+            }
+            Self::Replace(x) if order.contains(&x.prompt) => {}
+            Self::Reorder(x) if order == x.expected => {
+                order.sort_unstable();
+                let mut sorted = x.prompts.clone();
+                sorted.sort_unstable();
+                if order != sorted {
+                    return None;
+                }
+                return Some(x.prompts.clone());
+            }
+            _ => return None,
+        }
+        Some(order)
+    }
+
+    pub fn key(&self) -> Option<(&str, &str)> {
+        match self {
+            Self::SetOption(x) => Some((&x.operation, &x.session)),
+            Self::Create(x) => Some((&x.operation, &x.session)),
+            Self::Prompt(x) => Some((&x.operation, &x.session)),
+            Self::Dismiss(x) => Some((&x.operation, &x.session)),
+            Self::Reevaluate(x) => Some((&x.operation, &x.session)),
+            Self::EndAnyway(x) => Some((&x.operation, &x.session)),
+            Self::EndWorker(x) => Some((&x.operation, &x.session)),
+            Self::Resume(x) => Some((&x.operation, &x.session)),
+            Self::Reorder(x) => Some((&x.operation, &x.session)),
+            Self::Replace(x) => Some((&x.operation, &x.session)),
+            Self::Withdraw(x) => Some((&x.operation, &x.session)),
+            Self::Steer(x) => Some((&x.operation, &x.session)),
+            Self::Stop(x) => Some((&x.operation, &x.session)),
+            Self::Approve(x) => Some((&x.operation, &x.session)),
+            Self::ReadReply(_)
+            | Self::Lookup(_)
+            | Self::ListSessions(_)
+            | Self::History(_)
+            | Self::Reasons(_) => None,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), Problem> {
+        if let Some((op, session)) = self.key() {
+            id("operation", op)?;
+            id("session", session)?;
+        }
+        match self {
+            Self::Create(x) => {
+                id("provider", &x.provider)?;
+                if let Some(project) = &x.project {
+                    id("project", project)?;
+                }
+                if let Some(first) = &x.first {
+                    prompt_text(first, None)?;
+                }
+                Ok(())
+            }
+            Self::Prompt(x) => prompt_text(&x.text, x.content.as_ref()),
+            Self::Reevaluate(Reevaluate { input_id, .. })
+            | Self::Dismiss(Dismiss { input_id, .. }) => {
+                if valid_detail(input_id) {
+                    Ok(())
+                } else {
+                    Err(problem("input_id", "expected held input", ""))
+                }
+            }
+            Self::EndAnyway(x) => id("end_id", &x.end_id),
+            Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
+            Self::SetOption(x) => id("option", &x.option),
+            Self::Resume(_) => Ok(()),
+            Self::Withdraw(x) => id("prompt", &x.prompt),
+            Self::Replace(x) => {
+                id("prompt", &x.prompt)?;
+                text("text", &x.text)
+            }
+            Self::Reorder(x) => {
+                for (name, ids) in [("expected", &x.expected), ("prompts", &x.prompts)] {
+                    if ids.len() > 128 {
+                        return Err(problem(name, "queue too long", ""));
+                    }
+                    for value in ids {
+                        id(name, value)?;
+                    }
+                }
+                Ok(())
+            }
+            Self::Steer(x) => {
+                id("prompt", &x.prompt)?;
+                text("text", &x.text)
+            }
+            Self::Stop(x) => id("prompt", &x.prompt),
+            Self::Approve(x) => {
+                for (field, count) in [("epoch", x.epoch), ("sequence", x.sequence)] {
+                    if count > MAX_COUNT {
+                        return Err(problem(
+                            field,
+                            "expected a safe integer",
+                            &count.to_string(),
+                        ));
+                    }
+                }
+                id("request", &x.request)?;
+                id("option", &x.option)
+            }
+            Self::Lookup(x) => {
+                id("session", &x.session)?;
+                id("operation", &x.operation)
+            }
+            Self::ReadReply(q) => {
+                id("session", &q.session)?;
+                if q.offset > MAX_COUNT || !valid_detail(&q.reference) {
+                    return Err(problem(
+                        "reference",
+                        "invalid reply reference or offset",
+                        "",
+                    ));
+                }
+                Ok(())
+            }
+            Self::History(x) => id("session", &x.session),
+            Self::Reasons(x) => id("session", &x.session),
+            Self::ListSessions(_) => Ok(()),
+        }
+    }
+}
+
+fn valid_summary(s: &Summary) -> bool {
+    id("session", &s.session).is_ok()
+        && id("provider", &s.provider).is_ok()
+        && s.project
+            .as_deref()
+            .is_none_or(|p| id("project", p).is_ok())
+        && match &s.start {
+            Start::Ready(_) => true,
+            Start::Starting(x) => id("attempt", &x.attempt_id).is_ok() && valid_detail(&x.reason),
+            Start::Held(x) => valid_detail(&x.reason),
+            Start::Refused(x) => valid_detail(&x.reason),
+            Start::Pending(x) => valid_detail(&x.reason),
+            Start::Unknown(x) => valid_unknown(x, &s.session),
+        }
+}
+
+fn valid_detail(value: &str) -> bool {
+    !value.trim().is_empty() && value.chars().count() <= 512
+}
+
+fn valid_unknown(value: &Unknown, session: &str) -> bool {
+    value.reason.as_deref().is_none_or(valid_detail)
+        && id("attempt", &value.attempt_id).is_ok()
+        && value.link == format!("/sessions/{session}")
+}
+
+fn valid_approval(y: &Approval) -> bool {
+    id("request", &y.request).is_ok()
+        && y.epoch <= MAX_COUNT
+        && y.sequence <= MAX_COUNT
+        && text("question", &y.question).is_ok()
+        && (1..=16).contains(&y.options.len())
+        && y.options.iter().all(|o| id("option", o).is_ok())
+}
+
+fn valid_item(item: &Entry, session: &str) -> bool {
+    id("prompt", &item.prompt).is_ok()
+        && prompt_text(&item.text, item.content.as_ref()).is_ok()
+        && match &item.state {
+            Visible::Delivered(x) => {
+                x.reply.chars().count() <= 8192 && x.reference.as_deref().is_none_or(valid_detail)
+            }
+            Visible::Unknown(x) => valid_unknown(x, session),
+            Visible::Held(x) => valid_detail(&x.reason),
+            Visible::Ended(x) => valid_detail(&x.reason),
+            Visible::Running(x) => x.approval.as_ref().is_none_or(valid_approval),
+            Visible::Sending(x) => id("attempt", &x.attempt_id).is_ok(),
+            Visible::Kept(x) => valid_detail(&x.reason),
+            Visible::Waiting(x) => match &x.reason {
+                Wait::Queued(_) => true,
+                Wait::Unavailable(u) => valid_detail(&u.reason),
+                Wait::Unknown(y) => valid_unknown(y, session),
+                Wait::Approval(y) => valid_approval(y),
+            },
+        }
+}
+
+impl Response {
+    /// Reject unrelated receipts and multiple states for a single prompt.
+    pub fn matches_request(&self, request: &Request) -> bool {
+        let mut seen = std::collections::HashSet::new();
+        match self {
+            Self::Stored(x) => {
+                matches!(request,Request::SetOption(q) if x.operation==q.operation && x.session==q.session)
+            }
+            Self::ReplyPage(x) => {
+                matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
+            }
+            Self::Accepted(x) => {
+                if matches!(request, Request::SetOption(_)) {
+                    return false;
+                }
+                request.key() == Some((&x.operation, &x.session))
+                    && match (&x.start, request) {
+                        (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            parent: None,
+                            call: None,
+                            calls_open: None,
+                            steer: None,
+                            options: None,
+                            title: String::new(),
+                            created_ms: 0,
+                            changed_ms: 0,
+                            last: 0,
+                            activity: Activity::Idle,
+                            approvals: 0,
+                            questions: 0,
+                            queued: 0,
+                            context: None,
+                            project: q.project.clone(),
+                            worker: None,
+                            issue: None,
+                            session: q.session.clone(),
+                            provider: q.provider.clone(),
+                            start: start.clone(),
+                        }),
+                        (None, Request::Create(_)) | (Some(_), _) => false,
+                        (None, _) => true,
+                    }
+            }
+            Self::Problem(x) => {
+                valid_detail(&x.field) && valid_detail(&x.rule) && x.value.chars().count() <= 512
+            }
+            Self::LookupResult(x) => matches!(request, Request::Lookup(q)
+                if x.operation == q.operation && valid_page(&x.record,&q.session)),
+            Self::Listing(x) => {
+                matches!(request, Request::ListSessions(_))
+                    && x.sessions.len() <= 200
+                    && x.sessions
+                        .iter()
+                        .all(|s| valid_summary(s) && seen.insert(&s.session))
+            }
+            Self::RecordPage(x) => {
+                let session = match request {
+                    Request::History(h) => &h.session,
+                    Request::Reasons(r) => &r.session,
+                    _ => return false,
+                };
+                valid_page(x, session)
+            }
+        }
+    }
+}
+fn valid_page(x: &RecordPage, session: &str) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    session == x.summary.session
+        && valid_summary(&x.summary)
+        && x.items.len() <= 32
+        && x.items
+            .iter()
+            .all(|item| valid_item(item, session) && seen.insert(&item.prompt))
+}

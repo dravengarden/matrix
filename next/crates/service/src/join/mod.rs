@@ -1,0 +1,788 @@
+//! Native intake, followed by Pack decisions and separate, numbered dispatch.
+//! Only the fixture transport is enabled until the Machine can prove a start.
+mod account;
+pub mod calls;
+mod calls_notice;
+mod placement;
+pub(crate) mod project;
+pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
+mod actor;
+mod answers;
+mod anyway;
+mod body;
+mod dismiss;
+mod dispatch;
+mod machine;
+pub use machine::{MachineJournal, MachineRoute};
+mod end;
+mod events;
+mod idle;
+mod obsolete;
+mod provider;
+mod sleep;
+mod wait;
+mod waking;
+pub use provider::ProviderKind;
+mod queue;
+mod recovery;
+mod reply;
+mod resume;
+pub use dispatch::Reservation;
+#[cfg(test)]
+mod gui_read;
+mod options;
+mod reads;
+mod steer;
+mod summary;
+pub(crate) mod uploads;
+mod view;
+
+use crate::{
+    generated::*,
+    http::{Backend, Caller},
+    problem,
+};
+use a::Ledger;
+use actor_contract as a;
+use anyhow::{Context, Result, bail, ensure};
+use ledger::Journal;
+use pack_host::{Catalog, Pinned};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, sync::Arc};
+
+/// Trusted admission snapshot for intake. The writer separately checks authority.
+#[derive(Clone, Copy)]
+pub enum StartGate {
+    Open,
+    Held,
+    /// Keep a first start pending until the authority opens.
+    AccountHold,
+    /// A configured account still needs a matching Machine login receipt.
+    LoginPending,
+    Spacing,
+    Brake,
+    /// UTC deadline for a timed crash brake.
+    CrashUntil(u64),
+}
+
+#[derive(Clone)]
+pub struct Joined {
+    push: Option<session_push::Push>,
+    db: Journal,
+    catalog: Arc<Catalog>,
+    scope: String,
+    original: String,
+    members: Arc<BTreeMap<String, (String, Joined)>>,
+    selected: Option<String>,
+    directory_root: bool,
+    roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
+    projects: Option<Arc<BTreeMap<String, project::Project>>>,
+    provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
+    person_prompts: bool,
+    session_options: bool,
+    steering: bool,
+    uploads: bool,
+    idle_delay: Option<std::time::Duration>,
+    runtime: Arc<std::sync::Mutex<wait::Runtime>>,
+    idle_plugins: std::collections::BTreeSet<String>,
+    login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
+    notice_gate: Arc<dyn Fn(&str) -> bool + Send + Sync>,
+    gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
+    now: Arc<dyn Fn() -> u64 + Send + Sync>,
+    recovered: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
+    absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
+    pub(crate) notices: tokio::sync::broadcast::Sender<String>,
+    dispatch: Arc<tokio::sync::Notify>,
+    active: Arc<Active>,
+    pub(crate) execution: Option<Arc<crate::execution::Network>>,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+#[serde(deny_unknown_fields)]
+struct Registration {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    scope: Option<String>,
+    owner: Principal,
+    provider: String,
+    digest: String,
+    creation: String,
+    #[serde(default)]
+    idle_restart: bool,
+}
+
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+enum Principal {
+    Person(String),
+    Agent(String),
+}
+
+impl Principal {
+    fn signed_in(&self) -> bool {
+        matches!(self, Self::Person(subject) if !subject.trim().is_empty() && subject.len() <= 512)
+    }
+
+    fn sender(&self) -> &'static str {
+        match self {
+            Self::Person(_) => "person",
+            Self::Agent(_) => "agent",
+        }
+    }
+    pub(super) fn by(&self) -> account_authority::By {
+        match self {
+            Self::Person(_) => account_authority::By::Person,
+            Self::Agent(_) => account_authority::By::Program,
+        }
+    }
+}
+
+const BUSY: &str = "not accepted: session busy, retry with the same operation ID";
+const CHANGED: &str = "not accepted: session changed, retry with the same operation ID";
+
+fn key(session: &str) -> String {
+    format!("session:{session}")
+}
+fn command(id: &str) -> String {
+    format!("command:{id}")
+}
+
+#[derive(Clone)]
+struct Intake {
+    more: Option<uploads::More>,
+    call: Option<calls::Record>,
+    notice: Option<calls_notice::Notice>,
+    initial: serde_json::Map<String, Value>,
+    edit: Option<Request>,
+    restart: Option<resume::Restart>,
+    input: a::Input,
+    registration: Registration,
+    caller: Principal,
+    id: String,
+    create: bool,
+    stop: Option<String>,
+    choice: Option<QueueChoice>,
+}
+
+impl Joined {
+    /// The fixture routes one host-approved account per journal.
+    pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
+        let service = Self {
+            push: None,
+            now: Arc::new(|| {
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap_or_default()
+                    .as_millis()
+                    .try_into()
+                    .unwrap_or(u64::MAX)
+            }),
+            floor: Default::default(),
+            absence: Default::default(),
+            notices: tokio::sync::broadcast::channel(256).0,
+            dispatch: Arc::default(),
+            recovered: None,
+            active: Arc::default(),
+            execution: None,
+            db,
+            catalog,
+            original: scope.clone(),
+            scope,
+            members: Default::default(),
+            selected: None,
+            directory_root: false,
+            roots: Default::default(),
+            projects: None,
+            provider_kinds: Arc::default(),
+            person_prompts: false,
+            session_options: false,
+            steering: false,
+            uploads: false,
+            idle_delay: None,
+            runtime: Default::default(),
+            idle_plugins: Default::default(),
+            login_generation: Arc::new(|| None),
+            notice_gate: Arc::new(|_| true),
+            gate: Arc::new(|_| StartGate::Held),
+        };
+        service.check_pending();
+        service
+    }
+    /// Select a fixed route before creating any Machine journals.
+    pub fn with_execution(mut self, target: crate::execution::Target) -> Result<Self> {
+        ensure!(self.execution.is_none(), "execution already configured");
+        let network =
+            crate::execution::Network::new(self.db.clone(), target, self.original.clone())?;
+        network.register(&self.scope, self.dispatch.clone())?;
+        self.execution = Some(Arc::new(network));
+        Ok(self)
+    }
+    pub(crate) fn attach_execution(
+        mut self,
+        target: &crate::execution::Target,
+        machine: &str,
+        provider: &str,
+        shared: &mut Option<Arc<crate::execution::Network>>,
+    ) -> Result<Self> {
+        if !target.routes(machine, provider) {
+            return Ok(self);
+        }
+        if let Some(network) = shared {
+            network.register(&self.scope, self.dispatch.clone())?;
+            self.execution = Some(network.clone());
+        } else {
+            self = self.with_execution(target.clone())?;
+            *shared = self.execution.clone();
+        }
+        Ok(self)
+    }
+    pub(crate) fn hosted(mut self, original: &str) -> Self {
+        self.original = original.to_owned();
+        self.recovered = Some(Arc::default());
+        self
+    }
+    pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
+        Ok(self.registration(session)?.provider)
+    }
+    pub(crate) fn recovered(&self) {
+        if let Some(done) = &self.recovered {
+            done.notify_waiters();
+        }
+    }
+    // A command can arrive while the actor still owes the preceding result.
+    // Wait before intake, never resubmit the command or skip the head.
+    async fn wait_for_input(&self, actor: &str) -> Result<()> {
+        let Some(done) = &self.recovered else {
+            return Ok(());
+        };
+        self.wake_dispatch();
+        let drain = async {
+            loop {
+                let next = done.notified();
+                if self.db.next(actor, (self.now)())?.is_none() {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                next.await;
+            }
+        };
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        Ok(())
+    }
+    /// Opt in on a member before assembling the directory. Closing intake
+    /// does not revoke an already accepted command.
+    pub fn with_push(mut self, push: Option<session_push::Push>) -> Self {
+        self.push = push;
+        self
+    }
+
+    pub fn with_person_prompts(mut self) -> Self {
+        self.person_prompts = true;
+        self
+    }
+
+    pub fn with_notice_gate(mut self, gate: impl Fn(&str) -> bool + Send + Sync + 'static) -> Self {
+        self.notice_gate = Arc::new(gate);
+        self
+    }
+    /// One service clock for command deadlines and the dispatcher.
+    pub fn with_clock(mut self, now: impl Fn() -> u64 + Send + Sync + 'static) -> Self {
+        self.now = Arc::new(now);
+        self
+    }
+    /// Install only after opening the authority with a checked private placement.
+    /// Without a host-supplied gate, both new and recovered starts stay held.
+    pub fn with_admission(
+        mut self,
+        gate: impl Fn(&str) -> StartGate + Send + Sync + 'static,
+    ) -> Self {
+        self.gate = Arc::new(gate);
+        self
+    }
+
+    fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
+        self.db.read_with(|tx| Self::registration_in(tx, session))
+    }
+
+    fn registration_in(
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+    ) -> Result<Option<Registration>> {
+        use rusqlite::OptionalExtension;
+        let bytes = tx
+            .query_row(
+                "SELECT registration FROM service_sessions WHERE session=?",
+                [session],
+                |r| r.get::<_, Vec<u8>>(0),
+            )
+            .optional()?;
+        Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
+    }
+
+    fn provider(&self, reg: &Registration) -> Result<Pinned> {
+        self.check_provider(reg)?;
+        let pin = self.catalog.pin(&reg.provider)?;
+        ensure!(
+            pin.digest() == reg.digest && pin.manifest().machine_program.is_some(),
+            "unavailable provider"
+        );
+        Ok(pin)
+    }
+
+    fn repeated(&self, session: &str, command: &Intake) -> Result<bool> {
+        let Some(previous) = self.db.item(&key(session), &command.id)? else {
+            return Ok(false);
+        };
+        ensure!(
+            (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && previous.input == command.input
+                && self.command_sender(session, &command.id, None)? == command.caller,
+            "operation conflict"
+        );
+        Ok(true)
+    }
+
+    async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+        self.accept_with(caller, request, None, None).await
+    }
+    async fn accept_with(
+        &self,
+        caller: Principal,
+        request: &Request,
+        call: Option<calls::Record>,
+        notice: Option<calls_notice::Notice>,
+    ) -> Result<Response> {
+        let (op, session) = request.key().context("expected command")?;
+        let mut registration = self.find_registration(session)?;
+        let create = matches!(request, Request::Create(_));
+        if let Request::Create(c) = request
+            && registration.is_none()
+        {
+            ensure!(
+                session.starts_with("n-") && session.len() > 2,
+                "invalid session"
+            );
+            ensure!(
+                caller.signed_in() || !self.person_only(&c.provider, None),
+                "person required"
+            );
+            Self::check_name(&c.provider)?;
+            let provider = self.catalog.pin(&c.provider)?;
+            registration = Some(Registration {
+                scope: self.create_scope(c)?,
+                owner: caller.clone(),
+                provider: c.provider.clone(),
+                digest: provider.digest().into(),
+                creation: op.into(),
+                idle_restart: idle::permits_idle(&c.provider)
+                    && self.idle_plugins.contains(provider.digest()),
+            });
+        }
+        let editing = matches!(
+            request,
+            Request::Withdraw(_) | Request::Replace(_) | Request::Reorder(_)
+        );
+        ensure!(!editing || caller.signed_in(), "person required");
+        let reg = registration
+            .as_mut()
+            .filter(|r| {
+                editing
+                    || r.owner == caller
+                    || (notice.is_some()
+                        && r.owner.signed_in()
+                        && matches!(request, Request::Prompt(_)))
+                    || (self.person_prompts
+                        && caller.signed_in()
+                        && matches!(r.owner, Principal::Agent(_))
+                        && matches!(request, Request::Prompt(_)))
+                    || (matches!(caller, Principal::Person(_))
+                        && matches!(
+                            request,
+                            Request::Approve(_) | Request::Resume(_) | Request::Stop(_)
+                        ))
+            })
+            .context("unknown session")?;
+        if matches!(
+            request,
+            Request::Create(_) | Request::Prompt(_) | Request::Resume(_) | Request::Approve(_)
+        ) {
+            ensure!(
+                caller.signed_in() || !self.person_only(&reg.provider, Some(&reg.digest)),
+                "person required"
+            );
+            self.check_provider(reg)?;
+        }
+        let by = caller.sender();
+        let more = self.prepare_more(&caller, request)?;
+        let reference = more.as_ref().map(uploads::More::reference).transpose()?;
+        let submit =
+            |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
+        let mut restart = None;
+        let message = match request {
+            Request::Create(c) => {
+                ensure!(
+                    reg.creation == op
+                        && reg.provider == c.provider
+                        && reg.project() == c.project.as_deref(),
+                    "session already exists"
+                );
+                // Host-selected start data belongs to the original receipt.
+                // A later cold start can select a different provider version.
+                let (provider, admission) = if self.db.item(&key(session), &command(op))?.is_some()
+                {
+                    let original = self.message(session, &command(op))?;
+                    (original["provider"].clone(), original["admission"].clone())
+                } else {
+                    (idle::provider_data(reg), self.admission(session, true))
+                };
+                let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
+                if let Some(text) = &c.first {
+                    body["first"] = submit(text);
+                }
+                body
+            }
+            Request::Prompt(c) => {
+                let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if let Some(choice) = &c.after_stop {
+                    ensure!(by == "person", "person required");
+                    body["after_stop"] = json!(choice);
+                }
+                let start =
+                    if notice.is_none() && self.db.item(&key(session), &command(op))?.is_some() {
+                        let old = self.message(session, &command(op))?;
+                        if let Some(epoch) = old.get("defer") {
+                            body["defer"] = epoch.clone();
+                        }
+                        old.get("start").cloned()
+                    } else {
+                        self.check_login(session, reg)?;
+                        if let Some(epoch) = self.db.read_with(|tx| waking::pending(tx, session))? {
+                            body["defer"] = json!(epoch);
+                            None
+                        } else {
+                            self.restart_gate(session, reg)?
+                        }
+                    };
+                if let Some(start) = start {
+                    body["start"] = start;
+                }
+                body
+            }
+            Request::Approve(c) => {
+                ensure!(by == "person", "person required");
+                json!({"tag":"approve","by":by,"epoch":c.epoch,"sequence":c.sequence,"request":c.request,"option":c.option})
+            }
+            Request::Resume(_) => {
+                ensure!(by == "person", "person required");
+                let mut body = json!({"tag":"resume","by":by});
+                if self.db.item(&key(session), &command(op))?.is_some() {
+                    if let Some(start) = self.message(session, &command(op))?.get("start") {
+                        body["start"] = start.clone();
+                    }
+                } else {
+                    self.check_login(session, reg)?;
+                    restart = self.resume_start(session, reg)?;
+                    if let Some(r) = &restart {
+                        body["start"] = r.gate().clone();
+                    }
+                }
+                body
+            }
+            Request::Withdraw(c) => json!({"tag":"withdraw","by":by,"prompt":c.prompt}),
+            Request::Replace(c) => json!({"tag":"replace","by":by,"prompt":c.prompt,"text":c.text}),
+            Request::Reorder(c) => {
+                json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
+            }
+            Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
+            _ => bail!("not a command"),
+        };
+        let initial = if let Request::Create(c) = request {
+            self.creation_options(&caller, reg, c)?
+        } else {
+            Default::default()
+        };
+        // A deferred write has a durable NotWritten proof. Re-submit the
+        // same prompt under a fresh internal input, retaining one receipt.
+        let mut input_id = command(op);
+        if notice.is_some() {
+            let retired=self.db.read_with(|tx| Ok(tx.query_row(
+                "SELECT max(rowid) FROM service_retired WHERE session=? AND item=? AND reason='notice-deferred'",
+                (session,&input_id), |r|r.get::<_,Option<u64>>(0))?))?;
+            if let Some(row) = retired {
+                input_id = format!("command:notice-retry/{row}");
+            }
+        }
+        let intake = Intake {
+            more,
+            call,
+            notice,
+            initial,
+            edit: editing.then(|| request.clone()),
+            restart,
+            input: a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: message.to_string(),
+            }),
+            registration: reg.clone(),
+            caller,
+            id: input_id,
+            create,
+            choice: match request {
+                Request::Prompt(c) => c.after_stop.clone(),
+                _ => None,
+            },
+            stop: match request {
+                Request::Stop(q) => Some(q.prompt.clone()),
+                _ => None,
+            },
+        };
+        if !self.repeated(session, &intake)? {
+            ensure!(!self.review_exists(session, op)?, "operation conflict");
+            if !create {
+                ensure!(
+                    matches!(request, Request::Stop(_)) || !self.blocked(session)?,
+                    "session held"
+                );
+                if !matches!(request, Request::Resume(_)) && !self.blocked(session)? {
+                    self.wait_for_input(&key(session)).await?;
+                }
+                self.check_action(session, request)?;
+            }
+            let result = self
+                .run_input(session, (self.now)(), None, Some(intake))
+                .await?;
+            ensure!(result != a::Commit::Stale, CHANGED);
+        }
+        Ok(Response::Accepted(Accepted {
+            tag: AcceptedTag::Accepted,
+            session: session.into(),
+            operation: op.into(),
+            start: if create {
+                Some(
+                    self.summary(session, reg)
+                        .context("committed, receipt unavailable")?
+                        .start,
+                )
+            } else {
+                None
+            },
+        }))
+    }
+}
+
+// Cover preparation as well as the actor lane. Only the ledger answers
+// completed operations, including after restart.
+type Active = std::sync::Mutex<BTreeMap<(String, String), Principal>>;
+
+struct Submission<'a> {
+    active: &'a Active,
+    key: (String, String),
+}
+
+impl Drop for Submission<'_> {
+    fn drop(&mut self) {
+        self.active
+            .lock()
+            .expect("active operations")
+            .remove(&self.key);
+    }
+}
+
+impl Joined {
+    fn entering(
+        &self,
+        owner: &Principal,
+        request: &Request,
+    ) -> Result<Option<Submission<'_>>, Problem> {
+        let (op, session) = match request {
+            Request::Lookup(q) => (&*q.operation, &*q.session),
+            _ => match request.key() {
+                Some(pair) => pair,
+                None => return Ok(None),
+            },
+        };
+        let key = (session.to_owned(), op.to_owned());
+        let mut active = self.active.lock().expect("active operations");
+        if let Some(first) = active.get(&key) {
+            if first == owner || matches!(owner, Principal::Person(_)) {
+                return Err(problem("operation", crate::http::IN_PROGRESS, ""));
+            }
+            return Err(problem("operation", "unknown session", ""));
+        }
+        if matches!(request, Request::Lookup(_)) {
+            return Ok(None);
+        }
+        active.insert(key.clone(), owner.clone());
+        Ok(Some(Submission {
+            active: &self.active,
+            key,
+        }))
+    }
+}
+
+impl Backend for Joined {
+    async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
+        request.validate()?;
+        let owner = match caller {
+            Caller::Person { subject } => Principal::Person(subject),
+            Caller::AgentSession { session } => Principal::Agent(session),
+        };
+        if self.directory_root
+            && matches!(owner, Principal::Agent(_))
+            && matches!(request, Request::Approve(_) | Request::Resume(_))
+        {
+            return Err(problem("operation", "not accepted: person required", ""));
+        }
+        let service = self.select_account(&request).map_err(|_| {
+            problem(
+                "account",
+                "not accepted: account unavailable or ambiguous",
+                "",
+            )
+        })?;
+        service.execute_here(owner, request).await
+    }
+}
+impl Joined {
+    async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
+        let _submission = self.entering(&owner, &request)?;
+        let result = if let Request::Withdraw(q) = &request
+            && let Some(id) = q.prompt.strip_prefix("notice:")
+        {
+            match self.withdraw_owed(&owner, q, id) {
+                Ok(Some(receipt)) => Ok(receipt),
+                Ok(None) => self.accept(owner, &request).await,
+                Err(e) => Err(e),
+            }
+        } else if let Request::SetOption(q) = &request {
+            self.store_option(&owner, q)
+        } else if let Request::Steer(q) = &request {
+            self.steer(&owner, q)
+        } else if let Request::EndAnyway(q) = &request {
+            self.end_anyway(&owner, q).await
+        } else if let Request::EndWorker(q) = &request {
+            self.end_worker(&owner, q)
+        } else if let Request::Dismiss(q) = &request {
+            self.dismiss(&owner, q)
+        } else if let Request::Reevaluate(q) = &request {
+            self.reevaluate(&owner, q).await
+        } else if request.key().is_some() {
+            self.accept(owner, &request).await
+        } else {
+            self.read(&owner, &request)
+        };
+        result.map_err(|err| {
+            let reason = err.to_string();
+            let reason = reason
+                .strip_prefix("not accepted: ")
+                .unwrap_or(match reason.as_str() {
+                    "person required"
+                    | "worker not resolved"
+                    | "no matching worker"
+                    | "session held"
+                    | "wrong held input"
+                    | "unknown session"
+                    | "operation conflict"
+                    | "stale approval"
+                    | "not running"
+                    | "never accepted"
+                    | "unknown attempt"
+                    | "session already exists"
+                    | "invalid session"
+                    | "unavailable provider" => &reason,
+                    _ => "unavailable, inspect history before acting",
+                });
+            let rule = if request.key().is_none() {
+                reason.to_owned()
+            } else if reason.starts_with("unavailable,") {
+                "outcome unknown, look up the same operation ID before acting".into()
+            } else {
+                format!("not accepted: {reason}")
+            };
+            problem("operation", &rule.chars().take(256).collect::<String>(), "")
+        })
+    }
+}
+
+#[tokio::test]
+async fn relay_response_wakes_the_registered_account() -> Result<()> {
+    use machine_link::{Execution, Line};
+    use machine_wire::execution::{Control, Event, Frame, Response, RuntimeLocation};
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx|{
+        let reg=json!({"scope":"second","owner":{"Agent":"creator"},"provider":"codex","digest":"codex","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES('n-test',?)",[serde_json::to_vec(&reg)?])?;
+        Ok(())
+    })?;
+    let target = crate::execution::Target {
+        service: "service".into(),
+        worker: "node".into(),
+        code: "code".into(),
+        workspace: "project".into(),
+        source_path: "/project".into(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+    };
+    let mut shared = None;
+    let mut account = |scope: &str| {
+        Joined::new(db.clone(), Arc::default(), scope.into())
+            .hosted("first")
+            .attach_execution(&target, "node", "codex", &mut shared)
+    };
+    let first = account("first")?;
+    let second = account("second")?;
+    let router = shared.unwrap();
+    let line = |m: &str| Line {
+        machine: m.into(),
+        generation: 1,
+    };
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    router.online(line("node"), tx.clone()).unwrap();
+    router.online(line("code"), tx).unwrap();
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-test".into(),
+        provider: "codex".into(),
+        ..Default::default()
+    };
+    assert!(router.place("node", &mut launch).is_err());
+    let mut id = None;
+    router
+        .flush(&line("node"), &mut |text| {
+            let Frame::Command {
+                command: Control::Execution { request_id, .. },
+            } = serde_json::from_str(text).unwrap()
+            else {
+                panic!()
+            };
+            id = Some(request_id);
+            Ok(())
+        })
+        .unwrap();
+    let wake = |service: &Joined| {
+        tokio::time::timeout(
+            std::time::Duration::from_millis(10),
+            service.dispatch.clone().notified_owned(),
+        )
+    };
+    let _ = wake(&first).await;
+    let _ = wake(&second).await;
+    router
+        .accept(
+            &line("node"),
+            Frame::Event {
+                event: Event::ExecutionResponse {
+                    request_id: id.unwrap(),
+                    response: Box::new(Response::RuntimePrepared {
+                        runtime: RuntimeLocation {
+                            machine_id: "node".into(),
+                            cwd: "/runtime".into(),
+                        },
+                    }),
+                },
+            },
+        )
+        .unwrap();
+    assert!(wake(&second).await.is_ok(), "no wake for session owner");
+    assert!(wake(&first).await.is_err(), "unrelated account was woken");
+    Ok(())
+}

@@ -1,0 +1,54 @@
+default:
+    @just --list
+
+setup:
+    tools/setup
+
+generate: setup
+    just bindings
+
+bindings flag="":
+    bun contract/build.ts contract {{flag}}
+    bun contract/build.ts crates/service {{flag}}
+    bun contract/build.ts crates/push {{flag}}
+    bun contract/build.ts crates/signin {{flag}}
+    bun contract/build.ts crates/service/account {{flag}}
+    bash packs/session/generate.sh {{flag}}
+    bash crates/session-core/generate.sh {{flag}}
+
+isolation:
+    tools/check-isolation
+    python3 -B tools/isolation_test.py
+
+build:
+    bash tools/with-c-cache cargo build --locked --workspace
+
+test:
+    bash tools/with-c-cache python3 -B tools/measure test
+
+lint:
+    cargo fmt --all --check
+    bash tools/with-c-cache cargo clippy --locked --workspace --all-targets -- -D warnings
+
+typescript: setup
+    tools/check-ts
+    bun web/build.ts
+    bun test ./contract ./packs ./web
+
+gate:
+    bash tools/with-c-cache python3 -B tools/measure gate
+
+measure:
+    bash tools/with-c-cache python3 -B tools/measure rust
+
+# Opt in only, pending the first real session.
+record-interfaces: setup
+    bash tools/with-c-cache python3 -B tools/stability.py record
+
+check-interfaces: setup
+    bash tools/with-c-cache python3 -B tools/stability.py check
+
+preview-stability crate="actor-contract":
+    python3 -B tools/stability_test.py
+    bash tools/with-c-cache python3 -B tools/stability.py preview
+    bash tools/with-c-cache python3 -B tools/measure crate {{quote(crate)}}

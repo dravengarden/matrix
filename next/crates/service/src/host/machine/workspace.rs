@@ -1,0 +1,156 @@
+//! Only the Machine touches the source and checkout. A lost reply can be
+//! recovered by asking for the same session on the same Machine.
+use super::*;
+use crate::join::{
+    Joined,
+    project::{self, Checkout},
+};
+use std::time::Instant;
+
+pub(super) type Pending = BTreeMap<String, Preparation>;
+pub(super) struct Preparation {
+    id: String,
+    service: Joined,
+    db: Journal,
+    root: String,
+    name: String,
+    machine: String,
+    since: Instant,
+}
+
+impl Machines {
+    pub(in crate::host) fn prepared(&self, machine: &str, service: &Joined, session: &str) -> bool {
+        let Some(peer) = self.peers.get(machine) else {
+            return false;
+        };
+        let mut state = peer.presence.lock().unwrap();
+        let (root, name) = match service.checkout(session) {
+            Ok(Checkout::Legacy | Checkout::Ready(_)) => return true,
+            Ok(Checkout::Prepare(root, name)) => (root, name),
+            _ => return false,
+        };
+        let Some(conn) = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
+        else {
+            return false;
+        };
+        if let Some(work) = state.preparing.get(session) {
+            if work.since.elapsed() >= Duration::from_secs(330)
+                && project::finish(
+                    &self.db,
+                    session,
+                    machine,
+                    &root,
+                    &work.name,
+                    Err("Machine request timed out.".into()),
+                )
+                .is_ok()
+            {
+                state.preparing.remove(session);
+            }
+            return false;
+        }
+        let mut bytes = [0; 16];
+        if state.preparing.len() >= 16 || getrandom::fill(&mut bytes).is_err() {
+            return false;
+        }
+        let id = format!("workspace-{:032x}", u128::from_be_bytes(bytes));
+        if peer
+            .link
+            .prepare_workspace(conn, id.clone(), &name, &root)
+            .is_ok()
+        {
+            state.preparing.insert(
+                session.into(),
+                Preparation {
+                    id,
+                    service: service.clone(),
+                    db: self.db.clone(),
+                    root,
+                    name,
+                    machine: machine.into(),
+                    since: Instant::now(),
+                },
+            );
+        }
+        false
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct Prepared {
+    path: String,
+    source_path: String,
+    isolated: bool,
+    created: bool,
+    revision: Option<String>,
+}
+fn validate(
+    session: &str,
+    root: &str,
+    payload: Option<&serde_json::Value>,
+) -> Result<(String, bool), String> {
+    let Some(p) = payload.and_then(|v| serde_json::from_value::<Prepared>(v.clone()).ok()) else {
+        return Err("Invalid Machine workspace response.".into());
+    };
+    if !p.isolated
+        || p.source_path != root
+        || p.revision.is_none_or(|s| s.trim().is_empty())
+        || !project::project_path(&p.path)
+        || p.path.rsplit('/').next() != Some(session)
+        || std::path::Path::new(&p.path).starts_with(root)
+        || std::path::Path::new(root).starts_with(&p.path)
+    {
+        return Err("Machine did not return an isolated Git worktree for this session.".into());
+    }
+    Ok((p.path, p.created))
+}
+
+pub(super) fn response(
+    pending: &mut Pending,
+    event: &machine_wire::MachineEvent,
+) -> Result<Option<Joined>, Error> {
+    let machine_wire::MachineEvent::AdapterResponse {
+        request_id,
+        accepted,
+        payload,
+        detail,
+        ..
+    } = event
+    else {
+        return Ok(None);
+    };
+    let Some((s, work)) = pending.iter().find(|(_, p)| &p.id == request_id) else {
+        return Ok(None);
+    };
+    let result = if *accepted {
+        validate(&work.name, &work.root, payload.as_ref())
+    } else {
+        Err(public_detail(detail.as_deref().unwrap_or_default()))
+    };
+    project::finish(&work.db, s, &work.machine, &work.root, &work.name, result)
+        .map_err(|_| Error::Storage)?;
+    let session = s.clone();
+    Ok(pending.remove(&session).map(|p| p.service))
+}
+
+// Keep the cause of a fetch failure, but discard URL credentials and paths.
+fn public_detail(detail: &str) -> String {
+    let text = detail
+        .split_whitespace()
+        .map(|word| {
+            if word.contains("://") || word.contains('@') {
+                "[address hidden]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        "Machine refused the workspace request.".into()
+    } else {
+        text.replace(char::is_control, " ")
+    }
+}

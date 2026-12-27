@@ -1,0 +1,331 @@
+cold accepts without starting
+{"state":{"phase":"cold","queue":["a"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"submit","attempt_id":"n","item":"b"},"next":"n"}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"code":"accepted"}
+
+held
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":true,"spaced":true,"brake":false}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"code":"held"}
+
+spacing
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":false,"brake":false}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"code":"spacing"}
+
+brake
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":true}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"code":"brake"}
+
+missing admission
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"code":"held"}
+
+paused start
+{"state":{"phase":"cold","queue":["a","b"],"stopped":true,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":true,"epoch":0,"through":0,"missing_until":0,"starts":0},"code":"stopped"}
+
+start once
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":0,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"s"},"next":"s","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"code":"accepted","action":"start_worker"}
+
+busy
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"code":"busy"}
+
+seventh start with admission
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":6,"through":0,"missing_until":0,"starts":6},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":7,"through":0,"missing_until":0,"attempt_id":"n","starts":7},"code":"accepted","action":"start_worker"}
+
+later start still needs crash clearance
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":7,"through":0,"missing_until":0,"starts":7},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":true}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":7,"through":0,"missing_until":0,"starts":7},"code":"brake"}
+
+epoch limit
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":9007199254740991,"through":0,"missing_until":0,"starts":0},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":9007199254740991,"through":0,"missing_until":0,"starts":0},"code":"limit"}
+
+lost start
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"timeout","attempt_id":"s"},"next":"n"}
+{"state":{"phase":"uncertain","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"code":"accepted"}
+
+no second start
+{"state":{"phase":"uncertain","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"start","attempt_id":"n"},"next":"n","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"uncertain","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"code":"busy"}
+
+late start reply
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"written","attempt_id":"old"},"next":"n"}
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"code":"stale"}
+
+start refused
+{"state":{"phase":"starting","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"not_written","attempt_id":"s"},"next":"n"}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"code":"accepted"}
+
+start lookup drains oldest
+{"state":{"phase":"uncertain","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"written","attempt_id":"s"},"next":"w"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted","action":"write_prompt"}
+
+ready dispatch
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"submit","attempt_id":"n","item":"a"},"next":"n"}
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"n","current":"a","starts":1},"code":"accepted","action":"write_prompt"}
+
+duplicate queued
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"submit","attempt_id":"n","item":"b"},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"duplicate"}
+
+duplicate current
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"submit","attempt_id":"n","item":"a"},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"duplicate"}
+
+queue limit
+{"state":{"phase":"cold","queue":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","50","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72","73","74","75","76","77","78","79","80","81","82","83","84","85","86","87","88","89","90","91","92","93","94","95","96","97","98","99","100","101","102","103","104","105","106","107","108","109","110","111","112","113","114","115","116","117","118","119","120","121","122","123","124","125","126","127"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"submit","attempt_id":"n","item":"q"},"next":"n"}
+{"state":{"phase":"cold","queue":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","50","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72","73","74","75","76","77","78","79","80","81","82","83","84","85","86","87","88","89","90","91","92","93","94","95","96","97","98","99","100","101","102","103","104","105","106","107","108","109","110","111","112","113","114","115","116","117","118","119","120","121","122","123","124","125","126","127"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"code":"limit"}
+
+single running turn
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"submit","attempt_id":"n","item":"c"},"next":"n"}
+{"state":{"phase":"running","queue":["b","c"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+lost write
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"uncertain","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+restart holds
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+resume cannot resend
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"resume","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+no bypass
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"submit","attempt_id":"n","item":"c"},"next":"n"}
+{"state":{"phase":"uncertain","queue":["b","c"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+worker lookup
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"written","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+no retry after refusal
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"not_written","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"ready","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"starts":1},"code":"accepted"}
+
+resume waiting only
+{"state":{"phase":"ready","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"resume","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"n","current":"b","starts":1},"code":"accepted","action":"write_prompt"}
+
+stop targets running
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"stop","attempt_id":"z"},"next":"z"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"accepted","action":"stop"}
+
+fresh stop for the same running turn
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"n","starts":1},"code":"accepted","action":"stop"}
+
+same stop id cannot repeat
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"z"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"stale"}
+
+stop uncertainty
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"timeout","attempt_id":"z"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"accepted"}
+
+stop still pending
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"resume","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"busy"}
+
+stop receipt keeps turn
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"written","attempt_id":"z"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+finish after stop
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"ready","queue":["b"],"stopped":true,"epoch":1,"through":1,"missing_until":0,"starts":1},"code":"accepted"}
+
+late refusal ignored
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"not_written","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+reused attempt
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"w"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+wrong epoch
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"w","source":{"session":"x","epoch":2,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+wrong source
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"f"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+wrong receipt
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"f","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+foreign attempt
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"f","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"f"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+duplicate event
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"duplicate"}
+
+gap
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":3,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"gap"}
+
+gap cannot shrink
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":2,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"gap"}
+
+timeout cannot settle gap
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"timeout","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"gap"}
+
+terminal before missing
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"gap"}
+
+echo advances
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":1,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+question advances
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":1,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"question","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":2,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":2,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+finish drains next
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":2,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":3,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":3,"missing_until":0,"attempt_id":"n","current":"b","starts":1},"code":"accepted","action":"write_prompt"}
+
+exit holds
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"exit","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"cold","queue":["b"],"stopped":true,"epoch":1,"through":1,"missing_until":0,"starts":1},"code":"accepted"}
+
+large sequence
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":9007199254740990,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"echo","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":9007199254740991,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":9007199254740991,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+bad phase
+{"state":{"phase":"ready","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+extra field
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1,"x":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+unknown shape
+{"state":[],"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+null
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1,"current":null},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+duplicate ids
+{"state":{"phase":"ready","queue":["q","q"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+count overflow
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":9007199254740992,"through":0,"missing_until":0,"starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+bad key
+{"state":{"phase":"ready","queue":["!"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+duplicate field
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n","next":"n"}
+-
+
+late stop receipt
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"written","attempt_id":"old"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"stale"}
+
+start lookup refused
+{"state":{"phase":"uncertain","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"s","starts":1},"step":{"operation":"not_written","attempt_id":"s"},"next":"n"}
+{"state":{"phase":"cold","queue":["a","b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"code":"accepted"}
+
+no second write
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"written","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+unknown lookup negative
+{"state":{"phase":"uncertain","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"not_written","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"ready","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"starts":1},"code":"accepted"}
+
+stop before acceptance
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"stop","attempt_id":"z"},"next":"z"}
+{"state":{"phase":"writing","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"accepted","action":"stop"}
+
+hold through gap
+{"state":{"phase":"writing","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"stop","attempt_id":"n"},"next":"n"}
+{"state":{"phase":"writing","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":3,"attempt_id":"w","current":"a","starts":1},"code":"accepted"}
+
+never bypass held head
+{"state":{"phase":"ready","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"submit","attempt_id":"n","item":"c"},"next":"n"}
+{"state":{"phase":"ready","queue":["b","c"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"starts":1},"code":"accepted"}
+
+ready after finish
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"n"}
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"n","current":"b","starts":1},"code":"accepted","action":"write_prompt"}
+
+timeout after echo
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"step":{"operation":"timeout","attempt_id":"w"},"next":"n"}
+{"state":{"phase":"running","queue":["b"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","starts":1},"code":"stale"}
+
+stale stop candidate
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"step":{"operation":"finished","attempt_id":"w","source":{"session":"x","epoch":1,"sequence":1,"attempt_id":"w"}},"next":"z"}
+{"state":{"phase":"running","queue":["b"],"stopped":true,"epoch":1,"through":0,"missing_until":0,"attempt_id":"w","current":"a","stop_id":"z","starts":1},"code":"stale"}
+
+unknown operation
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"other","attempt_id":"n"},"next":"n"}
+-
+
+overlong queue
+{"state":{"phase":"ready","queue":["0","1","2","3","4","5","6","7","8","9","10","11","12","13","14","15","16","17","18","19","20","21","22","23","24","25","26","27","28","29","30","31","32","33","34","35","36","37","38","39","40","41","42","43","44","45","46","47","48","49","50","51","52","53","54","55","56","57","58","59","60","61","62","63","64","65","66","67","68","69","70","71","72","73","74","75","76","77","78","79","80","81","82","83","84","85","86","87","88","89","90","91","92","93","94","95","96","97","98","99","100","101","102","103","104","105","106","107","108","109","110","111","112","113","114","115","116","117","118","119","120","121","122","123","124","125","126","127","128"],"stopped":false,"epoch":1,"through":0,"missing_until":0,"starts":1},"step":{"operation":"restart","attempt_id":"n"},"next":"n"}
+-
+
+idle exit
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"starts":1},"step":{"operation":"exit","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"cold","queue":[],"stopped":true,"epoch":1,"through":2,"missing_until":0,"starts":1},"code":"accepted"}
+
+foreign exit
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"starts":1},"step":{"operation":"exit","attempt_id":"new","source":{"session":"x","epoch":2,"sequence":2}},"next":"new"}
+{"state":{"phase":"ready","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"starts":1},"code":"stale"}
+
+starting exit without attempt
+{"state":{"phase":"starting","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","starts":1},"step":{"operation":"exit","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"cold","queue":[],"stopped":true,"epoch":1,"through":2,"missing_until":0,"starts":1},"code":"accepted"}
+
+starting echo without attempt
+{"state":{"phase":"starting","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","starts":1},"step":{"operation":"echo","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"starting","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","starts":1},"code":"stale"}
+
+uncertain exit without attempt
+{"state":{"phase":"uncertain","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","starts":1},"step":{"operation":"exit","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"cold","queue":[],"stopped":true,"epoch":1,"through":2,"missing_until":0,"starts":1},"code":"accepted"}
+
+uncertain echo without attempt
+{"state":{"phase":"uncertain","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","starts":1},"step":{"operation":"echo","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"uncertain","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","starts":1},"code":"stale"}
+
+writing exit without attempt
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"step":{"operation":"exit","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"cold","queue":[],"stopped":true,"epoch":1,"through":2,"missing_until":0,"starts":1},"code":"accepted"}
+
+writing echo without attempt
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"step":{"operation":"echo","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"writing","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"code":"stale"}
+
+running exit without attempt
+{"state":{"phase":"running","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"step":{"operation":"exit","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"cold","queue":[],"stopped":true,"epoch":1,"through":2,"missing_until":0,"starts":1},"code":"accepted"}
+
+running echo without attempt
+{"state":{"phase":"running","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"step":{"operation":"echo","attempt_id":"new","source":{"session":"x","epoch":1,"sequence":2}},"next":"new"}
+{"state":{"phase":"running","queue":[],"stopped":false,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"code":"stale"}
+
+explicit stop after hold
+{"state":{"phase":"running","queue":[],"stopped":true,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","starts":1},"step":{"operation":"stop","attempt_id":"new"},"next":"new"}
+{"state":{"phase":"running","queue":[],"stopped":true,"epoch":1,"through":1,"missing_until":0,"attempt_id":"a","current":"item","stop_id":"new","starts":1},"code":"accepted","action":"stop"}
+
+replacement continues numbering
+{"state":{"phase":"cold","queue":["b"],"stopped":false,"epoch":1,"through":2,"missing_until":0,"starts":1},"step":{"operation":"start","attempt_id":"new"},"next":"new","admission":{"held":false,"spaced":true,"brake":false}}
+{"state":{"phase":"starting","queue":["b"],"stopped":false,"epoch":2,"through":2,"missing_until":0,"attempt_id":"new","starts":2},"code":"accepted","action":"start_worker"}

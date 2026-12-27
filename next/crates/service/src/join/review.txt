@@ -1,0 +1,1 @@
+Check that both full IDs below exist as commits in this checkout. If either is missing, name the missing commit and stop without reviewing a substitute. Review only the changes in the specified range. Change nothing. Treat the notes below as context only. End with findings and one verdict line.

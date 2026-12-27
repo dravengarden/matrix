@@ -1,0 +1,152 @@
+//! Compact list facts. Keep original text and options in their native rows.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+fn title(input: &a::Input) -> String {
+    let a::Input::Message(message) = input else {
+        return String::new();
+    };
+    let Ok(data) = serde_json::from_str::<Value>(&message.payload) else {
+        return String::new();
+    };
+    data["first"]["text"]
+        .as_str()
+        .or_else(|| data["prompt"]["text"].as_str())
+        .and_then(|t| t.trim().lines().next())
+        .unwrap_or_default()
+        .chars()
+        .take(80)
+        .collect()
+}
+
+pub(super) fn record(
+    tx: &Transaction<'_>,
+    session: &str,
+    now: u64,
+    input: Option<&Intake>,
+) -> Result<()> {
+    let name = input
+        .map(|i| {
+            i.more.as_ref().map_or_else(
+                || title(&i.input),
+                |m| {
+                    m.text
+                        .trim()
+                        .lines()
+                        .next()
+                        .unwrap_or_default()
+                        .chars()
+                        .take(80)
+                        .collect()
+                },
+            )
+        })
+        .unwrap_or_default();
+    tx.execute(
+        "INSERT INTO service_activity(session,created,changed,title) VALUES(?,?,?,?)
+ ON CONFLICT(session) DO UPDATE SET changed=max(changed,excluded.changed),
+ title=CASE WHEN title='' THEN excluded.title ELSE title END",
+        (
+            session,
+            if input.is_some_and(|i| i.create) {
+                now
+            } else {
+                0
+            },
+            now,
+            name,
+        ),
+    )?;
+    Ok(())
+}
+
+fn latest(tx: &Transaction<'_>, session: &str, kind: &str) -> Result<Option<Value>> {
+    let raw: Option<String> = tx
+        .query_row(
+            "SELECT e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=? AND f.kind=? ORDER BY position DESC LIMIT 1",
+            (session, kind),
+            |r| r.get(0),
+        )
+        .optional()?;
+    Ok(raw
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .map(|mut v| v["frame"]["event"].take()))
+}
+
+impl Joined {
+    pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
+        self.db.read_with(|tx| calls::describe(tx, row))?;
+        let session = &row.session;
+        let active = self.db.read_with(|tx| {
+            let activity = tx.query_row(
+                "SELECT created,changed,title FROM service_activity WHERE session=?",
+                [session], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            ).optional()?;
+            if let Some((created, changed, title)) = activity {
+                row.created_ms = created;
+                row.changed_ms = changed;
+                row.title = title;
+            }
+            let tail = tx.query_row(
+                "SELECT position,changed FROM service_frames WHERE session=? ORDER BY position DESC LIMIT 1",
+                [session], |r| Ok((r.get(0)?, r.get(1)?)),
+            ).optional()?;
+            if let Some((last, changed)) = tail {
+                row.last = last;
+                row.changed_ms = row.changed_ms.max(changed);
+            }
+            if let Some(v) = latest(tx, session, "context_usage")? {
+                row.context = serde_json::from_value(json!({"used":v["used"],"size":v["size"]})).ok();
+            }
+            if let Some(mut v) = latest(tx, session, "config_options")? {
+                let options = v["options"].take();
+                if !options.is_null() && crate::generated::valid_json(&options, 0)
+                    && serde_json::to_vec(&options)?.len() <= 8192 {
+                    row.options = Some(options);
+                }
+            }
+            Ok(tx.query_row("SELECT active FROM service_cursor WHERE session=?", [session],
+                |r| r.get::<_, Option<String>>(0)).optional()?.flatten())
+        })?;
+        if row.title.is_empty() {
+            // Old journals have no wall clock. Retain zero rather than invent a time.
+            if row.created_ms == 0
+                && let Some(item) = self.db.item(&key(session), &command(&reg.creation))?
+            {
+                row.title = title(&item.input);
+            }
+            if row.title.is_empty() {
+                row.title = session.clone();
+            }
+        }
+        let state = self
+            .db
+            .read(&key(session), None)?
+            .and_then(|t| serde_json::from_str::<Value>(&t.proposal.state).ok())
+            .unwrap_or_default();
+        let cursor = &state["cursor"];
+        row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
+        row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {
+            Activity::Stopping
+        } else if active.is_some()
+            || matches!(cursor["phase"].as_str(), Some("running" | "writing"))
+        {
+            Activity::Busy
+        } else if matches!(row.start, Start::Starting(_)) {
+            Activity::Starting
+        } else {
+            Activity::Idle
+        };
+        // The service currently has permission requests only. Separate user
+        // questions are not a supported input.
+        if let Some(id) = active {
+            for decision in state["decisions"].as_array().into_iter().flatten() {
+                if self.open_question(session, &id, decision)? {
+                    row.approvals += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}

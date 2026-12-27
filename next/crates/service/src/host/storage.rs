@@ -1,0 +1,783 @@
+//! A service scope has one native placement. No implicit account or handover.
+#[path = "account.rs"]
+mod admin;
+#[path = "login.rs"]
+pub(super) mod login;
+use super::{Config, machine::Machines, now};
+use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
+use account_authority::{self as ac, Clock};
+use anyhow::{Result, ensure};
+use ledger::Journal;
+use machine_link::{Action, Admission, Error, Gate, Request, Session};
+use machine_wire::StartSession;
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
+use tokio::sync::watch;
+
+#[derive(serde::Deserialize, Clone)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Account {
+    policy: ac::Policy,
+    plugin: ac::Extra,
+    place: ac::Place,
+    provider_directory: std::path::PathBuf,
+    provider_policy: std::path::PathBuf,
+    auth_contract_fingerprint: String,
+    #[serde(skip)]
+    native: Option<Arc<login::Login>>,
+    admitted: bool,
+    provider: String,
+    provider_account_id: machine_wire::ProviderAccountId,
+    provider_version: String,
+    provider_generation_digest: String,
+    generation: String,
+    cwd: String,
+}
+// Preserve the stop obligation across restarts, including workers whose
+// first authenticated snapshot arrives after the refusal.
+const END_WORKERS: &str = "end_account_workers";
+impl Account {
+    pub(super) fn uses_relay(&self, target: &crate::execution::Target) -> bool {
+        target.routes(&self.place.machine, &self.provider)
+    }
+    pub(super) fn uuid(&self) -> &str {
+        self.provider_account_id.as_str()
+    }
+    fn effective(&self) -> Result<ac::Policy> {
+        // Check the host setting before a plugin can mask an unsafe default.
+        ensure!(
+            !provider_signals::claude::matches(&self.provider) || self.policy.unlisted_signal_holds,
+            "Claude requires unlisted_signal_holds"
+        );
+        let policy = join::account_policy(
+            self.policy.clone(),
+            &self.plugin,
+            Some(join::PrivatePlacement {
+                places: self.policy.places.clone(),
+                own_login_allowed: self.policy.own_login_allowed,
+            }),
+        )
+        .map_err(anyhow::Error::msg)?;
+        let rule = ac::SignalRule {
+            reason: END_WORKERS.into(),
+            lift: ac::Lift::Person,
+            least_ms: 0,
+            untold_ms: 0,
+            by_group: false,
+        };
+        let policy = policy.with(&ac::Extra {
+            signals: [
+                ("suspended".into(), rule.clone()),
+                ("policy_violation".into(), rule),
+            ]
+            .into(),
+            ..Default::default()
+        });
+        ensure!(policy.unlisted_signal_holds, "unlisted signals must hold");
+        policy.check().map_err(anyhow::Error::msg)?;
+        Ok(policy)
+    }
+    pub fn validate(&self, cfg: &Config) -> Result<()> {
+        if machine_link::vendor(&self.provider) == Some(machine_link::Vendor::Anthropic) {
+            ensure!(
+                super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
+                "Anthropic Machine mismatch"
+            );
+        }
+        ensure!(
+            cfg.execution
+                .as_ref()
+                .is_none_or(|t| t.code != self.place.machine)
+                && cfg.machines.contains_key(&self.place.machine)
+                && self.effective()?.places.contains(&self.place)
+                && !self.provider_account_id.is_default()
+                && matches!(self.provider.as_str(), "codex" | "antigravity")
+                && self.provider_directory.is_absolute()
+                && self.provider_policy.is_absolute()
+                && !self.auth_contract_fingerprint.trim().is_empty()
+                && !self.provider.trim().is_empty()
+                && !self.provider_version.trim().is_empty()
+                && !self.provider_generation_digest.trim().is_empty()
+                && !self.generation.trim().is_empty()
+                && std::path::Path::new(&self.cwd).is_absolute(),
+            "invalid account placement"
+        );
+        Ok(())
+    }
+    fn generation(&self) -> Option<u64> {
+        self.native.as_ref()?.current()
+    }
+    fn binding(&self, scope: &str, r: &Request) -> Session {
+        Session {
+            account: scope.into(),
+            epoch: r.attempt.epoch,
+            worker: None,
+            launch: StartSession {
+                session_id: r.attempt.session.clone(),
+                provider: self.provider.clone(),
+                provider_account_id: self.provider_account_id.clone(),
+                provider_version: self.provider_version.clone(),
+                provider_generation_digest: self.provider_generation_digest.clone(),
+                generation: self.generation.clone(),
+                provider_auth_generation: self.generation(),
+                cwd: self.cwd.clone(),
+                ..Default::default()
+            },
+        }
+    }
+}
+#[derive(Clone)]
+pub(super) struct Time {
+    boot: Option<String>,
+    up: u64,
+    start: Instant,
+}
+impl Time {
+    fn new() -> Self {
+        let up = std::fs::read_to_string("/proc/uptime")
+            .ok()
+            .and_then(|s| s.split_whitespace().next()?.parse::<f64>().ok());
+        let boot = up
+            .and_then(|_| std::fs::read_to_string("/proc/sys/kernel/random/boot_id").ok())
+            .map(|s| s.trim().to_owned());
+        Self {
+            boot,
+            up: (up.unwrap_or_default() * 1000.) as u64,
+            start: Instant::now(),
+        }
+    }
+}
+impl Clock for Time {
+    fn now(&self) -> ac::Now {
+        ac::Now {
+            boot: self.boot.clone(),
+            up_ms: self.up + self.start.elapsed().as_millis() as u64,
+            day_ms: now(),
+        }
+    }
+}
+#[derive(Clone)]
+pub(super) struct Guard {
+    stop: watch::Receiver<bool>,
+}
+impl Gate for Guard {
+    fn valid(&self) -> bool {
+        !*self.stop.borrow()
+    }
+}
+type Authority = ac::Authority<Journal, Time>;
+#[path = "placed.rs"]
+mod placed;
+pub(super) type Adapter = placed::Placed;
+#[derive(Clone)]
+pub(super) struct Route {
+    pub(super) machine: String,
+    scope: String,
+    service: Joined,
+    guard: Guard,
+    time: Time,
+    account: Option<Arc<Account>>,
+    authority: Arc<Authority>,
+}
+impl Route {
+    pub(super) fn login(&self) -> Option<&login::Login> {
+        self.account.as_ref()?.native.as_deref()
+    }
+    pub fn journal(&self) -> MachineJournal<Route> {
+        MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
+    }
+    pub(super) fn workspaces(&self, roots: &[machine_wire::MachineWorkspace]) {
+        if let Some(a) = &self.account {
+            self.service.advertise(&a.cwd, roots);
+        }
+    }
+    pub(super) fn clear_line(&self) {
+        self.service.disconnected();
+    }
+    pub fn wake(&self) {
+        self.service.wake_dispatch();
+    }
+}
+impl MachineRoute for Route {
+    type Time = Time;
+    type Guard = Guard;
+    fn machine(&self) -> &str {
+        &self.machine
+    }
+    fn policy(&self) -> Option<(ac::Policy, ac::Now)> {
+        Some((self.account.as_ref()?.policy.clone(), self.time.now()))
+    }
+    fn guard(&self, r: &Request) -> Result<Guard, Error> {
+        let a = self.account.as_ref().ok_or(Error::Account)?;
+        if matches!(r.action, Action::StopSession)
+            || !self.guard.valid()
+            || self.service.provider_id(&r.attempt.session).as_ref().ok() != Some(&a.provider)
+        {
+            return Err(Error::Busy);
+        }
+        // The link serializes controls with signal handling. Starts and prompts
+        // also pass the authority's last check at the writer.
+        if !matches!(r.action, Action::Cancel | Action::Hibernate)
+            && (!a.admitted
+                || !self
+                    .authority
+                    .state(&self.scope)
+                    .map_err(|_| Error::Account)?
+                    .holds
+                    .is_empty())
+            && !self.service.is_denial(r).unwrap_or(false)
+        {
+            return Err(Error::Busy);
+        }
+        Ok(self.guard.clone())
+    }
+    fn admission(&self, r: &Request) -> Result<Admission, Error> {
+        let a = self.account.as_ref().ok_or(Error::Account)?;
+        let ticket = self
+            .service
+            .reserve(&r.attempt.session)
+            .map_err(|_| Error::Storage)?
+            .filter(|t| t.request() == r)
+            .ok_or(Error::Unclaimed)?;
+        Ok(Admission {
+            account: self.scope.clone(),
+            provider: a.provider.clone(),
+            provider_account_id: a.provider_account_id.clone(),
+            place: a.place.clone(),
+            login: a.generation().ok_or(Error::Account)?,
+            by: ticket.by(),
+            groups: None,
+            write_ms: a.policy.write_ms,
+        })
+    }
+    fn stop_workers(&self, account: &str) {
+        if account != self.scope {
+            return;
+        }
+        // This runs under the link lock. The dispatcher owns the actual writes.
+        // The authority stores the hold. A second latch would survive its release.
+        self.wake();
+    }
+}
+
+fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> axum::Router {
+    use axum::{Extension, Json, http::StatusCode, routing::get};
+    use serde_json::json;
+    let projects: Vec<_> = cfg
+        .projects
+        .iter()
+        .map(|p| json!({"name":p.name,"machine":p.machine}))
+        .collect();
+    let accounts: Vec<_> = routes
+        .values()
+        .filter_map(|r| {
+            let a = r.account.as_ref()?;
+            Some(json!({"scope":r.scope,"provider":a.provider,"machine":r.machine}))
+        })
+        .collect();
+    let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.uploads {
+        list["uploads"] = json!(true);
+    }
+    if cfg.session_options {
+        list["session_options"] = json!(true);
+    }
+    axum::Router::new().route(
+        "/v1/projects",
+        get(
+            move |Extension(caller): Extension<crate::http::Caller>| async move {
+                match caller {
+                    crate::http::Caller::Person { .. } => Ok(Json(list)),
+                    _ => Err(StatusCode::FORBIDDEN),
+                }
+            },
+        ),
+    )
+}
+
+pub(super) fn connect(
+    push: Option<session_push::Push>,
+    cfg: &Config,
+    db: Journal,
+    catalog: Arc<pack_host::Catalog>,
+    stop: watch::Receiver<bool>,
+) -> Result<(Joined, Arc<Machines>, axum::Router)> {
+    let time = Time::new();
+    let mut configured = cfg.accounts.clone();
+    if let Some(a) = &cfg.account {
+        configured.insert(cfg.scope.clone(), a.clone());
+    }
+    if !db.needs_review() {
+        let matched = pin_routes(&db, cfg, &configured)?;
+        for (scope, a) in &mut configured {
+            if !matched.contains(scope) {
+                eprintln!("Account placement changed, admission closed");
+                continue;
+            }
+            match prepare(a, scope, cfg, &catalog, &db) {
+                Ok(native) => a.native = Some(Arc::new(native)),
+                Err(_) => eprintln!("Account placement unavailable"),
+            }
+        }
+    }
+    let store = login::Login::store(
+        db.clone(),
+        configured.values().filter_map(|a| a.native.as_deref()),
+    );
+    let authority = Arc::new(Authority::new(store, time.clone()));
+    let mut routes = std::collections::BTreeMap::new();
+    let notices = tokio::sync::broadcast::channel(256).0;
+    let mut members = std::collections::BTreeMap::new();
+    // Worker and code connections must share one router, including on a
+    // Machine with no local account routes.
+    let mut execution = None;
+    for (scope, a) in configured {
+        let provider = a.provider.clone();
+        let machine = a.place.machine.clone();
+        let account = if a.native.is_some()
+            && authority
+                .open(&scope, a.policy.clone(), &[], db.older(&scope)?)
+                .is_ok()
+            && authority.admission(&scope, Some(a.admitted)).is_ok()
+        {
+            Some(a)
+        } else {
+            None
+        };
+        let catalog = catalog.clone();
+        let account = account.map(Arc::new);
+        let guard = Guard { stop: stop.clone() };
+        let gate = guard.clone();
+        let auth = authority.clone();
+        let key = scope.clone();
+        let configured = account.clone();
+        let logins = account.clone();
+        let notices_account = account.clone();
+        let notices_auth = authority.clone();
+        let notices_key = scope.clone();
+        let notices_time = time.clone();
+        let clock = time.clone();
+        let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_steer(cfg.steer)
+            .with_push(push.clone())
+            .with_projects(&cfg.projects, &machine)
+            .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
+            .with_idle_delay(cfg.idle_hibernate_ms)
+            .with_options(cfg.session_options)
+            .with_login_generation(move || logins.as_ref()?.generation())
+            .with_provider_kinds(cfg.provider_kinds())
+            .with_clock(now)
+            .hosted(&cfg.scope)
+            .with_notice_gate(move |session| {
+                let Some(a) = &notices_account else {
+                    return false;
+                };
+                let Ok(state) = notices_auth.state(&notices_key) else {
+                    return false;
+                };
+                state.notice_fits(
+                    &a.policy,
+                    &notices_time.now(),
+                    &ac::Attempt {
+                        id: "preview".into(),
+                        number: 0,
+                        worker: None,
+                        session: session.into(),
+                        place: a.place.clone(),
+                        login: 0,
+                        groups: None,
+                        by: ac::By::Unasked,
+                        kind: ac::Kind::Turn,
+                    },
+                )
+            })
+            .with_admission(move |_| {
+                let Some(a) = &configured else {
+                    return StartGate::Held;
+                };
+                let Ok(state) = auth.state(&key) else {
+                    return StartGate::Held;
+                };
+                if !gate.valid()
+                    || !a.admitted
+                    || state.admitted != Some(true)
+                    || state.owner != ac::Owner::New
+                {
+                    return StartGate::Held;
+                }
+                if !state
+                    .logins
+                    .get(&a.place.machine)
+                    .is_some_and(|l| l.usable && Some(l.generation) == a.generation())
+                {
+                    return StartGate::LoginPending;
+                }
+                if !state.holds.is_empty() {
+                    return StartGate::AccountHold;
+                }
+                if state.brake_unseen {
+                    return StartGate::Brake;
+                }
+                // The persisted flag only clears on the next authority operation.
+                // Apply the same monotonic window as admission before that operation.
+                if state.looping {
+                    let Some(opened) = state.opened else {
+                        return StartGate::Brake;
+                    };
+                    let at = clock.now();
+                    let left = a
+                        .policy
+                        .brake_window_ms
+                        .saturating_sub(at.up_ms.saturating_sub(opened.up_ms));
+                    if left > 0 {
+                        return StartGate::CrashUntil(at.day_ms.saturating_add(left));
+                    }
+                }
+                StartGate::Open
+            });
+
+        let mut service = if cfg.agent_calls.is_some() {
+            service.with_person_prompts()
+        } else {
+            service
+        };
+        if cfg.uploads {
+            service = service.with_uploads();
+        }
+        service.notices = notices.clone();
+        if let Some(target) = &cfg.execution
+            && !db.needs_review()
+        {
+            service = service.attach_execution(target, &machine, &provider, &mut execution)?;
+        }
+        members.insert(scope.clone(), (provider, service.clone()));
+        routes.insert(
+            scope.clone(),
+            Route {
+                machine,
+                service,
+                scope,
+                account,
+                time: time.clone(),
+                guard,
+                authority: authority.clone(),
+            },
+        );
+    }
+    let mut service = Joined::new(db.clone(), catalog, cfg.scope.clone())
+        .with_provider_kinds(cfg.provider_kinds())
+        .with_clock(now)
+        .with_options(cfg.session_options)
+        .directory(members);
+    if !db.needs_review()
+        && !db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='service_workspace_upgrade')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?
+    {
+        for route in routes.values().filter(|r| r.account.is_some()) {
+            route.journal().upgrade_workspace()?;
+        }
+        db.write_with(|tx| {
+            Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
+        })?;
+    }
+    if cfg.uploads {
+        service = service.with_uploads();
+    }
+    service.notices = notices;
+    let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
+        original: cfg.scope.clone(),
+        execution: execution.clone().filter(|network| network.participates(id)),
+        machine: id.into(),
+        db: db.clone(),
+        auth: authority.clone(),
+        routes: routes
+            .iter()
+            .filter(|(_, r)| r.account.is_some() && r.machine == id)
+            .map(|(k, r)| (k.clone(), r.clone()))
+            .collect(),
+    })?;
+    if let Some(policy) = cfg.agent_calls {
+        super::calls::install(cfg, policy, &machines, &service)?;
+    }
+    let mut controls = choices(cfg, &routes);
+    let mut tasks = Vec::new();
+    for (scope, route) in routes {
+        if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
+            controls = controls.nest(
+                &format!("/accounts/{scope}"),
+                crate::http::router(service.selected(&scope)),
+            );
+        }
+        // Keep the configured Machine’s evidence visible even when admission is closed.
+        ensure!(
+            route
+                .service
+                .floor
+                .set(machines.link(&route.machine).floor_reader())
+                .is_ok(),
+            "duplicate floor reader"
+        );
+        controls = controls.merge(admin::routes(cfg, machines.clone(), route.clone())?);
+        let Route {
+            account,
+            service,
+            guard,
+            ..
+        } = route;
+        let stop = stop.clone();
+        if let Some(a) = account {
+            let peers = machines.clone();
+            let joined = service.clone();
+            tasks.push(tokio::spawn(async move {
+                let link = peers.link(&a.place.machine);
+                let bind = |request: &Request| {
+                    if request.action == Action::StopSession
+                        || !guard.valid()
+                        || joined.provider_id(&request.attempt.session).as_ref().ok()
+                            != Some(&a.provider)
+                    {
+                        return false;
+                    }
+                    request.action != Action::Start
+                        || (a.generation().is_some()
+                            && peers.prepared(&a.place.machine,&joined,&request.attempt.session)
+                            && link.bind(a.binding(&scope, request)).is_ok())
+                };
+                let mut stop = stop;
+                while joined
+                    .dispatch_bound(link, stop.clone(), bind)
+                    .await
+                    .is_err()
+                {
+                    eprintln!("Machine recovery pending");
+                    tokio::select! {_=stop.changed()=>break,_=tokio::time::sleep(Duration::from_secs(1))=>{}}
+                }
+
+            }));
+        }
+    }
+    tokio::spawn(async move {
+        for t in tasks {
+            let _ = t.await;
+        }
+        if authority.close().is_err() {
+            eprintln!("account close incomplete")
+        }
+    });
+    Ok((service, machines, controls))
+}
+fn prepare(
+    a: &mut Account,
+    scope: &str,
+    cfg: &Config,
+    catalog: &pack_host::Catalog,
+    db: &Journal,
+) -> Result<login::Login> {
+    let pin = catalog.pin(&a.provider)?;
+    let kind = if a.provider == "codex" {
+        join::ProviderKind::Codex
+    } else {
+        join::ProviderKind::Antigravity
+    };
+    ensure!(
+        cfg.provider_kinds()
+            .any(|(d, k)| d == pin.digest() && k == kind)
+            && pin.manifest().machine_program.is_some()
+            && pin.manifest().version == a.provider_version
+            && ["start_worker", "login"].iter().all(|right| pin
+                .manifest()
+                .requested_rights
+                .iter()
+                .any(|s| s == right)),
+        "unavailable provider"
+    );
+    a.policy = a.effective()?;
+    login::Login::open(a, db.clone(), scope)
+}
+fn pin_routes(
+    db: &Journal,
+    cfg: &Config,
+    accounts: &std::collections::BTreeMap<String, Account>,
+) -> Result<std::collections::BTreeSet<String>> {
+    db.write_with(|tx| {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS service_routes(
+                scope TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL UNIQUE,machine TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS service_identity(
+                id INTEGER PRIMARY KEY,service TEXT NOT NULL,original TEXT NOT NULL
+             ) STRICT;"
+        )?;
+        let service = &cfg.service_id;
+        tx.execute("INSERT OR IGNORE INTO service_identity VALUES(1,?,?)", (service, &cfg.scope))?;
+        let same:bool=tx.query_row("SELECT service=? AND original=? FROM service_identity WHERE id=1",
+            (service,&cfg.scope),|r|r.get(0))?;
+        ensure!(same,"changed service identity");
+
+        let mut matched=std::collections::BTreeSet::new();
+        for (scope,a) in accounts {
+            let values=(scope,&a.provider,a.uuid(),&a.place.machine);
+            tx.execute("INSERT OR IGNORE INTO service_routes VALUES(?,?,?,?)",values)?;
+            if tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_routes WHERE scope=? AND provider=? AND account=? AND machine=?)",
+                values, |r|r.get::<_,bool>(0))? {
+                matched.insert(scope.clone());
+            }
+        }
+        Ok(matched)
+    })
+}
+
+#[cfg(test)]
+#[path = "../../tests/join/policy.rs"]
+mod settings;
+
+#[test]
+fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
+    use serde_json::json;
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let scope = "scope";
+    let session = "n-a";
+    db.write_with(|tx|{
+        let registration=json!({"owner":{"Agent":"creator"},"provider":"fixture","digest":"digest","creation":"setup"});
+        tx.execute("INSERT INTO service_sessions VALUES(?,?)",(session,serde_json::to_vec(&registration)?))?;
+        Ok(())
+    })?;
+    let account: Account = serde_json::from_value(
+        json!({"policy":settings::policy(),"place":settings::place(),
+        "plugin":{},"provider_directory":"/test","provider_policy":"/policy","auth_contract_fingerprint":"contract","admitted":true,"provider":"fixture","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest","generation":"build","cwd":"/"}),
+    )?;
+    let time = Time::new();
+    let authority = Arc::new(Authority::new(db.clone(), time.clone()));
+    authority
+        .open(scope, account.effective()?, &[], None)
+        .unwrap();
+    let (_tx, stop) = watch::channel(false);
+    let mut route = Route {
+        machine: "node".into(),
+        scope: scope.into(),
+        service: Joined::new(db.clone(), Arc::default(), scope.into()),
+        guard: Guard { stop },
+        time,
+        account: Some(Arc::new(account)),
+        authority,
+    };
+    let allowed = |route: &Route, action: Action| {
+        route
+            .guard(&Request {
+                attempt: actor_contract::Attempt {
+                    session: session.into(),
+                    epoch: 1,
+                    attempt_id: "op".into(),
+                    number: 1,
+                },
+                action,
+            })
+            .is_ok()
+    };
+    assert!(allowed(&route, Action::Start));
+    route.stop_workers(scope);
+    route
+        .authority
+        .signal(
+            scope,
+            ac::Signal {
+                name: "suspended".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            },
+        )
+        .unwrap();
+    assert!(!allowed(&route, Action::Start));
+    assert!(!allowed(&route, Action::Prompt("text".into())));
+    assert!(allowed(&route, Action::Cancel));
+    assert!(!allowed(&route, Action::StopSession));
+    let holds = route.authority.state(scope).unwrap().holds;
+    assert!(holds.iter().any(|h| h.reason == END_WORKERS));
+    let mut claude = route.clone();
+    Arc::make_mut(claude.account.as_mut().unwrap()).provider = "claude-code".into();
+    for hold in holds {
+        let release = || {
+            serde_json::from_value(
+                json!({"tag":"release","id":hold.id.to_string(),"reason":hold.reason}),
+            )
+            .unwrap()
+        };
+        assert!(matches!(
+            claude.operate("local", release(), |_| unreachable!()),
+            Err(axum::http::StatusCode::FORBIDDEN)
+        ));
+        assert!(
+            route
+                .authority
+                .state(scope)
+                .unwrap()
+                .holds
+                .iter()
+                .any(|h| h.id == hold.id)
+        );
+        assert!(
+            route
+                .authority
+                .release(scope, hold.id, ac::By::Program)
+                .is_err()
+        );
+        claude
+            .operate("person:owner", release(), |_| unreachable!())
+            .unwrap();
+    }
+    assert!(allowed(&route, Action::Start));
+    assert!(db.unclaimed(0, 1)?.is_empty());
+    Arc::make_mut(route.account.as_mut().unwrap()).admitted = false;
+    assert!(!allowed(&route, Action::Start));
+    assert!(allowed(&route, Action::Cancel));
+    assert!(!allowed(&route, Action::StopSession));
+    Ok(())
+}
+
+#[test]
+fn claude_requires_unknown_holds_before_admission() -> Result<()> {
+    use serde_json::json;
+    let mut a: Account = serde_json::from_value(json!({
+        "policy":settings::policy(), "place":settings::place(), "plugin":{},
+        "provider_directory":"/test","provider_policy":"/policy",
+        "auth_contract_fingerprint":"contract","admitted":false,
+        "provider":"claude-code","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest",
+        "generation":"build","cwd":"/"
+    }))?;
+    assert!(a.effective()?.unlisted_signal_holds);
+    a.policy.unlisted_signal_holds = false;
+    for name in [
+        "claude",
+        "Claude-Code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+        "anthropic",
+    ] {
+        a.provider = name.into();
+        for plugin in [false, true] {
+            a.plugin.unlisted_signal_holds = plugin;
+            assert!(a.effective().is_err(), "{name}, plugin {plugin}");
+        }
+    }
+    a.provider = "codex".into();
+    a.plugin.unlisted_signal_holds = false;
+    // All effective policies must hold unknown signals. For Codex the plugin
+    // may supply that rule. Claude also requires it in the host policy.
+    assert!(a.effective().is_err());
+    a.plugin.unlisted_signal_holds = true;
+    assert!(a.effective()?.unlisted_signal_holds);
+    Ok(())
+}

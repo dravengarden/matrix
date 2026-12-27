@@ -1,0 +1,298 @@
+import { record } from "../crates/service/contract.generated.ts";
+import { test, expect } from "bun:test";
+import { Creation } from "./create.ts";
+import type { Side } from "./both.ts";
+
+const post = (body: string, read = false) =>
+  new Request("https://fixture.invalid/api/sessions", {
+    method: "POST",
+    headers: { "idempotency-key": "operation", ...(read ? { "matrix-receipt-only": "1" } : {}) },
+    body,
+  });
+const payload = JSON.stringify({
+  provider: "codex",
+  project: "demo",
+  provider_account_id: "a",
+  machine_id: "m",
+  initial_prompt: "first",
+});
+test("a lost creation answer is only looked up even after the policy changes", async () => {
+  const store = new Map<string, string>();
+  let policy: Side = "new";
+  const sent: string[] = [];
+  const make = () =>
+    new Creation({
+      read: (k) => store.get(k) ?? null,
+      write: (k, v) => {
+        store.set(k, v);
+      },
+      side: () => policy,
+      old: async () => {
+        throw new Error("wrong server");
+      },
+      call: async (path, init) => {
+        if (path === "/v1/projects")
+          return Response.json({
+            projects: [{ name: "demo", machine: "m" }],
+            accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+          });
+        expect(store.size).toBe(1);
+        const q: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+        if (!record(q) || typeof q["tag"] !== "string") throw new Error("bad call");
+        sent.push(q["tag"]);
+        if (q["tag"] === "create") {
+          expect(path).toBe("/accounts/a/v1/commands");
+          expect(q["project"]).toBe("demo");
+          throw new Error("lost answer");
+        }
+        return Response.json({
+          tag: "lookup_result",
+          operation: "operation",
+          record: {
+            tag: "record",
+            summary: {
+              title: "First",
+              created_ms: 1,
+              changed_ms: 2,
+              last: 0,
+              activity: "idle",
+              approvals: 0,
+              questions: 0,
+              queued: 0,
+              session: q["session"],
+              provider: "codex",
+              project: "demo",
+              start: { tag: "ready" },
+            },
+            items: [],
+          },
+        });
+      },
+    });
+  expect((await make().handle(post(payload))).ok).toBe(false);
+  policy = "old";
+  const found = await make().handle(post("", true));
+  expect(found.status).toBe(200);
+  expect(await found.text()).toContain("n-");
+  expect((await make().handle(post(payload))).status).toBe(200);
+  expect((await make().handle(post(payload.replace("first", "changed")))).ok).toBe(false);
+  expect(sent).toEqual(["create", "lookup"]);
+});
+
+test("a refused placement and unavailable durable storage cannot send Create", async () => {
+  for (const deny of [true, false]) {
+    let writes = 0;
+    const c = new Creation({
+      read: () => null,
+      write: () => {
+        throw new Error("full");
+      },
+      side: () => "new",
+      old: async () => {
+        writes++;
+        return new Response();
+      },
+      call: async (path) => {
+        if (path !== "/v1/projects") writes++;
+        return deny
+          ? new Response(null, { status: 401 })
+          : Response.json({
+              projects: [{ name: "demo", machine: "m" }],
+              accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+            });
+      },
+    });
+    expect((await c.handle(post(payload))).ok).toBe(false);
+    expect(writes).toBe(0);
+  }
+});
+
+test("an old creation stays old after the switch and checks only the receipt", async () => {
+  const store = new Map<string, string>();
+  let policy: Side = "old";
+  const writes: string[] = [];
+  const ports = {
+    read: (k: string) => store.get(k) ?? null,
+    write: (k: string, v: string) => {
+      store.set(k, v);
+    },
+    side: () => policy,
+    old: async (req: Request) => {
+      expect(store.size).toBe(1);
+      writes.push(req.headers.get("matrix-receipt-only") ?? (await req.text()));
+      return new Response();
+    },
+    call: async () => {
+      throw new Error("wrong side");
+    },
+  };
+  await new Creation(ports).handle(post(payload));
+  policy = "new";
+  await new Creation(ports).handle(post(payload));
+  expect(writes).toEqual([payload, "1"]);
+});
+
+test("pinned agent selection, refusal and uncertain first text stay on the chosen side", async () => {
+  for (const backend of ["codex", "codex.deepseek"]) {
+    const store = new Map<string, string>();
+    const hits: string[] = [];
+    const make = () =>
+      new Creation({
+        read: (k) => store.get(k) ?? null,
+        write: (k, v) => {
+          store.set(k, v);
+        },
+        side: (p) => (p === "codex" ? "new" : "old"),
+        old: async () => {
+          hits.push("old");
+          return new Response();
+        },
+        call: async (path) => {
+          if (path === "/api/agents")
+            return Response.json({
+              agents: [{ id: "choice", runtime: "codex", revision: 1, backend }],
+            });
+          if (path === "/v1/projects")
+            return Response.json({
+              projects: [{ name: "demo", machine: "m" }],
+              accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+            });
+          hits.push(path);
+          return new Response(null, { status: 401 });
+        },
+      });
+    const body = (rev: number) =>
+      JSON.stringify({
+        agent_id: "choice",
+        agent_revision: rev,
+        project: "demo",
+        provider_account_id: "a",
+        machine_id: "m",
+        initial_prompt: "typed",
+      });
+    expect((await make().handle(post(body(2)))).ok).toBe(false);
+    expect(hits).toEqual([]);
+    const reply = await make().handle(post(body(1)));
+    if (backend === "codex") {
+      expect(reply.status).toBe(409);
+      expect(store.get("create:operation")).toContain("typed");
+      expect((await make().handle(post("", true))).ok).toBe(false);
+      expect(hits).toEqual(["/accounts/a/v1/commands"]);
+    } else expect(hits).toEqual(["old"]);
+  }
+});
+
+test("expiry before the chooser keeps the first prompt and pinned destination, no send on a receipt check", async () => {
+  const store = new Map<string, string>();
+  let attempts = 0;
+  const run = (policy: Side) =>
+    new Creation({
+      read: (key) => store.get(key) ?? null,
+      write: (k, v) => {
+        store.set(k, v);
+      },
+      side: () => policy,
+      old: async () => {
+        attempts++;
+        return new Response();
+      },
+      call: async (path) => {
+        if (path !== "/v1/projects") attempts++;
+        return new Response(null, { status: 401 });
+      },
+    });
+  expect((await run("new").handle(post(payload))).status).toBe(409);
+  expect(store.get("create:operation")).toContain("first");
+  expect((await run("old").handle(post("", true))).status).toBe(409);
+  expect((await run("old").handle(post(payload))).status).toBe(409);
+  expect(attempts).toBe(0);
+});
+test("a missing create releases the dialog only on a definitive lookup, never by resending", async () => {
+  const store = new Map<string, string>();
+  const sent: unknown[] = [];
+  let choices = 0;
+  const c = new Creation({
+    stopChecking: async () => ++choices === 2,
+    read: (k) => store.get(k) ?? null,
+    write: (k, v) => {
+      store.set(k, v);
+    },
+    side: () => "new",
+    old: async () => {
+      throw new Error("old");
+    },
+    call: async (path, init) => {
+      if (path === "/v1/projects")
+        return Response.json({
+          projects: [{ name: "demo", machine: "m" }],
+          accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+        });
+      const q: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+      if (!record(q)) throw new Error("bad request");
+      sent.push(q["tag"]);
+      if (sent.length === 1) throw new Error("cut");
+      return Response.json(
+        {
+          tag: "error",
+          field: "operation",
+          rule:
+            sent.length === 2
+              ? "still in progress"
+              : sent.length < 5
+                ? "unavailable, inspect history before acting"
+                : "never accepted",
+          value: "",
+        },
+        { status: 409 },
+      );
+    },
+  });
+  expect((await c.handle(post(payload))).status).toBe(503);
+  expect((await c.handle(post("", true))).status).toBe(503);
+  expect(choices).toBe(0);
+  expect((await c.handle(post("", true))).status).toBe(503);
+  expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
+  expect(choices).toBe(2);
+  expect(store.get("create:operation")).not.toContain("refusal");
+  expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
+  expect((await c.handle(post(payload))).ok).toBe(false);
+  expect(sent).toEqual(["create", "lookup", "lookup", "lookup", "lookup"]);
+  expect(JSON.stringify([...store.values()])).toContain("first");
+});
+test("only an explicit service offer admits first model and effort preferences", async () => {
+  for (const enabled of [false, true]) {
+    const sent: unknown[] = [];
+    const creation = new Creation({
+      read: () => null,
+      write: () => {},
+      side: () => "new",
+      old: async () => {
+        throw new Error("wrong side");
+      },
+      call: async (path, init) => {
+        if (path === "/v1/projects")
+          return Response.json({
+            session_options: enabled,
+            projects: [{ name: "demo", machine: "m" }],
+            accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+          });
+        sent.push(JSON.parse(typeof init.body === "string" ? init.body : ""));
+        throw new Error("lost");
+      },
+    });
+    await creation.handle(
+      post(
+        JSON.stringify({
+          provider: "codex",
+          project: "demo",
+          provider_account_id: "a",
+          machine_id: "m",
+          model: "small",
+          effort: "low",
+        }),
+      ),
+    );
+    if (enabled) expect(sent).toMatchObject([{ model: "small", effort: "low" }]);
+    else expect(sent).toHaveLength(0);
+  }
+});

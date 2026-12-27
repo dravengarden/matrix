@@ -1,0 +1,192 @@
+//! Bounded recovery reads. Cursors are exclusive. Start each new sweep at zero.
+use crate::{Item, Journal, decode, id};
+use actor_contract::{Attempt, Effect, Input, Outcome};
+use anyhow::{Result, ensure};
+use rusqlite::params;
+
+pub struct Pending {
+    pub cursor: i64,
+    pub actor: String,
+    pub revision: u64,
+    pub item: String,
+    pub effect: Effect,
+}
+
+pub struct Unresolved {
+    pub cursor: i64,
+    pub scope: String,
+    pub attempt: Attempt,
+    pub outcome: Option<Outcome>,
+}
+
+pub struct Entry {
+    pub cursor: i64,
+    pub input_id: String,
+    pub item: Item,
+    pub tries: u32,
+    pub blocks: bool,
+    pub reason: Option<String>,
+    pub raw: Option<Vec<u8>>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    NotEvaluated,
+    Failed,
+    AnswerRefused,
+}
+
+fn size(limit: u32) -> Result<u32> {
+    ensure!((1..=128).contains(&limit), "invalid page size");
+    Ok(limit)
+}
+
+impl Journal {
+    pub fn unclaimed(&self, after: i64, limit: u32) -> Result<Vec<Pending>> {
+        let db = self.lock()?;
+        ensure!(!db.blocked, "review required");
+        let mut stmt = db.db.prepare(
+            "SELECT e.cursor,l.actor,l.revision,d.input_id,e.payload,e.effect_id
+            FROM dispatchable e JOIN log l USING(receipt) JOIN deliveries d ON d.id=e.item
+            WHERE e.cursor>? AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect_id)
+            ORDER BY e.cursor LIMIT ?",
+        )?;
+        let mut rows = stmt.query(params![after, size(limit)?])?;
+        let mut page = Vec::new();
+        while let Some(row) = rows.next()? {
+            let effect: Effect = decode(&row.get::<_, Vec<u8>>(4)?)?;
+            ensure!(
+                effect.effect_id == row.get::<_, String>(5)?,
+                "invalid effect"
+            );
+            let actor: String = row.get(1)?;
+            let item: String = row.get(3)?;
+            id(&actor)?;
+            id(&item)?;
+            page.push(Pending {
+                cursor: row.get(0)?,
+                actor,
+                revision: row.get(2)?,
+                item,
+                effect,
+            });
+        }
+        Ok(page)
+    }
+
+    pub fn unresolved(&self, after: i64, limit: u32) -> Result<Vec<Unresolved>> {
+        let db = self.lock()?;
+        let mut stmt = db.db.prepare(
+            "SELECT rowid,attempt_id FROM attempts WHERE rowid>? AND
+            (outcome IS NULL OR outcome=?) ORDER BY rowid LIMIT ?",
+        )?;
+        let mut rows = stmt.query(params![after, crate::attempts::unknown()?, size(limit)?])?;
+        let mut page = Vec::new();
+        while let Some(row) = rows.next()? {
+            let (scope, attempt, outcome) =
+                crate::attempts::lookup(&db.db, &row.get::<_, String>(1)?)?
+                    .ok_or_else(|| anyhow::anyhow!("missing attempt"))?;
+            page.push(Unresolved {
+                cursor: row.get(0)?,
+                scope,
+                attempt,
+                outcome,
+            });
+        }
+        Ok(page)
+    }
+
+    pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>> {
+        let db = self.lock()?;
+        ensure!(!db.blocked, "review required");
+        let mut stmt=db.db.prepare("SELECT DISTINCT recipient FROM deliveries d WHERE
+            recipient>? AND consumed IS NULL AND parked=0 AND due_at_ms<=?
+            AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=d.recipient AND parked=1 AND critical=1)
+            ORDER BY recipient LIMIT ?")?;
+        let mut rows = stmt.query(params![after_actor, now_ms, size(limit)?])?;
+        let mut page = Vec::new();
+        while let Some(row) = rows.next()? {
+            let actor: String = row.get(0)?;
+            id(&actor)?;
+            page.push(actor);
+        }
+        Ok(page)
+    }
+
+    pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>> {
+        let db = self.lock()?;
+        let mut stmt = db.db.prepare(
+            "SELECT id,input_id,tries,critical AND parked,reason,raw FROM deliveries
+            WHERE recipient=? AND id>? ORDER BY id LIMIT ?",
+        )?;
+        let mut rows = stmt.query(params![actor, after, size(limit)?])?;
+        let mut page = Vec::new();
+        while let Some(row) = rows.next()? {
+            let input_id: String = row.get(1)?;
+            id(&input_id)?;
+            let item = crate::attempts::item(&db, actor, &input_id)?
+                .ok_or_else(|| anyhow::anyhow!("missing input"))?;
+            page.push(Entry {
+                cursor: row.get(0)?,
+                input_id,
+                item,
+                tries: row.get(2)?,
+                blocks: row.get(3)?,
+                reason: row.get(4)?,
+                raw: row.get(5)?,
+            });
+        }
+        Ok(page)
+    }
+
+    /// Keep private diagnostics with the exact input. Only a failure before
+    /// evaluation may be retried automatically, at most twice.
+    pub fn set_aside(
+        &self,
+        actor: &str,
+        input_id: &str,
+        expected_rev: u64,
+        cause: Cause,
+        reason: &str,
+        answer: Option<&[u8]>,
+    ) -> Result<()> {
+        ensure!(
+            answer.is_none_or(|s| s.len() <= 1_048_576),
+            "answer too large"
+        );
+        let mut end = reason.len().min(1024);
+        while !reason.is_char_boundary(end) {
+            end -= 1;
+        }
+        let reason = reason[..end].trim();
+        let reason = if reason.is_empty() {
+            "evaluation unavailable"
+        } else {
+            reason
+        };
+        self.lock()?.write(|tx|{
+            let (payload,tries):(Vec<u8>,u32)=tx.query_row(
+                "SELECT payload,tries FROM deliveries WHERE recipient=?1 AND input_id=?2 AND consumed IS NULL AND parked=0
+                 AND ?3=(SELECT coalesce(max(revision),0) FROM log WHERE actor=?1)",
+                params![actor,input_id,expected_rev],|r|Ok((r.get(0)?,r.get(1)?)))?;
+            let critical=!matches!(decode::<Input>(&payload)?,Input::Message(_)|Input::Timer(_));
+            let park = cause != Cause::NotEvaluated || tries >= 2;
+            tx.execute("UPDATE deliveries SET tries=tries+1,parked=?,critical=?,reason=?,raw=? WHERE recipient=? AND input_id=?",
+                params![park,critical,reason,answer,actor,input_id])?;
+            if park && critical {
+                crate::hold::carry(tx, actor, input_id)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// Only on explicit review. No outgoing attempt is changed.
+    pub fn resume(&self, actor: &str, input_id: &str) -> Result<()> {
+        self.lock()?.write(|tx|{
+            let changed=tx.execute("UPDATE deliveries SET parked=0,tries=0 WHERE recipient=? AND input_id=? AND parked=1 AND consumed IS NULL",
+                [actor,input_id])?;
+            ensure!(changed==1,"no held input");
+            Ok(())
+        })
+    }
+}

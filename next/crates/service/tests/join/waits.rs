@@ -1,0 +1,239 @@
+use super::*;
+fn create(s: &str) -> Value {
+    json!({"tag":"create","provider":"codex","session":s,"operation":"first","first":"hello"})
+}
+async fn history(h: &Process, s: &str) -> Result<Value> {
+    api(h, &json!({"tag":"history","session":s})).await
+}
+fn config(root: &Path, idle: Option<u64>, pace: u64) -> Result<PathBuf> {
+    let cfg = prepare(root)?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    settings["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+    settings["account"]["policy"]["first_start_ms"] = json!(pace);
+    if let Some(ms) = idle {
+        settings["idle_hibernate_ms"] = json!(ms);
+    }
+    fs::write(&cfg, settings.to_string())?;
+    Ok(cfg)
+}
+async fn wait_start(h: &Process, s: &str, tag: &str) -> Result<Value> {
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let page = history(h, s).await?;
+            if page["summary"]["start"]["tag"] == tag {
+                return Ok(page);
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await
+    .context(format!("waiting for {s} {tag}"))?
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn in_progress_until_disconnect() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 1)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    workers::next(&mut ws, "ensure_session").await?;
+    let first = history(&host, "n-a").await?;
+    assert_eq!(first["summary"]["start"]["tag"], "starting", "{first}");
+    drop(ws);
+    let lost = wait_start(&host, "n-a", "unknown").await?;
+    assert_eq!(
+        first["summary"]["start"]["attempt_id"],
+        lost["summary"]["start"]["attempt_id"]
+    );
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pacing_has_time() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 10000)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let _ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let page = wait_start(&host, "n-a", "waiting").await?;
+    let reason = page["summary"]["start"]["reason"].as_str().unwrap();
+    assert!(reason.contains("ms") && reason.contains("start"), "{page}");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn upgrade_known_refusal_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 1)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    workers::next(&mut ws, "ensure_session").await?;
+    let reason = "session workspace is outside this Machine's trusted roots: /";
+    send(&mut ws,json!({"type":"command_ack","command_id":"ensure:n-a","session_id":"n-a","accepted":false,"reason":reason})).await?;
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let page = history(&host, "n-a").await?;
+            if page["summary"]["start"]["reason"] == reason {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    host.stop().await?;
+    // Model the previous ledger, before the one-time upgrade.
+    let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+    db.execute_batch("DROP TABLE IF EXISTS service_workspace_upgrade")?;
+    drop(db);
+    for _ in 0..2 {
+        let host = Process::start(&cfg).await?;
+        let page = history(&host, "n-a").await?;
+        assert_eq!(page["summary"]["start"]["tag"], "refused", "{page}");
+        assert_eq!(page["items"][0]["text"], "hello");
+        host.stop().await?;
+    }
+    let host = Process::start(&cfg).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-b")).await?;
+    let next = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(next["session"]["session_id"], "n-b");
+    host.stop().await
+}
+
+async fn sleep_worker(pressure: bool, terminal: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), (!pressure).then_some(100), 1)?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        3,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    if pressure {
+        api(&host, &create("n-b")).await?;
+        let page = wait_start(&host, "n-b", "waiting").await?;
+        assert!(
+            page["summary"]["start"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("n-a"),
+            "{page}"
+        );
+    }
+    let mut seq = 4;
+    if pressure {
+        event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1,"workerPins":0}})).await?;
+        seq += 1;
+    }
+    event(
+        &mut ws,
+        seq,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+    )
+    .await?;
+    if pressure {
+        ensure!(
+            timeout(
+                Duration::from_millis(250),
+                workers::next(&mut ws, "hibernate_session")
+            )
+            .await
+            .is_err(),
+            "background task interrupted"
+        );
+        seq += 1;
+        event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":0,"workerPins":0}})).await?;
+    }
+    let sleep = workers::next(&mut ws, "hibernate_session").await?;
+    assert_eq!(sleep["expected_worker_epoch"], "w");
+    let db = rusqlite::Connection::open_with_flags(
+        root.path().join("ledger/ledger.sqlite"),
+        rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    if terminal {
+        seq += 1;
+        event(&mut ws, seq, json!({"event":"status","state":"exited"})).await?;
+        timeout(Duration::from_secs(3), async {
+            while !db.query_row(
+                "SELECT exited FROM service_runs WHERE session='n-a'",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+    }
+    let mut ended = snapshot(&start);
+    ended["state"] = json!("exited");
+    ended["exit_detail"] = json!("hibernated");
+    ended["last_runtime_seq"] = json!(seq);
+    send(&mut ws, json!({"type":"snapshot","worker":ended})).await?;
+    if pressure {
+        let start = workers::next(&mut ws, "ensure_session").await?;
+        assert_eq!(start["session"]["session_id"], "n-b");
+    } else {
+        timeout(Duration::from_secs(3), async {
+            while history(&host,"n-a").await?["summary"]["worker"]["state"]!="ended" ||
+            !db.query_row("SELECT EXISTS(SELECT 1 FROM service_runs JOIN service_hibernated USING(session,worker) WHERE session='n-a' AND exited=1)",[],|r|r.get::<_,bool>(0))? {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        api(
+            &host,
+            &json!({"tag":"prompt","session":"n-a","operation":"second","text":"more"}),
+        )
+        .await?;
+        let next = workers::next(&mut ws, "ensure_session").await?;
+        assert_eq!(next["session"]["agent_session_id"], "thread");
+        assert_eq!(
+            workers::ready(&mut ws, &next, "w2").await?["content"][0]["text"],
+            "more"
+        );
+    }
+    host.stop().await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn idle_timeout_resumes_thread() -> Result<()> {
+    sleep_worker(false, false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn idle_frees_place() -> Result<()> {
+    sleep_worker(true, false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn terminal_before_hibernation_snapshot() -> Result<()> {
+    sleep_worker(false, true).await
+}
+
+#[path = "idle_recovery.rs"]
+mod idle_recovery;

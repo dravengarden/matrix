@@ -1,0 +1,313 @@
+//! Protocol 81 subset copied from Matrix 68e580ad7ad79c634f211474a3e522253b27a265.
+
+use serde::{Deserialize, Serialize};
+
+mod codec;
+mod connection;
+pub mod execution;
+mod plugin;
+mod runtime;
+mod usage;
+pub use codec::*;
+pub use connection::*;
+pub use plugin::*;
+pub use runtime::*;
+pub use usage::ProviderUsageEvent;
+
+pub const MACHINE_PROTOCOL_VERSION: u16 = 81;
+pub const RUNTIME_PROTOCOL_VERSION: u16 = 13;
+pub const MAX_FRAME_BYTES: usize = 32 * 1024 * 1024;
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
+pub enum MachineFrame {
+    Challenge {
+        challenge_id: String,
+        nonce: String,
+        expires_at_ms: i64,
+        proof_version: u16,
+    },
+    Hello {
+        hello: MachineHello,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        device_report: Option<DeviceReport>,
+    },
+    Welcome {
+        protocol: u16,
+        controller_epoch: u64,
+        heartbeat_interval_ms: u64,
+        desired_components: [(); 0],
+    },
+    Reject {
+        reason: String,
+    },
+    Command {
+        command: MachineCommand,
+    },
+    Event {
+        event: MachineEvent,
+    },
+    Runtime {
+        frame: Frame,
+    },
+    Heartbeat {
+        sent_at_ms: i64,
+    },
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
+pub enum MachineCommand {
+    ManagedCallReply {
+        request_id: String,
+        response: serde_json::Value,
+    },
+    AdapterRequest {
+        request_id: String,
+        adapter: WorkspaceAdapter,
+        payload: WorkspaceRequest,
+    },
+    InstallPluginStep {
+        request_id: String,
+        step: Box<InstallStep>,
+        plugin: Box<DesiredPlugin>,
+    },
+    QueryPluginInstallStep {
+        request_id: String,
+        step: Box<InstallStep>,
+    },
+    ObservePluginInstallation {
+        request_id: String,
+        query: Box<InstallTargetQuery>,
+    },
+    BeginNativeLogin {
+        request_id: String,
+        provider: String,
+        account_id: ProviderAccountId,
+        spec: NativeLoginSpec,
+    },
+    QueryNativeProfile {
+        request_id: String,
+        provider: String,
+        account_id: ProviderAccountId,
+        generation: u64,
+        login_request_id: String,
+    },
+    BeginLogin {
+        request_id: String,
+        provider: String,
+        #[serde(default, skip_serializing_if = "ProviderAccountId::is_default")]
+        account_id: ProviderAccountId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        auth_method: Option<String>,
+    },
+    SubmitLoginCode {
+        request_id: String,
+        code: String,
+    },
+    CancelLoginRequest {
+        request_id: String,
+        login_request_id: String,
+    },
+    ApplyProviderAuth {
+        request_id: String,
+        envelope: Box<SealedProviderAuth>,
+    },
+    FinalizeProviderAuthCandidate {
+        request_id: String,
+        provider_id: String,
+        #[serde(default, skip_serializing_if = "ProviderAccountId::is_default")]
+        account_id: ProviderAccountId,
+        auth_method: String,
+        candidate_request_id: String,
+    },
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
+#[allow(clippy::large_enum_variant)]
+pub enum MachineEvent {
+    ManagedCall {
+        request_id: String,
+        grant: Grant,
+        // The door rejects unsupported actions with a correlated answer.
+        action: serde_json::Value,
+    },
+    AdapterResponse {
+        request_id: String,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        payload: Option<serde_json::Value>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        refusal: Option<serde_json::Value>,
+    },
+    NativeProfileCompleted {
+        profile: NativeProfileReceipt,
+    },
+    NativeProfileObserved {
+        request_id: String,
+        profile: Option<Box<NativeProfileReceipt>>,
+    },
+    Inventory {
+        components: Vec<ComponentInventory>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspaces: Option<Vec<MachineWorkspace>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_identities: Option<Vec<WorkspaceRootIdentity>>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_revision: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        workspace_owner: Option<Owner>,
+        observed_at_ms: i64,
+    },
+    ProviderUsageBatch {
+        producer_id: String,
+        first_sequence: u64,
+        last_sequence: u64,
+        events: Vec<ProviderUsageEvent>,
+    },
+    HostResources {
+        resources: HostResources,
+        observed_at_ms: i64,
+    },
+    // Unsolicited after Welcome, even when the capability is unavailable.
+    BackgroundCommandCapability {
+        capability: BackgroundCapability,
+        observed_at_ms: i64,
+    },
+    PluginInstallationStep {
+        request_id: String,
+        observation: Box<InstallObservation>,
+    },
+    PluginInstallationTarget {
+        request_id: String,
+        observation: Box<InstallTargetObservation>,
+    },
+    PluginInventory {
+        plugins: Vec<PluginInventory>,
+        observed_at_ms: i64,
+    },
+    CommandResult {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<AccountBusy>,
+        request_id: String,
+        accepted: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    LoginChallenge {
+        request_id: String,
+        provider: String,
+        verification_url: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        user_code: Option<String>,
+        input_required: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_label: Option<String>,
+        secret_input: bool,
+        expires_at_ms: i64,
+    },
+    LoginState {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<AccountBusy>,
+        request_id: String,
+        provider: String,
+        state: AuthState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_label: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    ServiceAuthCandidate {
+        request_id: String,
+        provider_id: String,
+        #[serde(default, skip_serializing_if = "ProviderAccountId::is_default")]
+        account_id: ProviderAccountId,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_identity: Option<NativeIdentity>,
+        auth_method: String,
+        provider_version: String,
+        generation_digest: String,
+        auth_contract_fingerprint: String,
+        portable_schema: String,
+        bundle: std::collections::BTreeMap<String, String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_label: Option<String>,
+    },
+    ProviderAuthRefreshCandidate {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        native_identity: Option<NativeIdentity>,
+        request_id: String,
+        provider_id: String,
+        #[serde(default, skip_serializing_if = "ProviderAccountId::is_default")]
+        account_id: ProviderAccountId,
+        expected_generation: u64,
+        provider_version: String,
+        generation_digest: String,
+        auth_contract_fingerprint: String,
+        portable_schema: String,
+        auth_method: String,
+        bundle: std::collections::BTreeMap<String, String>,
+    },
+    ProviderAuthReceipt {
+        request_id: String,
+        provider_id: String,
+        #[serde(default, skip_serializing_if = "ProviderAccountId::is_default")]
+        account_id: ProviderAccountId,
+        auth_generation: u64,
+        replica_state: ProviderReplicaState,
+        materialization_state: ProviderMaterializationState,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<String>,
+    },
+    /// An unused event with its exact enclosing text for private retention.
+    #[serde(skip)]
+    Unknown {
+        kind: String,
+        raw: String,
+    },
+    // Only a tag that serde does not recognize reaches the second pass.
+    // Invalid fields on a recognized tag must still fail.
+    #[doc(hidden)]
+    #[serde(other, skip_serializing)]
+    Unrecognized,
+}
+
+// A frame can contain a login code, credential bundle, or private text.
+impl std::fmt::Debug for MachineFrame {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("MachineFrame(..)")
+    }
+}
+
+// Protocol 81 AdapterRequest subset for session-owned Git worktrees only.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkspaceAdapter {
+    Workspace,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorkspaceRequest {
+    pub root: String,
+    pub session_id: String,
+    pub base_session_id: Option<String>,
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Grant {
+    pub grant_id: String,
+    pub parent_session_id: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_api: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub agent_actions: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub mcp: bool,
+}

@@ -1,0 +1,173 @@
+import { expect, test } from "bun:test";
+import { record } from "../crates/service/contract.generated.ts";
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+const session = "n-recorded";
+const summary = {
+  title: "recording",
+  created_ms: 1,
+  changed_ms: 2,
+  activity: "idle",
+  approvals: 0,
+  questions: 0,
+  queued: 0,
+  last: 0,
+  session,
+  provider: "codex",
+  start: { tag: "ready" },
+};
+const history = { tag: "record", summary, items: [] };
+const object = (value: unknown): Json => {
+  if (!record(value)) throw new Error("expected object");
+  return value;
+};
+const parse = (text: unknown): Json => {
+  if (typeof text !== "string") throw new Error("expected JSON text");
+  return object(JSON.parse(text));
+};
+test("only advertised options and uploads appear, option changes require the offered setting", async () => {
+  const changes: Json[] = [];
+  const options = [{ id: "model", type: "select", options: [{ value: "large", name: "Large" }] }];
+  let enabled = false;
+  const messages: Json[] = [];
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      if (path === "/v1/projects")
+        return Response.json({ uploads: enabled, session_options: enabled });
+      const body = parse(init.body);
+      if (body["tag"] === "list")
+        return Response.json({ tag: "listing", sessions: [{ ...summary, options }] });
+      if (body["tag"] === "set_option") {
+        changes.push(body);
+        return Response.json({ tag: "stored", operation: body["operation"], session });
+      }
+      return Response.json({ ...history, summary: { ...summary, options } });
+    }),
+  );
+  const option = {
+    type: "set_config_option",
+    session_id: session,
+    config_id: "model",
+    value: "large",
+  };
+  await line.connect((m) => messages.push(m));
+  await line.receive(option);
+  expect(changes).toHaveLength(0);
+  expect(JSON.stringify(messages)).not.toContain("next_options");
+  enabled = true;
+  await line.connect((m) => messages.push(m), { session_options: enabled, uploads: enabled });
+  expect(JSON.stringify(messages)).toContain("next_options");
+  expect(JSON.stringify(messages)).toContain("next_uploads");
+  await line.receive({ ...option, config_id: "mode" });
+  await line.receive(option);
+  expect(changes).toMatchObject([{ tag: "set_option", option: "model", value: "large", session }]);
+});
+test("Steer pins the running prompt, and after a lost answer even a reload permits lookup only", async () => {
+  const writes: Json[] = [];
+  const saved = new Map<string, string>();
+  const messages: Json[] = [];
+  const open = async () => {
+    const line = new Matrix(
+      new Service(async (path, init) => {
+        if (path === "/v1/projects") return Response.json({});
+        const body = parse(init.body);
+        if (body["tag"] === "list")
+          return Response.json({
+            tag: "listing",
+            sessions: [{ ...summary, steer: { prompt: "p" } }],
+          });
+        writes.push(body);
+        throw new Error("lost");
+      }),
+      {
+        getItem: (key) => saved.get(key) ?? null,
+        setItem: (key, value) => {
+          saved.set(key, value);
+        },
+      },
+    );
+    await line.connect((m) => messages.push(m));
+    return line;
+  };
+  const line = await open();
+  expect(JSON.stringify(messages)).toContain("next_steer_prompt");
+  await line.steer(session, "other", "hint", "intent");
+  expect(writes).toHaveLength(0);
+  expect((await line.steer(session, "p", "hint", "intent")).state).toBe("unclear");
+  expect((await (await open()).steer(session, "p", "hint", "intent")).state).toBe("unclear");
+  expect(writes).toEqual([
+    { tag: "steer", session, prompt: "p", operation: "intent", text: "hint" },
+    { tag: "lookup", session, operation: "intent" },
+  ]);
+});
+test("no upload offer prevents PUT and prompt creation even on a stale submit", async () => {
+  const writes: string[] = [];
+  const messages: Json[] = [];
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      if (init.method !== "PUT" && parse(init.body)["tag"] === "list")
+        return Response.json({ tag: "listing", sessions: [summary] });
+      writes.push(path);
+      throw new Error("not offered");
+    }),
+  );
+  await line.connect((m) => messages.push(m));
+  await line.receive({
+    type: "submit",
+    session_id: session,
+    cmid: "image",
+    text: "look",
+    content: [{ type: "image", mimeType: "image/png", data: "AQ==" }],
+  });
+  expect(writes).toEqual([]);
+  expect(messages.at(-1)).toMatchObject({ outcome: "rejected", cmid: "image" });
+});
+
+test("Steer admits a single targeted write and lookup returns the exact retained state", async () => {
+  const writes: Json[] = [];
+  const saved = new Map<string, string>();
+  let text = "keep this hint";
+  const line = new Matrix(
+    new Service(async (_, init) => {
+      const body = parse(init.body);
+      if (body["tag"] === "list")
+        return Response.json({
+          tag: "listing",
+          sessions: [{ ...summary, steer: { prompt: "current" } }],
+        });
+      writes.push(body);
+      if (body["tag"] === "steer")
+        return Response.json({ tag: "accepted", session, operation: "one" });
+      return Response.json({
+        tag: "lookup_result",
+        operation: "one",
+        record: {
+          ...history,
+          items: [
+            {
+              prompt: "current",
+              text: "original",
+              state: { tag: "running" },
+              steers: [{ operation: "one", text, state: "taken" }],
+            },
+          ],
+        },
+      });
+    }),
+    {
+      getItem: (key) => saved.get(key) ?? null,
+      setItem: (key, value) => {
+        saved.set(key, value);
+      },
+    },
+  );
+  await line.connect(() => {});
+  expect((await line.steer(session, "current", "/reset", "one")).state).toBe("not_delivered");
+  expect((await line.steer(session, "current", text, "one")).state).toBe("waiting");
+  expect((await line.steer(session, "current", text, "one")).state).toBe("taken");
+  text = "different";
+  expect((await line.steer(session, "current", "keep this hint", "one")).state).toBe("unclear");
+  expect(writes.map((w) => w["tag"])).toEqual(["steer", "lookup", "lookup"]);
+});

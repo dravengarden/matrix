@@ -1,0 +1,263 @@
+//! Person-only GUI reads. The actor sequence counts decisions only. Keep a
+//! separate append order for all applied frames, including link-only updates.
+use super::*;
+use axum::{
+    Extension, Json, Router,
+    body::{Body, Bytes},
+    http::{StatusCode, header},
+    response::{IntoResponse, Response as Reply},
+    routing::post,
+};
+use futures_util::{StreamExt, stream};
+use rusqlite::{OptionalExtension, Transaction};
+use tokio::{
+    sync::watch,
+    time::{self, Duration},
+};
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS service_frames(
+ session TEXT, position INTEGER CHECK(position BETWEEN 1 AND 9007199254740991),
+ epoch TEXT,seq INTEGER,changed INTEGER NOT NULL,kind TEXT,
+ PRIMARY KEY(session,position),UNIQUE(session,epoch,seq)) STRICT, WITHOUT ROWID;
+ CREATE INDEX IF NOT EXISTS service_frame_kind ON service_frames(session,kind,position) WHERE kind IS NOT NULL;
+ CREATE INDEX IF NOT EXISTS service_prompt_range ON service_begin(session,worker,position);
+ CREATE TABLE IF NOT EXISTS service_activity(session TEXT PRIMARY KEY,created INTEGER NOT NULL,changed INTEGER NOT NULL,title TEXT NOT NULL) STRICT;
+ -- Older releases have no GUI positions. Fill only unindexed tails on
+ -- upgrade or return, preserving every position already handed out.
+ WITH tails AS (
+ SELECT s.session,s.epoch,s.ordinal,h.applied,
+ coalesce((SELECT max(seq) FROM service_frames f WHERE f.session=s.session AND f.epoch=s.epoch),0) AS previous
+ FROM transcript_streams s JOIN transcript_heads h USING(session,epoch)),
+ missing AS (
+ SELECT t.session,t.epoch,e.seq,
+ CASE WHEN json_valid(e.frame) THEN json_extract(e.frame,'$.frame.event.event') END AS kind,
+ row_number() OVER(PARTITION BY t.session ORDER BY t.ordinal,e.seq) AS n
+ FROM tails t JOIN transcript_events e ON e.session=t.session AND e.epoch=t.epoch AND e.seq>t.previous AND e.seq<=t.applied),
+ bases AS MATERIALIZED (SELECT DISTINCT session,coalesce((SELECT max(position) FROM service_frames f WHERE f.session=m.session),0) AS base FROM missing m)
+ INSERT INTO service_frames SELECT session,base+n,epoch,seq,0,
+ CASE WHEN kind IN ('context_usage','config_options') THEN kind END FROM missing JOIN bases USING(session);")?;
+    Ok(())
+}
+
+pub(super) fn index(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    seq: u64,
+    now: u64,
+) -> Result<()> {
+    tx.execute("INSERT INTO service_frames
+        SELECT ?1,(SELECT coalesce(max(position),0)+1 FROM service_frames WHERE session=?1),?2,?3,?4,
+        CASE WHEN json_valid(frame) THEN CASE json_extract(frame,'$.frame.event.event')
+          WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options' END END
+        FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
+        (session,worker,seq,now))?;
+    Ok(())
+}
+pub(super) fn advance(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    e: &transcript::Event,
+    now: u64,
+) -> Result<()> {
+    transcript::Stream::new(session, worker)?.advance(tx, e)?;
+    index(tx, session, worker, e.sequence(), now)
+}
+
+// The Machine cmid may be a digest. Only native turn evidence can name
+// the accepted operation. Never label an assistant or tool frame.
+fn prompt(
+    tx: &Transaction<'_>,
+    session: &str,
+    epoch: &str,
+    seq: u64,
+    frame: &str,
+) -> Result<Option<String>> {
+    if !frame.contains("user_message_chunk") && !frame.contains("\\u") {
+        return Ok(None);
+    }
+    let Ok(raw) = serde_json::from_str::<Value>(frame) else {
+        return Ok(None);
+    };
+    let event = &raw["frame"]["event"];
+    if event["event"] != "update" || event["update"]["sessionUpdate"] != "user_message_chunk" {
+        return Ok(None);
+    }
+    if let Some(id) = event["cmid"].as_str().filter(|id| id.starts_with("steer:")) {
+        return Ok(tx.query_row("SELECT operation FROM service_steers WHERE session=? AND worker=? AND effect=? AND state!='waiting'",(session,epoch,id),|r|r.get(0)).optional()?);
+    }
+    let op:Option<String>=tx.query_row("SELECT o.id FROM service_begin b JOIN service_ops o ON o.session=b.session AND o.attempt=b.attempt
+ LEFT JOIN service_end e ON e.session=b.session AND e.worker=b.worker AND e.attempt=b.attempt
+ WHERE b.session=?1 AND b.worker=?2 AND b.position<=?3 AND (e.position IS NULL OR e.position>=?3) AND (?4 IS NULL OR b.attempt=?4)
+ ORDER BY b.position DESC LIMIT 1",(session,epoch,seq,event["cmid"].as_str()),|r|r.get(0)).optional()?;
+    Ok(op.and_then(|id| id.strip_prefix("command:").map(str::to_owned)))
+}
+
+fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk) -> Result<Transcript> {
+    let last: u64 = tx.query_row(
+        "SELECT coalesce(max(position),0) FROM service_frames WHERE session=?",
+        [&q.session],
+        |r| r.get(0),
+    )?;
+    let backwards = q.after.is_none();
+    let order = if backwards { "DESC" } else { "ASC" };
+    let mut stmt = tx.prepare(&format!(
+        "SELECT f.position,f.epoch,f.seq,e.frame FROM service_frames f
+ JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=? AND f.position>? AND f.position<? ORDER BY f.position {order} LIMIT ?"
+    ))?;
+    let mut rows = stmt.query((
+        &q.session,
+        q.after.unwrap_or(0),
+        q.before.unwrap_or(last + 1),
+        q.limit.unwrap_or(128),
+    ))?;
+    let mut events = Vec::new();
+    let mut bytes = 128;
+    while let Some(r) = rows.next()? {
+        let frame: String = r.get(3)?;
+        let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
+        let event = Event {
+            position: r.get(0)?,
+            prompt,
+            frame,
+        };
+        bytes += serde_json::to_vec(&event)?.len() + 1;
+        // A single legal Machine frame can exceed the normal page budget.
+        if !events.is_empty() && bytes > crate::MAX_RESPONSE {
+            break;
+        }
+        events.push(event);
+    }
+    if backwards {
+        events.reverse();
+    }
+    Ok(Transcript {
+        first: u64::from(last != 0),
+        last,
+        events,
+    })
+}
+
+fn refused(status: StatusCode, reason: &str) -> Reply {
+    (status, Json(json!({"reason":reason}))).into_response()
+}
+fn person(identity: Option<Extension<Caller>>) -> bool {
+    matches!(identity,Some(Extension(Caller::Person{subject})) if !subject.trim().is_empty() && subject.len()<=512)
+}
+
+impl Joined {
+    pub(super) fn changed(&self, session: &str) {
+        let _ = self.notices.send(session.to_owned());
+    }
+
+    async fn transcript(self, identity: Option<Extension<Caller>>, body: Bytes) -> Reply {
+        if !person(identity) {
+            return refused(StatusCode::FORBIDDEN, "person required");
+        }
+        let Ok(q) = serde_json::from_slice::<TranscriptAsk>(&body) else {
+            return refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "invalid transcript request",
+            );
+        };
+        if q.before.is_some() && q.after.is_some() {
+            return refused(StatusCode::UNPROCESSABLE_ENTITY, "choose before or after");
+        }
+        let result = tokio::task::spawn_blocking(move || {
+            self.db
+                .read_with(|tx| {
+                    let reg = Self::registration_in(tx, &q.session)?.context("unknown session")?;
+                    ensure!(
+                        self.selected.is_none() || self.member(&reg).is_some(),
+                        "wrong account"
+                    );
+                    let page = transcript_page(tx, &q)?;
+                    Ok(page)
+                })
+                .and_then(|page| Ok(serde_json::to_vec(&page)?))
+        })
+        .await;
+        match result {
+            Ok(Ok(bytes)) => (
+                [
+                    (header::CONTENT_TYPE, "application/json"),
+                    (header::CACHE_CONTROL, "no-store"),
+                ],
+                bytes,
+            )
+                .into_response(),
+            _ => refused(StatusCode::CONFLICT, "session transcript unavailable"),
+        }
+    }
+
+    fn watch(
+        &self,
+        identity: Option<Extension<Caller>>,
+        stop: Option<Extension<watch::Receiver<bool>>>,
+        body: Bytes,
+    ) -> Reply {
+        if !person(identity) {
+            return refused(StatusCode::FORBIDDEN, "person required");
+        }
+        if !body.is_empty()
+            && !matches!(serde_json::from_slice::<Value>(&body),Ok(Value::Object(o)) if o.is_empty())
+        {
+            return refused(
+                StatusCode::UNPROCESSABLE_ENTITY,
+                "expected empty watch request",
+            );
+        }
+        let rx = self.notices.subscribe();
+        let mut ticks = time::interval(Duration::from_secs(10));
+        ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
+        let lines = stream::unfold((rx, ticks), |(mut rx, mut ticks)| async move {
+            // A heartbeat never means "reload". End on lag so reconnect
+            // forces a full list read instead of hiding missed updates.
+            let session = tokio::select! {
+                biased;
+                _ = ticks.tick() => None,
+                change = rx.recv() => Some(change.ok()?),
+            };
+            let line = serde_json::to_string(&Notice { session }).map(|s| s + "\n");
+            Some((line, (rx, ticks)))
+        });
+        (
+            [
+                (header::CONTENT_TYPE, "application/x-ndjson"),
+                (header::CACHE_CONTROL, "no-store"),
+            ],
+            Body::from_stream(lines.take_until(async move {
+                if let Some(Extension(mut stop)) = stop {
+                    let _ = stop.wait_for(|done| *done).await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            })),
+        )
+            .into_response()
+    }
+
+    pub(crate) fn read_routes(self) -> Router {
+        let s = self.clone();
+        Router::new()
+            .route(
+                "/v1/transcript",
+                post(move |id, body| s.transcript(id, body)),
+            )
+            .route(
+                "/v1/watch",
+                post(move |id, stop, body| async move { self.watch(id, stop, body) }),
+            )
+    }
+}
+
+// Follow can leave a batch early. A redundant wake costs only a read.
+pub(super) struct Changed<'a>(pub &'a Joined, pub &'a str);
+impl Drop for Changed<'_> {
+    fn drop(&mut self) {
+        self.0.changed(self.1);
+    }
+}
