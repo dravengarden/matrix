@@ -6,7 +6,7 @@ pkgs.testers.runNixOSTest {
     virtualisation.memorySize = 2304;
     virtualisation.cores = 2;
     systemd.packages = [ installation ];
-    environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq ];
+    environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq pkgs.age pkgs.openssl ];
   };
   testScript = ''
     from datetime import timedelta
@@ -55,5 +55,7 @@ pkgs.testers.runNixOSTest {
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     guest.succeed("systemctl stop matrix-next-backup.timer matrix-next.service")
     guest.succeed("test $(systemctl show -p Result --value matrix-next.service) = success")
+    guest.succeed("systemd-analyze verify matrix-next-upload.service matrix-next-upload.timer")
+    print(guest.succeed("${pkgs.python3}/bin/python3 -u ${./upload-test.py}"))
   '';
 }

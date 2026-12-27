@@ -29,9 +29,10 @@ Here `installation` is the assembled output. The guest uses synthetic data.
    drop-in and reload systemd before normal startup. Stop and investigate any
    failure. Never initialize on restore or discard a witness.
 5. Enable and start `matrix-next.service` and `matrix-next-backup.timer`.
-   Set Caddy's `PUBLIC_NAME` to the configured HTTPS name and use the supplied
-   Caddyfile on the same machine. Both client idle and upstream keepalive
-   limits are 60 seconds. Preserve Host and WebSocket upgrades. Keep access
+   Set Caddy's `PUBLIC_NAME` to the configured HTTPS name. The Caddyfile is
+   a complete configuration. On an existing proxy, add only the site block
+   and adjust its existing global settings separately. Set both client idle
+   and upstream keepalive limits to 60 seconds. Preserve Host and WebSocket upgrades. Keep access
    and error logs containing callback queries or authorization headers off.
    Check the page, `/healthz`, the review block and local backup time.
 
@@ -43,10 +44,61 @@ requests a backup via SIGUSR1 from the running service. It never starts an
 offline service. A blocked ledger skips copies. Confirm completion using
 `last_backup_ms`, including after a manual SIGUSR1 before an upgrade.
 
-Only export completed `backups/ledger-without-witness-*.sqlite` files.
-Manage encryption, off-site transfer and retention separately. Keep witness,
-Machine registry and spent-token records apart from the ledger. Never back
-up the sign-in directory. Start with empty sign-in state on restore and
+Issue and revoke CLI credentials **as the service user** while the unit is
+running. Running the command as root can leave state the service cannot read.
+Use the active unit's credentials and capture the result in a new private file.
+For example, with the installation path, session name and destination set locally, run the following command.
+
+```sh
+umask 077
+set -C
+runuser -u matrix-next -- "$installation/bin/service" credentials \
+  /run/credentials/matrix-next.service/service.json issue session "$name" > "$destination"
+```
+
+Alert on HTTP 503, stale local copies and a failed upload unit. If a full disk
+allowed the database journal write but prevented the witness write, freeing
+space can leave `blocked=true` and 503. Free space and restart the service.
+This case needs no restore review. If the block persists or the cause is
+unclear, keep sends blocked and investigate before any release.
+
+## Encrypted off-site copies
+
+Provision two additional root-only files (0600) under `/etc/matrix-next`.
+The upload unit loads them as systemd credentials. Keep both outside Nix.
+The private age identities stay off the service machine.
+
+- `upload.json` requires `endpoint` (HTTPS origin without a trailing slash),
+  `bucket`, `region` (the signing region), and `recipients` (an array of
+  public native age recipients, hybrid or classic). Check every recipient
+  before enabling uploads.
+- `s3.json` contains `access_key_id` and `secret_access_key` for a dedicated
+  bucket token. Grant only GetObject and conditional PutObject. Require
+  support for path-style S3, SigV4, and `If-None-Match: *`. Enforce create-only
+  writes at the bucket too. Remote expiry is a separate operator decision.
+
+Start `matrix-next-upload.service` once and check its result. Enable and start
+`matrix-next-upload.timer` for hourly runs. The unit stages one encrypted
+copy in `/var/cache/matrix-next-upload`. Budget space there for one full
+ledger plus 1% and 16 MiB, preferably on separate storage. The uploader
+checks that the ledger copy is intact and marked for review. It uploads the newest
+published copy under a name containing the original Unix millisecond timestamp
+and the ciphertext SHA-256. One PUT must fit the bucket's single-object limit.
+A fresh encryption can produce a different name for the same source.
+
+Only a complete GET with a matching hash permits local cleanup. Keep the
+newest 48 completed copies. Remove older copies only after a newer copy is
+verified. The same rule applies to abandoned temporary files, which must
+also be over two hours old. A failed transfer
+or verification leaves them in place and fails the unit. Check the journal,
+free space elsewhere if necessary, then start the upload unit again.
+Local `last_backup_ms` alone does not prove an off-site copy exists.
+
+For recovery, verify the object against its name, decrypt with a separate
+recovery identity, and check SQLite integrity in an isolated directory.
+Only restore the ledger copy. Keep the witness, Machine registry and
+spent-token records apart from the ledger. Never back up the sign-in
+directory. Start with empty sign-in state on restore and
 follow the ledger review procedure before allowing sends. A restart or
 upgrade uses the normal unit without the initialization drop-in. Recheck
 the approved paths and digests before changing the private configuration.

@@ -1,0 +1,24 @@
+[Unit]
+Description=Encrypt and verify the newest completed Matrix ledger copy
+After=network-online.target matrix-next.service
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=matrix-next
+Group=matrix-next
+UMask=0077
+LoadCredential=upload.json:/etc/matrix-next/upload.json
+LoadCredential=s3.json:/etc/matrix-next/s3.json
+Environment=CURL_CA_BUNDLE=@cacert@/etc/ssl/certs/ca-bundle.crt
+CacheDirectory=matrix-next-upload
+CacheDirectoryMode=0700
+ProtectSystem=strict
+ReadWritePaths=/var/lib/matrix-next/backups
+InaccessiblePaths=-/var/lib/matrix-next/store -/var/lib/matrix-next/witness -/var/lib/matrix-next/signin
+ProtectHome=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+LimitCORE=0
+TimeoutStartSec=50min
+ExecStart=@upload@

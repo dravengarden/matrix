@@ -1,7 +1,8 @@
 # Assemble an already checked program, page and staged session Pack.
 # No registration export or operator configuration enters the store.
-{ runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
+{ callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
 let
+  uploadUnits = callPackage ./upload.nix {};
   overdue = writeShellScript "matrix-next-backup-due" ''
     set -eu
     recent=$(${findutils}/bin/find /var/lib/matrix-next/backups -maxdepth 1 \
@@ -19,6 +20,7 @@ in runCommand "matrix-next-install" {
   substituteAll ${./matrix-next.service} "$units/matrix-next.service"
   substituteAll ${./matrix-next-backup.service} "$units/matrix-next-backup.service"
   cp ${./matrix-next-backup.timer} "$units/matrix-next-backup.timer"
+  cp ${uploadUnits}/lib/systemd/system/matrix-next-upload.{service,timer} "$units/"
   substituteAll ${./init.conf} "$share/init.conf"
   substitute ${./service.example.json} "$share/service.example.json" --replace-fail '@out@' "$out"
   cp ${./Caddyfile} "$share/Caddyfile"

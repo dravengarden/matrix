@@ -1,0 +1,9 @@
+[Unit]
+Description=Upload a verified encrypted Matrix backup hourly
+
+[Timer]
+OnActiveSec=5min
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
