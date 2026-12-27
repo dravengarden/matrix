@@ -8,7 +8,9 @@ import time
 
 
 def run(directory, *cmd):
-    subprocess.run(cmd, cwd=directory, check=True)
+    result = subprocess.run(cmd, cwd=directory)
+    if result.returncode:
+        sys.exit(result.returncode)
 
 
 def measure(directory, label):
