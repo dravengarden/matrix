@@ -67,6 +67,38 @@ async fn same_worker_still_asks() -> Result<()> {
     assert!(history(s).await?["items"][0]["state"]["approval"].is_null());
     Ok(())
 }
+// After a Machine restart its first inventory can be empty: the worker attaches later.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_worker_back_after_the_inventory_still_asks() -> Result<()> {
+    for pending in [true, false] {
+        let (lab, peer, id, request) = cut().await?;
+        let link = lab.line();
+        let c = open(&link, &peer, "return", vec![]);
+        let s = &lab.service;
+        s.recover(9).await?;
+        assert!(history(s).await?["items"][0]["state"]["approval"].is_null());
+        let frame =
+            json!({"type":"runtime","frame":{"type":"snapshot","worker":snapshot(&id, pending)}});
+        peer.deliver(&link, c, &frame.to_string(), 10).unwrap();
+        s.recover(11).await?;
+        let state = history(s).await?["items"][0]["state"].clone();
+        if !pending {
+            assert!(state["approval"].is_null());
+            continue;
+        }
+        assert_eq!(state["approval"]["request"], request);
+        call(s, answer(&request, "second-choice")).await?;
+        unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+        assert_eq!(peer.commands().len(), 4);
+        // A routine snapshot on the same line proves nothing about this answer.
+        peer.deliver(&link, c, &frame.to_string(), 12).unwrap();
+        s.recover(13).await?;
+        assert!(history(s).await?["items"][0]["state"]["approval"].is_null());
+        assert!(s.reserve(SESSION)?.is_none());
+    }
+    Ok(())
+}
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn worker_closed_question() -> Result<()> {

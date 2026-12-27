@@ -90,6 +90,10 @@ impl Ledger for Placed {
         }
         Ok(())
     }
+    fn rejoined(&self, w: &WorkerSnapshot) -> Result<(), Error> {
+        self.lookup(&w.session_id)?
+            .map_or(Ok(()), |l| l.rejoined(w))
+    }
     fn authority(&self) -> Arc<Authority> {
         self.auth.clone()
     }

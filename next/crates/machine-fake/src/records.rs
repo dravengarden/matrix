@@ -236,6 +236,9 @@ impl Ledger for Store {
             Ok(())
         })
     }
+    fn rejoined(&self, _: &machine_wire::WorkerSnapshot) -> Result<(), Error> {
+        Ok(())
+    }
     fn questions_ended(&self, _: &View, _: &[String]) -> Result<bool, Error> {
         // The scripted store has no accepted question index.
         Ok(false)

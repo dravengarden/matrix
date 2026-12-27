@@ -670,6 +670,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         self.service.missing(workers).map_err(storage)
     }
+    fn rejoined(&self, w: &machine_wire::WorkerSnapshot) -> Result<(), Error> {
+        self.service
+            .db
+            .write_with(|tx| super::answers::inventory(tx, &self.service.scope, w))
+            .map_err(storage)
+    }
     fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {
         self.authority.clone()
     }
