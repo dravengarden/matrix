@@ -3,10 +3,10 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 
-use crate::policy::{LONGEST_MS, Lift, Points, Policy, SignalRule};
+use crate::policy::{LONGEST_MS, Lift, Place, Points, Policy, SignalRule};
 use crate::state::{
-    Attempt, By, Carried, CarriedSession, End, Entry, Hold, Kind, Leaving, Login, Now, Owner,
-    Report, Reported, Round, Session, Signal, SignedIn, Stage, Stamp, State, Step, Used,
+    Attempt, Brake, By, Carried, CarriedSession, End, Entry, Hold, Kind, Leaving, Login, Now,
+    Owner, Report, Reported, Round, Session, Signal, SignedIn, Stage, Stamp, State, Step, Used,
 };
 
 const HOUR_MS: u64 = 60 * 60 * 1000;
@@ -52,6 +52,10 @@ pub enum Op {
     /// Somebody gives the points back, of one session or of the account.
     Refill {
         session: Option<String>,
+        by: By,
+    },
+    /// Somebody looked at the crashes after the brake became tighter.
+    BrakeSeen {
         by: By,
     },
     /// Somebody looked at an unclear question beside a turn.
@@ -211,7 +215,7 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
         Op::Admit { attempt } => admit(state, policy, now, attempt),
         Op::Left { end } => {
             let stamp = state.stamp(now);
-            left(state, policy, now, *end, stamp);
+            left(state, policy, now, *end, Some(stamp));
             Ok(Answer::Done)
         }
         Op::Report { report } => report_of(state, now, report),
@@ -244,6 +248,11 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
             };
             *used = Used::default();
             recover(state, now);
+            Ok(Answer::Done)
+        }
+        Op::BrakeSeen { by } => {
+            person(*by)?;
+            state.brake_unseen = false;
             Ok(Answer::Done)
         }
         Op::AsideSeen { by } => {
@@ -305,9 +314,8 @@ fn pass(state: &mut State, policy: &Policy, now: &Now) {
         recover(state, now);
     }
     state.lasted_ms = state.lasted_ms.max(state.open_for(now));
-    if in_loop(state, policy, now) {
-        state.looping = true;
-    } else if state.looping {
+    see_brake(state, policy);
+    if state.looping && !in_loop(state, policy, now) {
         state.looping = false;
         recover(state, now);
     }
@@ -330,18 +338,23 @@ fn recover(state: &mut State, now: &Now) {
     });
 }
 
-/// Asked anew each time, because the policy can become stricter.
 fn in_loop(state: &State, policy: &Policy, now: &Now) -> bool {
-    let began = state.opened.as_ref().map_or(0, |at| at.up_ms);
-    // Times of another boot cannot be compared, so they count.
-    let counts = |at: &&Stamp| {
-        at.boot.is_none()
-            || at.boot != now.boot
-            || began.saturating_sub(at.up_ms) < policy.brake_window_ms
-    };
-    let crashes = state.crashes.iter().filter(counts).count();
-    state.open_for(now) < policy.brake_window_ms
-        && (state.looping || crashes >= policy.brake_crashes as usize)
+    state.looping && state.open_for(now) < policy.brake_window_ms
+}
+
+/// Old crashes were forgotten by the brake of then.
+fn brake_unseen(state: &State, policy: &Policy) -> bool {
+    let tighter =
+        |it: Brake| policy.brake_crashes < it.crashes || policy.brake_window_ms > it.window_ms;
+    state.brake_unseen || state.brake.is_some_and(tighter)
+}
+
+fn see_brake(state: &mut State, policy: &Policy) {
+    state.brake_unseen = brake_unseen(state, policy);
+    state.brake = Some(Brake {
+        crashes: policy.brake_crashes,
+        window_ms: policy.brake_window_ms,
+    });
 }
 
 fn open(
@@ -361,19 +374,26 @@ fn open(
         state.looping = false;
     }
     state.lasted_ms = 0;
+    see_brake(state, policy);
     if !first && !state.closed {
+        // Times of another boot cannot be compared, so they count.
+        state.crashes.retain(|at| {
+            at.boot.is_none()
+                || at.boot != now.boot
+                || now.up_ms.saturating_sub(at.up_ms) < policy.brake_window_ms
+        });
         state.crashes.push(stamp.clone());
         if state.crashes.len() > MOST_CRASHES {
             state.crashes.remove(0);
         }
+        state.looping |= state.crashes.len() >= policy.brake_crashes as usize;
     }
-    state.opened = Some(stamp.clone());
+    state.opened = Some(stamp);
     state.closed = false;
-    state.looping = in_loop(state, policy, now);
     // It has to be told again: what was true may have changed meanwhile.
     state.admitted = None;
     // Whether and when it left was known only to the process before.
-    left(state, policy, now, End::Unknown, stamp);
+    left(state, policy, now, End::Unknown, None);
     if let Some(number) = older {
         lose(state, now, number);
     }
@@ -387,6 +407,10 @@ fn lose(state: &mut State, now: &Now, number: u64) {
     state.steps.clear();
     state.handover = state.handover.max(number);
     state.floor = state.floor.max(number);
+    state.lost = state.lost.max(number);
+    // A late answer to a lost hold ends no other.
+    state.next_hold = state.next_hold.max(number + 1);
+    state.all_anew = true;
     for login in state.logins.values_mut() {
         login.usable = false;
     }
@@ -437,7 +461,7 @@ fn standing(state: &State, policy: &Policy, attempt: &Attempt) -> Result<(), Ref
         return Err(Reason::NotAdmitted { known }.into());
     }
     let login = state.logins.get(&attempt.place.machine);
-    if !login.is_some_and(|it| it.usable && it.generation == attempt.login) {
+    if state.all_anew || !login.is_some_and(|it| it.usable && it.generation == attempt.login) {
         return Err(Reason::Login.into());
     }
     Ok(())
@@ -484,15 +508,9 @@ fn admit(
         return Err(refusal);
     }
     make_room(state, policy, now, &attempt.session)?;
-    let strangers = state.strangers;
-    let session = state
-        .sessions
-        .entry(attempt.session.clone())
-        .or_insert_with(|| {
-            let mut session = Session::default();
-            session.used.spent = strangers;
-            session
-        });
+    let spent = state.strangers && !state.sessions.contains_key(&attempt.session);
+    let session = state.session(&attempt.session);
+    session.used.spent |= spent;
     session.last = attempt.number;
     state.leaving = Some(Leaving {
         attempt: attempt.clone(),
@@ -502,13 +520,22 @@ fn admit(
     Ok(Answer::Done)
 }
 
-/// The write of the admitted attempt is over. `at`: its first byte, or the
-/// latest time it can have been. Only now it counts.
-pub(crate) fn left(state: &mut State, policy: &Policy, now: &Now, end: End, at: Stamp) {
+/// The write of the admitted attempt is over. Only now it counts, as of its
+/// first byte. If nobody knows when that was, each rule takes the time that
+/// makes it stricter.
+pub(crate) fn left(
+    state: &mut State,
+    policy: &Policy,
+    now: &Now,
+    end: End,
+    first_byte: Option<Stamp>,
+) {
     let Some(leaving) = state.leaving.take() else {
         return;
     };
     let attempt = leaving.attempt;
+    let early = first_byte.clone().unwrap_or(leaving.at);
+    let at = first_byte.unwrap_or_else(|| state.stamp(now));
     let stage = match end {
         End::NotWritten => return,
         End::Written => Stage::Sent,
@@ -531,21 +558,21 @@ pub(crate) fn left(state: &mut State, policy: &Policy, now: &Now, end: End, at: 
         stage,
     });
     if uses_points(&attempt) {
-        use_point(state, now, points, &mut used);
+        use_point(state, points, &mut used, &early, &at);
         if let Some(session) = state.sessions.get_mut(&attempt.session) {
             session.used = used;
         }
         let mut used = state.used.clone();
-        use_point(state, now, all, &mut used);
+        use_point(state, all, &mut used, &early, &at);
         state.used = used;
     }
     if paced(state, &attempt) {
         state.last_start = Some(at.clone());
-    }
-    if !leaving.before_round
-        && let Some(round) = &mut state.round
-    {
-        round.had.insert(attempt.session.clone());
+        if !leaving.before_round
+            && let Some(round) = &mut state.round
+        {
+            round.had.insert(attempt.session.clone());
+        }
     }
     if attempt.by == By::Unasked {
         state.last_unasked = Some(at.clone());
@@ -641,6 +668,9 @@ fn crash_loop(
     session: &Session,
     attempt: &Attempt,
 ) -> Result<(), Refusal> {
+    if attempt.kind == Kind::Start && attempt.by != By::Person && brake_unseen(state, policy) {
+        return Err(Reason::CrashLoop.into());
+    }
     if !in_loop(state, policy, now) {
         return Ok(());
     }
@@ -700,11 +730,18 @@ fn has_point(state: &State, now: &Now, points: Points, used: &Used) -> bool {
     !used.spent && debt(state, now, used).saturating_add(points.back_ms) <= all
 }
 
-fn use_point(state: &State, now: &Now, points: Points, used: &mut Used) {
-    used.ms = debt(state, now, used).saturating_add(points.back_ms);
-    used.at = Some(state.stamp(now));
-    // Kept now, so that no later restart forgets it.
-    used.spent |= !has_point(state, now, points, used);
+/// `early` decides what was used up then, and from `at` on it comes back.
+fn use_point(state: &State, points: Points, used: &mut Used, early: &Stamp, at: &Stamp) {
+    let then = Now {
+        boot: early.boot.clone(),
+        up_ms: early.up_ms,
+        day_ms: 0,
+    };
+    used.ms = debt(state, &then, used).saturating_add(points.back_ms);
+    used.at = Some(early.clone());
+    // Kept now, so that no later time or restart forgets it.
+    used.spent |= !has_point(state, &then, points, used);
+    used.at = Some(at.clone());
 }
 
 fn aside(state: &State, policy: &Policy, now: &Now, attempt: &Attempt) -> Result<(), Refusal> {
@@ -949,8 +986,9 @@ fn add_hold(state: &mut State, now: &Now, mut new: NewHold) {
     let find = |state: &State, new: &NewHold| state.holds.iter().position(|it| same(it, new));
     if state.holds.len() >= MOST_HOLDS && find(state, &new).is_none() {
         // This one cannot be kept, so it counts as the worst that it could
-        // be: a person has to look, and every sign-in has to be a new one.
+        // be: a person has to look, and all Machines have to sign in again.
         new = person_hold("too_many_holds");
+        state.all_anew = true;
         for login in state.logins.values_mut() {
             login.usable = false;
         }
@@ -1068,6 +1106,9 @@ fn logged_in(
     if login.generation == 0 || login.generation > LARGEST {
         return Err(invalid("generation"));
     }
+    if login.generation <= state.lost {
+        return Ok(Answer::Late);
+    }
     if let Some(known) = state.logins.get(&login.machine) {
         if login.generation == known.generation && known.usable {
             return Ok(Answer::Same);
@@ -1083,6 +1124,8 @@ fn logged_in(
             usable: true,
         },
     );
+    let signed = |place: &Place| state.logins.get(&place.machine).is_some_and(|it| it.usable);
+    state.all_anew &= !policy.places.iter().all(signed);
     state.holds.retain(|hold| {
         hold.lift != Lift::Login
             || hold
@@ -1163,7 +1206,7 @@ fn handover(
         }
         Step::Uncertain { items } => {
             for item in items {
-                let session = state.sessions.entry(item.session.clone()).or_default();
+                let session = state.session(&item.session);
                 session.carried.insert(item.id.clone());
             }
         }
@@ -1243,7 +1286,7 @@ fn record(state: &mut State, policy: &Policy, now: &Now, carried: &Carried) -> R
     }
     for id in told.keys() {
         text("session", id)?;
-        state.sessions.entry(id.clone()).or_default();
+        state.session(id);
     }
     let unknown = CarriedSession::default();
     for (id, session) in &mut state.sessions {

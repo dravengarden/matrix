@@ -453,9 +453,15 @@
     },
     "state": {
       "admitted": true,
+      "all_anew": false,
       "aside_failed": null,
       "aside_unclear": false,
       "asides": [],
+      "brake": {
+        "crashes": 2,
+        "window_ms": 600000
+      },
+      "brake_unseen": false,
       "closed": false,
       "crashes": [],
       "floor": 0,
@@ -476,6 +482,7 @@
         }
       },
       "looping": false,
+      "lost": 0,
       "next_hold": 1,
       "opened": {
         "boot": "boot-1",
