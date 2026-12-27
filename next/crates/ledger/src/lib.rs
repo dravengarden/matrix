@@ -2,7 +2,9 @@
 //! Adapted from actor_ledger at 68e580ad7ad79c634f211474a3e522253b27a265.
 mod attached;
 mod attempts;
+mod backup;
 mod database;
+mod hold;
 mod pages;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 mod snapshots;
@@ -16,7 +18,7 @@ pub use attempts::{Item, Status};
 use database::Database;
 
 #[derive(Clone)]
-pub struct Journal(Arc<Mutex<Database>>);
+pub struct Journal(Arc<Mutex<Database>>, snapshots::Owners, u32);
 
 const MAX: u64 = 9_007_199_254_740_991;
 

@@ -109,9 +109,8 @@ fn reserve(
 ) -> Result<(Attempt, Effect)> {
     let key = &reference.attempt_id;
     let (payload, bound, item_id): (Vec<u8>, i64, String) = tx.query_row(
-        "SELECT e.payload,e.item,d.input_id FROM effects e JOIN log l USING(receipt)
-         JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?1 AND l.actor=?2 AND e.held=0
-         AND NOT EXISTS(SELECT 1 FROM deliveries WHERE recipient=?2 AND parked=1 AND critical=1)",
+        "SELECT e.payload,e.item,d.input_id FROM dispatchable e JOIN log l USING(receipt)
+         JOIN deliveries d ON d.id=e.item WHERE e.effect_id=?1 AND l.actor=?2",
         [key.as_str(), actor],
         |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
     )?;

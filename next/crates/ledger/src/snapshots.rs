@@ -1,91 +1,185 @@
-//! Revision-checked storage. An older copy cannot be opened for use.
+//! The exclusive file locks span the lifetime of all clones. Only the
+//! in-memory ownership check and a nonblocking poll share a critical section.
 use crate::{Journal, id};
-use account_authority::{State, Store};
-use rusqlite::{OptionalExtension, params};
+use account_authority::{Lift, Owner, State, Store, Taken};
+use anyhow::{Result, ensure};
+use rusqlite::{Connection, OptionalExtension, params};
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 
-fn checked(bytes: &[u8], rev: u64) -> Result<(), String> {
-    let state = State::read(bytes).map_err(|_| "invalid state")?;
-    if state.rev != rev {
-        return Err("invalid revision".into());
+#[derive(Clone, Default)]
+pub(crate) struct Owners {
+    active: Arc<Mutex<BTreeMap<String, (u64, bool)>>>,
+}
+
+impl Owners {
+    pub(crate) fn clear(&self) {
+        if let Ok(mut owners) = self.active.lock() {
+            owners.clear();
+        }
     }
-    Ok(())
+
+    fn set(&self, account: &str, value: Option<(u64, bool)>) -> Result<()> {
+        let mut owners = self
+            .active
+            .lock()
+            .map_err(|_| anyhow::anyhow!("owner unavailable"))?;
+        if let Some(value) = value {
+            owners.insert(account.to_owned(), value);
+        } else {
+            owners.remove(account);
+        }
+        Ok(())
+    }
+}
+
+fn pending(db: &Connection, account: &str) -> Result<Option<u64>> {
+    Ok(db
+        .query_row(
+            "SELECT max(floor) FROM reviews HAVING max(rowid) >
+         coalesce((SELECT reviewed FROM snapshots WHERE scope=?),0)",
+            [account],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+impl Journal {
+    /// Pass this to Authority::open for the same account. A failed open
+    /// leaves the review pending, even across another process restart.
+    pub fn older(&self, account: &str) -> Result<Option<u64>> {
+        id(account)?;
+        let db = self.lock()?;
+        ensure!(!db.blocked, "review required");
+        pending(&db.db, account)
+    }
+
+    fn acquire(&self, account: &str) -> Result<Taken> {
+        id(account)?;
+        let mut db = self.lock()?;
+        ensure!(!db.blocked, "review required");
+        // Wait out any poll before reading. An unreadable snapshot must
+        // never leave the previous owner entitled to write.
+        self.1.set(account, None)?;
+        let owner = db.next_owner()?;
+        let (state, ready) = db.write(|tx| {
+            let state: Option<Vec<u8>> = tx
+                .query_row(
+                    "SELECT state FROM snapshots WHERE scope=?",
+                    [account],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(bytes) = &state {
+                State::read(bytes).map_err(anyhow::Error::msg)?;
+            }
+            Ok((state, pending(tx, account)?.is_none()))
+        })?;
+        self.1.set(account, Some((owner, ready)))?;
+        Ok(Taken { owner, state })
+    }
+
+    fn replace(&self, account: &str, owner: u64, bytes: &[u8]) -> Result<()> {
+        id(account)?;
+        let state = State::read(bytes).map_err(anyhow::Error::msg)?;
+        let mut db = self.lock()?;
+        let current = self
+            .1
+            .active
+            .lock()
+            .map_err(|_| anyhow::anyhow!("owner unavailable"))?
+            .get(account)
+            .copied();
+        ensure!(current.is_some_and(|(n, _)| n == owner), "owner changed");
+        db.write(|tx| {
+            if let Some(floor) = pending(tx, account)? {
+                // A hold from a previous restore may have the very same
+                // floor. Only a new opening can settle this review.
+                let prior: Option<Vec<u8>> = tx
+                    .query_row(
+                        "SELECT state FROM snapshots WHERE scope=?",
+                        [account],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let run = prior
+                    .as_deref()
+                    .map(State::read)
+                    .transpose()
+                    .map_err(anyhow::Error::msg)?
+                    .map_or(0, |s| s.run);
+                ensure!(
+                    run.checked_add(1) == Some(state.run)
+                        && state.floor >= floor
+                        && state.lost >= floor
+                        && state.all_anew
+                        && state.leaving.is_none()
+                        && state.owner == Owner::Unknown
+                        && state.strangers
+                        && state.used.spent
+                        && state.holds.iter().any(|h| h.lift == Lift::Person
+                            && h.since.run == state.run
+                            && matches!(h.reason.as_str(), "older_copy" | "too_many_holds")),
+                    "older copy must be opened with its reviewed floor"
+                );
+            }
+            tx.execute(
+                "INSERT INTO snapshots(scope,reviewed,state)
+                 VALUES(?,(SELECT coalesce(max(rowid),0) FROM reviews),?)
+                 ON CONFLICT(scope) DO UPDATE SET reviewed=excluded.reviewed,state=excluded.state",
+                params![account, bytes],
+            )?;
+            Ok(())
+        })?;
+        self.1.set(account, Some((owner, true)))
+    }
 }
 
 impl Store for Journal {
-    fn load(&self, account: &str) -> Result<Option<Vec<u8>>, String> {
-        id(account).map_err(|e| e.to_string())?;
-        let db = self.lock().map_err(|e| e.to_string())?;
-        if db.blocked {
-            return Err("review required".into());
-        }
-        let row = db
-            .db
-            .query_row(
-                "SELECT revision,state FROM snapshots WHERE scope=?",
-                [account],
-                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, Vec<u8>>(1)?)),
-            )
-            .optional()
-            .map_err(|e| e.to_string())?;
-        row.map(|(rev, bytes)| {
-            checked(&bytes, rev)?;
-            Ok(bytes)
-        })
-        .transpose()
+    fn take(&self, account: &str) -> Result<Taken, String> {
+        self.acquire(account).map_err(|e| e.to_string())
     }
 
-    fn save(&self, account: &str, was: u64, state: &[u8]) -> Result<(), String> {
-        id(account).map_err(|e| e.to_string())?;
-        let rev = was.checked_add(1).ok_or("revision exhausted")?;
-        checked(state, rev)?;
-        self.lock()
-            .map_err(|e| e.to_string())?
-            .write(|tx| {
-                let old = tx
-                    .query_row(
-                        "SELECT revision,state FROM snapshots WHERE scope=?",
-                        [account],
-                        |r| Ok((r.get::<_, u64>(0)?, r.get::<_, Vec<u8>>(1)?)),
-                    )
-                    .optional()?;
-                if let Some((revision, bytes)) = old {
-                    anyhow::ensure!(revision == was, "stale revision");
-                    checked(&bytes, revision).map_err(anyhow::Error::msg)?;
-                } else {
-                    anyhow::ensure!(was == 0, "missing revision");
-                }
-                tx.execute(
-                    "INSERT INTO snapshots VALUES(?,?,?) ON CONFLICT(scope) DO UPDATE SET
-                revision=excluded.revision,state=excluded.state",
-                    params![account, rev, state],
-                )?;
-                Ok(())
-            })
+    fn save(&self, account: &str, owner: u64, bytes: &[u8]) -> Result<(), String> {
+        self.replace(account, owner, bytes)
             .map_err(|e| e.to_string())
+    }
+
+    fn while_owned(&self, account: &str, owner: u64, write: &mut dyn FnMut()) -> bool {
+        if self.2 != std::process::id() || self.0.is_poisoned() {
+            return false;
+        }
+        let Ok(owners) = self.1.active.lock() else {
+            return false;
+        };
+        if owners.get(account) != Some(&(owner, true)) {
+            return false;
+        }
+        write();
+        true
     }
 }
 
-pub(crate) fn restrict(tx: &rusqlite::Transaction<'_>) -> anyhow::Result<()> {
-    let mut stmt = tx.prepare("SELECT scope,revision,state FROM snapshots ORDER BY scope")?;
+pub(crate) fn restrict(tx: &rusqlite::Transaction<'_>) -> Result<()> {
+    let mut stmt = tx.prepare("SELECT scope,state FROM snapshots ORDER BY scope")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
         let scope: String = row.get(0)?;
-        let revision: u64 = row.get(1)?;
-        let bytes: Vec<u8> = row.get(2)?;
-        checked(&bytes, revision).map_err(anyhow::Error::msg)?;
+        let bytes: Vec<u8> = row.get(1)?;
         let mut state = State::read(&bytes).map_err(anyhow::Error::msg)?;
-        state.rev += 1;
         state.looping = true;
+        state.lasted_ms = 0;
         state.strangers = true;
         state.used.spent = true;
         state.admitted = None;
-        state.owner = account_authority::Owner::Unknown;
+        state.owner = Owner::Unknown;
+        state.steps.clear();
         for slot in state.sessions.values_mut() {
             slot.used.spent = true;
         }
         tx.execute(
-            "UPDATE snapshots SET state=?,revision=? WHERE scope=?",
-            params![serde_json::to_vec(&state)?, state.rev, scope],
+            "UPDATE snapshots SET state=? WHERE scope=?",
+            params![state.write().map_err(anyhow::Error::msg)?, scope],
         )?;
     }
     Ok(())
