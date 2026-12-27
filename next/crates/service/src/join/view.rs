@@ -4,6 +4,7 @@ use ledger::Status;
 
 fn unknown(session: &str, id: &str) -> Unknown {
     Unknown {
+        reason: None,
         tag: UnknownTag::Unknown,
         attempt_id: id.into(),
         link: format!("/sessions/{session}"),
@@ -79,6 +80,11 @@ impl Joined {
                         tag: RefusedTag::Refused,
                         reason: n.proof,
                     }),
+                    Some((_, _, Some(Outcome::Unknown(_))))
+                        if self.live_start(session, &e.effect_id) =>
+                    {
+                        starting(&e.effect_id)
+                    }
                     Some((_, _, Some(Outcome::Unknown(_)))) => {
                         Start::Unknown(unknown(session, &e.effect_id))
                     }
@@ -95,15 +101,29 @@ impl Joined {
                             tag: HeldTag::Held,
                             reason: "Account is on hold.".into(),
                         }),
-                        _ => starting(&e.effect_id),
+                        _ => self
+                            .waiting_start(session, &e.effect_id)
+                            .unwrap_or_else(|| starting(&e.effect_id)),
                     },
                     Some((_, _, None)) => starting(&e.effect_id),
                 },
             },
         };
-        let start = if let Some(reason) =
-            self.project_reason(session, reg, matches!(start, Start::Starting(_)))?
-        {
+        let workspace = self.workspace_reason(session, reg)?;
+        let mut start = if let Some(reason) = self
+            .project_reason(
+                session,
+                reg,
+                matches!(start, Start::Starting(_)) && workspace.is_none(),
+            )?
+            .or_else(|| {
+                workspace.clone().filter(|_| {
+                    matches!(
+                        start,
+                        Start::Starting(_) | Start::Pending(_) | Start::Held(_)
+                    )
+                })
+            }) {
             Start::Held(Held {
                 tag: HeldTag::Held,
                 reason,
@@ -111,10 +131,30 @@ impl Joined {
         } else {
             start
         };
+        let mut issue = self.issue(session, reg)?;
+        if let Some(i) = &issue
+            && let Some(detail) = i.reason.strip_prefix("Machine start failed. ")
+        {
+            match &mut start {
+                Start::Refused(r) if i.input_id == r.reason => r.reason = detail.into(),
+                Start::Unknown(u) if i.input_id == u.attempt_id => u.reason = Some(detail.into()),
+                _ => {}
+            }
+        }
+        if issue.is_none() && reg.project().is_some() {
+            issue = self.project_issue(session)?;
+        }
+        if issue.is_none() {
+            issue = workspace.map(|reason| InputIssue {
+                input_id: "workspace".into(),
+                state: IssueState::Held,
+                reason,
+            });
+        }
         Ok(Summary {
             project: reg.project().map(str::to_owned),
             worker: None,
-            issue: self.issue(session, reg)?.or_else(|| {
+            issue: issue.or_else(|| {
                 floor.map(|reason| InputIssue {
                     input_id: "floor".into(),
                     state: IssueState::Held,
@@ -558,7 +598,13 @@ impl Joined {
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {
-                if let Visible::Held(h) = &mut entry.state {
+                if let Visible::Held(h) = &mut entry.state
+                    && !page
+                        .summary
+                        .issue
+                        .as_ref()
+                        .is_some_and(|i| i.reason == h.reason)
+                {
                     h.reason = "Person review required.".into();
                 }
             }

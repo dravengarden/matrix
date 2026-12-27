@@ -525,3 +525,39 @@ async fn bb_normal_end_drains_on_the_same_worker() -> Result<()> {
     assert_eq!(second.request().attempt.epoch, 1);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn separate_assistant_messages() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    let id = running(&db, &s, person()).await?;
+    for (seq, msg, text) in [(2, "a", "hello"), (3, "a", "!"), (4, "b", "next")] {
+        receive(
+            &db,
+            seq,
+            &event(
+                seq - 1,
+                json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","messageId":msg,"content":{"type":"text","text":text}}}),
+            ),
+        )?;
+    }
+    receive(
+        &db,
+        5,
+        &event(
+            4,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        ),
+    )?;
+    s.follow("n-a", "w", 5).await?;
+    let page = history(&s).await?;
+    let entry = &page["items"][0]["state"];
+    assert_eq!(entry["reply"], "hello!\n\nnext");
+    let reply = call(
+        &s,
+        json!({"tag":"reply","session":"n-a","reference":entry["reference"],"offset":7}),
+    )
+    .await?;
+    assert_eq!(reply["text"], "\nnext");
+    Ok(())
+}

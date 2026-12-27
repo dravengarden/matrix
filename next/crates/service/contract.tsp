@@ -43,7 +43,7 @@ union Request { EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Cr
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
 model Ready { tag: ReadyTag; }
-model Unknown { tag: UnknownTag; attempt_id: Id; link: Detail; }
+model Unknown { tag: UnknownTag; attempt_id: Id; link: Detail; reason?: Detail; }
 alias HeldTag = "held";
 alias PendingTag = "waiting";
 alias StartingTag = "starting";

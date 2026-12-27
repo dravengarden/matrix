@@ -3,6 +3,10 @@ use super::*;
 use ledger::Status;
 use rusqlite::OptionalExtension;
 
+fn tree_choice(id: &str) -> Option<(&str, &str)> {
+    id.split_once(':')
+        .filter(|(a, t)| matches!(*a, "use" | "fresh" | "retry") && t.starts_with("worktree-"))
+}
 impl Joined {
     pub(super) fn failure(&self, session: &str) -> Result<Option<ledger::Entry>> {
         let mut cursor = 0;
@@ -239,17 +243,24 @@ impl Joined {
     }
 
     pub(super) fn private_issue(owner: &Principal, summary: &mut Summary) {
-        if matches!(owner, Principal::Person(_))
-            && let Start::Refused(r) = &mut summary.start
-            && let Some(issue) = &summary.issue
-            && issue.input_id == r.reason
-            && let Some(detail) = issue.reason.strip_prefix("Machine start failed. ")
-        {
-            r.reason = detail.into();
-        }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue
         {
+            // CLI callers may see their own Machine start diagnostic, never
+            // private Pack evaluation details or unrelated account issues.
+            if issue.input_id == "workspace"
+                && issue.reason.starts_with(machine_link::UNTRUSTED_WORKSPACE)
+                || issue
+                    .reason
+                    .strip_prefix("Machine start failed. ")
+                    .is_some_and(|detail| match &summary.start {
+                        Start::Refused(r) => r.reason == detail,
+                        Start::Unknown(u) => u.attempt_id == issue.input_id,
+                        _ => false,
+                    })
+            {
+                return;
+            }
             issue.reason = match issue.state {
                 IssueState::Held => "Person review required.",
                 IssueState::Waiting => "Waiting for evaluation.",
@@ -311,7 +322,7 @@ impl Joined {
         })?;
         if let Some((id, by)) = prior {
             ensure!(id == q.input_id && by == principal, "operation conflict");
-            if id.starts_with("recover:") {
+            if id.starts_with("recover:") || tree_choice(&id).is_some() {
                 return Ok(receipt);
             }
             ensure!(
@@ -339,6 +350,15 @@ impl Joined {
             )?;
             Ok(())
         };
+        if let Some((choice, ticket)) = tree_choice(&q.input_id) {
+            ensure!(owner.signed_in(), "signed-in person required");
+            self.db.write_with(|tx| {
+                Self::choose_tree(tx, session, choice, ticket)?;
+                record(tx)
+            })?;
+            self.wake_dispatch();
+            return Ok(receipt);
+        }
         if let Some(id) = q.input_id.strip_prefix("recover:") {
             let router = self.execution.as_ref().context("execution unavailable")?;
             if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {

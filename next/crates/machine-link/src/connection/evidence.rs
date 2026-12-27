@@ -293,22 +293,27 @@ impl<L: Ledger> Inner<L> {
             self.ledger.bind(&next, Some(&v), None)?;
         }
         let launch = &v.binding.launch;
-        // Offline guest probes with Machine copy 38ca607887, protocol 81.
-        // A different generation requires new probes before enabling proof.
-        if let Some(raw) = ack
-            && sent.is_some_and(|start| !start.saw_worker)
-            && v.binding.worker.is_none()
-            && !v.exited
-            && !self.workers.get(session).is_some_and(super::wire::live)
-            && self.tested_build
-            && launch.generation == "fixture"
+        // The tested Machine itself rejects this exact directory before
+        // dispatch to any worker. Provider proofs still require the tested
+        // worker generation and login as well.
+        let workspace = launch.execution_binding.is_none()
+            && !launch.cwd.is_empty()
+            && reason.strip_prefix(crate::UNTRUSTED_WORKSPACE) == Some(launch.cwd.as_str());
+        let provider = launch.generation == "fixture"
             && !launch.provider_account_id.is_default()
             && launch.provider_auth_generation.is_some_and(|n| n > 0)
             && matches!(
                 (launch.provider.as_str(), reason),
                 ("codex", "session Provider auth replica is missing")
                     | ("antigravity", "machine_floor_missing_policy")
-            )
+            );
+        if let Some(raw) = ack
+            && sent.is_some_and(|start| !start.saw_worker)
+            && v.binding.worker.is_none()
+            && !v.exited
+            && !self.workers.get(session).is_some_and(super::wire::live)
+            && self.tested_build
+            && (workspace || provider)
         {
             self.ledger.settle(
                 a,

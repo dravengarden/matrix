@@ -115,6 +115,12 @@ impl Route {
                     releasable: h.lift != ac::Lift::Login,
                     group: h.group,
                 })
+                .chain(self.service.workspace_hold().map(|reason| AccountHold {
+                    id: "workspace".into(),
+                    reason,
+                    releasable: false,
+                    group: None,
+                }))
                 .collect(),
         })
     }

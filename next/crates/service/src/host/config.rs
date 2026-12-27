@@ -22,6 +22,7 @@ pub struct Config {
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
+    pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
     #[serde(default)]
@@ -158,7 +159,7 @@ impl Config {
                 crate::id("project", &p.name).is_ok()
                     && projects.insert(&p.name)
                     && cfg.machines.contains_key(&p.machine)
-                    && super::machine::project_path(&p.source_path),
+                    && crate::join::project::project_path(&p.source_path),
                 "invalid project or duplicate project name"
             );
         }

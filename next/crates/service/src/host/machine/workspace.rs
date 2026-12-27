@@ -13,16 +13,9 @@ pub(super) struct Preparation {
     service: Joined,
     db: Journal,
     root: String,
+    name: String,
     machine: String,
     since: Instant,
-}
-
-pub(crate) fn project_path(path: &str) -> bool {
-    path.len() <= 4096
-        && !path.contains(char::is_control)
-        && path
-            .strip_prefix('/')
-            .is_some_and(|p| p.split('/').all(|part| !matches!(part, "" | "." | "..")))
 }
 
 impl Machines {
@@ -31,9 +24,9 @@ impl Machines {
             return false;
         };
         let mut state = peer.presence.lock().unwrap();
-        let root = match service.checkout(session) {
+        let (root, name) = match service.checkout(session) {
             Ok(Checkout::Legacy | Checkout::Ready(_)) => return true,
-            Ok(Checkout::Prepare(root)) => root,
+            Ok(Checkout::Prepare(root, name)) => (root, name),
             _ => return false,
         };
         let Some(conn) = state
@@ -49,6 +42,7 @@ impl Machines {
                     session,
                     machine,
                     &root,
+                    &work.name,
                     Err("Machine request timed out.".into()),
                 )
                 .is_ok()
@@ -64,7 +58,7 @@ impl Machines {
         let id = format!("workspace-{:032x}", u128::from_be_bytes(bytes));
         if peer
             .link
-            .prepare_workspace(conn, id.clone(), session, &root)
+            .prepare_workspace(conn, id.clone(), &name, &root)
             .is_ok()
         {
             state.preparing.insert(
@@ -74,6 +68,7 @@ impl Machines {
                     service: service.clone(),
                     db: self.db.clone(),
                     root,
+                    name,
                     machine: machine.into(),
                     since: Instant::now(),
                 },
@@ -88,27 +83,28 @@ struct Prepared {
     path: String,
     source_path: String,
     isolated: bool,
+    created: bool,
     revision: Option<String>,
 }
 fn validate(
     session: &str,
     root: &str,
     payload: Option<&serde_json::Value>,
-) -> Result<String, String> {
+) -> Result<(String, bool), String> {
     let Some(p) = payload.and_then(|v| serde_json::from_value::<Prepared>(v.clone()).ok()) else {
         return Err("Invalid Machine workspace response.".into());
     };
     if !p.isolated
         || p.source_path != root
         || p.revision.is_none_or(|s| s.trim().is_empty())
-        || !project_path(&p.path)
+        || !project::project_path(&p.path)
         || p.path.rsplit('/').next() != Some(session)
         || std::path::Path::new(&p.path).starts_with(root)
         || std::path::Path::new(root).starts_with(&p.path)
     {
         return Err("Machine did not return an isolated Git worktree for this session.".into());
     }
-    Ok(p.path)
+    Ok((p.path, p.created))
 }
 
 pub(super) fn response(
@@ -129,15 +125,32 @@ pub(super) fn response(
         return Ok(None);
     };
     let result = if *accepted {
-        validate(s, &work.root, payload.as_ref())
+        validate(&work.name, &work.root, payload.as_ref())
     } else {
-        Err(detail
-            .as_deref()
-            .filter(|s| !s.trim().is_empty() && !s.contains("://"))
-            .unwrap_or("Machine refused the workspace request.")
-            .replace(char::is_control, " "))
+        Err(public_detail(detail.as_deref().unwrap_or_default()))
     };
-    project::finish(&work.db, s, &work.machine, &work.root, result).map_err(|_| Error::Storage)?;
+    project::finish(&work.db, s, &work.machine, &work.root, &work.name, result)
+        .map_err(|_| Error::Storage)?;
     let session = s.clone();
     Ok(pending.remove(&session).map(|p| p.service))
+}
+
+// Keep the cause of a fetch failure, but discard URL credentials and paths.
+fn public_detail(detail: &str) -> String {
+    let text = detail
+        .split_whitespace()
+        .map(|word| {
+            if word.contains("://") || word.contains('@') {
+                "[address hidden]"
+            } else {
+                word
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    if text.is_empty() {
+        "Machine refused the workspace request.".into()
+    } else {
+        text.replace(char::is_control, " ")
+    }
 }

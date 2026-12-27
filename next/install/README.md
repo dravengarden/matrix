@@ -69,7 +69,12 @@ Adding projects requires the Machine to allow each configured source.
 Keep the original account directory for sessions created before the change.
 
 Before returning to the single-account release, finish or cancel open
-logins. Stop the newer service and use the previous binary, Pack, page
+logins. **End every project session first** on the newer service. Verify
+each worker's exit and keep starts closed. If exit is uncertain, postpone
+the rollback. The previous service cannot end a running project worker
+and may refuse its history while it is active.
+
+Stop the newer service and use the previous binary, Pack, page
 and configuration with the current ledger and witness. Never initialize
 the ledger again. Check health and history. Legacy sessions remain usable.
 Project sessions and sessions on other accounts remain readable and held.

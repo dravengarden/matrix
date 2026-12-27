@@ -188,6 +188,14 @@ impl Route {
     pub fn journal(&self) -> MachineJournal<Route> {
         MachineJournal::new(self.service.clone(), self.clone(), self.authority.clone())
     }
+    pub(super) fn workspaces(&self, roots: &[machine_wire::MachineWorkspace]) {
+        if let Some(a) = &self.account {
+            self.service.advertise(&a.cwd, roots);
+        }
+    }
+    pub(super) fn clear_line(&self) {
+        self.service.disconnected();
+    }
     pub fn wake(&self) {
         self.service.wake_dispatch();
     }
@@ -340,6 +348,8 @@ pub(super) fn connect(
         let logins = account.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_projects(&cfg.projects, &machine)
+            .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
+            .with_idle_delay(cfg.idle_hibernate_ms)
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
@@ -398,6 +408,22 @@ pub(super) fn connect(
         .with_provider_kinds(cfg.provider_kinds())
         .with_clock(now)
         .directory(members);
+    if !db.needs_review()
+        && !db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='service_workspace_upgrade')",
+                [],
+                |r| r.get::<_, bool>(0),
+            )?)
+        })?
+    {
+        for route in routes.values().filter(|r| r.account.is_some()) {
+            route.journal().upgrade_workspace()?;
+        }
+        db.write_with(|tx| {
+            Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
+        })?;
+    }
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),

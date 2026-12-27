@@ -80,6 +80,25 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        // An older host did not supply the opt-in. Project the grant for
+        // the exact pinned digest on an idle exit, never on a new prompt.
+        if self
+            .event
+            .as_ref()
+            .is_some_and(|e| e.payload["normal_idle"] == true)
+        {
+            let reg = self.service.registration(&self.session)?;
+            if !reg.idle_restart && self.service.host_idle(&reg) {
+                let mut current: Value = serde_json::from_str(&state)?;
+                ensure!(
+                    current["provider"]["digest"] == reg.digest
+                        && current["provider"]["id"] == reg.provider,
+                    "provider changed"
+                );
+                current["provider"]["idle_restart"] = json!(true);
+                state = serde_json::to_string(&current)?;
+            }
+        }
         if let Some(choice) = self.intake.as_ref().and_then(|i| i.choice.as_ref()) {
             let current: Value = serde_json::from_str(&state)?;
             ensure!(
@@ -258,12 +277,20 @@ impl Ledger for Host {
                 save(tx)
             });
         }
-        // A prompt that also requested this worker already owns its start
-        // effect. Keep its write on the result input in that case.
-        let start_input = if link.is_some() {
+        // An input owns at most one effect. After a refused start and
+        // Resume, the original prompt still owns its first start, even
+        // though service_runs now points to the Resume command.
+        let start_input = if let Some((id, _)) = &link {
+            let revision: u64 = self.service.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT revision FROM log WHERE actor=? AND input_id=?",
+                    (&turn.actor, id),
+                    |r| r.get(0),
+                )?)
+            })?;
             self.service
                 .db
-                .read(&key(session), Some(self.service.run_revision(session)?))?
+                .read(&turn.actor, Some(revision))?
                 .filter(|t| {
                     t.proposal
                         .effects
