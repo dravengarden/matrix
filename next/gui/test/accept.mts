@@ -74,6 +74,17 @@ async function unknownRoute(page: Page): Promise<void> {
   assert.equal(refused, 409);
 }
 
+async function selectSession(page: Page, phone: boolean, title: string): Promise<void> {
+  if (phone) await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+  const row = page
+    .getByRole("button")
+    .filter({ has: page.getByText(title, { exact: true }) })
+    .first();
+  await row.click();
+  if (phone) await page.getByRole("heading", { name: title, exact: true }).waitFor();
+  else await page.getByRole("region", { name: "Prompt for " + title, exact: true }).waitFor();
+}
+
 async function story(
   page: Page,
   url: string,
@@ -94,16 +105,7 @@ async function story(
     );
     assert(ok);
   };
-  async function select(title: string): Promise<void> {
-    if (phone) await button(/^Open sessions$/).click();
-    const row = page
-      .getByRole("button")
-      .filter({ has: page.getByText(title, { exact: true }) })
-      .first();
-    await row.click();
-    if (phone) await page.getByRole("heading", { name: title, exact: true }).waitFor();
-    else await page.getByRole("region", { name: "Prompt for " + title, exact: true }).waitFor();
-  }
+  const select = (title: string) => selectSession(page, phone, title);
   async function type(text: string): Promise<void> {
     await editor.click();
     if (!phone) await page.keyboard.press("i");
@@ -115,10 +117,16 @@ async function story(
       text,
     );
   }
-  async function submit(text: string): Promise<void> {
+  async function submit(text: string, old: boolean): Promise<void> {
     await type(text);
-    await button(phone ? /^send$/i : /^Send .*Choose delivery/).click();
-    if (!phone) await page.getByRole("menuitem", { name: /^Send now|^Send to resume/ }).click();
+    await button(phone ? /^send$/i : /Choose delivery mode/).click();
+    if (!phone) {
+      const label =
+        old || process.env["ADAPTER"] !== undefined
+          ? /^(Send now|Send to resume|Queue next)/
+          : /^Send$/;
+      await page.getByRole("menuitem", { name: label }).click();
+    }
   }
   async function controlled(): Promise<void> {
     await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
@@ -152,10 +160,10 @@ async function story(
   await controlled();
   await unknownRoute(page);
   await select(oldTitle);
-  await submit("T1 old first");
+  await submit("T1 old first", true);
   await received("T1 old first", true);
   await select(newId);
-  await submit(newTitle);
+  await submit(newTitle, false);
   await received(newTitle, false);
   assert(log.includes("LOST " + deliveries(log, newTitle, false)[0]));
   await screen("both");
@@ -175,7 +183,7 @@ async function story(
     if (process.env["ADAPTER"] === undefined) {
       if (phone) await button(/^Open sessions$/).click();
       await page
-        .getByText(old ? "Old service cannot be reached" : "New service cannot be reached", {
+        .getByText(old ? "The old Matrix cannot be reached" : "The new Matrix cannot be reached", {
           exact: true,
         })
         .first()
@@ -189,10 +197,10 @@ async function story(
           .click();
     } else await screen(side + "-away");
     const held = "T1 kept " + side;
-    await submit(held);
+    await submit(held, old);
     await select(old ? newTitle : oldTitle);
     const live = "T1 live " + side;
-    await submit(live);
+    await submit(live, !old);
     await received(live, !old);
     assert.deepEqual(deliveries(log, held, old), []);
     await control("away", "none");
@@ -205,7 +213,7 @@ async function story(
   await type("T1 kept at sign-out");
   await control("access", "out");
   await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "signed-out");
-  await button(/^Sign in/).waitFor();
+  await button(/^Sign in to new sessions$/).waitFor();
   await screen("signed-out");
   await button(/^Sign in to new sessions$/).click();
   await page.getByText("fixture sign-in reached").waitFor({ timeout: 15000 });

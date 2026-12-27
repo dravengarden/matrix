@@ -34,3 +34,25 @@ Screenshots, command logs and failure accessibility snapshots go to RESULTS.
 This fixture cannot certify the proxy, joined ledger, actual watch stream,
 real old server or a physical phone. Final guest acceptance requires those
 assembled inputs and a separate record of which servers ran.
+
+## Used-device guest baseline
+
+Prepare separate persistent Playwright profiles for each browser and viewport
+on the same isolated guest origin that will serve the upgrade. Start with the
+present release's complete static directory, including its original worker.
+Serving the joined web build without the adapter is only a routing control.
+
+1. Use a synthetic person and open the old session. Verify an active controller,
+   the release's worker cache, one stored sync dataset and no adapter.
+2. Disconnect the old API and socket while retaining static files. Queue a
+   unique prompt and type a different draft in the composer. Check that the
+   server saw neither, then close the persistent context.
+3. Copy the closed directory. Reopen the copy with the old side still away.
+   Check the dataset, original worker, composer text and pending prompt in
+   IndexedDB. Keep the closed baseline private. A storage-state export alone
+   omits the controlling worker and its cache.
+4. Use a fresh copy per upgrade attempt. Preserve the origin, person and
+   dataset. After switching to the joined page, verify the actual adapter
+   and worker generation, both live rows, the draft, and one old queue entry
+   for the waiting prompt under its original ID. Compare with a clean profile.
+   A cached screen alone cannot prove the connection recovered.
