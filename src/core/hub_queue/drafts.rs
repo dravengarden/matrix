@@ -692,7 +692,14 @@ impl Hub {
             plan.save().await
         })
         .await
-        .map_err(|_| "Draft move unconfirmed. Check both sessions before retrying.".to_owned())?
+        .map_err(|error| {
+            tracing::error!(
+                panicked = error.is_panic(),
+                cancelled = error.is_cancelled(),
+                "draft move task stopped"
+            );
+            "Draft move unconfirmed. Check both sessions before retrying.".to_owned()
+        })?
     }
 
     /// Drop a session's whole draft list (preserving drafts held by active steer reservations).
