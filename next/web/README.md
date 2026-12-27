@@ -102,7 +102,13 @@ displays the native reference beside a long reply extract. The fixture
 uses synthetic approvals and replies. It cannot fetch a full transcript.
 
 The fixture limits prompts to 8,192 characters and history to 32 entries.
-Drafts stay in this tab only.
+Drafts survive reload and sign-in in the same tab. Closing the tab clears
+session storage. The session picker and saved operations use the owner scope
+from account status. Earlier unscoped records are retained without a retry
+button. The single-owner host returns the handover state as `owner`. Before
+changing the configured person or serving several people on one origin,
+provide a stable authenticated person key and bind writes to that identity.
+Use separate private browser profiles until then.
 
 ## Page sign-in check
 
@@ -116,5 +122,5 @@ All requests are intercepted, including the simulated return from sign-in.
 
 ```sh
 bun web/build.ts
-NODE_PATH="$MATRIX_VISUAL_PLAYWRIGHT" node web/signin.browser.cjs
+bun test ./web/browser.test.ts
 ```

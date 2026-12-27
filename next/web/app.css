@@ -637,3 +637,11 @@ article:last-child {
 #signIn:hover {
   filter: brightness(1.1);
 }
+#storageWarning {
+  position: fixed;
+  z-index: 10;
+  inset: 0 0 auto;
+  background: var(--wash);
+  color: var(--warn);
+  padding: 10px;
+}

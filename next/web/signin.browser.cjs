@@ -1,9 +1,12 @@
 // Run with the pinned Playwright after building the static page.
 // Every URL, including the sign-in redirect, is intercepted locally.
 const assert = require("node:assert/strict");
-const { chromium, webkit } = require("playwright");
+const { createRequire } = require("node:module");
 const { resolve } = require("node:path");
-const root = resolve(__dirname, "../target/web");
+// Playwright and both browsers come from the pinned shell together.
+const load = createRequire(resolve(process.env.MATRIX_VISUAL_PLAYWRIGHT, "playwright/package.json"));
+const { chromium, webkit } = load("playwright");
+const root = process.argv[2] ?? resolve(__dirname, "../target/web");
 
 async function flow(browser, width) {
   const phone = width < 720;
@@ -17,6 +20,15 @@ async function flow(browser, width) {
   const creates = [];
   let signedIn = false;
   let visits = 0;
+  let owner = "first";
+  let expireWrite = false;
+  let loseCreate = false;
+  const sessions = [];
+  const writes = [];
+  const refused = {
+    status: 401,
+    json: { tag: "error", field: "caller", rule: "sign-in required", value: "refused" },
+  };
   page.on("pageerror", (error) => failures.push(error.message));
   const origin = "https://fixture.invalid";
   await page.route("**/*", async (route) => {
@@ -34,7 +46,9 @@ async function flow(browser, width) {
           body: '<script>location.replace("/")</script>',
         });
       }
-      if (path === "/v1/account") return route.fulfill({ status: 404 });
+      if (path === "/v1/account") return route.fulfill(signedIn ? {
+        json: { owner, login_confirmed: true, brake_unseen: false, holds: [] },
+      } : refused);
       if (path === "/v1/commands") {
         const q = request.postDataJSON();
         if (q.tag === "list") {
@@ -43,9 +57,22 @@ async function flow(browser, width) {
               status: 401,
               json: { tag: "error", field: "caller", rule: "sign-in required", value: "refused" },
             });
-          return route.fulfill({ json: { tag: "listing", sessions: [] } });
+          return route.fulfill({ json: { tag: "listing", sessions } });
+        }
+        if (q.tag === "history") {
+          if (!signedIn) return route.fulfill(refused);
+          const summary = sessions.find(s => s.session === q.session);
+          return route.fulfill(summary ? { json: { tag: "record", summary, items: [] } } :
+            { status: 400, json: { tag: "error", field: "session", rule: "missing", value: "" } });
+        }
+        writes.push(q);
+        if (expireWrite) {
+          expireWrite = false;
+          signedIn = false;
+          return route.fulfill(refused);
         }
         if (q.tag === "create" && signedIn) {
+          if (loseCreate) return route.abort();
           creates.push(q);
           return route.fulfill({
             status: 400,
@@ -78,6 +105,10 @@ async function flow(browser, width) {
   const choice = page.getByRole("combobox", { name: "Provider" });
   assert.equal(await choice.inputValue(), "codex");
   assert.deepEqual(await choice.locator("option").allTextContents(), ["Codex"]);
+  await name.fill("invalid");
+  await page.locator("#createButton").click();
+  await page.getByText(/must begin with n-/i).waitFor();
+  assert.equal(writes.length, 0);
   await name.fill("n-edited");
   await page.getByRole("button", { name: "Create session" }).click();
   await page.getByText(/already used/).waitFor();
@@ -85,9 +116,72 @@ async function flow(browser, width) {
   assert.equal(creates[0].session, "n-edited");
   assert.equal(creates[0].provider, "codex");
   assert.equal(await name.inputValue(), "n-edited");
-  signedIn = false;
-  await link.waitFor();
+  const expire = async () => {
+    signedIn = false;
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await link.waitFor();
+  };
+  const first = page.locator("#first");
+  const text = page.locator("#text");
+  const submit = page.locator("#createButton");
+  await first.fill("private first prompt");
+  await expire();
   assert.equal(await page.locator("form:visible").count(), 0);
+  await link.click();
+  await first.waitFor();
+  assert.equal(await first.inputValue(), "private first prompt");
+  assert.equal(await name.inputValue(), "n-edited");
+  expireWrite = true;
+  await submit.click();
+  await link.waitFor();
+  await link.click();
+  await first.waitFor();
+  assert.equal(await first.inputValue(), "private first prompt");
+  await page.locator("#notice").filter({ hasText: /not sent/i }).waitFor();
+  assert.equal(writes.length, 2);
+  sessions.push({session:"n-one", provider:"codex", start:{tag:"ready"}});
+  const sidebar = async () => {
+    if (phone) await page.locator("#toggle").click();
+  };
+  await page.locator("#list button").first().waitFor({state:"attached"});
+  await sidebar();
+  await page.locator("#list button").first().click();
+  await text.fill("private draft");
+  await expire();
+  await link.click();
+  await text.waitFor();
+  assert.equal(await text.inputValue(), "private draft");
+  await text.fill("private prompt just sent");
+  expireWrite = true;
+  await page.locator("#send").click();
+  await link.waitFor();
+  await link.click();
+  await text.waitFor();
+  assert.equal(await text.inputValue(), "private prompt just sent");
+  await page.locator("#notice").filter({ hasText: /not sent/i }).waitFor();
+  assert.equal(writes.length, 3);
+  await sidebar();
+  await page.locator("#new").click();
+  assert.equal(await first.inputValue(), "private first prompt");
+  loseCreate = true;
+  await submit.click();
+  await page.getByText("Send again").waitFor();
+  await expire();
+  owner = "second";
+  await link.click();
+  await text.waitFor();
+  assert.equal(await text.inputValue(), "");
+  assert.equal(await page.getByText("Send again").count(), 0);
+  assert.doesNotMatch(await page.innerText("body"), /private|n-edited/);
+  await sidebar();
+  await page.locator("#new").click();
+  assert.equal(await first.inputValue(), "");
+  await expire();
+  owner = "first";
+  await link.click();
+  await page.getByText("Send again").waitFor();
+  assert.match(await page.innerText("#uncertain"), /private first prompt/);
+  assert.equal(writes.length, 4);
   assert.deepEqual(failures, []);
   await page.close();
 }
