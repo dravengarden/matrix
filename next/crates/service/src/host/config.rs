@@ -13,6 +13,9 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    #[serde(default)]
+    pub(super) uploads: bool,
+    pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
@@ -39,6 +42,8 @@ pub struct Config {
     pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
+    /// Directory with an exported archive. Off without it.
+    pub(super) archive: Option<PathBuf>,
     plugins: Vec<Plugin>,
     #[serde(default)]
     provider_kinds: BTreeMap<String, ConfiguredKind>,
@@ -112,6 +117,12 @@ impl Config {
             cfg.ledger.is_absolute() && cfg.witness.is_absolute() && cfg.page.is_absolute(),
             "absolute paths required"
         );
+        if let Some(archive) = &cfg.archive {
+            ensure!(
+                archive.is_absolute() && super::archive::apart(archive, &cfg.page),
+                "the archive needs an absolute path outside the page directory"
+            );
+        }
         ensure!(
             !cfg.plugins.is_empty() && !cfg.machines.is_empty(),
             "missing plugins or Machines"

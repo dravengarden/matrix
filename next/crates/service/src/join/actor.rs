@@ -294,6 +294,7 @@ impl Ledger for Host {
                     "INSERT INTO service_ops(session,id,principal) VALUES(?,?,?)",
                     (session, &i.id, serde_json::to_vec(&i.caller)?),
                 )?;
+if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(edit)=&i.edit {
                     queue::save(tx,session,&i.id,edit)?;
                 }
@@ -351,6 +352,9 @@ impl Ledger for Host {
         self.service.db.commit_for(turn,&binds,|tx|{
             save(tx)?;
             let Some(pos)=&self.event else{return Ok(())};
+            if let Some(push)=&self.service.push {
+                pos.record_push(tx,session,push)?;
+            }
             transcript::Stream::new(session,&pos.worker)?.advance_accepted(tx,&pos.event,pos.sequence)?;
             reads::index(tx,session,&pos.worker,pos.event.sequence(),self.now)?;
             if pos.payload["tag"]=="exit"{

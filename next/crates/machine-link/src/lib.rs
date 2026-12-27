@@ -13,7 +13,7 @@ pub use machine_floor::Vendor;
 pub type FloorCheck = Arc<dyn Fn(Vendor) -> Result<(), String> + Send + Sync>;
 pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
-pub use view::{Action, Receipt, Request, Session, View, question_key};
+pub use view::{Action, Prompt, Receipt, Request, Session, View, question_key};
 
 use account_authority::{Authority, Clock, Signal, Store};
 use std::sync::Arc;
@@ -222,6 +222,9 @@ fn unknown() -> Outcome {
 }
 
 impl<L: Ledger> Link<L> {
+    pub async fn write_prompt(&self, attempt: &Attempt, prompt: Prompt) -> Outcome {
+        self.deliver(attempt, Action::Prompt(prompt)).await
+    }
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {

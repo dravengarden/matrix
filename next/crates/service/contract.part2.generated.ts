@@ -1,7 +1,82 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, refusal, record, type T_Id, decodeId, type T_Detail, decodeDetail, type T_Count, decodeCount, type T_Body, decodeBody, array, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_EndWorker, decodeEndWorker, type T_Dismiss, decodeDismiss, type T_Reevaluate, decodeReevaluate, type T_Approve, decodeApprove, type T_HeldReason, decodeHeldReason, type T_CallView, decodeCallView, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_EndWorkerTag, decodeEndWorkerTag, type T_Id, decodeId, type T_Detail, decodeDetail, type T_Count, decodeCount, brand, array, type T_Attachments, decodeAttachments, type T_Body, decodeBody, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_Approve, decodeApprove, type T_HeldReason, decodeHeldReason, type T_CallView, decodeCallView, type T_Activity, decodeActivity, type T_Start, decodeStart } from "./contract.part1.generated.ts";
 
+
+export type T_EndWorker = { readonly tag: T_EndWorkerTag; readonly operation: T_Id; readonly session: T_Id; readonly attempt_id: T_Id };
+
+export function decodeEndWorker(raw: unknown): T_EndWorker | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session", "attempt_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeEndWorkerTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
+  const v_attempt_id = decodeId(raw["attempt_id"]);
+  if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
+  return { tag: v_tag, operation: v_operation, session: v_session, attempt_id: v_attempt_id };
+}
+
+export type T_DismissTag = "dismiss";
+
+export function decodeDismissTag(raw: unknown): T_DismissTag | Refusal {
+  return raw === "dismiss" ? raw : refusal;
+}
+
+export type T_Dismiss = { readonly tag: T_DismissTag; readonly operation: T_Id; readonly session: T_Id; readonly input_id: T_Detail };
+
+export function decodeDismiss(raw: unknown): T_Dismiss | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session", "input_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeDismissTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "input_id")) return new Refusal("input_id", "required");
+  const v_input_id = decodeDetail(raw["input_id"]);
+  if (v_input_id instanceof Refusal) return v_input_id.at("input_id");
+  return { tag: v_tag, operation: v_operation, session: v_session, input_id: v_input_id };
+}
+
+export type T_ReevaluateTag = "reevaluate";
+
+export function decodeReevaluateTag(raw: unknown): T_ReevaluateTag | Refusal {
+  return raw === "reevaluate" ? raw : refusal;
+}
+
+export type T_Reevaluate = { readonly tag: T_ReevaluateTag; readonly operation: T_Id; readonly session: T_Id; readonly input_id: T_Detail };
+
+export function decodeReevaluate(raw: unknown): T_Reevaluate | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session", "input_id"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeReevaluateTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "input_id")) return new Refusal("input_id", "required");
+  const v_input_id = decodeDetail(raw["input_id"]);
+  if (v_input_id instanceof Refusal) return v_input_id.at("input_id");
+  return { tag: v_tag, operation: v_operation, session: v_session, input_id: v_input_id };
+}
 
 export type T_ReplyTag = "reply";
 
@@ -60,7 +135,20 @@ export function decodeCreateTag(raw: unknown): T_CreateTag | Refusal {
   return raw === "create" ? raw : refusal;
 }
 
-export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_Body; readonly model?: T_Detail; readonly effort?: T_Detail };
+export type T_PromptText = string & { readonly [brand]: "Service.PromptText" };
+
+export function isPromptText(raw: unknown): raw is T_PromptText {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 262144;
+}
+export function makePromptText(raw: unknown): T_PromptText | Refusal {
+  return isPromptText(raw) ? raw : new Refusal("", "PromptText", raw);
+}
+
+export function decodePromptText(raw: unknown): T_PromptText | Refusal {
+  return makePromptText(raw);
+}
+
+export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_PromptText; readonly model?: T_Detail; readonly effort?: T_Detail };
 
 export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!record(raw)) return refusal;
@@ -80,7 +168,7 @@ export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (v_provider instanceof Refusal) return v_provider.at("provider");
   const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
   if (v_project instanceof Refusal) return v_project.at("project");
-  const v_first = Object.hasOwn(raw, "first") ? decodeBody(raw["first"]) : undefined;
+  const v_first = Object.hasOwn(raw, "first") ? decodePromptText(raw["first"]) : undefined;
   if (v_first instanceof Refusal) return v_first.at("first");
   const v_model = Object.hasOwn(raw, "model") ? decodeDetail(raw["model"]) : undefined;
   if (v_model instanceof Refusal) return v_model.at("model");
@@ -130,11 +218,11 @@ export function decodeQueueChoice(raw: unknown): T_QueueChoice | Refusal {
   return { action: v_action, prompts: v_prompts };
 }
 
-export type T_Prompt = { readonly tag: T_PromptTag; readonly operation: T_Id; readonly session: T_Id; readonly text: T_Body; readonly after_stop?: T_QueueChoice };
+export type T_Prompt = { readonly tag: T_PromptTag; readonly operation: T_Id; readonly session: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly after_stop?: T_QueueChoice };
 
 export function decodePrompt(raw: unknown): T_Prompt | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "text", "after_stop"];
+  const keys: readonly string[] = ["tag", "operation", "session", "text", "content", "after_stop"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodePromptTag(raw["tag"]);
@@ -146,11 +234,13 @@ export function decodePrompt(raw: unknown): T_Prompt | Refusal {
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return v_session.at("session");
   if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
-  const v_text = decodeBody(raw["text"]);
+  const v_text = decodePromptText(raw["text"]);
   if (v_text instanceof Refusal) return v_text.at("text");
+  const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
+  if (v_content instanceof Refusal) return v_content.at("content");
   const v_after_stop = Object.hasOwn(raw, "after_stop") ? decodeQueueChoice(raw["after_stop"]) : undefined;
   if (v_after_stop instanceof Refusal) return v_after_stop.at("after_stop");
-  return { tag: v_tag, operation: v_operation, session: v_session, text: v_text, ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }) };
+  return { tag: v_tag, operation: v_operation, session: v_session, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }) };
 }
 
 export type T_WithdrawTag = "withdraw";
@@ -688,97 +778,4 @@ export type T_UnavailableTag = "unavailable";
 
 export function decodeUnavailableTag(raw: unknown): T_UnavailableTag | Refusal {
   return raw === "unavailable" ? raw : refusal;
-}
-
-export type T_Unavailable = { readonly tag: T_UnavailableTag; readonly reason: T_Detail };
-
-export function decodeUnavailable(raw: unknown): T_Unavailable | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeUnavailableTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeDetail(raw["reason"]);
-  if (v_reason instanceof Refusal) return v_reason.at("reason");
-  return { tag: v_tag, reason: v_reason };
-}
-
-export type T_Wait = T_Approval | T_Queued | T_Unknown | T_Unavailable;
-
-export function decodeWait(raw: unknown): T_Wait | Refusal {
-  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
-  switch (raw["tag"]) {
-    case "approval": return decodeApproval(raw);
-    case "queued": return decodeQueued(raw);
-    case "unknown": return decodeUnknown(raw);
-    case "unavailable": return decodeUnavailable(raw);
-    default: return new Refusal("tag", "known variant", raw["tag"]);
-  }
-}
-
-export type T_Waiting = { readonly tag: T_WaitingTag; readonly reason: T_Wait };
-
-export function decodeWaiting(raw: unknown): T_Waiting | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeWaitingTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeWait(raw["reason"]);
-  if (v_reason instanceof Refusal) return v_reason.at("reason");
-  return { tag: v_tag, reason: v_reason };
-}
-
-export type T_DeliveredTag = "delivered";
-
-export function decodeDeliveredTag(raw: unknown): T_DeliveredTag | Refusal {
-  return raw === "delivered" ? raw : refusal;
-}
-
-export type T_Delivered = { readonly tag: T_DeliveredTag; readonly reply: T_Body; readonly reference?: T_Detail };
-
-export function decodeDelivered(raw: unknown): T_Delivered | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "reply", "reference"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeDeliveredTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "reply")) return new Refusal("reply", "required");
-  const v_reply = decodeBody(raw["reply"]);
-  if (v_reply instanceof Refusal) return v_reply.at("reply");
-  const v_reference = Object.hasOwn(raw, "reference") ? decodeDetail(raw["reference"]) : undefined;
-  if (v_reference instanceof Refusal) return v_reference.at("reference");
-  return { tag: v_tag, reply: v_reply, ...(v_reference === undefined ? {} : { reference: v_reference }) };
-}
-
-export type T_KeptTag = "kept";
-
-export function decodeKeptTag(raw: unknown): T_KeptTag | Refusal {
-  return raw === "kept" ? raw : refusal;
-}
-
-export type T_Kept = { readonly tag: T_KeptTag; readonly reason: T_Detail };
-
-export function decodeKept(raw: unknown): T_Kept | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "reason"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeKeptTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeDetail(raw["reason"]);
-  if (v_reason instanceof Refusal) return v_reason.at("reason");
-  return { tag: v_tag, reason: v_reason };
-}
-
-export type T_SendingTag = "sending";
-
-export function decodeSendingTag(raw: unknown): T_SendingTag | Refusal {
-  return raw === "sending" ? raw : refusal;
 }

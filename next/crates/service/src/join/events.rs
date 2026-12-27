@@ -38,6 +38,7 @@ impl Joined {
             CREATE TABLE IF NOT EXISTS service_end (
                 attempt TEXT PRIMARY KEY, session TEXT NOT NULL, worker TEXT NOT NULL, position INTEGER NOT NULL
             ) STRICT;")?;
+tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY KEY,media TEXT NOT NULL,data BLOB NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS service_prompt_more(session TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(session,id)) STRICT;")?;
             options::install(tx)?; reads::install(tx)?;
             Ok(())
         })
@@ -278,4 +279,42 @@ pub(super) fn decision_event(
         }
         _ => anyhow::bail!("unexpected frame"),
     })
+}
+
+impl Position {
+    pub(super) fn record_push(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        session: &str,
+        push: &session_push::Push,
+    ) -> Result<()> {
+        use session_push::Kind;
+        let Some(attempt) = self.payload["source"]["attempt_id"].as_str() else {
+            return Ok(());
+        };
+        let (request, kind) = match self.payload["tag"].as_str() {
+            // Today's only question is a worker permission request.
+            Some("question") => (
+                Some(
+                    self.payload["request"]
+                        .as_str()
+                        .context("missing request")?,
+                ),
+                Kind::Approval,
+            ),
+            Some("exit") => (None, Kind::Failed),
+            Some("finished") => {
+                let frame: Value = serde_json::from_str(self.event.raw())?;
+                let reason = frame["frame"]["event"]["stop_reason"]
+                    .as_str()
+                    .unwrap_or_default();
+                let failed = reason.starts_with("error")
+                    || reason.eq_ignore_ascii_case("refusal")
+                    || reason == "failed";
+                (None, if failed { Kind::Failed } else { Kind::Finished })
+            }
+            _ => return Ok(()),
+        };
+        push.record(tx, session, attempt, request, kind)
+    }
 }

@@ -89,6 +89,7 @@ impl Joined {
         // Slash is outside the user operation alphabet. The actor revision
         // and epoch check make a stale wake harmless after an edit or restart.
         let i = Intake {
+            more: None,
             call: None,
             notice: None,
             initial: Default::default(),

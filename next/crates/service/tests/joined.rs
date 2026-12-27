@@ -691,3 +691,6 @@ mod calls;
 
 #[path = "join/steer.rs"]
 mod steer;
+
+#[path = "join/uploads.rs"]
+mod uploads;

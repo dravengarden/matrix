@@ -34,6 +34,7 @@ mod options;
 mod reads;
 mod steer;
 mod summary;
+pub(crate) mod uploads;
 mod view;
 
 use crate::{
@@ -67,6 +68,7 @@ pub enum StartGate {
 
 #[derive(Clone)]
 pub struct Joined {
+    push: Option<session_push::Push>,
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
@@ -80,6 +82,7 @@ pub struct Joined {
     person_prompts: bool,
     session_options: bool,
     steering: bool,
+    uploads: bool,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -145,6 +148,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    more: Option<uploads::More>,
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
     initial: serde_json::Map<String, Value>,
@@ -163,6 +167,7 @@ impl Joined {
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
+            push: None,
             now: Arc::new(|| {
                 std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
@@ -191,6 +196,7 @@ impl Joined {
             person_prompts: false,
             session_options: false,
             steering: false,
+            uploads: false,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -262,6 +268,11 @@ impl Joined {
     }
     /// Opt in on a member before assembling the directory. Closing intake
     /// does not revoke an already accepted command.
+    pub fn with_push(mut self, push: Option<session_push::Push>) -> Self {
+        self.push = push;
+        self
+    }
+
     pub fn with_person_prompts(mut self) -> Self {
         self.person_prompts = true;
         self
@@ -395,7 +406,10 @@ impl Joined {
             self.check_provider(reg)?;
         }
         let by = caller.sender();
-        let submit = |text: &str| json!({"id":op,"text":text,"by":by});
+        let more = self.prepare_more(&caller, request)?;
+        let reference = more.as_ref().map(uploads::More::reference).transpose()?;
+        let submit =
+            |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
         let mut restart = None;
         let message = match request {
             Request::Create(c) => {
@@ -480,6 +494,7 @@ impl Joined {
             Default::default()
         };
         let intake = Intake {
+            more,
             call,
             notice,
             initial,

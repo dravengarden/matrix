@@ -12,6 +12,7 @@ use axum::{
 };
 use std::sync::Arc;
 
+pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
 pub(crate) const IN_PROGRESS: &str = "still in progress";
 
 /// Installed per request by trusted sign-in middleware only. No wire decoder.
@@ -42,7 +43,7 @@ pub trait Backend: Send + Sync + 'static {
 pub fn router<B: Backend>(backend: B) -> Router {
     Router::new()
         .route(PATH, post(command::<B>))
-        .layer(DefaultBodyLimit::max(64 * 1024))
+        .layer(DefaultBodyLimit::max(COMMAND_LIMIT))
         .with_state(Arc::new(backend))
 }
 

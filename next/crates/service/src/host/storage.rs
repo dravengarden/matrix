@@ -295,6 +295,7 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
 }
 
 pub(super) fn connect(
+    push: Option<session_push::Push>,
     cfg: &Config,
     db: Journal,
     catalog: Arc<pack_host::Catalog>,
@@ -353,6 +354,7 @@ pub(super) fn connect(
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
             .with_steer(cfg.steer)
+            .with_push(push.clone())
             .with_projects(&cfg.projects, &machine)
             .with_idle_plugins(cfg.provider_kinds().map(|(digest, _)| digest))
             .with_idle_delay(cfg.idle_hibernate_ms)
@@ -411,6 +413,9 @@ pub(super) fn connect(
         } else {
             service
         };
+        if cfg.uploads {
+            service = service.with_uploads();
+        }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
@@ -451,6 +456,9 @@ pub(super) fn connect(
         db.write_with(|tx| {
             Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
         })?;
+    }
+    if cfg.uploads {
+        service = service.with_uploads();
     }
     service.notices = notices;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {

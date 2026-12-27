@@ -355,8 +355,10 @@ impl Joined {
             .filter(|i| i.state == IssueState::Held)
             .map(|i| i.reason.clone());
         let mut items = Vec::new();
-        let mut bytes = 0;
-        for (rowid, id, dropped) in operations {
+        // Leave space for replies and approval details even on pages with
+        // long, heavily escaped prompts. Resume before the first omitted row.
+        let mut budget = crate::MAX_RESPONSE / 2;
+        for (position, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
             let Some(text) = data["first"]["text"]
@@ -365,7 +367,19 @@ impl Joined {
             else {
                 continue;
             };
-            let text = self.effective_text(session, &id, text)?;
+            let more = self.more(session, &id, text)?;
+            let text =
+                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
+            let content = more.and_then(|m| m.content);
+            let steers = self.steers(session, op)?;
+            let size = serde_json::to_vec(&(&text, &content, &steers))?.len();
+            if size > budget && !items.is_empty() {
+                next = Some(PageCursor {
+                    position: position - 1,
+                });
+                break;
+            }
+            budget = budget.saturating_sub(size);
             let origin = if op.starts_with("notice:") {
                 self.db
                     .read_with(|tx| calls_notice::origin(tx, session, op))?
@@ -374,6 +388,7 @@ impl Joined {
             };
             if dropped {
                 items.push(Entry {
+                    content,
                     origin,
                     steers: None,
                     prompt: op.into(),
@@ -427,17 +442,8 @@ impl Joined {
                     reason: reason.clone(),
                 });
             }
-            let steers = self.steers(session, op)?;
-            if let Some(extra) = &steers {
-                bytes += serde_json::to_vec(extra)?.len();
-                if bytes > crate::MAX_RESPONSE / 2 && !items.is_empty() {
-                    next = Some(PageCursor {
-                        position: rowid - 1,
-                    });
-                    break;
-                }
-            }
             items.push(Entry {
+                content,
                 origin,
                 steers,
                 prompt: op.into(),
@@ -496,7 +502,13 @@ impl Joined {
                         .or_else(|| body["prompt"]["text"].as_str())
                         .context("missing prompt")?;
                     ensure!(
-                        self.effective_text(session, &id, original)? != text,
+                        self.effective_text(
+                            session,
+                            &id,
+                            self.more(session, &id, original)?
+                                .as_ref()
+                                .map_or(original, |m| &m.text)
+                        )? != text,
                         "unknown attempt"
                     );
                 }

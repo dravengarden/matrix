@@ -133,6 +133,53 @@ must keep the request's Access extension through the upgrade and close
 on revocation. Machine connections independently recheck their enrolled
 identity every second.
 
+## Uploads and long prompts
+
+The optional top-level `uploads` flag defaults to false. When enabled, a
+signed-in person may submit up to 256 KiB of UTF-8 prompt text, including
+the first prompt. For attachments use a prompt command after creation.
+
+1. PUT the raw bytes to `/v1/uploads/{digest}` with their media type.
+   The address is the lowercase SHA-256 of the bytes. GET at that address
+   returns the bytes to a signed-in person.
+2. Check the returned digest, byte count and media type. A lost answer
+   permits another identical PUT. A different media type at the same
+   address conflicts.
+3. Include every verified part in the prompt's `content` array. Each has
+   `type` (`image` or `file`), `digest` and `name`. The limit is eight
+   parts and 8 MiB total. Image types are PNG, JPEG, WebP and GIF.
+4. After an uncertain prompt write, look up the same session and operation.
+   Never resubmit without the attachments.
+
+The ledger retains uploads, including unused ones, and the original
+prompt body. Allow space for them in backups. Resolve queued and uncertain
+uploads and long prompts before disabling this option. Earlier releases
+cannot interpret their body references or attached Machine receipts.
+
+## Archive of an earlier server
+
+The optional top-level `archive` field is the absolute path of a directory
+written by [`archive-export`](../archive-export/README.md). It must belong to the
+service's user, be closed to others and lie apart from `page`. Without the field
+the routes do not exist. Remove it before going back to a version without them.
+
+Only a signed-in person can read. Agents receive 403.
+
+- `GET /v1/archive[?after=ID]` returns `sessions`, the list rows of the earlier
+  server. A row with `archive_notes` says what of it is missing. Follow `next` with `after` until it is absent. The first page also has
+  `state` with titles, order and folders, and `left_out` with each reason (`trashed`,
+  `unreadable`, `refused`, `automation`, `vanished`, `deleted`).
+- `GET /v1/archive/ID[?before=N]` returns `events`, the earlier server's own
+  envelopes, with the borders `first` and `last` of the conversation. The start
+  is reached when the first event is `first`. Add `hop=ID` for the part of an
+  earlier session that this one continues, or `child=ID` for a helper.
+- `GET /v1/archive/ID/about` returns counts, digests, details, lineage, helpers
+  and `notes` on what is missing. `messages` is always empty at present.
+- `GET /v1/archive/attachments/NAME` returns an attachment.
+
+An incomplete or damaged archive answers 503 with `reason`. A finished repeat of
+the export is served without a restart.
+
 ## Editing a prompt queue
 
 Only a signed-in person can edit queued prompts. Each history page lists

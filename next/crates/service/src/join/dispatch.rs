@@ -29,7 +29,7 @@ impl Reservation {
         let attempt = self.request.attempt;
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
-            Action::Prompt(text) => link.write(&attempt, &text).await,
+            Action::Prompt(text) => link.write_prompt(&attempt, text).await,
             Action::Steer { worker, turn, text } => {
                 link.steer(&attempt, &worker, &turn, &text).await
             }
@@ -268,9 +268,10 @@ impl Joined {
                     };
                     ensure!(source["id"] == name, "unbound prompt");
                     by = self.prompt_by(session, reg, &original, source, intake)?;
-                    let text = self.effective_text(session, &original, string(source, "text")?)?;
+                    let action =
+                        self.prompt_action(session, &original, string(source, "text")?, intake)?;
                     item = Some(original);
-                    Action::Prompt(text)
+                    action
                 }
                 "stop" => {
                     let input = message(&turn.input_id)?;

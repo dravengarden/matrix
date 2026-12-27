@@ -4,6 +4,13 @@ alias Id = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789
 alias Count = Int<0, 9007199254740991>;
 model PageCursor { position: Count; }
 alias Body = Text<8192>;
+alias PromptText = Text<262144>;
+alias UploadDigest = Token<"0123456789abcdef","0123456789abcdef",64>;
+enum UploadKind { image, file }
+alias UploadName = NonBlankText<255>;
+model UploadPart { `type`: UploadKind; digest: UploadDigest; name: UploadName; }
+alias Attachments = List<UploadPart, 8>;
+model UploadReceipt { digest: UploadDigest; bytes: Count; media: Detail; }
 alias Detail = Text<512>;
 alias CreateTag = "create";
 alias PromptTag = "prompt";
@@ -13,12 +20,12 @@ alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: Body; `model`?: Detail; effort?: Detail; }
+model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; after_stop?: QueueChoice; }
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; }
 alias WithdrawTag = "withdraw";
 model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; }
 alias ReplaceTag = "replace";
@@ -125,7 +132,7 @@ model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
 model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
-model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: Body; state: Visible; }
+model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; }
 alias Entries = List<Entry, 32>;
 
 alias AcceptedTag = "accepted";
