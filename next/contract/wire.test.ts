@@ -36,3 +36,19 @@ test("nested errors identify the rejected field, rule and value", () => {
     expect(result.value).toBe("automatic");
   }
 });
+
+test("state and payload fit in one wire call even at maximum escape expansion", () => {
+  const state = "\0".repeat(106496);
+  const id = "a".repeat(256);
+  const input = { tag: "timer", timer_id: id, payload: "\0".repeat(65536) };
+  const call = { state, input_id: id, now_ms: Number.MAX_SAFE_INTEGER, input };
+  const wire = JSON.stringify(call);
+  assert.deepEqual(decodeActorInput(strictJson(wire, 1048576, 32)), call);
+  const proposal = { state, log: [], messages: [], timers: [], effects: [] };
+  assert.deepEqual(decodeProposal(proposal), proposal);
+  expect(decodeProposal({ ...proposal, state: state + "x" })).toBeInstanceOf(Refusal);
+  expect(decodeActorInput({ ...call, state: state + "x" })).toBeInstanceOf(Refusal);
+  input.payload += "x";
+  expect(decodeActorInput(call)).toBeInstanceOf(Refusal);
+  expect(decodeProposal({ ...proposal, timers: [{ due_ms: 0, timer: input }] })).toBeInstanceOf(Refusal);
+});

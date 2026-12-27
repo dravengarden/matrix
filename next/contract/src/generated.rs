@@ -25,7 +25,7 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 pub struct ActorInput {
     pub now_ms: Number,
     pub input_id: Id,
-    pub state: Data,
+    pub state: State,
     pub input: Input,
 }
 impl<'de> serde::Deserialize<'de> for ActorInput {
@@ -35,7 +35,7 @@ impl<'de> serde::Deserialize<'de> for ActorInput {
         struct Wire {
             now_ms: Number,
             input_id: Id,
-            state: Data,
+            state: State,
             input: Input,
         }
         let wire: Wire = object(d)?;
@@ -58,9 +58,9 @@ impl<'de> serde::Deserialize<'de> for ActorInput {
                 wire.input_id
             )));
         }
-        if wire.state.chars().count() > 1048576 {
+        if wire.state.chars().count() > 106496 {
             return Err(serde::de::Error::custom(format!(
-                "ActorInput.state: expected length <= 1048576, got {:?}",
+                "ActorInput.state: expected length <= 106496, got {:?}",
                 wire.state.chars().count()
             )));
         }
@@ -241,7 +241,7 @@ impl TryFrom<String> for Commit {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Contract {
-    pub state: Data,
+    pub state: State,
     pub command: ActorInput,
     pub effects: Effects,
 }
@@ -250,14 +250,14 @@ impl<'de> serde::Deserialize<'de> for Contract {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
-            state: Data,
+            state: State,
             command: ActorInput,
             effects: Effects,
         }
         let wire: Wire = object(d)?;
-        if wire.state.chars().count() > 1048576 {
+        if wire.state.chars().count() > 106496 {
             return Err(serde::de::Error::custom(format!(
-                "Contract.state: expected length <= 1048576, got {:?}",
+                "Contract.state: expected length <= 106496, got {:?}",
                 wire.state.chars().count()
             )));
         }
@@ -283,7 +283,7 @@ pub struct Effect {
     pub effect_id: Id,
     pub kind: Id,
     pub class: EffectClass,
-    pub payload: Data,
+    pub payload: Payload,
 }
 impl<'de> serde::Deserialize<'de> for Effect {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -293,7 +293,7 @@ impl<'de> serde::Deserialize<'de> for Effect {
             effect_id: Id,
             kind: Id,
             class: EffectClass,
-            payload: Data,
+            payload: Payload,
         }
         let wire: Wire = object(d)?;
         if wire.effect_id.len() > 256
@@ -323,9 +323,9 @@ impl<'de> serde::Deserialize<'de> for Effect {
             )));
         }
 
-        if wire.payload.chars().count() > 1048576 {
+        if wire.payload.chars().count() > 65536 {
             return Err(serde::de::Error::custom(format!(
-                "Effect.payload: expected length <= 1048576, got {:?}",
+                "Effect.payload: expected length <= 65536, got {:?}",
                 wire.payload.chars().count()
             )));
         }
@@ -429,7 +429,9 @@ pub enum Input {
     Timer(Timer),
 }
 
-pub type Log = Vec<Data>;
+pub type Log = Vec<LogText>;
+
+pub type LogText = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Manifest {
@@ -577,7 +579,7 @@ impl<'de> serde::Deserialize<'de> for Manifest {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Message {
     pub tag: MessageTag,
-    pub payload: Data,
+    pub payload: Payload,
 }
 impl<'de> serde::Deserialize<'de> for Message {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -585,13 +587,13 @@ impl<'de> serde::Deserialize<'de> for Message {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: MessageTag,
-            payload: Data,
+            payload: Payload,
         }
         let wire: Wire = object(d)?;
 
-        if wire.payload.chars().count() > 1048576 {
+        if wire.payload.chars().count() > 65536 {
             return Err(serde::de::Error::custom(format!(
-                "Message.payload: expected length <= 1048576, got {:?}",
+                "Message.payload: expected length <= 65536, got {:?}",
                 wire.payload.chars().count()
             )));
         }
@@ -764,9 +766,11 @@ impl<'de> serde::Deserialize<'de> for Page {
     }
 }
 
+pub type Payload = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Proposal {
-    pub state: Data,
+    pub state: State,
     pub log: Log,
     pub messages: Messages,
     pub timers: Timers,
@@ -777,16 +781,16 @@ impl<'de> serde::Deserialize<'de> for Proposal {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
-            state: Data,
+            state: State,
             log: Log,
             messages: Messages,
             timers: Timers,
             effects: Effects,
         }
         let wire: Wire = object(d)?;
-        if wire.state.chars().count() > 1048576 {
+        if wire.state.chars().count() > 106496 {
             return Err(serde::de::Error::custom(format!(
-                "Proposal.state: expected length <= 1048576, got {:?}",
+                "Proposal.state: expected length <= 106496, got {:?}",
                 wire.state.chars().count()
             )));
         }
@@ -797,9 +801,9 @@ impl<'de> serde::Deserialize<'de> for Proposal {
             )));
         }
         for item in &wire.log {
-            if item.chars().count() > 1048576 {
+            if item.chars().count() > 8192 {
                 return Err(serde::de::Error::custom(format!(
-                    "Proposal.log[]: expected length <= 1048576, got {:?}",
+                    "Proposal.log[]: expected length <= 8192, got {:?}",
                     item.chars().count()
                 )));
             }
@@ -861,11 +865,13 @@ impl<'de> serde::Deserialize<'de> for Schedule {
     }
 }
 
+pub type State = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Timer {
     pub tag: TimerTag,
     pub timer_id: Id,
-    pub payload: Data,
+    pub payload: Payload,
 }
 impl<'de> serde::Deserialize<'de> for Timer {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -874,7 +880,7 @@ impl<'de> serde::Deserialize<'de> for Timer {
         struct Wire {
             tag: TimerTag,
             timer_id: Id,
-            payload: Data,
+            payload: Payload,
         }
         let wire: Wire = object(d)?;
 
@@ -891,9 +897,9 @@ impl<'de> serde::Deserialize<'de> for Timer {
                 wire.timer_id
             )));
         }
-        if wire.payload.chars().count() > 1048576 {
+        if wire.payload.chars().count() > 65536 {
             return Err(serde::de::Error::custom(format!(
-                "Timer.payload: expected length <= 1048576, got {:?}",
+                "Timer.payload: expected length <= 65536, got {:?}",
                 wire.payload.chars().count()
             )));
         }
@@ -1026,7 +1032,7 @@ impl TryFrom<String> for UnknownTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WorkerEvent {
     pub tag: WorkerEventTag,
-    pub payload: Data,
+    pub payload: Payload,
 }
 impl<'de> serde::Deserialize<'de> for WorkerEvent {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1034,13 +1040,13 @@ impl<'de> serde::Deserialize<'de> for WorkerEvent {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: WorkerEventTag,
-            payload: Data,
+            payload: Payload,
         }
         let wire: Wire = object(d)?;
 
-        if wire.payload.chars().count() > 1048576 {
+        if wire.payload.chars().count() > 65536 {
             return Err(serde::de::Error::custom(format!(
-                "WorkerEvent.payload: expected length <= 1048576, got {:?}",
+                "WorkerEvent.payload: expected length <= 65536, got {:?}",
                 wire.payload.chars().count()
             )));
         }

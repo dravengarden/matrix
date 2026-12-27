@@ -34,7 +34,9 @@ unknown effect result. Show a link to the original session without a send action
 Restore mismatch must precede normal inbox delivery. This version keeps
 the session closed for review. The native ledger owns attempts and retains
 the visible record even on a Pack refusal. The per-session projection is
-bounded to 128 prompts, 128 questions, 128 notices and 1 MiB of state.
+bounded to 128 prompts, 128 questions, 128 notices and 106,496 Unicode scalars of serialized state.
+Text is limited to 8,192 scalars. The actor payload may contain 65,536
+scalars, leaving room for JSON escaping and command metadata.
 There is no history eviction.
 
 Run `bash generate.sh --check` here to compare the generated TypeScript

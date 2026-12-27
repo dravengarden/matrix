@@ -9,12 +9,19 @@ import { create, command, worker, settle, type Result } from "./session.ts";
 function read(data: string): unknown {
   return strictJson(data, 1048576, 24);
 }
+function badCommand(error: S.Refusal, fallback: string): S.Refusal {
+  if (error.field === "first.text" || error.field === "prompt.text")
+    return new S.Refusal(error.field, "Prompt text must be at most 8192 characters.");
+  return new S.Refusal("input.payload", fallback);
+}
+
 function reduce(ctx: Context, state: string, input: A.T_Input): Result {
   if (state === "") {
     if (input.tag !== "message")
       return new S.Refusal("input.tag", "Create the session first.");
     const c = S.decodeCommand(read(input.payload));
-    if (c instanceof S.Refusal || c.tag !== "create")
+    if (c instanceof S.Refusal) return badCommand(c, "Expected a valid creation request.");
+    if (c.tag !== "create")
       return new S.Refusal(
         "input.payload",
         "Expected a valid creation request.",
@@ -39,10 +46,7 @@ function reduce(ctx: Context, state: string, input: A.T_Input): Result {
     case "message": {
       const c = S.decodeCommand(read(input.payload));
       return c instanceof S.Refusal
-        ? new S.Refusal(
-            "input.payload",
-            "Unsupported or malformed session command.",
-          )
+        ? badCommand(c, "Unsupported or malformed session command.")
         : command(ctx, s, c);
     }
     case "worker_event": {
@@ -73,19 +77,20 @@ export function propose(raw: unknown, core: Core): A.T_Proposal | A.Refusal {
         result.rule,
       );
     const state = JSON.stringify(result.state);
-    if (new TextEncoder().encode(state).length > 1048576)
+    if (!A.isState(state))
       return new A.Refusal("state", "Session storage limit reached.");
     const timers = result.effects.map((e) => ({
       due_ms: a.now_ms + 30000,
       timer: { tag: "timer", timer_id: e.effect_id, payload: e.kind },
     }));
-    return A.decodeProposal({
+    const proposal = A.decodeProposal({
       state,
       log: [result.reason],
       messages: [],
       timers,
       effects: result.effects,
     });
+    return proposal instanceof A.Refusal ? new A.Refusal(proposal.field, proposal.rule) : proposal;
   } catch {
     return new A.Refusal();
   }

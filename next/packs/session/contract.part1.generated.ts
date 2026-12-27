@@ -39,7 +39,7 @@ export function decodeKey(raw: unknown): T_Key | Refusal {
 export type T_Body = string & { readonly [brand]: "Session.Body" };
 
 export function isBody(raw: unknown): raw is T_Body {
-  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 65536;
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 8192;
 }
 export function makeBody(raw: unknown): T_Body | Refusal {
   return isBody(raw) ? raw : new Refusal("", "Body", raw);
