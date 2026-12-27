@@ -450,3 +450,209 @@ fn no_timed_hold_for_unbounded_rate_limits_or_conflicting_statuses() {
         assert_eq!(error("codex", data), account("unknown_refusal"));
     }
 }
+
+// Samples from components/store/src/account_controls/claude_hold.rs at
+// 68e580ad7ad79c634f211474a3e522253b27a265. The new policy also holds
+// unknown failures, quota and the two formerly ambiguous account failures.
+#[test]
+fn claude_refusals() {
+    for (sample, name) in [
+        (
+            r#"error: Provider authentication required - Claude Code credentials expired: "Authentication required""#,
+            "login_rejected",
+        ),
+        (
+            r#"error: Internal error: disabled: {"errorKind":"oauth_org_not_allowed"}"#,
+            "login_rejected",
+        ),
+        (
+            r#"error: Internal error: held: {"errorKind":"account_on_hold"}"#,
+            "account_on_hold",
+        ),
+        (
+            r#"error: Internal error: limit: {"errorKind":"rate_limit"}"#,
+            "rate_limit",
+        ),
+        (
+            r#"error: Internal error: 403: {"errorKind":"authentication_failed"}"#,
+            "authentication_failed",
+        ),
+        (
+            r#"error: Internal error: disabled: {"errorKind":"invalid_request"}"#,
+            "invalid_request",
+        ),
+        (
+            r#"acp connection: Internal error: no replies: {"errorKind":"verification_required"}"#,
+            "verification_required",
+        ),
+        (
+            r#"error: Internal error: new: {"errorKind":"something_new"}"#,
+            "unknown_refusal",
+        ),
+        (
+            r#"error: Internal error: it printed: {"errorKind":"verification_required"}: {"errorKind":"server_error"}"#,
+            "unknown_refusal",
+        ),
+        ("error: Please run /login", "unknown_refusal"),
+        (
+            "error: the model said Provider authentication required - x",
+            "unknown_refusal",
+        ),
+        (
+            "error: Internal error: verification_required: {}",
+            "unknown_refusal",
+        ),
+        ("serverOverloaded", "unknown_refusal"),
+    ] {
+        let expected = Some(account(name));
+        for provider in ["claude-code", "claude"] {
+            let raw = sample.strip_prefix("error: ").unwrap_or(sample);
+            assert_eq!(error(provider, raw), account(name), "{sample}");
+            assert_eq!(
+                event(
+                    provider,
+                    &RuntimeEvent::Error {
+                        message: sample.into()
+                    }
+                ),
+                expected,
+                "{sample}"
+            );
+            assert_eq!(
+                event(
+                    provider,
+                    &RuntimeEvent::Status {
+                        state: machine_wire::WorkerState::Crashed,
+                        detail: Some(sample.into())
+                    }
+                ),
+                expected,
+                "{sample}"
+            );
+            assert_eq!(
+                event(
+                    provider,
+                    &RuntimeEvent::Update {
+                        update: json!({"text":sample}),
+                        cmid: None
+                    }
+                ),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn claude_answer_and_normal_endings() {
+    let end = |reason: &str| {
+        event(
+            "claude-code",
+            &RuntimeEvent::TurnEnded {
+                turn_id: "t".into(),
+                stop_reason: reason.into(),
+                usage: None,
+            },
+        )
+    };
+    for reason in ["Refusal", "refusal"] {
+        assert_eq!(end(reason), Some(Decision::HoldSession));
+    }
+    for reason in [
+        "EndTurn",
+        "Cancelled",
+        "verification_required",
+        "the model quoted worker sess-1 exited before readiness: Refusal",
+    ] {
+        assert_eq!(end(reason), None);
+    }
+    for reason in [
+        "error",
+        "error:",
+        "error: Refusal",
+        "error: serverOverloaded",
+    ] {
+        assert_eq!(end(reason), Some(account("unknown_refusal")));
+    }
+}
+
+#[test]
+fn claude_start_wrappers() {
+    let ended = r#"Internal error: no replies: {"errorKind":"verification_required"}"#;
+    for wrapper in ["exited", "entered Some(Crashed)", "entered Some(Exited)"] {
+        let detail = format!("worker sess-1 {wrapper} before readiness: acp connection: {ended}");
+        for raw in [
+            detail.clone(),
+            format!("fallback after generation launch failed: {detail}: {detail}"),
+        ] {
+            assert_eq!(
+                super::claude::failure(Some(&raw)),
+                account("verification_required")
+            );
+        }
+    }
+    assert_eq!(super::claude::failure(None), account("unknown_refusal"));
+    assert_eq!(
+        super::claude::failure(Some(
+            "acp connection: Provider authentication required - Claude Code credentials expired"
+        )),
+        account("login_rejected")
+    );
+}
+
+// src/acp_prompt_finish.rs, cancelled_during_retry_latches_recycle_error_on_err_and_refusal_only
+// and src/acp.rs at 68e580ad7a. A recycled refusal can surface as a crash.
+#[test]
+fn claude_recycled_refusal() {
+    use machine_wire::WorkerState;
+    for (detail, expected) in [
+        (Some("model refusal"), Decision::HoldSession),
+        (Some("unknown model refusal"), account("unknown_refusal")),
+        (None, account("unknown_refusal")),
+    ] {
+        assert_eq!(
+            event(
+                "claude-code",
+                &RuntimeEvent::Status {
+                    state: WorkerState::Crashed,
+                    detail: detail.map(Into::into)
+                }
+            ),
+            Some(expected)
+        );
+    }
+}
+
+#[test]
+fn claude_codes_do_not_inherit_timed_holds_or_stops() {
+    for provider in [
+        "Claude",
+        "claude-code",
+        "claude-deepseek",
+        "matrix-pi-anthropic",
+        "anthropic",
+    ] {
+        assert_eq!(
+            classify(provider, "oauth_org_not_allowed"),
+            account("login_rejected")
+        );
+        for kind in [
+            "verification_required",
+            "account_on_hold",
+            "authentication_failed",
+            "invalid_request",
+            "rate_limit",
+        ] {
+            assert_eq!(classify(provider, kind), account(kind));
+        }
+        for kind in [
+            "serverOverloaded",
+            "policy_violation",
+            "suspended",
+            "badRequest",
+            "unknown",
+        ] {
+            assert_eq!(classify(provider, kind), account("unknown_refusal"));
+        }
+    }
+}
