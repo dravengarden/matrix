@@ -6,6 +6,7 @@ import {
   startLabels,
   command,
   Refused,
+  InProgress,
   approval,
 } from "./api.ts";
 import {
@@ -323,4 +324,20 @@ test("only a valid explicit worker target enables End and state is independent o
     expect(broken.worker).toBeUndefined();
     expect<unknown>(broken.items).toEqual(history.items);
   }
+});
+
+test("in-progress writes and lookups stay unconfirmed without a retry", async () => {
+  let calls = 0;
+  for (const request of [prompt, { tag: "lookup", session: "s", operation: "op" }]) {
+    await expect(
+      command(request, async () => {
+        calls++;
+        return Response.json(
+          { tag: "error", field: "operation", rule: "still in progress", value: "" },
+          { status: 409 },
+        );
+      }),
+    ).rejects.toBeInstanceOf(InProgress);
+  }
+  expect(calls).toBe(2);
 });

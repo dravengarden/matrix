@@ -23,6 +23,7 @@ import {
   approval,
   command,
   Refused,
+  InProgress,
 } from "./api.ts";
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.querySelector<T>("#" + id);
@@ -63,6 +64,7 @@ const phone = matchMedia(
 );
 const drafts = new Map<string, string>();
 const pending = new Map<string, Write>();
+const submitting = new WeakSet<Write>();
 function visible(q: Write): boolean {
   return q.tag === "create" || sessions.some((s) => s.session === q.session);
 }
@@ -443,7 +445,7 @@ function recovery() {
   const changes = unresolved(selected).filter(
     (q) => visible(q) || page?.summary.session === q.session,
   );
-  const key = JSON.stringify(changes);
+  const key = JSON.stringify(changes.map((q) => [q, submitting.has(q)]));
   if (key === shownPending) return;
   shownPending = key;
   const panel = el("uncertain");
@@ -452,7 +454,7 @@ function recovery() {
   for (const q of changes) {
     const row = line(
       "div",
-      "Outcome unknown · " +
+      (submitting.has(q) ? "Still in progress · " : "Outcome unknown · ") +
         q.tag +
         " · " +
         q.operation +
@@ -622,7 +624,7 @@ async function inspect(id: string, operation: string) {
     if (selected === id)
       show(
         "notice",
-        e instanceof Refused
+        e instanceof Refused || e instanceof InProgress
           ? e.message
           : "Could not check the outcome. No change was sent.",
       );
@@ -727,6 +729,8 @@ async function submit(q: Write, retry: boolean) {
       if (selected === origin) show("notice", message);
     } else {
       pending.set(q.operation, q);
+      if (e instanceof InProgress) submitting.add(q);
+      else submitting.delete(q);
       submitted = true;
     }
   } finally {
