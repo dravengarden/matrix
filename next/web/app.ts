@@ -1,7 +1,10 @@
+import { askQueue, waitingTexts } from "./after-stop.ts";
 import type { History as T_RecordPage, WorkerView } from "./worker.ts";
 import { accountPanel } from "./account.ts";
 import {
   type Write,
+  sameAction,
+  type Change,
   writeRequest,
   remember,
   forget,
@@ -10,7 +13,6 @@ import {
   confirmed,
 } from "./pending.ts";
 import type {
-  T_Request,
   T_Entry,
   T_Approval,
   T_Summary,
@@ -637,27 +639,6 @@ async function inspect(id: string, operation: string) {
   }
 }
 
-type FormFields<T> = {
-  readonly [K in keyof T as K extends "operation" | "session"
-    ? never
-    : K]: T[K] extends number
-    ? number
-    : T[K] extends string
-      ? K extends "tag"
-        ? T[K]
-        : string
-      : string;
-};
-type Change =
-  | FormFields<
-      Extract<
-        T_Request,
-        { tag: "stop" | "approve" | "prompt" | "resume" | "end_worker" }
-      >
-    >
-  | (FormFields<Extract<T_Request, { tag: "create" }>> & {
-      readonly session: string;
-    });
 async function change(action: Change) {
   const session = action.tag === "create" ? action.session : selected;
   if (action.tag !== "create" && !fresh) return;
@@ -681,13 +662,6 @@ async function change(action: Change) {
     return;
   }
   await submit(q, false);
-}
-
-function sameAction(old: Write, q: Write) {
-  if (old.tag !== q.tag) return false;
-  return (
-    JSON.stringify({ ...old, operation: q.operation }) === JSON.stringify(q)
-  );
 }
 
 const endNotice = "End requested. Check the worker state for confirmation.";
@@ -776,10 +750,34 @@ el<HTMLFormElement>("create").onsubmit = (e) => {
     }),
   );
 };
+let choosingQueue = false;
+async function sendPrompt() {
+  if (choosingQueue) return;
+  const record = page;
+  const prompts = record?.stopped_queue?.prompts;
+  const session = selected;
+  const draft = text.value;
+  if (record === undefined || prompts === undefined || prompts.length === 0)
+    return change({ tag: "prompt", text: draft });
+  choosingQueue = true;
+  try {
+    const texts = await waitingTexts(record);
+    if (selected !== session || text.value !== draft) return;
+    const action = await askQueue(texts);
+    if (action === undefined || selected !== session || text.value !== draft)
+      return;
+    await change({
+      tag: "prompt",
+      text: draft,
+      after_stop: { action, prompts },
+    });
+  } finally {
+    choosingQueue = false;
+  }
+}
 el<HTMLFormElement>("compose").onsubmit = (e) => {
   e.preventDefault();
-  if (!el<HTMLButtonElement>("send").disabled)
-    run(change({ tag: "prompt", text: text.value }));
+  if (!el<HTMLButtonElement>("send").disabled) run(sendPrompt());
 };
 text.oninput = () => {
   el<HTMLButtonElement>("send").disabled =
