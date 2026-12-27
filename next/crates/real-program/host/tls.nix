@@ -100,7 +100,7 @@ in pkgs.testers.runNixOSTest {
         peer.succeed(launch + unit + " ${candidate}/bin/next-machine-copy --no-browser "
                      "--machine-id fixture --service-id svc-0123456789abcdef0123456789abcdef "
                      "--socket " + root + "/broker --provider-usage-socket " + root + "/usage "
-                     "--state-dir " + root + "/state --workspace fixture=" + home + "/workspace "
+                     "--state-dir " + root + "/state --workspace-config /etc/matrix-machine/workspaces.json "
                      "--spawn-mode systemd-user --desired-generation fixture "
                      "--worker-command ${command} --controller-url https://${name} --max-sessions 1"
                      + (" --enrollment-token synthetic-one-use-token" if first else ""))

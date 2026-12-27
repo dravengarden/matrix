@@ -10,6 +10,7 @@ let
     patchelf --set-interpreter ${pkgs.stdenv.cc.bintools.dynamicLinker}       --set-rpath ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.glibc pkgs.sqlite pkgs.openssl ]} "$out"
   '';
   common = {
+    environment.etc."matrix-machine/workspaces.json".text = import ./workspaces.nix suite;
     virtualisation.memorySize = 3072;
     virtualisation.cores = 2;
     users.users.fixture = { isNormalUser = true; uid = 1000; linger = true; };

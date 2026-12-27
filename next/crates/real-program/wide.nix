@@ -23,6 +23,7 @@ in pkgs.testers.runNixOSTest {
     environment.etc."wide.py".source = ./wide.py;
   };
   nodes.peer = {
+    environment.etc."matrix-machine/workspaces.json".text = import ./host/workspaces.nix "peer";
     imports = [ common ];
     systemd.services.line = {
       serviceConfig.ExecStart = "${pkgs.socat}/bin/socat TCP4-LISTEN:8101,bind=127.0.0.1,reuseaddr,fork TCP4:service:8100,nodelay";
@@ -60,7 +61,7 @@ in pkgs.testers.runNixOSTest {
         peer.succeed(launch + "resident ${candidate}/bin/next-machine-copy --no-browser "
                      "--machine-id node --service-id svc-" + "1"*32 +
                      " --socket " + home + "/broker --provider-usage-socket " + home + "/usage "
-                     "--state-dir " + home + "/state --workspace fixture=" + home + "/workspace "
+                     "--state-dir " + home + "/state --workspace-config /etc/matrix-machine/workspaces.json "
                      "--spawn-mode systemd-user --desired-generation fixture "
                      "--worker-command ${worker} "
                      "--controller-url http://127.0.0.1:8101 --max-sessions 1")

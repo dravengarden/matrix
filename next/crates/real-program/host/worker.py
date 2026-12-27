@@ -17,7 +17,9 @@ assert provider in ("codex", "antigravity")
 root = Path("/run/user/1000/story")/provider
 assert Path(args[args.index("--socket")+1]) == root/"broker"
 session = args[args.index("--session-id")+1]
-if (root/"seventy").exists():
+if (root/"projects").exists():
+    assert session in {"n-a", "n-b"} and provider == "codex"
+elif (root/"seventy").exists():
     assert provider == "codex" and session in {f"n-short-{i}" for i in range(1,71)}
 else:
     assert session == "n-test"

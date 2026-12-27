@@ -359,7 +359,7 @@ class Trial:
                 sys.argv[1], "--no-browser", "--machine-id", "node", "--service-id",
                 "svc-" + "1"*32, "--socket", str(self.root / "broker"),
                 "--provider-usage-socket", str(self.root / "usage"), "--state-dir", str(state),
-                "--workspace", "fixture=" + str(self.root.parent.parent / "workspace"),
+                "--workspace-config", "/etc/matrix-machine/workspaces.json",
                 "--spawn-mode", "systemd-user", "--desired-generation", "fixture",
                 "--worker-command", sys.argv[3],
                 "--controller-url", endpoint, "--max-sessions", "1"],

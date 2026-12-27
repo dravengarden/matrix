@@ -14,6 +14,7 @@ in pkgs.testers.runNixOSTest {
     users.users.fixture = { isNormalUser = true; uid = 1000; linger = true; };
     environment.systemPackages = [ pkgs.openssh pkgs.iproute2 pkgs.util-linux ];
     environment.etc = {
+      "matrix-machine/workspaces.json".text = import ./workspaces.nix "login";
       "release-worker".source = "${acpWorker}/bin/matrix-acp-worker";
       "guest.py".source = ./guest.py;
       "provider.py".source = ../provider.py;

@@ -7,7 +7,8 @@ import time
 
 assert __debug__ and os.getuid() == 1000 and Path("/run/real-program-guest").is_file()
 root = Path("/run/user/1000/story")/provider
-short = (root/"seventy").exists()
+projects = (root/"projects").exists()
+short = projects or (root/"seventy").exists()
 session = "guest-thread-" + (guest_id if short else provider)
 request_id = 42 if (root/"numeric-id").exists() else "ask"
 turn = None
@@ -34,6 +35,15 @@ for line in sys.stdin:
                                    authMethods=[]))
     elif method in ("session/new", "session/load", "session/resume"):
         record(method)
+        if projects:
+            assert Path.cwd() == Path("/home/fixture/trees")/guest_id, Path.cwd()
+            draft = Path("draft")
+            if method == "session/new":
+                assert not draft.exists() and Path("file").read_text() == "committed"
+                draft.write_text(guest_id)
+            else:
+                assert draft.read_text() == guest_id
+                record("restored-" + guest_id)
         if method != "session/new":
             assert params["sessionId"] == session
         send(id=ident, result=dict(sessionId=session, configOptions=[]))

@@ -306,3 +306,24 @@ The guest uses the installation's systemd unit, temporary initialization
 drop-in and credential paths. The drop-in is removed before normal startup.
 The sign-in key and provider login are synthetic. The older standalone
 unit fixture remains available by omitting `installation`.
+
+### Project workspace guests
+
+The Machine reads a versioned `/etc/matrix-machine/workspaces.json`.
+The project guests check the revision and the exact roots advertised in
+Hello. The checkout and the Machine's worktree directory are siblings
+under the fixture user's home, separate from runtime state.
+
+* `codex-empty` uses an empty list with a preflight-free service fixture
+  to reproduce the Machine's exact start refusal. No worker may start.
+* `codex-workspace` declares just the ordinary demo directory. The worker
+  must answer one prompt there.
+* `codex-adapter` probes the real Machine adapter directly. It rejects a
+  sibling directory, isolates two sessions from a dirty Git checkout,
+  restarts the Machine and checks that preparation reuses the first
+  worktree with its draft intact.
+* `codex-projects` requires the project-aware service. Only the service
+  sends preparation requests in this case. The guest kills the service
+  after the Machine creates the second tree but before it receives the
+  reply. The same directory must survive recovery. After End and a
+  Machine restart the resumed ACP peer must find its original draft.

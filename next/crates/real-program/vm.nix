@@ -16,6 +16,7 @@ in if wide || silent then import ./wide.nix { inherit pkgs candidate endpoint py
 else pkgs.testers.runNixOSTest {
   name = "real-program";
   nodes.guest = {
+    environment.etc."matrix-machine/workspaces.json".text = import ./host/workspaces.nix "guest";
     environment.systemPackages = [ workerd pkgs.util-linux pkgs.bash ];
     virtualisation.memorySize = 3072;
     virtualisation.cores = 2;

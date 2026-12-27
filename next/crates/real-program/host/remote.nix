@@ -50,7 +50,7 @@ in pkgs.testers.runNixOSTest {
         peer.succeed(launch + "resident ${candidate}/bin/next-machine-copy --no-browser "
                      "--machine-id fixture --enrollment-token synthetic-one-use-token --service-id svc-0123456789abcdef0123456789abcdef" +
                      " --socket " + home + "/broker --provider-usage-socket " + home + "/usage "
-                     "--state-dir " + home + "/state --workspace fixture=" + home + "/workspace "
+                     "--state-dir " + home + "/state --workspace-config /etc/matrix-machine/workspaces.json "
                      "--spawn-mode systemd-user --desired-generation fixture "
                      "--worker-command ${worker} "
                      "--controller-url http://127.0.0.1:8101 --max-sessions 1")
