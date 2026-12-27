@@ -5,6 +5,7 @@ import {
 } from "../../../contract/contract.generated.ts";
 import { decodeState, Refusal as Bad } from "../contract.generated.ts";
 import { propose, view } from "../index.ts";
+import providers from "../providers.json";
 import { fake } from "./fake.ts";
 import { Native } from "./history.ts";
 
@@ -88,7 +89,10 @@ class Run {
     }
     return this.send({
       tag: "worker_event",
-      payload: JSON.stringify({ ...body, source }),
+      payload: JSON.stringify({
+        ...this.native.question(source, body),
+        source,
+      }),
     });
   }
   running() {
@@ -356,44 +360,170 @@ test("4 maximal identifiers leave room for Stop and completion at capacity", () 
   expect(s.cursor.stopped).toBe(true);
 });
 
-test("AT 300 written answers leave no questions in one running turn",()=>{
- const s=new Run();s.running();
- for(let sequence=1;sequence<=300;sequence++){
- const request="q"+sequence;
- s.event({...question,request,text:"x".repeat(4000)},sequence);
- const id=s.cmd({...approve,sequence,request}).effects[0]?.effect_id;
- if(id===undefined)throw new Error("missing answer");
- s.result(id);
- }
- expect(s.state.length).toBeLessThan(1024);
- expect<unknown>(s.cursor.phase).toBe("running");
- s.event({tag:"finished"},301);
- expect<unknown>(s.cursor.phase).toBe("ready");
+test("AT 300 written answers leave no questions in one running turn", () => {
+  const s = new Run();
+  s.running();
+  for (let sequence = 1; sequence <= 300; sequence++) {
+    const request = "q" + sequence;
+    s.event({ ...question, request, text: "x".repeat(4000) }, sequence);
+    const id = s.cmd({ ...approve, sequence, request }).effects[0]?.effect_id;
+    if (id === undefined) throw new Error("missing answer");
+    s.result(id);
+  }
+  expect(s.state.length).toBeLessThan(1024);
+  expect<unknown>(s.cursor.phase).toBe("running");
+  s.event({ tag: "finished" }, 301);
+  expect<unknown>(s.cursor.phase).toBe("ready");
 });
 
-test("AT a 64 KiB question remains readable and leaves state after written",()=>{
- const s=new Run();s.running();
- const text="z".repeat(65536);
- s.event({...question,text},1);
- expect(s.state).not.toContain("zzzz");
- const v=view(s.state,s.native.snapshot());
- if(v instanceof Bad)throw new Error("history");
- expect<unknown>(v.waitingForPerson[0]?.question.text).toBe(text);
- const id=s.cmd(approve).effects[0]?.effect_id;
- if(id===undefined)throw new Error("missing answer");
- s.result(id);
- expect(s.state).not.toContain("request");
+test("AT a 64 KiB question remains readable and leaves state after written", () => {
+  const s = new Run();
+  s.running();
+  const text = "z".repeat(65536);
+  s.event({ ...question, text }, 1);
+  expect(s.state).not.toContain("zzzz");
+  const v = view(s.state, s.native.snapshot());
+  if (v instanceof Bad) throw new Error("history");
+  expect<unknown>(v.waitingForPerson[0]?.question.text).toBe(text);
+  const id = s.cmd(approve).effects[0]?.effect_id;
+  if (id === undefined) throw new Error("missing answer");
+  s.result(id);
+  expect(s.state).not.toContain("request");
 });
 
-for(const id of ["codex","antigravity","claude"]){
- test("AU agent prompt after normal idle exit for "+id,()=>{
- const s=new Run();
- const selected={...provider,id,idle_restart:id!=="claude"};
- s.cmd({...create,provider:selected});s.result();
- s.event({tag:"exit",normal_idle:true},1);
- const r=s.cmd({tag:"submit",prompt:{...submit("second").prompt,by:"agent"},start:{provider:selected,admission}});
- expect<unknown>(r.answer?.tag).toBe("accepted");
- expect<unknown>(r.effects.map(e=>e.kind)).toEqual(id==="claude"?[]:["start_worker"]);
- if(id!=="claude")expect<unknown>(s.result().effects[0]?.kind).toBe("write_prompt");
- });
+for (const id of ["codex", "antigravity", "claude"]) {
+  test("AU agent prompt after normal idle exit for " + id, () => {
+    const s = new Run();
+    const selected = {
+      ...provider,
+      id,
+      idle_restart: providers.find((p) => p.id === id)?.idle_restart ?? false,
+    };
+    s.cmd({ ...create, provider: selected });
+    s.result();
+    s.cmd(submit("first"));
+    s.result();
+    s.event({ tag: "finished" }, 1);
+    expect<unknown>(
+      s.event({ tag: "exit", normal_idle: true }, 2).effects,
+    ).toHaveLength(0);
+    s.cmd({ tag: "restart", restored: false });
+    const r = s.cmd({
+      tag: "submit",
+      prompt: { ...submit("second").prompt, by: "agent" },
+      start: { provider: selected, admission },
+    });
+    expect<unknown>(r.answer?.tag).toBe("accepted");
+    expect<unknown>(r.effects.map((e) => e.kind)).toEqual(
+      id === "claude" ? [] : ["start_worker"],
+    );
+    if (id !== "claude")
+      expect<unknown>(s.result().effects[0]?.kind).toBe("write_prompt");
+  });
 }
+
+test("AU unexpected, busy, unknown and stopped exits stay closed even with fresh admission", () => {
+  for (const scenario of [
+    "unexpected",
+    "busy",
+    "unknown",
+    "stopped",
+    "starting",
+  ]) {
+    const s = new Run();
+    const selected = { ...provider, id: "codex", idle_restart: true };
+    s.cmd({ ...create, provider: selected });
+    if (scenario !== "starting") s.result();
+    let sequence = 1;
+    if (
+      scenario === "busy" ||
+      scenario === "unknown" ||
+      scenario === "stopped"
+    ) {
+      s.cmd(submit("p"));
+      if (scenario === "unknown") s.result(undefined, { tag: "unknown" });
+      else s.result();
+      if (scenario === "stopped") {
+        s.cmd(stop);
+        s.event({ tag: "finished" }, sequence++);
+      }
+    }
+    s.event({ tag: "exit", normal_idle: scenario !== "unexpected" }, sequence);
+    const r = s.cmd({
+      ...submit("next"),
+      start: { provider: selected, admission },
+    });
+    expect<unknown>(r.effects).toHaveLength(0);
+    expect(s.cursor.stopped).toBe(true);
+    expect<unknown>(s.cursor.queue).toEqual(["next"]);
+    expect<unknown>(
+      s.cmd({ ...start, provider: selected }).effects,
+    ).toHaveLength(0);
+  }
+});
+
+test("AU a refused idle restart keeps accepted prompts for a person", () => {
+  const selected = { ...provider, id: "codex", idle_restart: true };
+  for (const gate of [
+    { provider: selected, admission: { ...admission, held: true } },
+    { provider: selected, admission: { ...admission, spaced: false } },
+    { provider: selected, admission: { ...admission, brake: true } },
+    { provider: { ...selected, id: "different" }, admission },
+    { provider: { ...selected, enabled: false }, admission },
+    { provider: { ...selected, idle_restart: false }, admission },
+    undefined,
+  ]) {
+    const s = new Run();
+    s.cmd({ ...create, provider: selected });
+    s.result();
+    s.event({ tag: "exit", normal_idle: true }, 1);
+    const r = s.cmd({ ...submit("p"), start: gate });
+    expect<unknown>(r.answer?.tag).toBe("accepted");
+    expect<unknown>(r.effects).toHaveLength(0);
+    expect<unknown>(
+      s.cmd({ ...submit("q"), start: { provider: selected, admission } })
+        .effects,
+    ).toHaveLength(0);
+    expect<unknown>(s.cursor.queue).toEqual(["p", "q"]);
+    expect(s.cursor.stopped).toBe(true);
+  }
+});
+
+test("AT native question text cannot cross attempts, requests or sessions", () => {
+  const s = new Run();
+  s.running();
+  s.event(question, 1);
+  const row = s.native.questions[0];
+  if (row === undefined) throw new Error("missing native question");
+  for (const wrong of [
+    { session: "other" },
+    { attempt_id: "other" },
+    { epoch: 2 },
+    { sequence: 2 },
+  ]) {
+    s.native.questions[0] = { ...row, source: { ...row.source, ...wrong } };
+    const v = view(s.state, s.native.snapshot());
+    if (v instanceof Bad) throw new Error("history");
+    expect(v.waitingForPerson[0]?.question.text).toBeUndefined();
+  }
+  for (const request of ["other", "r"]) {
+    s.native.questions[0] = { ...row, request };
+    if (request === "r") s.native.questions.push(row);
+    const v = view(s.state, s.native.snapshot());
+    if (v instanceof Bad) throw new Error("history");
+    expect(v.waitingForPerson[0]?.question.text).toBeUndefined();
+  }
+});
+
+test("AU a provider without opt-in cannot be restarted by changing just the new gate", () => {
+  const s = new Run();
+  s.cmd(create);
+  s.result();
+  s.event({ tag: "exit", normal_idle: true }, 1);
+  const r = s.cmd({
+    ...submit("p"),
+    start: { provider: { ...provider, idle_restart: true }, admission },
+  });
+  expect<unknown>(r.effects).toHaveLength(0);
+  expect(s.cursor.stopped).toBe(true);
+});

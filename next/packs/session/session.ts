@@ -254,32 +254,62 @@ function freeze(s: S.T_State): Result {
     "Restored copy. Check unresolved items with a person before continuing.";
   return change({ ...s, restored: true, reason }, reason);
 }
+function startWorker(ctx: Context, s: S.T_State, c: S.T_RestartGate): Result {
+  // The service resolves the provider in its catalog for every new worker.
+  // Only a newly admitted start can take over from the previous digest.
+  const provider = c.provider;
+  if (
+    provider.id !== s.provider.id ||
+    !provider.enabled ||
+    provider.digest.length !== 64
+  )
+    return decline(s, "The session provider is unavailable.");
+  const reply = decide(ctx, s, { operation: "start" }, c.admission);
+  if (reply instanceof S.Refusal) return reply;
+  if (reply.action === undefined) return decline(s, reasons[reply.code]);
+  if (reply.action !== "start_worker" || s.cursor.phase !== "cold")
+    return new S.Refusal("provider", "Cannot replace a running worker.");
+  return apply({ ...s, provider }, reply);
+}
+
+// Resume only inside this proposal. A denied start keeps the original hold.
+function afterIdle(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
+  const queued = submit(ctx, s, c.prompt);
+  if (
+    queued instanceof S.Refusal ||
+    queued.declined === true ||
+    s.normal_idle !== true
+  )
+    return queued;
+  const held = { ...queued.state, normal_idle: false };
+  const gate = c.start;
+  if (
+    gate === undefined ||
+    gate.provider.idle_restart !== true ||
+    s.provider.idle_restart !== true
+  )
+    return change({ ...held, reason: reasons.stopped }, reasons.stopped);
+  const resumed = advance(ctx, held, { operation: "resume" });
+  if (resumed instanceof S.Refusal) return resumed;
+  if (resumed.effects.length !== 0 || resumed.declined === true)
+    return new S.Refusal();
+  const started = startWorker(ctx, resumed.state, gate);
+  if (started instanceof S.Refusal) return started;
+  return started.declined === true
+    ? change({ ...held, reason: started.reason }, started.reason)
+    : started;
+}
 export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
   switch (c.tag) {
     case "create":
       return decline(s, "Session already exists.");
     case "submit":
-      return submit(ctx, s, c.prompt);
-    case "start": {
-      // The service resolves the provider in its catalog for every new worker.
-      // Only a newly admitted start can take over from the previous digest.
-      const provider = c.provider;
-      if (
-        provider.id !== s.provider.id ||
-        !provider.enabled ||
-        provider.digest.length !== 64
-      )
-        return decline(s, "The session provider is unavailable.");
-      const reply = decide(ctx, s, { operation: "start" }, c.admission);
-      if (reply instanceof S.Refusal) return reply;
-      if (reply.action === undefined) return decline(s, reasons[reply.code]);
-      if (reply.action !== "start_worker" || s.cursor.phase !== "cold")
-        return new S.Refusal("provider", "Cannot replace a running worker.");
-      return apply({ ...s, provider }, reply);
-    }
+      return afterIdle(ctx, s, c);
+    case "start":
+      return startWorker(ctx, s, c);
     case "resume":
       return c.by === "person"
-        ? advance(ctx, s, { operation: "resume" })
+        ? advance(ctx, { ...s, normal_idle: false }, { operation: "resume" })
         : decline(s, "Only a person can resume.");
     case "stop":
       return c.prompt === s.cursor.current
@@ -334,8 +364,21 @@ export function worker(ctx: Context, s: S.T_State, w: S.T_Worker): Result {
     (p === undefined || (w.reply !== undefined && w.reply.prompt !== p.id))
   )
     return new S.Refusal("reply", "Reply does not match the running prompt.");
+  const normal_idle =
+    w.tag === "exit" &&
+    w.normal_idle === true &&
+    s.cursor.phase === "ready" &&
+    !s.cursor.stopped &&
+    s.cursor.missing_until === 0 &&
+    s.cursor.queue.length === 0 &&
+    s.cursor.current === undefined;
   const next = apply(
-    { ...s, decisions: [], prompts: s.prompts.filter((x) => x !== p) },
+    {
+      ...s,
+      normal_idle,
+      decisions: [],
+      prompts: s.prompts.filter((x) => x !== p),
+    },
     r,
   );
   if (
@@ -367,13 +410,11 @@ export function settle(
 ): Result {
   const answer = s.decisions.find((d) => d.answer_id === id);
   if (answer !== undefined) {
-    if (answer.closed === true) return change(s, reasons.stale);
-    if (outcome === "written") {
-      const decisions = s.decisions.map((d) =>
-        d === answer ? { ...d, closed: true } : d,
+    if (outcome === "written")
+      return change(
+        { ...s, decisions: s.decisions.filter((d) => d !== answer) },
+        "Question closed.",
       );
-      return change({ ...s, decisions }, "Question closed.");
-    }
     if (
       outcome !== "not_written" ||
       proof === undefined ||

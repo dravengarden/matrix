@@ -96,7 +96,9 @@ class Story {
         ...(event === finish
           ? { reply: { prompt: c.current, reply_id: "reply-" + sequence } }
           : {}),
-        ...(typeof event === "object" ? event : {}),
+        ...(typeof event === "object" && event !== null
+          ? this.native.question(source, event)
+          : {}),
       }),
     });
   }

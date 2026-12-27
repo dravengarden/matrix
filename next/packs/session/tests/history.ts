@@ -5,6 +5,7 @@ import {
 } from "../../../contract/contract.generated.ts";
 import {
   decodeCommand,
+  type T_Question,
   decodeWorker,
   decodeNotifyPayload,
   type T_NotifyPayload,
@@ -19,6 +20,25 @@ export class Native {
   readonly replies: Map<string, string> = new Map<string, string>();
   readonly ended: Map<string, string> = new Map<string, string>();
   readonly notices: (T_NotifyPayload & { id: string })[] = [];
+  readonly questions: { source: object; request: string; text: string }[] = [];
+  readonly answered: { question: T_Question; answer_id: string }[] = [];
+  private readonly open: Map<string, T_Question> = new Map();
+  private readonly pending: Map<string, T_Question> = new Map();
+  question(source: object, body: object): object {
+    if (
+      "tag" in body &&
+      body.tag === "question" &&
+      "text" in body &&
+      typeof body.text === "string" &&
+      "request" in body &&
+      typeof body.request === "string"
+    ) {
+      const { text, ...ref } = body;
+      this.questions.push({ source, request: body.request, text });
+      return ref;
+    }
+    return body;
+  }
   start: string | undefined;
   readonly texts: Map<string, string> = new Map<string, string>();
   readonly writes: Map<string, string> = new Map<string, string>();
@@ -38,6 +58,8 @@ export class Native {
               : "unknown";
     return {
       session: this.session,
+      questions: this.questions.slice(-128),
+      answers: this.answered.slice(-128),
       start: {
         ...(this.start === undefined ? {} : { id: this.start }),
         status,
@@ -80,6 +102,13 @@ export class Native {
       if (proposal.answer?.tag !== "accepted") return;
       const c = decodeCommand(JSON.parse(input.payload));
       if (c instanceof Bad) throw new Error("invalid command");
+      if (c.tag === "approve") {
+        const q = this.open.get(c.request);
+        const id = proposal.effects.find(
+          (e) => e.kind === "answer_permission",
+        )?.effect_id;
+        if (q !== undefined && id !== undefined) this.pending.set(id, q);
+      }
       if (c.tag === "create") this.session = c.session;
       if (c.tag === "restart" && c.restored) {
         for (const [id, status] of this.attempts)
@@ -103,6 +132,12 @@ export class Native {
       const old = this.attempts.get(input.attempt_id);
       if (old === "pending" || old === "unknown") {
         const o = input.outcome;
+        const q = this.pending.get(input.attempt_id);
+        if (q !== undefined && o.tag === "written") {
+          this.answered.push({ question: q, answer_id: input.attempt_id });
+          this.pending.delete(input.attempt_id);
+          this.open.delete(q.request);
+        }
         this.attempts.set(
           input.attempt_id,
           o.tag === "not_written" && o.proof === "held_as_draft"
@@ -113,6 +148,8 @@ export class Native {
     }
     if (input.tag === "worker_event") {
       const w = decodeWorker(JSON.parse(input.payload));
+      if (!(w instanceof Bad) && w.tag === "question")
+        this.open.set(w.request, w);
       if (
         !(w instanceof Bad) &&
         w.source.session === this.session &&

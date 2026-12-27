@@ -11,12 +11,13 @@ alias Digest = Token<"0123456789abcdef", "0123456789abcdef", 64>;
 // Inputs are bound by the service to an authenticated caller and one actor.
 enum Sender { person, agent }
 model Submission { id: Key; text: Body; by: Sender; notify?: Key; }
-model Provider { id: Key; digest: Digest; enabled: Flag; }
+model Provider { id: Key; digest: Digest; enabled: Flag; idle_restart?: Flag; }
 model Admission { held: Flag; spaced: Flag; brake: Flag; }
 alias CreateTag = "create";
 model Create { tag: CreateTag; session: Key; provider: Provider; admission: Admission; first?: Submission; }
 alias SubmitTag = "submit";
-model Submit { tag: SubmitTag; prompt: Submission; }
+model RestartGate { provider: Provider; admission: Admission; }
+model Submit { tag: SubmitTag; prompt: Submission; start?: RestartGate; }
 alias StartTag = "start";
 model Start { tag: StartTag; admission: Admission; provider: Provider; }
 alias StopTag = "stop";
@@ -38,14 +39,14 @@ alias FinishedTag = "finished";
 model ReplyRef { prompt: Key; reply_id: Key; }
 model Finished { tag: FinishedTag; source: Source; reply?: ReplyRef; }
 alias QuestionTag = "question";
-model Question { tag: QuestionTag; source: Source; request: Key; text: Body; options: Options; }
+model Question { tag: QuestionTag; source: Source; request: Key; options: Options; }
 alias ExitTag = "exit";
-model Exit { tag: ExitTag; source: Source; }
+model Exit { tag: ExitTag; source: Source; normal_idle?: Flag; }
 union Worker { Echo, Finished, Question, Exit }
 
 model PromptRef { prompt: Key; text_id: Key; }
 model Prompt { id: Key; notify?: Key; attempt_id?: Key; }
-model Decision { question: Question; answer_id?: Key; option?: Key; retry_after?: Key; closed?: Flag; }
+model Decision { question: Question; answer_id?: Key; option?: Key; retry_after?: Key; }
 model Notice { id: Key; target: Key; prompt: Key; reply?: ReplyRef; }
 
 // Read only. Supplied by the native service, never serialized into actor state.
@@ -57,7 +58,11 @@ model Accepted { id: Key; text: Body; status: PromptState; reason: Body; attempt
 model StartView { status: StartState; reason: Body; id?: Key; }
 alias Receipts = List<Receipt, 512>;
 alias Items = List<Accepted, 128>;
-model History { session: Key; start: StartView; items: Items; attempts: Receipts; notices: Notices; }
+// Only the read view joins native text to a question by authenticated Source.
+alias QuestionText = Text<1048576>;
+model NativeQuestion { source: Source; request: Key; text: QuestionText; }
+alias Questions = List<NativeQuestion, 128>;
+model History { questions?: Questions; answers?: Decisions; session: Key; start: StartView; items: Items; attempts: Receipts; notices: Notices; }
 
 alias Prompts = List<Prompt, 128>;
 alias Decisions = List<Decision, 128>;
@@ -77,7 +82,7 @@ enum Code { accepted, duplicate, held, spacing, brake, stopped, busy, limit, sta
 model CoreReply { state: Cursor; code: Code; action?: Action; }
 model State {
   session: Key; provider: Provider; cursor: Cursor; prompts: Prompts; decisions: Decisions;
-  reason: Body; restored: Flag;
+  reason: Body; restored: Flag; normal_idle?: Flag;
 }
 model Contract { state: State; command: Command; }
 
