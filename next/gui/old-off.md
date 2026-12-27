@@ -27,7 +27,13 @@ Do not forward unmatched paths to the retired service.
    Disable the archive in a fixture and check the **Device copy** label.
    Only previously saved portions can be available in that case. Neither
    source accepts writes. A partial archive must keep device-only rows.
-5. For return, restore the joined endpoint and the complete joined shell with
+5. Start with an empty browser profile and open New session. Check that
+   only compatible provider, account and project combinations from
+   `GET /v1/projects` appear. Change the list before submission and check
+   that an unavailable placement offers Reload choices without a write.
+   Drop a successful Create answer, reload and reopen New session. Check
+   creation must look up the original operation without another Create.
+6. For return, restore the joined endpoint and the complete joined shell with
    its original main module tag, device proof and `data-old="on"` adapter.
    Restore the joined worker without the guard under a newer generation.
    Verify controller replacement and reload. Check both lists, the dataset,

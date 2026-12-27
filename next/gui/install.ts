@@ -9,6 +9,7 @@ import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
+import { installPlacements, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { signedTransport } from "./proof.ts";
 import { Archive, deviceDataset, localTransport, locked, openMain } from "./off.ts";
@@ -185,13 +186,19 @@ async function call(path: string, init: RequestInit): Promise<Response> {
   return reply;
 }
 
-async function create(req: Request): Promise<Response> {
+async function create(req: Request, onSaved?: () => void): Promise<Response> {
+  let remember = onSaved;
   const scope = saved();
   const writer = new Creation({
     read: (k) => scope.load(k),
-    write: (k, v) => scope.save(k, v),
+    write: (k, v) => {
+      scope.save(k, v);
+      // Link the dialog only after its receipt exists, before any send.
+      remember?.();
+      remember = undefined;
+    },
     old,
-    side: migrating ? destination : (p) => (p === "codex" || p === "antigravity" ? "new" : "old"),
+    side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
     call,
   });
   if (typeof navigator === "undefined" || !("locks" in navigator))
@@ -427,6 +434,7 @@ if (!migrating) {
           return;
         }
         localStorage.removeItem("cowboy:auth-status-cache");
+        installPlacements({ saved: saved(), call, create });
         openMain(main);
       })
       .catch(() => locked(false));
