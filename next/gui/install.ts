@@ -11,10 +11,16 @@ import type { Json } from "./wire.ts";
 
 import { accountAction } from "./address.ts";
 import { signedTransport } from "./proof.ts";
-signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
+import { Archive, deviceDataset, localTransport, locked, openMain } from "./off.ts";
+const migrating = document.currentScript?.dataset["old"] !== "off";
+const main = document.currentScript?.dataset["main"];
+const archive = new Archive();
+let descriptor: Json | undefined;
+if (!migrating) localTransport();
+else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
-const migrating = document.currentScript?.dataset["old"] === "on";
+
 const json = (error: string, status = 503): Response => Response.json({ error }, { status });
 let active: Line | undefined;
 function activate(line: Line): void {
@@ -43,6 +49,7 @@ function publish(next: Access): void {
   Object.assign(globalThis, { matrixNewAccess: state });
   globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
   if (next !== "ready") active?.expired();
+  if (!migrating && next === "signed-out") locked(true);
 }
 
 // Use only the principal the GUI can still open offline. Never extend
@@ -77,8 +84,40 @@ function saved(): Saved {
 
 async function old(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
+  if (!migrating) {
+    if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
+      return json("Sign in to open sessions.", 401);
+    if (req.method === "GET") {
+      const me = {
+        user_id: descriptor["user_id"],
+        account: "Signed in",
+        role: "operator",
+        auth_enabled: true,
+        primary_reauth_due_at_ms: expires,
+      };
+      switch (path) {
+        case "/api/auth/me":
+          return Response.json(me);
+        case "/api/auth/status":
+          return Response.json({
+            me,
+            registration: { enabled: false, mode: "disabled", accepts_registration: false },
+          });
+        case "/api/sync/dataset":
+          return Response.json(descriptor);
+        case "/api/plugins":
+          return Response.json({
+            providers: [],
+            authentications: [],
+            authentication_executors: [],
+            platform: { hosts: [] },
+          });
+      }
+    }
+    return archive.read(req, call);
+  }
   const keep = req.method === "GET" && boot.has(path);
-  const response = migrating ? await network(req).catch(() => undefined) : undefined;
+  const response = await network(req).catch(() => undefined);
   if (req.signal.aborted) req.signal.throwIfAborted();
   if (response !== undefined && response.status < 500) {
     if (path === "/api/auth/logout" || response.status === 401) identity = undefined;
@@ -112,6 +151,14 @@ async function check(signal: AbortSignal): Promise<boolean> {
   const reply = await network("/v1/me", { cache: "no-store", redirect: "error", signal });
   const raw: unknown = reply.ok ? await reply.json() : reply.status === 401 ? null : undefined;
   if (signal.aborted || generation !== signOutGeneration) return false;
+  if (!migrating && descriptor === undefined) {
+    if (!record(raw) || typeof raw["person"] !== "string" || raw["person"] === "") {
+      publish(raw === null ? "signed-out" : "away");
+      return false;
+    }
+    descriptor = await deviceDataset(localStorage, raw["person"]);
+    bind(descriptor);
+  }
   const next = access(saved(), raw, Date.now());
   clearTimeout(timer);
   if (next === "ready" && record(raw) && typeof raw["expires_ms"] === "number") {
@@ -144,7 +191,7 @@ async function create(req: Request): Promise<Response> {
     read: (k) => scope.load(k),
     write: (k, v) => scope.save(k, v),
     old,
-    side: destination,
+    side: migrating ? destination : (p) => (p === "codex" || p === "antigravity" ? "new" : "old"),
     call,
   });
   if (typeof navigator === "undefined" || !("locks" in navigator))
@@ -217,7 +264,7 @@ class Line extends EventTarget {
     this.protocol = protocols[0] ?? "";
     if (migrating && !protocols.includes("cowboy-device.offline")) this.#oldSide(protocols);
     else if (migrating) this.#lost("old");
-    else this.#both.missing("old");
+
     this.#newSide().catch(() => this.#lost("new"));
     // A side that stays silent must not keep the other one from working.
     setTimeout(() => {
@@ -283,6 +330,11 @@ class Line extends EventTarget {
   async #newSide(): Promise<void> {
     try {
       if (!(await check(this.#end.signal))) return this.#lost("new");
+      if (!migrating) {
+        await archive.load(call);
+        if (this.#end.signal.aborted || state !== "ready") return this.#lost("new");
+        this.#both.archive(archive.rows(saved().read("old") ?? []));
+      }
       const notices = this.#matrix.watch(this.#end.signal);
       // The first line proves the connection. Notices start before the list is read.
       if ((await notices.next()).done === true) throw new Error("watch");
@@ -322,6 +374,17 @@ class Line extends EventTarget {
     if (!record(message)) return;
     if (message["type"] === "connection_probe") return this.#emit(message);
     const target = route(message, this.#both.up);
+    if (
+      !migrating &&
+      target.tag === "refused" &&
+      target.session !== undefined &&
+      !target.session.startsWith("n-")
+    )
+      return this.#emit({
+        type: "error",
+        session_id: target.session,
+        message: "This conversation is read only. Nothing was sent.",
+      });
     if (target.tag === "refused")
       return this.#emit({
         type: "error",
@@ -341,11 +404,34 @@ Object.assign(globalThis, {
   WebSocket: new Proxy(Native, {
     construct(target, [url, protocols]: [string, string[] | string | undefined]): object {
       const address = new URL(url, location.href);
-      return address.pathname === "/ws" &&
+      if (
+        address.pathname === "/ws" &&
         address.host === location.host &&
         address.protocol.replace(/^ws/, "http") === location.protocol
-        ? new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []))
-        : new target(url, protocols);
+      )
+        return new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []));
+      if (!migrating) throw new Error("This connection is unavailable.");
+      return new target(url, protocols);
     },
   }),
 });
+
+// In the old-off shell this classic script owns loading the unchanged
+// module. A missing or expired new sign-in must never boot a cached user.
+if (!migrating) {
+  const start = (): void => {
+    check(AbortSignal.timeout(10000))
+      .then((ok) => {
+        if (!ok) {
+          locked(state === "signed-out");
+          return;
+        }
+        localStorage.removeItem("cowboy:auth-status-cache");
+        openMain(main);
+      })
+      .catch(() => locked(false));
+  };
+  if (document.readyState === "loading")
+    document.addEventListener("DOMContentLoaded", start, { once: true });
+  else start();
+}

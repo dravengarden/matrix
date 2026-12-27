@@ -74,6 +74,12 @@ export class Both {
     this.#rows = { old: shelf.read("old") ?? [], new: shelf.read("new") ?? [] };
   }
 
+  #archive: readonly Json[] | undefined;
+  archive(rows: readonly Json[]): void {
+    this.#archive = rows;
+    this.missing("old");
+  }
+
   get up(): ReadonlySet<Side> {
     return this.#up;
   }
@@ -173,13 +179,15 @@ export class Both {
 
   #list(): void {
     const sessions = sides.flatMap((side) =>
-      this.#up.has(side)
-        ? this.#rows[side]
-        : this.#rows[side].map((row) => ({
-            ...row,
-            status: "exited",
-            history_unavailable: `${names[side]} cannot be reached`,
-          })),
+      side === "old" && this.#archive !== undefined
+        ? this.#archive
+        : this.#up.has(side)
+          ? this.#rows[side]
+          : this.#rows[side].map((row) => ({
+              ...row,
+              status: "exited",
+              history_unavailable: `${names[side]} cannot be reached`,
+            })),
     );
     this.#send({ type: "sessions", sessions });
   }
