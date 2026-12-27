@@ -66,6 +66,27 @@ pub(crate) fn bind(tx: &Transaction<'_>, turn: &Turn) -> Result<()> {
     Ok(())
 }
 
+/// An accepted but unclaimed interruption keeps its right through a new hold.
+pub(crate) fn carry(tx: &Transaction<'_>, actor: &str, key: &str) -> Result<()> {
+    let mut stmt = tx.prepare(
+        "SELECT e.payload FROM effects e JOIN log l USING(receipt) WHERE l.actor=? AND e.held=0
+         AND NOT EXISTS(SELECT 1 FROM attempts WHERE attempt_id=e.effect_id) ORDER BY e.rowid",
+    )?;
+    let mut rows = stmt.query([actor])?;
+    while let Some(row) = rows.next()? {
+        let effect: actor_contract::Effect = decode(&row.get::<_, Vec<u8>>(0)?)?;
+        if effect.kind == "stop" && effect.class == EffectClass::NeverRepeat {
+            tx.execute(
+                "INSERT OR IGNORE INTO interruptions SELECT id,? FROM deliveries
+                 WHERE recipient=? AND input_id=?",
+                params![effect.effect_id, actor, key],
+            )?;
+            break;
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn dismiss(tx: &Transaction<'_>, actor: &str, key: &str) -> Result<()> {
     let previous = tx
         .query_row(
