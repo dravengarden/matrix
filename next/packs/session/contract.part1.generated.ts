@@ -261,11 +261,11 @@ export function decodeStartTag(raw: unknown): T_StartTag | Refusal {
   return raw === "start" ? raw : refusal;
 }
 
-export type T_Start = { readonly tag: T_StartTag; readonly admission: T_Admission };
+export type T_Start = { readonly tag: T_StartTag; readonly admission: T_Admission; readonly provider: T_Provider };
 
 export function decodeStart(raw: unknown): T_Start | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "admission"];
+  const keys: readonly string[] = ["tag", "admission", "provider"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStartTag(raw["tag"]);
@@ -273,7 +273,10 @@ export function decodeStart(raw: unknown): T_Start | Refusal {
   if (!Object.hasOwn(raw, "admission")) return new Refusal("admission", "required");
   const v_admission = decodeAdmission(raw["admission"]);
   if (v_admission instanceof Refusal) return v_admission.at("admission");
-  return { tag: v_tag, admission: v_admission };
+  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
+  const v_provider = decodeProvider(raw["provider"]);
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  return { tag: v_tag, admission: v_admission, provider: v_provider };
 }
 
 export type T_StopTag = "stop";

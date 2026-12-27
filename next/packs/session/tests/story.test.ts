@@ -38,7 +38,7 @@ const answer = {
   option: "yes",
 };
 const finish = { tag: "finished", text: "completed" };
-const start = { tag: "start", admission };
+const start = { tag: "start", admission, provider };
 function submit(id: string) {
   return { tag: "submit", prompt: { ...first, id, text: id } };
 }
@@ -578,4 +578,41 @@ test("a native notice result and a timer cannot overwrite actor text or decide d
   s.send(done.timers[0]?.timer);
   expect<unknown>(s.state).toBe(before);
   expect<unknown>(s.read().unconfirmed).toHaveLength(0);
+});
+
+test("a replacement provider digest takes over only on an admitted new worker", () => {
+  const s = new Story();
+  const selected = { ...provider, id: "third" };
+  const next = { ...selected, digest: "b".repeat(64) };
+  s.command({ ...create, provider: selected });
+  const replace = { ...start, provider: next };
+  expect<unknown>(s.command(replace).effects).toHaveLength(0);
+  expect<unknown>(s.data.provider).toEqual(selected);
+  s.result(s.data.cursor.attempt_id);
+  s.result(s.data.cursor.attempt_id);
+  expect<unknown>(s.command(replace).effects).toHaveLength(0);
+  expect<unknown>(s.data.provider).toEqual(selected);
+  s.event({ tag: "exit" }, 1);
+  s.command({ tag: "resume", by: "person" });
+  for (const denied of [
+    { ...next, enabled: false },
+    provider,
+    { ...next, digest: "a" },
+  ]) {
+    expect<unknown>(
+      s.command({ ...start, provider: denied }).effects,
+    ).toHaveLength(0);
+    expect<unknown>(s.data.provider).toEqual(selected);
+  }
+  expect<unknown>(
+    s.command({ ...replace, admission: { ...admission, held: true } }).effects,
+  ).toHaveLength(0);
+  expect<unknown>(s.data.provider).toEqual(selected);
+  const accepted = s.command(replace);
+  expect<unknown>(s.data.provider).toEqual(next);
+  expect<unknown>(accepted.effects[0]?.kind).toBe("start_worker");
+  expect<unknown>(
+    JSON.parse(accepted.effects[0]?.payload ?? "null"),
+  ).toHaveProperty("provider", next);
+  expect<unknown>(s.read("").items[0]?.text).toBe(first.text);
 });
