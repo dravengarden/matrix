@@ -50,10 +50,12 @@ impl Removed {
         let id = &meta.id;
         let machine = &meta.machine_id;
         let runtime = state.runtime_router.runtime(machine);
-        // An actor records the deletion request and shows the delivery hold
-        // while returning. Check again on the Hub before claiming its row.
-        if (!state.hub.is_actor_session(id) && state.hub.delivery_hold(id).is_some())
-            || state.hub.waits_for_person(id)
+        // Delivery holds on the queue are resolved by the actor return.
+        // Only a backup restore makes the Trash decision itself suspect.
+        if state
+            .hub
+            .delivery_hold(id)
+            .is_some_and(|hold| hold.starts_with("restore:"))
             || (state.hub.misses_output(id) && !state.hub.output_is_abandoned(id))
         {
             return Err(
@@ -69,13 +71,7 @@ impl Removed {
             );
         };
         let worker = runtime.worker_snapshot(id);
-        if runtime.worker_absent(id)
-            && runtime.reports_no_worker(id)
-            && !runtime.has_cleared_worker(id)
-            && worker
-                .as_ref()
-                .is_none_or(|w| w.state == WorkerState::Exited)
-        {
+        if runtime.trash_worker_ended(id) {
             return Ok(());
         }
         let reason = match worker {
@@ -88,6 +84,11 @@ impl Removed {
             Some(w) if w.has_worker_pins() => {
                 "The worker has background work or has not reported its task state."
             }
+            Some(w) if w.state == WorkerState::Running => "The worker is still running.",
+            Some(w) if w.state == WorkerState::Exited => {
+                "The worker exited but its work has not settled."
+            }
+            None => "The Machine has not finished reporting this session.",
             _ => "The Machine has not confirmed that the worker ended.",
         };
         Err(format!("{reason} Keep the session in Trash."))

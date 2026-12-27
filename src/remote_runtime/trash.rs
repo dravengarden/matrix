@@ -6,6 +6,45 @@ use super::{
 use crate::runtime_wire::DeliveryTarget;
 
 impl RemoteRuntime {
+    /// A cold session with abandoned history cannot load its tail. In that
+    /// case read the Machine's exit report directly, without projecting it.
+    #[must_use]
+    pub fn trash_worker_ended(&self, id: &str) -> bool {
+        let shared = &self.shared;
+        if !self.connected()
+            || !shared.inventory_seen.load(Ordering::Acquire)
+            || self.has_cleared_worker(id)
+            || self.has_pending_prompt(id)
+            || shared.optimistic_revivals.lock().contains(id)
+            || shared.active_reset_owners.lock().contains_key(id)
+            || shared.resetting.lock().contains(id)
+            || shared.shutdown.load(Ordering::Acquire)
+        {
+            return false;
+        }
+        let current = self.worker_snapshot(id);
+        if current
+            .as_ref()
+            .is_some_and(|w| w.state != WorkerState::Exited)
+        {
+            return false;
+        }
+        if self.reports_no_worker(id) {
+            return true;
+        }
+        if !shared.hub.output_is_abandoned(id) || foreign_session(shared, id) {
+            return false;
+        }
+        let pending = shared.pending_inventory.lock().get(id).cloned();
+        pending.is_some_and(|(w, _, _)| {
+            w.state == WorkerState::Exited
+                && !w.worker_epoch.is_empty()
+                && current.is_none_or(|old| old.worker_epoch == w.worker_epoch)
+                && shared.hub.matches_runtime_agent(id, w.agent_no)
+                && shared.hub.matches_runtime_snapshot_binding(&w)
+        })
+    }
+
     /// The same admission as a worker reported on reconnect. No command
     /// survives the connection or runs after a successful restore.
     pub fn release_trashed_worker(&self, id: &str) {
