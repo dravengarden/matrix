@@ -108,6 +108,14 @@ impl Joined {
                         "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND attempt=?)",
                         (session,id),|row|row.get::<_,bool>(0)
                     )?,"unbound prompt");
+                    // Another follower may have committed this exact start
+                    // since we read it. Never rewind the cursor on a repeat.
+                    if tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_begin WHERE attempt=? AND session=? AND worker=? AND position=?)",
+                        (id,session,worker,event.sequence()),|row|row.get::<_,bool>(0)
+                    )? {
+                        return Ok(());
+                    }
                     stream.advance(tx,&event)?;
                     tx.execute("INSERT INTO service_begin VALUES(?,?,?,?)",(id,session,worker,event.sequence()))?;
                     tx.execute("INSERT INTO service_cursor VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET active=?3",(session,seq,id))?;
