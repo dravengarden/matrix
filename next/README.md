@@ -94,7 +94,7 @@ At that point review any drift since this initial snapshot before enabling it.
   `python3 -B tools/stability_probe.py` exercises both generators on a
   disposable fixture after setup.
 
-### Returning to a service without calls
+### Returning to a service without calls, steering or uploads
 
 Stop the service and keep it stopped. Run the current binary with
 `service --check-call-rollback LEDGER_DIRECTORY` before replacing it.
@@ -102,3 +102,10 @@ Any error blocks the switch. If the check names parents, run the current
 version until their notices drain, then stop and check again. An older
 reader cannot dispatch these prompts. Notices still owed outside the parent
 queue remain on disk until the current version returns.
+
+The check also names sessions with an unsettled addition to a running turn,
+or with a picture or long prompt that is waiting or whose delivery is not
+known. Let the current version send them, or withdraw a waiting input, then
+check again. An addition whose result stays unclear keeps blocking the switch.
+A session that has ever had one of these inputs can stay unreadable in the
+older version, even when the check passes.

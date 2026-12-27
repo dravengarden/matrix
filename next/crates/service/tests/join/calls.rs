@@ -697,6 +697,27 @@ async fn calls_notice_loop_stops_at_budget() -> Result<()> {
     Ok(())
 }
 
+/// The service has to be stopped, which here means no open Journal.
+pub(super) fn rollback(path: &std::path::Path) -> std::io::Result<std::process::Output> {
+    std::process::Command::new(env!("CARGO_BIN_EXE_service"))
+        .arg("--check-call-rollback")
+        .arg(path)
+        .output()
+}
+
+/// The refusal for a running service, taken from a copy of its files.
+pub(super) fn refusal(path: &std::path::Path) -> Result<Option<String>> {
+    let root = tempfile::tempdir()?;
+    for file in std::fs::read_dir(path)? {
+        let file = file?;
+        if file.file_type()?.is_file() {
+            std::fs::copy(file.path(), root.path().join(file.file_name()))?;
+        }
+    }
+    let output = rollback(root.path())?;
+    Ok((!output.status.success()).then(|| String::from_utf8_lossy(&output.stderr).into()))
+}
+
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_exit_proof_and_return_guard() -> Result<()> {
@@ -724,13 +745,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     assert_eq!(state(&db)?, ("unclear".into(), "queued".into()));
     drop(s);
     drop(db);
-    let check = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_service"))
-            .arg("--check-call-rollback")
-            .arg(&path)
-            .output()
-    };
-    let refusal = check()?;
+    let refusal = rollback(&path)?;
     assert!(!refusal.status.success() && String::from_utf8_lossy(&refusal.stderr).contains("n-a"));
     let db = Journal::open(&path, &root.path().join("witness"))?;
     let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
@@ -738,7 +753,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     s.step("n-a", 13).await?;
     drop(s);
     drop(db);
-    assert!(check()?.status.success());
+    assert!(rollback(&path)?.status.success());
     Ok(())
 }
 
