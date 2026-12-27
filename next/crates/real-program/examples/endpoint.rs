@@ -25,7 +25,10 @@ fn run<T>(future: impl Future<Output = T>) -> T {
         .block_on(future)
 }
 
-struct Disk(Store);
+#[path = "endpoint/account.rs"]
+mod account;
+#[derive(Clone)]
+struct Disk(Store, Arc<Authority<account::File, account::Time>>);
 impl Gate for Guest {
     fn valid(&self) -> bool {
         true
@@ -92,10 +95,10 @@ fn request(i: usize) -> Request {
 
 impl Ledger for Disk {
     type Guard = Guest;
-    type Accounts = <Store as Ledger>::Accounts;
-    type Time = <Store as Ledger>::Time;
+    type Accounts = account::File;
+    type Time = account::Time;
     fn authority(&self) -> Arc<Authority<Self::Accounts, Self::Time>> {
-        self.0.authority()
+        self.1.clone()
     }
     fn accounts(&self, machine: &str) -> Result<Vec<String>, Error> {
         self.0.accounts(machine)
@@ -244,8 +247,8 @@ fn main() {
             .starts_with("/run/user/1000/story")
     );
     let store = Store::default();
-    let disk = Disk(store.clone());
-    let link = Link::new("node".into(), Disk(store), Guest);
+    let disk = Disk(store, Arc::new(account::open()));
+    let link = Link::new("node".into(), disk.clone(), Guest);
     let mut connection = None;
     loop {
         let mut line = String::new();
@@ -268,7 +271,9 @@ fn main() {
                 );
             }
             "create" => {
-                link.bind(session(None)).unwrap();
+                if disk.load().unwrap().revision() == 0 {
+                    link.bind(session(None)).unwrap();
+                }
                 issue(&link, 1);
             }
             "bind" => link.bind(session(Some("epoch".into()))).unwrap(),

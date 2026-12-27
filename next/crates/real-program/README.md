@@ -35,13 +35,43 @@ queued. The other lets the first finish, delivers the second and stops it.
 The worker checks IDs, texts, option and stop target. The driver checks the
 order and number of writes and the exact visible history after each cut.
 
-Every cut uses a fresh Machine state directory. The supervisor sends SIGKILL
-before and after each link history or queue file replacement, reopens the
-same files in a new endpoint, inspects the committed prefix and repeats
-the recorded IDs without a second write. A start remains unknown even with
-a snapshot. Only a matching turn start proves prompt delivery.
+## Restart checks
 
-This tests the link with a process-crash fixture. It does not test power
-loss, reconnection after a cut, verification of a real identity, signed
-provider installation, worker spawning, or the separate joined service's
-HTTP, Pack and SQLite commit path.
+Every cut uses a fresh Machine state directory. The supervisor sends SIGKILL
+before and after each link history or queue file replacement and immediately
+after a worker command goes on the socket. It closes the old connection,
+checks the reopened files against the expected prefix, and accepts a new
+connection from the same Machine. The worker stays up. The fixture saves
+the fake account separately so reopening does not invent a new worker.
+
+The new endpoint repeats committed IDs online. Missing worker events must
+arrive by replay, including the last event if its acknowledgement was lost.
+The test continues from the saved position and checks the whole history,
+queue and exact command order. The worker logs each command before applying
+it. The negative control sends the same approval twice after reconnect and
+must fail specifically on the extra entry in that log.
+
+The expected ending depends on the cut:
+
+- After the attempt is saved but before it leaves, the safe ending is
+  unknown. Only the earlier calls may appear. Even a worker snapshot does
+  not prove which start ran. A cut before creation has no worker to query.
+- Otherwise the driver completes the stop or second-turn story. For a cut
+  before an input was saved, the test client supplies that input again.
+  This does not prove visibility of an input before its first attempt.
+
+## Joined service boundary
+
+Replace the executable passed as `driver` to `vm.nix` at `Trial.start`.
+The guest gives it a per-trial working directory that survives the kill.
+The executable reads one client action or inbound frame per line and emits
+`send` with an outbound frame, `before` or `after` with a checkpoint number
+(waiting for `continue`), then `state` with the visible result. The supervisor
+owns the socket, cut and independent worker checks. The current checkpoint
+numbers describe only the example's files. Map these to actual transactions
+when replacing the example and derive visible state from the joined service.
+
+This is process-crash evidence for the link fixture. It does not exercise
+SQLite commits, the HTTP or Pack path, independent input retention, worker
+launch/refusal/death, real identity verification, provider installation,
+account limits across restart or power loss.

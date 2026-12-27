@@ -16,7 +16,7 @@ def guest_only():
 
 def worker():
     stream = socket.socket(socket.AF_UNIX)
-    stream.settimeout(15)
+    stream.settimeout(30)
     stream.connect("broker")
     incoming = stream.makefile("rb")
     history = []
@@ -75,6 +75,9 @@ def worker():
         ident = cmd["command_id"]
         with open("calls", "a", encoding="utf8") as log:
             log.write(ident + "\n")
+        # Count receipt before application, including a repeated answer.
+        if ident == "approve" and ident in calls:
+            continue
         assert ident == expected[len(calls)]
         calls.append(ident)
         send(type="command_ack", command_id=ident, accepted=True, session_id="n-test")

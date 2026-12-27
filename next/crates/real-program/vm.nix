@@ -29,7 +29,7 @@ in pkgs.testers.runNixOSTest {
     status, output = guest.execute(
         "runuser -u fixture -- env XDG_RUNTIME_DIR=/run/user/1000 "
         "${python}/bin/python3 -u /etc/story.py "
-        "${candidate}/bin/next-machine-copy ${endpoint}", timeout=240)
+        "${candidate}/bin/next-machine-copy ${endpoint}", timeout=540)
     print(output)
     if status != 0:
         print(guest.succeed("journalctl -b _UID=1000 --no-pager -n 25"))
