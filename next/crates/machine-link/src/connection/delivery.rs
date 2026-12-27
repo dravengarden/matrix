@@ -76,7 +76,13 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             if n == bytes.len()
                 && let Some(a) = self.start
             {
-                i.starts.insert(a.session.clone(), a.attempt_id.clone());
+                i.starts.insert(
+                    a.session.clone(),
+                    super::SentStart {
+                        attempt: a.attempt_id.clone(),
+                        saw_worker: false,
+                    },
+                );
             }
         }
         result

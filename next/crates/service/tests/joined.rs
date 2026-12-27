@@ -233,7 +233,7 @@ async fn story() -> Result<()> {
     assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
     feed(event(
         2,
-        json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]}),
+        json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"},{"optionId":"no"}]}),
     ));
     service.follow("n-a", "w", 4).await?;
     call(&service,json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"})).await?;

@@ -62,7 +62,7 @@ async fn foreign_turn_question_then_exit() -> Result<()> {
         put(json!({"event":"turn_started","turn_id":"x","command_id":"x"}));
         if q {
             put(
-                json!({"event":"permission_request","request_id":"r","tool_call":{"title":"t"},"options":[{"option_id":"y"}]}),
+                json!({"event":"permission_request","request_id":"r","tool_call":{"title":"t"},"options":[{"optionId":"y"}]}),
             );
         }
         put(json!({"event":"turn_ended","turn_id":"x","stop_reason":"done"}));

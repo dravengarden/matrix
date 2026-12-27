@@ -240,7 +240,7 @@ async fn dispatch_across_kill() -> Result<()> {
     })
     .await??;
     api(&host, &second).await?;
-    event(&mut ws,3,json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]})).await?;
+    event(&mut ws,3,json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"},{"optionId":"no"}]})).await?;
     let approve = json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"});
     timeout(Duration::from_secs(4), async {
         while api(&host, &history).await?["items"][0]["state"]["approval"]["request"] != "request" {
@@ -547,7 +547,7 @@ async fn h1_controls_during_suspension() -> Result<()> {
             // Option IDs are opaque. The recorded kind decides.
             send(&mut ws,json!({"type":"worker_event","session_id":"n-b","worker_epoch":"w","runtime_seq":3,
                 "event":{"event":"permission_request","request_id":"ask","tool_call":{"title":"Continue?"},
-                "options":[{"option_id":"deny","kind":"allow_once"},{"option_id":"other","kind":"reject_once"}]}})).await?;
+                "options":[{"optionId":"deny","kind":"allow_once"},{"optionId":"other","kind":"reject_once"}]}})).await?;
             timeout(Duration::from_secs(4), async {
                 while api(&host, &history).await?["items"][0]["state"]["approval"]["request"]
                     != "ask"
