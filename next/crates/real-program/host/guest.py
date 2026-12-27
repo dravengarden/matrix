@@ -118,9 +118,11 @@ class Host(story.Trial):
             listing = self.request("/v1/commands",'{"tag":"list"}')["sessions"]
             items = self.request("/v1/commands",'{"tag":"history","session":"n-test"}')["items"] if listing else []
             with contextlib.closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
+                # Link-only frames have no session number. Worker sequences
+                # start over at one for each new stream.
                 events = [json.loads(row[0])["frame"]["event"] for row in db.execute(
-                    "SELECT frame FROM transcript_events LEFT JOIN transcript_numbers USING(session,epoch,seq) "
-                    "WHERE session='n-test' ORDER BY number NULLS LAST, epoch, seq")]
+                    "SELECT frame FROM transcript_events LEFT JOIN transcript_streams USING(session,epoch) "
+                    "WHERE session='n-test' ORDER BY ordinal NULLS LAST, epoch, seq")]
                 attempts = list(db.execute("SELECT attempt_id FROM attempts ORDER BY number"))
             self.state = dict(items=items, sessions=listing, events=events, attempts=attempts)
         except Exception:
