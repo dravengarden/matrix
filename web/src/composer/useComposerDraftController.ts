@@ -2,6 +2,7 @@ import { inlineDraftFiles } from "../joinedOffers";
 import { interceptBtw } from "../btw/btwActions";
 import { createDraftText, draftTextState } from "./draftText";
 import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../deliveryUiTelemetry";
+import { useAskedState } from "../askedSession";
 import { type QueuedMessage, useStoreSelector } from "../store";
 import {
   type RefObject,
@@ -383,7 +384,8 @@ export function useComposerDraftController(
     setDraft(sessionId, { text: "", attachments: [] });
   };
 
-  const sendable = (content === "content" || attachments.length > 0) &&
+  const settled = useAskedState(sessionId) === "ready";
+  const sendable = settled && (content === "content" || attachments.length > 0) &&
     !attachments.some((attachment) => attachment.pending);
   const commitTracked = (
     action: (cmid?: string) => Promise<void>,

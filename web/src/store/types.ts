@@ -138,6 +138,9 @@ export interface State {
   // `replica` is the last list the Hub sent to this device, painted before the
   // socket answers; `live` once the Hub broadcasts; `none` while nothing is known.
   sessionsSource: "none" | "replica" | "live";
+  /** What the latest live list says about `n-` sessions: `pending` until their
+   *  service listed them once, `partial` while a later list lacks its answer. */
+  joinedList: "pending" | "partial" | "complete";
   // When the replica list was recorded, while `sessionsSource` is `replica`.
   replicaSyncedAt?: number;
   // session_id → transcript provenance: drives the cached caption and guards

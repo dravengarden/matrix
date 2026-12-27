@@ -1,3 +1,4 @@
+import { AskedSessionNotice } from "../../askedSessionNotice";
 import { heldReason } from "../../service/serviceFunctions";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
@@ -218,7 +219,11 @@ function SessionTile({
       <ApprovalOverReader
         request={<DesktopApprovalDock sessionId={session.id} paneId={paneId} />}
       >
-        <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
+        {session.provider === "" ? (
+          <AskedSessionNotice sessionId={session.id} />
+        ) : (
+          <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
+        )}
       </ApprovalOverReader>
     </>
   );

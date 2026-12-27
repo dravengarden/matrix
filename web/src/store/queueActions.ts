@@ -1,3 +1,5 @@
+import { askedDetail, askedState } from "../askedSession";
+import { joinedSession } from "../joinedSession";
 import { apiFetchStatus } from "../api/httpClient";
 import { currentTurnReporter, wireMutation } from "../deliveryUiTelemetry";
 import { expandMatrixSkillCommand } from "../integration/cowboySkillExpansion";
@@ -173,12 +175,19 @@ async function sendWithContextNotice(sessionId: string, text: string, content: u
   }
 }
 
+/** A prompt goes to a session only when a list of its own service has it. */
+function requireAskedSession(sessionId: string): void {
+  const asked = askedState(rt.state, sessionId);
+  if (joinedSession(sessionId) && asked !== "ready") throw new Error(askedDetail[asked]);
+}
+
 export async function submitPrompt(
   sessionId: string,
   text: string,
   attachments: Attachment[] = [],
   cmid?: string,
 ): Promise<void> {
+  requireAskedSession(sessionId);
   if (sessionActionSnapshot()) throw new Error("Finish or cancel the pending session action before sending.");
   const trimmed = expandMatrixSkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
@@ -195,6 +204,7 @@ export async function submitPrompt(
 }
 
 export async function wrapUpPrompt(sessionId: string, text: string, attachments: Attachment[] = [], target?: QueuedMessage["wrapUpTarget"], cmid?: string): Promise<void> {
+  requireAskedSession(sessionId);
   const settle = currentTurnReporter(sessionId, "wrap_up", Boolean(target), cmid);
   if (sessionActionSnapshot()) { settle("rejected"); throw new Error("Finish or cancel the pending session action before sending."); }
   const trimmed = expandMatrixSkillCommand(text.trimEnd());
@@ -223,6 +233,7 @@ export async function wrapUpQueued(sessionId: string, id: string, target?: Queue
 
 /** Jump to front of queue without interrupting the running turn. */
 export async function frontPrompt(sessionId: string, text: string, attachments: Attachment[] = [], cmid?: string): Promise<void> {
+  requireAskedSession(sessionId);
   const trimmed = expandMatrixSkillCommand(text.trimEnd());
   if (!trimmed.trim() && attachments.length === 0) return Promise.resolve();
   if (await sendWithContextNotice(sessionId, trimmed, contentOf(trimmed, attachments))) return;

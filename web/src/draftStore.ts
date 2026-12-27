@@ -730,8 +730,11 @@ export function discardDraft(sessionId: string): void {
 export function pruneDrafts(liveSessionIds: Set<string>, scanStorage = true): void {
   // Deleting the current key during Map iteration is safe (spec-guaranteed), so
   // no snapshot copy is needed.
+  // Text typed for a new session goes only with that session's removal: the
+  // conversation stays on the screen when a list lacks it.
+  const gone = (id: string): boolean => !liveSessionIds.has(id) && !joinedSession(id);
   for (const id of drafts.keys()) {
-    if (!liveSessionIds.has(id)) {
+    if (gone(id)) {
       drafts.delete(id);
       dirty.delete(id);
       awaitingDatabase.delete(id);
@@ -739,7 +742,7 @@ export function pruneDrafts(liveSessionIds: Set<string>, scanStorage = true): vo
   }
   // Deleting the current entry during Set iteration is spec-safe.
   for (const id of databaseDrafts) {
-    if (!liveSessionIds.has(id)) discardDatabaseDraft(id);
+    if (gone(id)) discardDatabaseDraft(id);
   }
   if (!scanStorage) return;
   const ls = globalThis.localStorage;
