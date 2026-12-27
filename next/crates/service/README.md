@@ -122,11 +122,24 @@ It prints the item as JSON and exits with 0 for delivered, 2 for ended or
 kept, and 3 for a hold, uncertainty, unavailability or timeout. Errors
 exit with 1. Waiting never resubmits the prompt.
 
-The fake Machine carries a provider error name in `update.signal`. Only
-`contextWindowExceeded`, `badRequest`, `toolError`, `toolFailure`,
-`sandboxError` and `sandboxFailure` stay local to the session. Every other
-name goes to the account authority, including new names. These exact names
-are fixture inputs. The service has no live account configuration or writer.
+### Account admission and provider errors
+
+The host must load the account policy and plugin limits for the selected
+provider and pass an explicit private placement to `join::account_policy`.
+Both `places` and `own_login_allowed` are required. Install the admission
+callback only after opening the authority with the resulting policy.
+The join defaults to held and rechecks the gate before claiming a start.
+The Machine writer still makes the final authority check.
+
+Use `join::account_refusal` inside the authenticated Machine ledger's
+refusal hook. This join reports a failure once at the error ending of the
+current turn. The binding supplies the provider. The [shared classifier](../provider-signals/README.md)
+lists local errors, including bad requests, tool and sandbox failures,
+and Codex context exhaustion. Display text and arbitrary update fields
+cannot set account policy. An unknown error ending reaches the authority
+as `unknown_refusal`. A suspension or policy violation also requires the
+host to stop the account's workers. The scripted adapter can only pause
+its fake transport.
 
 ## Reading joined sessions
 
@@ -198,3 +211,27 @@ ineligible after release.
 A transcript wake drains the prefix present at the start of the sweep.
 Batches yield to other work. Unknown frames are retained in transcript
 history and never become actor input or reply text.
+
+### Questions and idle exits
+
+The native transcript retains the complete question. The session Pack
+receives its request ID, source and answer options. A decision stays pending
+until the answer has a written receipt.
+
+Keep one shared catalog alive for the process. The Pack host owns the
+launcher thread. Its sandbox needs `setpriv` and `bash` on PATH. The
+journal allows two retries for an input the Pack did not see. The third
+such failure holds it for review.
+
+Pass the provider digests that opt into idle restart through
+`Joined::with_idle_plugins`. The default set is empty. Only the authenticated
+adapter may use `Joined::receive_idle_exit`, with evidence that the exact
+worker was shut down normally while idle. Ordinary status events, including
+ones that say “idle” in their detail, go through `Joined::receive`.
+
+The exit starts nothing. The next accepted prompt from the owner (person
+or agent) can request a fresh start for Codex or Antigravity. The old and
+current provider versions must opt in. The service checks fresh admission
+and requires the old stream to be drained before recording the new epoch.
+The writer must still obtain account authority before sending. In this
+fixture the tests supply the shutdown evidence and admission snapshot.

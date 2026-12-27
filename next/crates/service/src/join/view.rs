@@ -21,7 +21,9 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
-        let first = self.db.read(&key(session), Some(1))?;
+        let first = self
+            .db
+            .read(&key(session), Some(self.run_revision(session)?))?;
         let start = match first {
             None => Start::Pending(Pending {
                 tag: PendingTag::Waiting,

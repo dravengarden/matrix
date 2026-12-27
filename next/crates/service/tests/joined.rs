@@ -17,6 +17,9 @@ use service::{
 use std::{fs, path::Path, sync::Arc};
 
 async fn catalog() -> Result<Arc<Catalog>> {
+    catalog_for("fixture").await
+}
+async fn catalog_for(provider_id: &str) -> Result<Arc<Catalog>> {
     let catalog = Arc::new(Catalog::default());
     let directory = Directory::read(Path::new(&std::env::var("SESSION_FIXTURE")?))?;
     let hash = directory.digest().to_owned();
@@ -55,7 +58,7 @@ async fn catalog() -> Result<Arc<Catalog>> {
         )
         .await?;
     let tmp = tempfile::tempdir()?;
-    fs::write(tmp.path().join("manifest.json"),json!({"id":"fixture","version":"1","actors":[],"requested_rights":[],"settings_schema":"{}","machine_program":"fake","contract_version":"1"}).to_string())?;
+    fs::write(tmp.path().join("manifest.json"),json!({"id":provider_id,"version":"1","actors":[],"requested_rights":[],"settings_schema":"{}","machine_program":"fake","contract_version":"1"}).to_string())?;
     let provider = Directory::read(tmp.path())?;
     let hash = provider.digest().to_owned();
     catalog
@@ -167,7 +170,7 @@ async fn story() -> Result<()> {
     let db = Journal::create(&path, &path.with_extension("witness"))?;
     Joined::install_events(&db)?;
     let plugins = catalog().await?;
-    let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let service = fixture_service(db.clone(), plugins.clone(), "fixture".into());
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
     call(&service, create.clone()).await?;
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
@@ -252,7 +255,7 @@ async fn story() -> Result<()> {
     drop(link);
     drop(service);
     drop(db);
-    let restored = Joined::new(
+    let restored = fixture_service(
         Journal::open(&path, &path.with_extension("witness"))?,
         plugins,
         "fixture".into(),
@@ -276,12 +279,10 @@ async fn recovery() -> Result<()> {
     let path = std::path::PathBuf::from(std::env::var_os("JOIN_TEST_ROOT").unwrap()).join("db");
     let db = Journal::open(&path, &path.with_extension("witness"))?;
     assert!(!db.needs_review());
-    if let Some(bytes) =
-        account_authority::Store::load(&db, "fixture").map_err(anyhow::Error::msg)?
-    {
+    if let Some(bytes) = account::stored(&db)? {
         account_authority::State::read(&bytes).unwrap();
     }
-    let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
+    let service = fixture_service(db.clone(), catalog().await?, "fixture".into());
     if db.item("session:n-a", "command:one")?.is_none() {
         assert!(db.item("session:n-a", "command:two")?.is_none());
         assert!(db.read("session:n-a", None)?.is_none());
@@ -330,7 +331,7 @@ async fn held_needs_a_reason_and_person_review() -> Result<()> {
     let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
     Joined::install_events(&db)?;
     let plugins = catalog().await?;
-    let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let service = fixture_service(db.clone(), plugins.clone(), "fixture".into());
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
     call(&service, create.clone()).await?;
     let actor = "session:n-a";
@@ -365,7 +366,7 @@ async fn held_needs_a_reason_and_person_review() -> Result<()> {
     drop(service);
     drop(db);
     let db = Journal::open(&root.path().join("db"), &root.path().join("witness"))?;
-    let reopened = Joined::new(db, plugins, "fixture".into());
+    let reopened = fixture_service(db, plugins, "fixture".into());
     reopened.recover(1).await?;
     assert_eq!(history(&reopened).await?, held);
     assert!(reopened.pending_sessions()?.is_empty());
@@ -381,7 +382,7 @@ async fn missing_answer_refuses_the_whole_turn() -> Result<()> {
     let db = Journal::create(&root.path().join("db"), &root.path().join("witness"))?;
     Joined::install_events(&db)?;
     let plugins = catalog().await?;
-    let service = Joined::new(db.clone(), plugins.clone(), "fixture".into());
+    let service = fixture_service(db.clone(), plugins.clone(), "fixture".into());
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"accepted"});
     call(&service, create.clone()).await?;
     let prior_turn = db.read("session:n-a", None)?;
@@ -467,14 +468,24 @@ fn refusal_scope() -> Result<()> {
     use machine_link::Ledger;
     let home = tempfile::tempdir()?;
     let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
-    let adapter = account::Adapter::new(db, Store::default());
-    let refusal = |name: &str| {
-        let raw = event(0, json!({"event":"update","update":{"signal":name}}));
+    let mut adapter = account::Adapter::new(db, Store::default());
+    let mut binding = session("n-a", Some("w"));
+    binding.launch.provider = "codex".into();
+    let mut view = machine_link::View::new(binding).unwrap();
+    view.turn = Some("turn".into());
+    adapter.bind(&view, None, None).unwrap();
+    let refusal = |data: Value| {
+        let raw = event(0, data);
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
         adapter
             .refusal("node", &frame)
             .unwrap()
             .map(|(account, signal)| (account, signal.name))
+    };
+    let end = |name: &str| {
+        refusal(
+            json!({"event":"turn_ended","turn_id":"turn","stop_reason":format!("error: {}",json!({"codexErrorInfo":name}))}),
+        )
     };
     for name in [
         "contextWindowExceeded",
@@ -483,29 +494,39 @@ fn refusal_scope() -> Result<()> {
         "toolFailure",
         "sandboxError",
         "sandboxFailure",
+        "sessionBudgetExceeded",
     ] {
-        assert_eq!(refusal(name), None, "{name}");
+        assert_eq!(end(name), None, "{name}");
     }
-    for name in [
-        "hold",
-        "usageLimitExceeded",
-        "overloaded",
-        "signIn",
-        "verification",
-        "location",
-        "suspension",
-        "policy",
-        "rateLimit",
-        "spendLimit",
-        "newName",
-        "badRequestExtra",
+    for (name, expected) in [
+        ("usageLimitExceeded", "usageLimitExceeded"),
+        ("serverOverloaded", "serverOverloaded"),
+        ("suspension", "suspended"),
+        ("misalignmentPolicyViolation", "policy_violation"),
+        ("unauthorized", "unknown_refusal"),
+        ("apiKeySpendLimitExceeded", "unknown_refusal"),
+        ("rateLimitExceeded", "unknown_refusal"),
+        ("newName", "unknown_refusal"),
+        ("badRequestExtra", "unknown_refusal"),
     ] {
         assert_eq!(
-            refusal(name),
-            Some(("fixture".into(), name.into())),
+            end(name),
+            Some(("fixture".into(), expected.into())),
             "{name}"
         );
     }
+    assert_eq!(
+        refusal(json!({"event":"update","update":{"signal":"hold"}})),
+        None
+    );
+    assert_eq!(
+        refusal(json!({"event":"error","message":"worker diagnostic"})),
+        None
+    );
+    assert_eq!(
+        refusal(json!({"event":"turn_ended","turn_id":"turn","stop_reason":"done"})),
+        None
+    );
     Ok(())
 }
 
@@ -517,3 +538,86 @@ mod aside;
 
 #[path = "join/dispatch.rs"]
 mod dispatch;
+
+#[path = "join/idle.rs"]
+mod idle;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn missing_placement_cannot_start_or_recover_a_start() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let cat = catalog_for("codex").await?;
+    let closed = Joined::new(db.clone(), cat.clone(), "fixture".into());
+    let create =
+        |id: &str| json!({"tag":"create","provider":"codex","session":id,"operation":"one"});
+    call(&closed, create("n-a")).await?;
+    assert!(closed.reserve("n-a")?.is_none());
+    let configured =
+        Joined::new(db, cat, "fixture".into()).with_admission(|_| service::join::StartGate::Open);
+    call(&configured, create("n-b")).await?;
+    assert!(closed.reserve("n-b")?.is_none());
+    assert!(configured.reserve("n-b")?.is_some());
+    Ok(())
+}
+
+fn fixture_service(db: Journal, catalog: Arc<Catalog>, scope: String) -> Joined {
+    Joined::new(db, catalog, scope).with_admission(|_| service::join::StartGate::Open)
+}
+
+#[test]
+fn refusal_requires_the_current_worker_and_turn() -> Result<()> {
+    use machine_link::{Ledger, View};
+    use service::join::account_refusal;
+    let mut store = Store::default();
+    let mut binding = session("n-a", Some("w"));
+    binding.launch.provider = "antigravity".into();
+    let mut view = View::new(binding).unwrap();
+    view.turn = Some("turn".into());
+    store.bind(&view, None, None).unwrap();
+    let frame = |class: &str| {
+        let detail = json!({"cowboy":{"antigravity_backend":{"class":class}}});
+        let raw = event(
+            0,
+            json!({"event":"turn_ended","turn_id":"turn","stop_reason":format!("error: antigravity_backend_refusal:{class}: {detail}")}),
+        );
+        machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap()
+    };
+    let suspension = frame("suspended");
+    let report = account_refusal(&store, "fixture", "node", "node", &suspension)
+        .unwrap()
+        .unwrap();
+    assert!(report.stop_workers);
+    assert_eq!(report.signal.name, "suspended");
+    for class in ["location_unsupported", "verification_required"] {
+        let report = account_refusal(&store, "fixture", "node", "node", &frame(class))
+            .unwrap()
+            .unwrap();
+        assert!(!report.stop_workers);
+        assert_eq!(report.signal.name, class);
+    }
+    assert!(account_refusal(&store, "fixture", "node", "other", &suspension).is_err());
+    assert!(
+        account_refusal(&store, "other", "node", "node", &suspension)
+            .unwrap()
+            .is_none()
+    );
+    for change in 0..4 {
+        let mut stale = view.clone();
+        match change {
+            0 => stale.turn = Some("another".into()),
+            1 => stale.binding.worker = Some("previous".into()),
+            2 => stale.position = 1,
+            _ => stale.exited = true,
+        }
+        store.bind(&stale, Some(&view), None).unwrap();
+        assert!(
+            account_refusal(&store, "fixture", "node", "node", &suspension)
+                .unwrap()
+                .is_none()
+        );
+        store.bind(&view, Some(&stale), None).unwrap();
+    }
+    Ok(())
+}

@@ -8,6 +8,8 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+provider-signals = { path = "../provider-signals", optional = true }
+machine-wire = { path = "../machine-wire", optional = true }
 actor-contract = { workspace = true, optional = true }
 ledger = { path = "../ledger", optional = true }
 rusqlite = { version = "0.42", features = ["bundled","fallible_uint"], optional = true }
@@ -23,7 +25,7 @@ tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:provider-signals", "dep:machine-wire", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"

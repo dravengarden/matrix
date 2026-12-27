@@ -1,9 +1,12 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
+mod account;
+pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod dismiss;
 mod dispatch;
 mod events;
+mod idle;
 mod recovery;
 mod reply;
 pub use dispatch::Reservation;
@@ -37,6 +40,7 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    idle_plugins: std::collections::BTreeSet<String>,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     dispatch: Arc<tokio::sync::Notify>,
 }
@@ -48,6 +52,8 @@ struct Registration {
     provider: String,
     digest: String,
     creation: String,
+    #[serde(default)]
+    idle_restart: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
@@ -95,11 +101,14 @@ impl Joined {
             db,
             catalog,
             scope,
-            gate: Arc::new(|_| StartGate::Open),
+            idle_plugins: Default::default(),
+            gate: Arc::new(|_| StartGate::Held),
         };
         service.check_pending();
         service
     }
+    /// Install only after opening the authority with a checked private placement.
+    /// Without a host-supplied gate, both new and recovered starts stay held.
     pub fn with_admission(
         mut self,
         gate: impl Fn(&str) -> StartGate + Send + Sync + 'static,
@@ -148,10 +157,12 @@ impl Joined {
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),
                 creation: op.into(),
+                idle_restart: idle::permits_idle(&c.provider)
+                    && self.idle_plugins.contains(provider.digest()),
             });
         }
         let reg = registration
-            .as_ref()
+            .as_mut()
             .filter(|r| {
                 r.owner == caller
                     || (matches!(caller, Principal::Person(_))
@@ -176,11 +187,7 @@ impl Joined {
                     let original = self.message(session, &command(op))?;
                     (original["provider"].clone(), original["admission"].clone())
                 } else {
-                    let gate = (self.gate)(session);
-                    (
-                        json!({"id":reg.provider,"enabled":true,"digest":reg.digest}),
-                        json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)}),
-                    )
+                    (idle::provider_data(reg), self.admission(session))
                 };
                 let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {
@@ -188,7 +195,18 @@ impl Joined {
                 }
                 body
             }
-            Request::Prompt(c) => json!({"tag":"submit","prompt":submit(&c.text)}),
+            Request::Prompt(c) => {
+                let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                let start = if self.db.item(&key(session), &command(op))?.is_some() {
+                    self.message(session, &command(op))?.get("start").cloned()
+                } else {
+                    self.restart_gate(session, reg)?
+                };
+                if let Some(start) = start {
+                    body["start"] = start;
+                }
+                body
+            }
             Request::Approve(c) => {
                 ensure!(by == "person", "person required");
                 json!({"tag":"approve","by":by,"epoch":c.epoch,"sequence":c.sequence,"request":c.request,"option":c.option})
@@ -302,24 +320,5 @@ impl Backend for Joined {
             };
             problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })
-    }
-}
-
-/// Only exact, known conversation failures are local. Unknown provider
-/// signals go to the authority for its configured hold policy.
-pub fn account_signal(name: &str) -> Option<account_authority::Signal> {
-    match name {
-        "contextWindowExceeded"
-        | "badRequest"
-        | "toolError"
-        | "toolFailure"
-        | "sandboxError"
-        | "sandboxFailure" => None,
-        _ => Some(account_authority::Signal {
-            name: name.into(),
-            group: None,
-            login: None,
-            for_ms: None,
-        }),
     }
 }

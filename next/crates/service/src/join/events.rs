@@ -16,6 +16,10 @@ impl Joined {
         db.write_with(|tx|{
             transcript::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS service_runs (
+                session TEXT PRIMARY KEY, revision INTEGER NOT NULL, epoch INTEGER NOT NULL, worker TEXT,
+                exited INTEGER NOT NULL DEFAULT 0,idle_position INTEGER,restart INTEGER NOT NULL DEFAULT 0
+            ) STRICT;
             CREATE TABLE IF NOT EXISTS service_reviews(session TEXT NOT NULL,operation TEXT NOT NULL,input_id TEXT NOT NULL,principal BLOB NOT NULL,PRIMARY KEY(session,operation)) STRICT;
             CREATE TABLE IF NOT EXISTS service_skips(session TEXT NOT NULL,sequence INTEGER NOT NULL,skipped INTEGER NOT NULL,PRIMARY KEY(session,sequence)) STRICT;
             CREATE TABLE IF NOT EXISTS service_ops(session TEXT NOT NULL,id TEXT NOT NULL,principal BLOB NOT NULL,attempt TEXT UNIQUE,PRIMARY KEY(session,id)) STRICT;
@@ -105,6 +109,8 @@ impl Joined {
                         "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND attempt=?)",
                         (session,id),|row|row.get::<_,bool>(0)
                     )?,"unbound prompt");
+                    ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND epoch=?3 AND (worker IS NULL OR worker=?1) AND exited=0",
+                        (worker,session,attempt.epoch))?==1,"wrong worker epoch");
                     stream.advance(tx,&event)?;
                     tx.execute("INSERT INTO service_begin VALUES(?,?,?,?)",(id,session,worker,event.sequence()))?;
                     tx.execute("INSERT INTO service_cursor VALUES(?1,?2,?3) ON CONFLICT(session) DO UPDATE SET active=?3",(session,seq,id))?;
@@ -112,9 +118,19 @@ impl Joined {
                 })?;
                 continue;
             }
-            let exit = tag == "status"
-                && matches!(body["state"].as_str(), Some("exited" | "crashed"))
-                && active.is_some();
+            if tag == "ready" {
+                self.db.write_with(|tx|{
+                    ensure!(tx.execute("UPDATE service_runs SET worker=?1 WHERE session=?2 AND (worker IS NULL OR worker=?1) AND exited=0",(worker,session))?==1,"unexpected ready worker");
+                    Ok(stream.advance(tx,&event)?)
+                })?;
+                continue;
+            }
+            let exit =
+                tag == "status" && matches!(body["state"].as_str(), Some("exited" | "crashed"));
+            if exit && active.is_none() {
+                self.idle_event(session, worker, event, now).await?;
+                continue;
+            }
             if !exit && !matches!(tag, "permission_request" | "turn_ended") {
                 ensure!(
                     matches!(
