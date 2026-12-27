@@ -85,10 +85,7 @@ impl Keys {
             keygen,
             path: Self::registry(cfg),
             spent: Self::registry(cfg).with_extension("spent"),
-            service: cfg
-                .service_id
-                .clone()
-                .unwrap_or_else(|| cfg.public_name.clone()),
+            service: cfg.service_id.clone(),
             allowed: cfg.machines.clone(),
             lock: Arc::default(),
         };
@@ -141,10 +138,7 @@ impl Keys {
                     .any(|e| e.token_hash == token_hash || e.public_key == req.public_key),
             "already enrolled"
         );
-        // Reserve permanently before publishing the key. A crash in between
-        // requires a new token, even if the registry is later edited.
-        File::create_new(self.spent.join(&token_hash))?.sync_all()?;
-        File::open(&self.spent)?.sync_all()?;
+        let marker = self.spent.join(&token_hash);
         entries.insert(
             machine.clone(),
             Identity {
@@ -158,6 +152,10 @@ impl Keys {
         let mut temp = NamedTempFile::new_in(dir)?;
         serde_json::to_writer(&mut temp, &entries)?;
         temp.as_file().sync_all()?;
+        // Reserve permanently before publishing the key. A crash in between
+        // requires a new token, even if the registry is later edited.
+        File::create_new(marker)?.sync_all()?;
+        File::open(&self.spent)?.sync_all()?;
         temp.persist(&self.path)?;
         File::open(dir)?.sync_all()?;
         Ok(MachineEnrollResponse {

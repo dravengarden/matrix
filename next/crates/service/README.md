@@ -11,7 +11,8 @@ FILE is a private JSON object with these required fields.
 | Field | Value |
 | --- | --- |
 | listen | Loopback address and port for the private HTTP listener |
-| public_name | Public HTTP authority without a scheme and default enrollment service ID |
+| public_name | Public HTTP authority without a scheme |
+| service_id | Required Machine enrollment identity, `svc-` followed by 32 lowercase hexadecimal digits |
 | backup | Absolute path to an existing, separate, private directory for ledger copies |
 | ledger | Absolute directory for the ledger, absent on first initialization |
 | witness | Absolute filename in a separate existing private directory |
@@ -125,8 +126,8 @@ identity every second.
 
 ## Account placement
 
-The optional top-level `service_id` fixes the enrollment identity independently
-of the HTTP name. Use `svc-` followed by 32 hexadecimal digits. Keep it, the
+The required top-level `service_id` fixes the enrollment identity independently
+of the HTTP name. Use `svc-` followed by 32 lowercase hexadecimal digits. Keep it, the
 original `scope` and all Machine IDs stable. Each Machine authenticates once
 and shares its line among the accounts assigned to it. Losing that line makes
 only that Machine unavailable.

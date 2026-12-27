@@ -27,6 +27,7 @@ use tokio_tungstenite::{
 };
 
 const BIN: &str = env!("CARGO_BIN_EXE_service");
+const SERVICE_ID: &str = "svc-0123456789abcdef0123456789abcdef";
 const NAME: &str = "service.invalid";
 const TOKEN: &str = "synthetic-one-use-token";
 // Enrollment bodies copied from components/machine/src/machine_cli.rs at 38ca607887ced36f5b2d875107a5973736addc23.
@@ -81,7 +82,7 @@ fn setup(root: &Path) -> Result<PathBuf> {
     fs::set_permissions(&secret, fs::Permissions::from_mode(0o600))?;
     let config = root.join("config");
     fs::write(&config,json!({
-        "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"scope":"fixture",
+        "listen":SocketAddr::from((Ipv4Addr::LOCALHOST,0)),"public_name":NAME,"service_id":SERVICE_ID,"scope":"fixture",
         "signin":{"issuer":"https://issuer.test/oauth2/v4","client_id":"AQEBAQEBAQEBAQEBAQEBAQ","owner":"person",
         "account_epoch":5,"key_generation":3,"capability_generation":2,
         "public_origin":format!("https://{NAME}"),"client_secret_file":secret,"session_seconds":600,"state_dir":root.join("auth")},
@@ -406,12 +407,16 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     let path = "/api/machine/enroll";
     assert_eq!(first.http(path, Some(&enroll("wrong"))).await?.0, 403);
     let body = enroll(TOKEN);
+    // Invalid key material must leave the same one-use token available.
+    let invalid = body.replace(&encryption, &STANDARD.encode([0; 32]));
+    assert_ne!(body, invalid);
+    assert_eq!(first.http(path, Some(&invalid)).await?.0, 403);
     let (a, b) = tokio::try_join!(first.http(path, Some(&body)), first.http(path, Some(&body)))?;
     let (winner, other_result) = if a.0 == 200 { (a, b) } else { (b, a) };
     assert_eq!(winner.0, 200);
     assert_eq!(other_result.0, 403);
     let response: EnrollmentResponse = serde_json::from_str(&winner.1)?;
-    assert_eq!(response.service_id, NAME);
+    assert_eq!(response.service_id, SERVICE_ID);
     assert_eq!(response.machine_id, "fixture");
     assert!(response.fingerprint.starts_with("SHA256:"));
     first.stop().await?;
@@ -804,4 +809,28 @@ async fn previous_service_reads_every_message() -> Result<()> {
     let binary =
         PathBuf::from(std::env::var_os("ROLLBACK_SERVICE").context("missing rollback binary")?);
     websocket::accounts::way_back(&binary).await
+}
+
+#[test]
+fn enrollment_requires_a_separate_canonical_service_id() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg.as_object_mut().unwrap().remove("service_id");
+    fs::write(&path, cfg.to_string())?;
+    assert!(Config::read(&path).is_err(), "missing service_id");
+    for id in [
+        NAME,
+        "",
+        "svc-0123456789abcdef0123456789abcde",
+        "svc-0123456789abcdef0123456789abcdef0",
+        "svc-0123456789abcdef0123456789abcdeF",
+        "svc-0123456789abcdef0123456789abcdeg",
+        "abc-0123456789abcdef0123456789abcdef",
+    ] {
+        cfg["service_id"] = json!(id);
+        fs::write(&path, cfg.to_string())?;
+        assert!(Config::read(&path).is_err(), "{id}");
+    }
+    Ok(())
 }

@@ -495,7 +495,6 @@ pub(crate) async fn way_back(binary: &Path) -> Result<()> {
     let path = pair(root.path(), false)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     cfg.as_object_mut().unwrap().remove("accounts");
-    cfg.as_object_mut().unwrap().remove("service_id");
     let previous = root.path().join("previous.json");
     fs::write(&previous, cfg.to_string())?;
     let old = Process::start_with(&previous, binary).await?;

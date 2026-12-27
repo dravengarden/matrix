@@ -486,7 +486,7 @@ fn pin_routes(
                 id INTEGER PRIMARY KEY,service TEXT NOT NULL,original TEXT NOT NULL
              ) STRICT;"
         )?;
-        let service = cfg.service_id.as_ref().unwrap_or(&cfg.public_name);
+        let service = &cfg.service_id;
         tx.execute("INSERT OR IGNORE INTO service_identity VALUES(1,?,?)", (service, &cfg.scope))?;
         let same:bool=tx.query_row("SELECT service=? AND original=? FROM service_identity WHERE id=1",
             (service,&cfg.scope),|r|r.get(0))?;
