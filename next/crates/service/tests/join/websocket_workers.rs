@@ -92,6 +92,30 @@ async fn resume(change: bool) -> Result<()> {
             break;
         }
     }
+    // ACK 5 covers receipt. An ordinary exit removes the worker from history
+    // before the session necessarily applies it. Check that commit too.
+    timeout(Duration::from_secs(4), async {
+        let db = rusqlite::Connection::open_with_flags(
+            root.path().join("ledger/ledger.sqlite"),
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        loop {
+            let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+            if page["items"][0]["state"]["tag"] == "ended"
+                && page["summary"]["worker"].is_null()
+                && db.query_row(
+                    "SELECT exited FROM service_runs WHERE session='n-a' AND worker='w'",
+                    [],
+                    |r| r.get::<_, bool>(0),
+                )?
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .context("waiting for the worker exit to commit")??;
     let prompt = json!({"tag":"prompt","session":"n-a","operation":"two","text":"second"});
     timeout(Duration::from_secs(4), async {
         while api(&host, &prompt).await.is_err() {
@@ -163,8 +187,17 @@ async fn h5_untrusted_snapshot_is_local() -> Result<()> {
         event(&mut ws, 1, json!({"event":"status","state":"running"})).await?;
         let other = create(&host, &mut ws, "n-b").await?;
         assert_eq!(other["session"]["session_id"], "n-b");
-        let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
-        assert_eq!(page["summary"]["issue"]["state"], "held");
+        timeout(Duration::from_secs(4), async {
+            loop {
+                let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+                if page["summary"]["issue"]["state"] == "held" {
+                    return Ok::<_, anyhow::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .context("waiting for the snapshot issue in history")??;
         host.stop().await?;
     }
     Ok(())

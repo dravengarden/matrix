@@ -209,3 +209,106 @@ async fn question_and_start_refuse_end() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bx_resume_after_confirmed_missing_range() -> Result<()> {
+    for lost in [1, 4] {
+        for reopen in [false, true] {
+            let (lab, link, peer, _, id) = prompt().await?;
+            drop(link);
+            let (link, time) = clocked(&lab);
+            let c = open(&link, &peer, "two", vec![worker(lost)]);
+            link.disconnect(c).unwrap();
+            let c = open(&link, &peer, "three", vec![]);
+            lab.service.recover(3).await?;
+            call(&lab.service, end(&id, "e")).await?;
+            let r = lab.service.reserve(SESSION)?.unwrap();
+            let end_id = r.request().attempt.attempt_id.clone();
+            r.send(&link).await?;
+            peer.deliver(&link, c, &missing(&end_id), 5).unwrap();
+            time.store(61_000, Ordering::SeqCst);
+            open(&link, &peer, "four", vec![]);
+            call(
+                &lab.service,
+                json!({"tag":"end_anyway","session":SESSION,"operation":"a","end_id":end_id}),
+            )
+            .await?;
+            let (lab, link) = if reopen {
+                drop(link);
+                let lab = lab.reopen();
+                let link = lab.line();
+                (lab, link)
+            } else {
+                (lab, link)
+            };
+            lab.service.recover(6).await?;
+            call(
+                &lab.service,
+                json!({"tag":"resume","session":SESSION,"operation":"r"}),
+            )
+            .await?;
+            link.bind(next_epoch()).unwrap();
+            let c = open(&link, &peer, "five", vec![]);
+            call(
+                &lab.service,
+                json!({"tag":"prompt","session":SESSION,"operation":"two","text":"fresh"}),
+            )
+            .await?;
+            let before = peer.commands().len();
+            lab.service.reserve(SESSION)?.unwrap().send(&link).await?;
+            let mut sn: Value = serde_json::from_str(&snap("w2", 1, "running"))?;
+            sn["frame"]["worker"]["launch"]["agent_session_id"] = json!("native");
+            peer.deliver(&link, c, &sn.to_string(), 9).unwrap();
+            let mut ready: Value =
+                serde_json::from_str(&event(0, json!({"event":"status","state":"running"})))?;
+            ready["frame"]["worker_epoch"] = json!("w2");
+            peer.deliver(&link, c, &ready.to_string(), 9).unwrap();
+            lab.service.recover(10).await?;
+            lab.service.reserve(SESSION)?.unwrap().send(&link).await?;
+            let cmds = peer.commands();
+            assert_eq!(cmds.len(), before + 2);
+            assert_eq!(cmds[before]["command"], "ensure_session");
+            assert_eq!(cmds[before + 1]["content"][0]["text"], "fresh");
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bx_withdraw_unsent_hibernate_after_cancel() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+    lab.service.recover(6).await?;
+    call(&lab.service, end(&id, "e")).await?;
+    lab.service.reserve(SESSION)?.unwrap().send(&link).await?;
+    assert_eq!(peer.commands().last().unwrap()["command"], "cancel_turn");
+    let before = peer.commands().len();
+    peer.deliver(&link, c, &ended(2, &id), 7).unwrap();
+    peer.deliver(&link,c,&event(3,json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1}})),8).unwrap();
+    lab.service.recover(9).await?;
+    lab.service.reserve(SESSION)?.unwrap().send(&link).await?;
+    call(
+        &lab.service,
+        json!({"tag":"prompt","session":SESSION,"operation":"two","text":"fresh"}),
+    )
+    .await?;
+    assert_eq!(peer.commands().len(), before);
+    let h = history(&lab.service).await?;
+    let pending = &h["summary"]["issue"]["input_id"];
+    assert!(pending.as_str().unwrap().starts_with("sleep:cancel:end:"));
+    call(
+        &lab.service,
+        json!({"tag":"dismiss","session":SESSION,"operation":"withdraw","input_id":pending}),
+    )
+    .await?;
+    lab.service.recover(10).await?;
+    lab.service.reserve(SESSION)?.unwrap().send(&link).await?;
+    let cmds = peer.commands();
+    assert_eq!(cmds.len(), before + 1);
+    assert_eq!(cmds[before]["command"], "prompt");
+    assert_eq!(cmds[before]["content"][0]["text"], "fresh");
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    Ok(())
+}
