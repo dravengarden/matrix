@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { cssTint, tokenVar, shadeVar } from "../ui/themes/variables";
 import { ChatBubbleOutline, CleaningServices, Terminal, Tune } from "@mui/icons-material";
 import { Box, Button, ButtonBase, Stack, Typography, keyframes } from "@mui/material";
@@ -594,8 +595,8 @@ export function ConversationEmptyView({
       <Stack spacing={1.5} alignItems="center" sx={(theme) => emptyCardSx(theme, kind)}>
         {kind !== "cleared" && <SessionContinuedFrom sessionId={sessionId} />}
         <ConversationEmptyHero kind={kind} title={title} preparing={preparing} detail={detail} />
-        {!committed && <ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} />}
-        {!committed && <SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} />}
+        {!committed && !joinedSession(sessionId) && <ConversationEmptySettingsButton facts={facts} settingsTap={settingsTap} />}
+        {!committed && !joinedSession(sessionId) && <SessionStartSettings key={sessionId} sessionId={sessionId} desktop={desktop} />}
       </Stack>
     </Stack>
   );

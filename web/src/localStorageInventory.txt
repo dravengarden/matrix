@@ -307,22 +307,23 @@ device-cache web/src/draftStore.ts | access globalThis.localStorage
 device-cache web/src/draftStore.ts | key "cowboy:composer-draft:"
 device-cache web/src/draftStore.ts | key "cowboy:product-sign-out"
 device-cache web/src/draftStore.ts | key "matrix:composer-draft:"
+device-cache web/src/draftStore.ts | key "matrix:joined-draft:"
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
 device-cache web/src/draftStore.ts | localStorage
-device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + id
-device-cache web/src/draftStore.ts | removeItem KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | removeItem draftKey(id)
+device-cache web/src/draftStore.ts | removeItem draftKey(sessionId)
 device-cache web/src/draftStore.ts | removeItem k = ls.key(i)
-device-cache web/src/draftStore.ts | removeItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
-device-cache web/src/draftStore.ts | setItem key = KEY_PREFIX + sessionId
+device-cache web/src/draftStore.ts | removeItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
+device-cache web/src/draftStore.ts | setItem key = draftKey(sessionId)
 device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
 device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null
 device-cache web/src/extensions/WorkspaceExtensions.tsx | setItem null

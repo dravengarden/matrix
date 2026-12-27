@@ -1,3 +1,5 @@
+import { JoinedQueue } from "../../JoinedQueue";
+import { joinedSession } from "../../joinedSession";
 import { Box } from "@mui/material";
 import { useRef } from "react";
 import {
@@ -611,6 +613,13 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
 }
 
 export function PromptPendingList(props: PendingListProps) {
+  if (joinedSession(props.sessionId)) {
+    return props.open && props.kind === "queued" ? <JoinedQueue items={props.items} /> : null;
+  }
+  return <EditablePromptPendingList {...props} />;
+}
+
+function EditablePromptPendingList(props: PendingListProps) {
   const ctrl = usePendingListController(props);
   const workspace = useDesktopWorkspace();
   const region = `prompt.${props.kind}`;

@@ -1,3 +1,4 @@
+import { joinedSession } from "./joinedSession";
 import {
   type KeyboardEvent as ReactKeyboardEvent,
   createContext,
@@ -128,7 +129,8 @@ export const DesktopPromptDeliveryContext = createContext<
 export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | null {
   const desktop = useSurfaceProfile().kind === "desktop";
   const context = useContext(DesktopPromptDeliveryContext);
-  const onSaveDraft = desktop ? (props.onSaveDraft ?? context.onSaveDraft) : undefined;
+  const nextOnly = joinedSession(props.sessionId);
+  const onSaveDraft = desktop && !nextOnly ? (props.onSaveDraft ?? context.onSaveDraft) : undefined;
   const stagedDraft = Boolean(props.stagedDraft ?? (desktop && context.stagedDraft));
   const lifecycle =
     desktop &&
@@ -177,7 +179,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   const error = errorState?.key === openingKey ? errorState.message : null;
   const { virtualAnchor, placement } = useDeliveryAnchor(props.anchor, desktop, position, props.align);
   useEffect(() => {
-    if (!open || props.deliveryOptions) return;
+    if (!open || props.deliveryOptions || nextOnly) return;
     let live = true;
     // The default row comes from the best-known policy immediately; nothing
     // waits for the network to show or move.
@@ -196,7 +198,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
       optionsCurrent.current = false;
       initializedFocus.current = false;
     };
-  }, [open, openingKey, props.deliveryOptions, props.sessionId]);
+  }, [open, openingKey, props.deliveryOptions, props.sessionId, nextOnly]);
   const policy = resolveDeliveryPickerState({
     busy: props.busy,
     paused: props.paused,
@@ -220,7 +222,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     visibleRoutes.current.add("checkpoint");
   if (props.busy && showWrapUp) visibleRoutes.current.add("wrap_up");
   if (props.busy) visibleRoutes.current.add("stop");
-  const lifecycleRows = lifecycle
+  const lifecycleRows = lifecycle && !nextOnly
     ? desktopLifecycleRows({
         compactIdle,
         busy: props.busy,
@@ -235,7 +237,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
       })
     : null;
   const policyDefault =
-    compactIdle ||
+    nextOnly || compactIdle ||
     (props.queuedEditor &&
       ((policyPreferred === "front" && props.queueCount === 0) || (!props.busy && !props.paused)))
       ? "next"
@@ -260,7 +262,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
     const root = list.current;
     if (!root || initializedFocus.current || interacted.current) return;
     const row =
-      compactIdle || lifecycle || props.deliveryOptions || optionsCurrent.current
+      nextOnly || compactIdle || lifecycle || props.deliveryOptions || optionsCurrent.current
         ? root.querySelector<HTMLElement>(`[data-delivery-command="${preferredRef.current}"]`)
         : null;
     if (row) {
@@ -277,6 +279,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
   // Keep a disabled row focusable after live invalidation. Activation must not
   // advance to a different action just because the original turn has ended.
   const choose = (id: string | undefined): void => {
+    if (nextOnly && id !== "next") return;
     if (desktop && desktopCompositionActive()) return;
     if (lifecycleRows && !lifecycleRows.some((row) => row.id === id && !row.disabled)) return;
     if (id === "save_draft") onSaveDraft?.();
@@ -414,7 +417,7 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
           },
           tabIndex: -1,
           "aria-label": "Choose delivery",
-          "aria-busy": !compactIdle && !fresh && !error,
+          "aria-busy": !nextOnly && !compactIdle && !fresh && !error,
           disabledItemsFocusable: true,
           onKeyDownCapture: (event: ReactKeyboardEvent<HTMLUListElement>): void => {
             // Desktop handles this at capture in its central dispatcher;
@@ -427,10 +430,15 @@ export function DeliveryPicker(props: DeliveryPickerProps): React.JSX.Element | 
         },
       }}
     >
-      {lifecycleRows
+      {nextOnly ? (
+        <MenuItem data-delivery-command="next" onClick={() => choose("next")}>
+          <ListItemIcon><ArrowForward /></ListItemIcon>
+          <ListItemText primary={props.busy || props.queueCount ? "Next turn" : "Send"} />
+        </MenuItem>
+      ) : lifecycleRows
         ? lifecycleDeliveryRows(lifecycleRows, choose)
         : legacyDeliveryRows(props, compactIdle, policy, options, choose)}
-      {desktop && <DeliveryPickerHints />}
+      {desktop && !nextOnly && <DeliveryPickerHints />}
     </Menu>
   );
   return desktop ? (

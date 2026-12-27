@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import {
   ArticleOutlined,
   BedtimeOutlined,
@@ -111,7 +112,7 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
     onRequestInfo,
     onRequestDelete,
   } = props;
-  if (desktop || menuAnchor === null) return null;
+  if (desktop || menuAnchor === null || joinedSession(menuAnchor.row.id)) return null;
   return (
     <Menu
       anchorEl={menuAnchor.el}
@@ -599,6 +600,6 @@ function DesktopSessionMenuPopup(props: OpenSessionMenuProps) {
 
 export function DesktopSessionMenu(props: DesktopSessionMenuProps): React.JSX.Element | null {
   const { desktop, menuAnchor } = props;
-  if (!desktop || menuAnchor === null) return null;
+  if (!desktop || menuAnchor === null || joinedSession(menuAnchor.row.id)) return null;
   return <DesktopSessionMenuPopup key={menuAnchor.row.id} {...props} menuAnchor={menuAnchor} />;
 }

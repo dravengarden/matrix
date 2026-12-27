@@ -1,3 +1,4 @@
+import { joinedSession } from "../../joinedSession";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
 import {
@@ -233,6 +234,9 @@ function PaneBody({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
+  if (session && joinedSession(session.id) && surface?.kind !== "session") {
+    return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
+  }
   const reviewAllowed =
     surface?.kind === "review" &&
     !!session &&

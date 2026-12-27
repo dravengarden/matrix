@@ -1,3 +1,4 @@
+import { joinedSession, unavailableLabel } from "../joinedSession";
 import { BrowserSection } from "../standaloneBrowser/BrowserSection";
 import {
   folderRowDependencies,
@@ -429,7 +430,7 @@ function SessionRowIdentity({
   jumpLabel: string | undefined;
 }) {
   const active = session.id === ctx.activeId;
-  const grip = (
+  const grip = !joinedSession(session.id) && (
     <SessionRowGrip
       desktop={ctx.desktop}
       deleting={deleting}
@@ -438,7 +439,7 @@ function SessionRowIdentity({
     />
   );
   if (ctx.desktop) {
-    const showActions = !jumpLabel && !deleting;
+    const showActions = !joinedSession(session.id) && !jumpLabel && !deleting;
     return (
       <DesktopSessionRowTitle
         session={session}
@@ -468,7 +469,7 @@ function SessionRowIdentity({
       />
     );
   }
-  const meta = (
+  const meta = unavailableLabel(session.history_unavailable) ?? (
     <SessionRowSecondaryMeta
       session={session}
       accounts={ctx.accounts}
@@ -549,7 +550,7 @@ function SessionRowContent({
     <ReliableListItemButton
       disableRipple={desktop}
       key={s.id}
-      {...(desktop && !deleting && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
+      {...(desktop && !joinedSession(s.id) && !deleting && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}
@@ -608,14 +609,14 @@ function SessionRowContent({
         childrenExpanded={childrenExpanded}
         jumpLabel={jumpLabel}
       />
-      <SessionRowTrailingControls
+      {!joinedSession(s.id) && <SessionRowTrailingControls
         s={s}
         ctx={ctx}
         deleting={deleting}
         jumpLabel={jumpLabel}
         childSummary={childSummary}
         childrenExpanded={childrenExpanded}
-      />
+      />}
     </ReliableListItemButton>
   );
 }
@@ -631,6 +632,7 @@ export function renderSessionTreeRow(
 ): React.JSX.Element | null {
   const sharedLive = desktopRows?.live;
   if (row.kind === "pinned_doc") return <SidebarPinnedDocRow key={rowKey} row={row} ctx={ctx} />;
+  if (row.kind === "browser" && joinedSession(ctx.activeId ?? undefined)) return null;
   if (row.kind === "browser" && "browsers" in row) return <BrowserSection key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "browser") return <SidebarBrowserRow key={rowKey} row={row} ctx={ctx} />;
   if (row.kind === "session-child") return <SessionListChildRow key={rowKey} row={row} ctx={ctx} />;

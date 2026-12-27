@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { ExtensionOutlined, SettingsOutlined } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
 import { useSyncExternalStore } from "react";
@@ -39,7 +40,7 @@ export function DesktopRailGlobalActions({
       // The 56 px rail fits a glyph and its slot up to about 3.25rem.
       sx={{ alignSelf: "stretch", ...sidebarSlotFitSx(3.25) }}
     >
-      <WorkspaceExtensionsButton
+      {!joinedSession(sessionId) && <WorkspaceExtensionsButton
         context={sessionId}
         machineId={machineId}
         renderTrigger={({ disabled, open }) => (
@@ -55,7 +56,7 @@ export function DesktopRailGlobalActions({
             <ExtensionOutlined />
           </DesktopSidebarAction>
         )}
-      />
+      />}
       <DesktopSidebarAction
         data-desktop-global-action="settings"
         label="Settings"
@@ -78,7 +79,8 @@ export function DesktopExtensionsActivity({
   sessionId?: string | undefined;
   machineId?: string | undefined;
   topbar?: boolean;
-}): React.JSX.Element {
+}): React.JSX.Element | null {
+  if (joinedSession(sessionId)) return null;
   return (
     <WorkspaceExtensionsButton
       context={sessionId}
@@ -141,7 +143,7 @@ export function DesktopCockpitGlobalActions({
   const settings = () => runShellAction(shell, "␣,", onOpenSettings);
   return (
     <Stack direction="row" alignItems="center" gap={uiSize(4)} sx={{ flexShrink: 0 }}>
-      {root && (
+      {root && !joinedSession(root.id) && (
         <WorkspaceExtensionsButton
           context={root.id}
           machineId={root.machine_id}

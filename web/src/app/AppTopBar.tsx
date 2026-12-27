@@ -1,3 +1,5 @@
+import { JoinedAccess } from "../JoinedAccess";
+import { joinedSession } from "../joinedSession";
 import { useAppSessionsLoaded } from "./useAppChromeStore";
 import { requestDraftRename, requestSessionRename } from "../rename/renameTargets";
 import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
@@ -191,7 +193,7 @@ function AppTopBarSessionIdentity(props: AppTopBarProps): React.JSX.Element {
             <Typography variant="subtitle1" noWrap
               {...renameSlot(active.id, "title")}
               onDoubleClick={(event) => {
-                if (surface === "desktop") requestSessionRename(active, "title", event.currentTarget);
+                if (surface === "desktop" && !joinedSession(active.id)) requestSessionRename(active, "title", event.currentTarget);
               }}
               sx={{ minWidth: 0, flex: "0 1 auto", ...renameSlotSx }}>
               <RenameLabel>
@@ -220,6 +222,7 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
   } = props;
   return (
     <>
+      <JoinedAccess />
       {surface === "desktop" ? (
         // Session controls may fill leftover width; an empty
         // toolbar does not reserve space without a session.
@@ -252,12 +255,12 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
               minWidth: active ? "100%" : "auto",
             }}
           >
-            {active && (
+            {active && !joinedSession(active.id) && (
               <Suspense fallback={null}>
                 <DesktopTopBarControls sessionId={active.id} status={active.status} />
               </Suspense>
             )}
-            {active && (
+            {active && !joinedSession(active.id) && (
               <Suspense fallback={null}>
                 <DesktopRegionShortcut
                   shortcut={DESKTOP_SHORTCUTS.focusTopbar}
@@ -292,7 +295,7 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
               <MoreVert />
             </IconButton>
           )}
-          {!draftRoute.active && (
+          {!draftRoute.active && !joinedSession(active?.id) && (
             <HintTooltip title="Code">
               <IconButton
                 data-mobile-open-code="true"
@@ -374,7 +377,7 @@ function AppDesktopTabBar(props: AppTopBarProps): React.JSX.Element {
             onOpen={pick}
             onRename={(key): void => {
               const session = sessions.find((candidate) => candidate.id === key);
-              if (session) requestSessionRename(session, "tab");
+              if (session && !joinedSession(session.id)) requestSessionRename(session, "tab");
               else {
                 const draft = props.draftLibrary.entries.find((candidate) => `draft:${candidate.id}` === key);
                 if (draft) requestDraftRename(draft, "tab");
@@ -645,6 +648,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             },
           }}
         >
+          <JoinedAccess />
           <CockpitTopBarAction
             label={sidebarOpen ? "Fold Sessions" : "Expand Sessions"}
             shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions).join(" ")}
@@ -675,7 +679,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
               onOpen={pick}
               onRename={(key) => {
                 const target = props.sessions.find((candidate) => candidate.id === key);
-                if (target) requestSessionRename(target, "tab");
+                if (target && !joinedSession(target.id)) requestSessionRename(target, "tab");
                 else {
                   const draft = stage.drafts.find((candidate) => `draft:${candidate.id}` === key);
                   if (draft) requestDraftRename(draft, "tab", () => props.beforeDraftRename(draft.id));
@@ -719,7 +723,7 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
         </Stack>
       )}
       {/* Dialogs and session commands have one persistent owner, even in Zen. */}
-      {session && !session.system && (
+      {session && !session.system && !joinedSession(session.id) && (
         <Suspense fallback={null}>
           <DesktopTopBarControls sessionId={session.id} status={session.status} headless />
         </Suspense>

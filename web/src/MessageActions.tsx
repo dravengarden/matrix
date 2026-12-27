@@ -1,3 +1,4 @@
+import { joinedSession } from "./joinedSession";
 import { cssTint, tokenVar, shadeVar, rimVar } from "./ui/themes/variables";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -599,6 +600,7 @@ export function MessageWithActions({
   forkEligible?: boolean | undefined;
   children: React.JSX.Element;
 }): React.JSX.Element {
+  readOnly = readOnly || joinedSession(sessionId);
   const copyable = streaming ? null : extractCopyableMessage(item);
   const copyId = `${sessionId}:${readOnly ? "anc:" : ""}${item.key}`;
   const host = usePinnedDocHost();

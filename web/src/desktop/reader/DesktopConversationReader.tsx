@@ -1,3 +1,4 @@
+import { joinedSession } from "../../joinedSession";
 import { DesktopBtwButton, DesktopBtwPanel } from "../../btw/DesktopBtwPanel";
 import {
   ArrowDownwardOutlined,
@@ -319,9 +320,11 @@ function MessageFocusActions({
 export const ReaderLifecycle = createContext<ConversationLifecycle | undefined>(undefined);
 
 function LifecycleControls({
+  limited,
   lifecycle: supplied,
   inScope,
 }: {
+  limited: boolean;
   lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
 }) {
@@ -341,8 +344,10 @@ function LifecycleControls({
           onClick={() => lifecycle?.stop.open()}
         />
       </Box>
-      <ContextManagementControls lifecycle={lifecycle} inScope={inScope} />
-      {lifecycle?.reload && (
+      {limited ? <ContextReading lifecycle={lifecycle} /> : (
+        <ContextManagementControls lifecycle={lifecycle} inScope={inScope} />
+      )}
+      {!limited && lifecycle?.reload && (
         <Box data-dock-action="reload" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
           <DockAction
             icon={<Refresh />}
@@ -354,7 +359,7 @@ function LifecycleControls({
           />
         </Box>
       )}
-      {lifecycle?.providerUpdate && (
+      {!limited && lifecycle?.providerUpdate && (
         <Box
           data-dock-action="provider-update"
           data-provider-update-scheduled={lifecycle.providerUpdate.scheduled || undefined}
@@ -382,6 +387,11 @@ function LifecycleControls({
       )}
     </>
   );
+}
+
+function ContextReading({ lifecycle }: { lifecycle: ConversationLifecycle | undefined }) {
+  const percent = compactContextPercent(lifecycle?.compact);
+  return percent === undefined ? null : <span aria-label="Context used">{percent}%</span>;
 }
 
 function ContextManagementControls({
@@ -698,7 +708,7 @@ export function FollowBar({
     setJumpOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
-  useDockCommands(paneFocused, messages, onOpenBranches, setJumpOpen);
+  useDockCommands(paneFocused, messages, joinedSession(sessionId) ? undefined : onOpenBranches, setJumpOpen);
   const actionsRef = useRef({ onClick, onToggleProjection, onOpenBranches, onMessageAction, onClearCursor });
   actionsRef.current = { onClick, onToggleProjection, onOpenBranches, onMessageAction, onClearCursor };
   const hasBranches = Boolean(onOpenBranches);
@@ -708,15 +718,15 @@ export function FollowBar({
   // memoizing the control bar prevents re-rendering 7 DockActions + Keycaps per chunk.
   const dockChildren = useMemo(() => (
     <KeyLayerGate live={dockLive}>
-      {sessionId && <DesktopBtwButton id={sessionId} />}
+      {sessionId && !joinedSession(sessionId) && <DesktopBtwButton id={sessionId} />}
       <MessageJumpTrigger id={jumpId} triggerRef={triggerRef} open={jumpOpen} index={cursor?.index} total={totalMessages} inScope={inScope} onClick={() => setJumpOpen((open) => !open)} />
       <PaneControlDockDivider />
-      {cursor && <MessageFocusActions cursor={cursor} inScope={inScope} onMessageAction={(a) => actionsRef.current.onMessageAction(a)} onClearCursor={() => actionsRef.current.onClearCursor()} />}
+      {cursor && !joinedSession(sessionId) && <MessageFocusActions cursor={cursor} inScope={inScope} onMessageAction={(a) => actionsRef.current.onMessageAction(a)} onClearCursor={() => actionsRef.current.onClearCursor()} />}
       {cursor && !wrapped && <PaneControlDockDivider />}
-      <ViewControls projection={projection} inScope={inScope} paneFocused={paneFocused} onToggleProjection={() => actionsRef.current.onToggleProjection()} onOpenBranches={hasBranches ? () => actionsRef.current.onOpenBranches?.() : undefined} />
+      {!joinedSession(sessionId) && <ViewControls projection={projection} inScope={inScope} paneFocused={paneFocused} onToggleProjection={() => actionsRef.current.onToggleProjection()} onOpenBranches={hasBranches ? () => actionsRef.current.onOpenBranches?.() : undefined} />}
       <PaneControlDockDivider />
       <FollowControl following={following} newCount={newCount} paneId={paneId} inScope={inScope} onClick={() => actionsRef.current.onClick()} />
-      <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
+      <LifecycleControls limited={joinedSession(sessionId)} lifecycle={lifecycle} inScope={inScope} />
     </KeyLayerGate>
   ), [dockLive, sessionId, jumpId, jumpOpen, cursor, totalMessages, inScope, wrapped, projection, paneFocused, hasBranches, following, newCount, paneId, lifecycle]);
   return (
