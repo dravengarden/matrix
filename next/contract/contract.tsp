@@ -61,7 +61,12 @@ alias Effects = List<Effect, 128>;
 // original even for not_sent and resolves the complete reply by ID.
 model PromptRef { prompt: Id; text_id: Id; }
 model ReplyRef { prompt: Id; reply_id: Id; }
-enum PromptState { waiting, being_sent, running, answered, ended_without_reply, not_sent, `unknown` }
+// Set aside for a person. Never enqueue or retry a held prompt automatically.
+// The other states retain their original string encoding.
+alias HeldTag = "held";
+model Held { tag: HeldTag; reason: Reason; }
+union PromptState { PlainPromptState, Held }
+enum PlainPromptState { waiting, being_sent, running, answered, ended_without_reply, not_sent, `unknown` }
 enum StartState { held, waiting, starting, ready, refused, `unknown` }
 
 alias ResumeTag = "resume";

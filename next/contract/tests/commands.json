@@ -28,6 +28,11 @@
   "PromptState": [
     [true,"waiting"], [true,"being_sent"], [true,"running"], [true,"answered"],
     [true,"ended_without_reply"], [true,"not_sent"], [true,"unknown"],
+    [true,{"tag":"held","reason":"Review required 🦀"}],
+    [false,"held"], [false,{"tag":"held"}], [false,{"tag":"held","reason":null}],
+    [false,{"tag":"held","reason":""}], [false,{"tag":"held","reason":" \t\n\u3000"}],
+    [false,{"tag":"waiting","reason":"Review required"}],
+    [false,{"tag":"held","reason":"Review required","send":true}],
     [false,"refused"], [false,"delivered"], [false,"kept"]
   ],
   "StartState": [

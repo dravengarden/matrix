@@ -438,6 +438,8 @@ impl TryFrom<String> for CreateTag {
 pub struct Delivered {
     pub tag: DeliveredTag,
     pub reply: Body,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference: Option<Detail>,
 }
 impl<'de> serde::Deserialize<'de> for Delivered {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -446,6 +448,8 @@ impl<'de> serde::Deserialize<'de> for Delivered {
         struct Wire {
             tag: DeliveredTag,
             reply: Body,
+            #[serde(default, deserialize_with = "present")]
+            reference: Option<Detail>,
         }
         let wire: Wire = object(d)?;
 
@@ -455,9 +459,18 @@ impl<'de> serde::Deserialize<'de> for Delivered {
                 wire.reply.chars().count()
             )));
         }
+        for value in wire.reference.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Delivered.reference: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             reply: wire.reply,
+            reference: wire.reference,
         })
     }
 }
@@ -479,6 +492,56 @@ impl TryFrom<String> for DeliveredTag {
 }
 
 pub type Detail = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Ended {
+    pub tag: EndedTag,
+    pub reason: Reason,
+}
+impl<'de> serde::Deserialize<'de> for Ended {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: EndedTag,
+            reason: Reason,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Ended.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Ended.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum EndedTag {
+    #[serde(rename = "ended")]
+    Ended,
+}
+impl TryFrom<String> for EndedTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "ended" => Ok(Self::Ended),
+            _ => Err(format!("expected EndedTag, got {:?}", value)),
+        }
+    }
+}
 
 pub type Entries = Vec<Entry>;
 
@@ -537,6 +600,56 @@ impl TryFrom<String> for ErrorTag {
         match value.as_str() {
             "error" => Ok(Self::Error),
             _ => Err(format!("expected ErrorTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Held {
+    pub tag: HeldTag,
+    pub reason: Reason,
+}
+impl<'de> serde::Deserialize<'de> for Held {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: HeldTag,
+            reason: Reason,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Held.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Held.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum HeldTag {
+    #[serde(rename = "held")]
+    Held,
+}
+impl TryFrom<String> for HeldTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "held" => Ok(Self::Held),
+            _ => Err(format!("expected HeldTag, got {:?}", value)),
         }
     }
 }
@@ -838,6 +951,56 @@ impl TryFrom<String> for LookupTag {
 pub type Options = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Pending {
+    pub tag: PendingTag,
+    pub reason: Reason,
+}
+impl<'de> serde::Deserialize<'de> for Pending {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: PendingTag,
+            reason: Reason,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Pending.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Pending.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum PendingTag {
+    #[serde(rename = "waiting")]
+    Waiting,
+}
+impl TryFrom<String> for PendingTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "waiting" => Ok(Self::Waiting),
+            _ => Err(format!("expected PendingTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Problem {
     pub tag: ErrorTag,
     pub field: Detail,
@@ -1023,6 +1186,8 @@ impl TryFrom<String> for ReadyTag {
     }
 }
 
+pub type Reason = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Reasons {
     pub tag: ReasonsTag,
@@ -1121,9 +1286,60 @@ impl TryFrom<String> for RecordTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Refused {
+    pub tag: RefusedTag,
+    pub reason: Reason,
+}
+impl<'de> serde::Deserialize<'de> for Refused {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: RefusedTag,
+            reason: Reason,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Refused.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Refused.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum RefusedTag {
+    #[serde(rename = "refused")]
+    Refused,
+}
+impl TryFrom<String> for RefusedTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "refused" => Ok(Self::Refused),
+            _ => Err(format!("expected RefusedTag, got {:?}", value)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Resume(Resume),
     Create(Create),
     Prompt(Prompt),
     Stop(Stop),
@@ -1144,6 +1360,164 @@ pub enum Response {
     Problem(Problem),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Resume {
+    pub tag: ResumeTag,
+    pub operation: Id,
+    pub session: Id,
+}
+impl<'de> serde::Deserialize<'de> for Resume {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ResumeTag,
+            operation: Id,
+            session: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Resume.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Resume.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ResumeTag {
+    #[serde(rename = "resume")]
+    Resume,
+}
+impl TryFrom<String> for ResumeTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "resume" => Ok(Self::Resume),
+            _ => Err(format!("expected ResumeTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Running {
+    pub tag: RunningTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<Approval>,
+}
+impl<'de> serde::Deserialize<'de> for Running {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: RunningTag,
+            #[serde(default, deserialize_with = "present")]
+            approval: Option<Approval>,
+        }
+        let wire: Wire = object(d)?;
+
+        Ok(Self {
+            tag: wire.tag,
+            approval: wire.approval,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum RunningTag {
+    #[serde(rename = "running")]
+    Running,
+}
+impl TryFrom<String> for RunningTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "running" => Ok(Self::Running),
+            _ => Err(format!("expected RunningTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Sending {
+    pub tag: SendingTag,
+    pub attempt_id: Id,
+}
+impl<'de> serde::Deserialize<'de> for Sending {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: SendingTag,
+            attempt_id: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.attempt_id.len() > 128
+            || !wire.attempt_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.attempt_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Sending.attempt_id: expected Id token up to 128, got {:?}",
+                wire.attempt_id
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            attempt_id: wire.attempt_id,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum SendingTag {
+    #[serde(rename = "sending")]
+    Sending,
+}
+impl TryFrom<String> for SendingTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "sending" => Ok(Self::Sending),
+            _ => Err(format!("expected SendingTag, got {:?}", value)),
+        }
+    }
+}
+
 pub type Sessions = Vec<Summary>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -1151,6 +1525,76 @@ pub type Sessions = Vec<Summary>;
 pub enum Start {
     Ready(Ready),
     Unknown(Unknown),
+    Held(Held),
+    Pending(Pending),
+    Starting(Starting),
+    Refused(Refused),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Starting {
+    pub tag: StartingTag,
+    pub attempt_id: Id,
+    pub reason: Reason,
+}
+impl<'de> serde::Deserialize<'de> for Starting {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: StartingTag,
+            attempt_id: Id,
+            reason: Reason,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.attempt_id.len() > 128
+            || !wire.attempt_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.attempt_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Starting.attempt_id: expected Id token up to 128, got {:?}",
+                wire.attempt_id
+            )));
+        }
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Starting.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Starting.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            attempt_id: wire.attempt_id,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum StartingTag {
+    #[serde(rename = "starting")]
+    Starting,
+}
+impl TryFrom<String> for StartingTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "starting" => Ok(Self::Starting),
+            _ => Err(format!("expected StartingTag, got {:?}", value)),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1396,6 +1840,11 @@ pub enum Visible {
     Waiting(Waiting),
     Delivered(Delivered),
     Kept(Kept),
+    Sending(Sending),
+    Running(Running),
+    Ended(Ended),
+    Unknown(Unknown),
+    Held(Held),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

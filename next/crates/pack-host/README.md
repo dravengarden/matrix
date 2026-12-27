@@ -1,6 +1,6 @@
 # Pack host
 
-One host serves one actor at a time. The native caller supplies a reviewed
+One actor instance runs one turn at a time. The native caller supplies a reviewed
 bundle, grants, trusted replay cases and an input from its ledger. The caller
 still owns authentication, commit, effect limits and dispatch. No process here
 executes a proposed effect.
@@ -25,8 +25,9 @@ serves all declared actors. A directory is limited to 34 regular files and
    rights. Only requested rights reach the isolate. An external program
    without actors has no local replay cases.
 3. Use `Catalog::run` for a native turn. It pins the selected plugin
-   after waiting for the actor. A pinned plugin refuses replacement and
-   removal. Other plugins keep running while a candidate is checked.
+   after waiting for the actor. Publishing a checked replacement changes
+   future pins immediately. Existing turns finish on their pinned version.
+   Removal still requires the current version to have no pins.
 4. To restore a prior release, reinstall its retained directory with its
    approved digest, current grants and trusted replay cases. To remove,
    call `Catalog::remove(id, current_digest)`.
@@ -51,22 +52,42 @@ the ledger, a priority and a native `TurnHost` bound to one operation.
 Share one catalog across callers. Use a globally unique key independent
 of plugin version. Each key admits one turn and up to 128 waiters.
 Foreground precedes background, with FIFO order within each priority.
-A full queue or busy isolate leaves the accepted input with the caller.
+Each plugin runs up to two isolates with room for 128 additional
+evaluations. A free isolate takes the next waiter. A full actor queue
+leaves the accepted input with the caller.
 
 `prepare` authenticates the operation and checks its receipt and the
 pinned digest before reading a snapshot. Return `None` only for an
 already committed operation. The generated contract checks the input
 and proposal. Native `Ledger::commit` must recheck authority, input
 identity, source position and revision and persist the entire turn
-atomically. Only a fresh commit calls `after_commit`. Cancellation once
-commit is queued leaves the pin and lane with that task through publication.
-Read the original receipt after an uncertain result.
+atomically. Only a fresh commit calls `after_commit`. Once started, the native
+task continues through publication even if the caller disconnects.
+On evaluation failure the lane and pin stay held through
+`TurnHost::set_aside(snapshot, cause, reason, answer)`. The native adapter
+checks the revision and records the outcome atomically.
+
+- `Cause::NotEvaluated` leaves the item waiting up to a fixed native
+  attempt limit, then held. This includes failure to prepare an isolate.
+- `Cause::Failed` includes throws and uncertain exchanges. Hold the input
+  with its reason and remove it from automatic processing.
+- `Cause::AnswerRefused` also carries the exact bounded answer bytes.
+  Store them in the same transaction. An oversized response has no
+  usable body and counts as a failed exchange.
+
+Reasons are limited to 1,024 UTF-8 bytes. Restrict both reasons and
+answers to people authorized for the session. Block subsequent inputs
+when a worker event or effect result is held. A person may re-evaluate
+that input after repair. Never resend the prompt. Recover uncommitted
+items at startup. Pin and native preparation errors have no snapshot,
+so the caller must keep them visible independently of the callback.
 
 ## Execution interface
 
 - Call `Runtime::pinned().await?` in the trusted Nix shell. Its PATH supplies
-  workerd 2026-12-17. The child starts with an empty
-  environment. The isolate listens on an inherited private Unix socket with
+  workerd 2026-12-17, util-linux `setpriv` and Bash. The Linux launcher
+  arms a parent-death signal and verifies the parent PID before executing
+  workerd with an empty environment. The isolate listens on an inherited private Unix socket with
   outbound access disabled.
 - `Runtime::with_rights` takes a map from effect kind to its allowed
   `EffectClass`. An empty map grants nothing. A Pack cannot change these
@@ -97,12 +118,13 @@ Read the original receipt after an uncertain result.
 - A failed installation leaves the active directory in place. Retain
   approved directories and their replay cases outside the process for
   rollback and restarts.
-- Cancellation, timeout and transport failure during an exchange stop
-  the child. `pin.restart().await?` checks the current bundle again.
-  It never retries a live input.
+- A timeout or transport failure retires only that child. When a slot
+  needs a child, it makes one bounded preparation attempt with health
+  and recorded replay before sending a fresh input. An explicit
+  `pin.restart().await?` replaces the idle pool when no turn is evaluating.
 
 Default limits are 2 seconds per exchange, 1 MiB per input or answer and
-128 MiB of isolate memory. Hard ceilings are 10 seconds, 1 MiB and 3584 MiB.
+128 MiB per isolate. Hard ceilings are 10 seconds, 1 MiB and 3584 MiB.
 Preparation has a 15-second deadline. At most 32 Wasm modules fit within
 16 MiB of combined source and module bytes. Memory limits on the isolate do not bound the
 entire process. The host assumes trusted tools and reviewed source.

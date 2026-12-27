@@ -219,14 +219,6 @@ async fn limits_and_explicit_recovery() -> Result<()> {
             .to_string()
             .contains("timeout")
     );
-    assert!(
-        host.turn(&input("next"))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("stopped")
-    );
-    host.restart().await?;
     assert_eq!(host.turn(&input("next")).await?.state, "42");
     Ok(())
 }
@@ -295,21 +287,14 @@ async fn invalid_input_never_reaches_pack() -> Result<()> {
 }
 
 #[tokio::test]
-async fn cancelled_input_needs_explicit_restart() -> Result<()> {
-    let host = start("while(true){}").await?;
+async fn cancelled_evaluation_leaves_an_isolate_available() -> Result<()> {
+    let host = start("if(input.input_id==='cancel') while(true){}").await?;
     assert!(
         tokio::time::timeout(Duration::from_millis(80), host.turn(&input("cancel")))
             .await
             .is_err()
     );
-    assert!(
-        host.turn(&input("another"))
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("stopped")
-    );
-    host.restart().await?;
+    assert_eq!(host.turn(&input("another")).await?.state, "42");
     assert_eq!(host.turn(&input("probe")).await?.state, "42");
     Ok(())
 }
@@ -427,6 +412,37 @@ fn reject_long_text_before_acceptance() -> Result<()> {
                     .contains("oversized Pack input")
             ),
         }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn outbound_fetch_is_denied() -> Result<()> {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+    let mut bundle = pack(&format!(
+        r#"
+        if (input.input_id==="try") {{
+            fetch("http://{}/").then(()=>result="open",()=>result="denied");
+        }}
+        state=result;
+    "#,
+        listener.local_addr()?
+    ));
+    bundle.source.push_str("let result='pending';");
+    let host = Harness::start(Limits::default(), bundle).await?;
+    let attempt = async {
+        let mut state = host.turn(&input("try")).await?.state;
+        while state == "pending" {
+            tokio::task::yield_now().await;
+            state = host.turn(&input("check")).await?.state;
+        }
+        assert_eq!(state, "denied");
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::select! {
+        biased;
+        _=listener.accept()=>anyhow::bail!("Pack reached loopback"),
+        result=tokio::time::timeout(Duration::from_secs(2),attempt)=>result??,
     }
     Ok(())
 }
