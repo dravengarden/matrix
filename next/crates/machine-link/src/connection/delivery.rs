@@ -33,10 +33,10 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         // The authority has just taken its last look. Never wait for a lock
         // here, particularly if a refusal is being recorded on another task.
         // Register under a separate lock before the holder can miss our wake.
-        let Ok(mut waiter) = self.link.1.lock() else {
+        let Ok(mut waiter) = self.link.0.waiter.lock() else {
             return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
         };
-        let mut i = match self.link.0.try_lock() {
+        let mut i = match self.link.0.inner.try_lock() {
             Ok(i) => i,
             Err(std::sync::TryLockError::WouldBlock) => {
                 *waiter = Some(cx.waker().clone());
@@ -45,7 +45,11 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             Err(_) => return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into())),
         };
         drop(waiter);
-        if self.conn != i.connection || i.pending.is_none() || i.changed || i.phase != Phase::Online
+        if self.conn != i.connection
+            || i.pending.is_none()
+            || i.changed
+            || i.phase != Phase::Online
+            || i.silent((i.clock)())
         {
             return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
         }
@@ -127,10 +131,10 @@ impl<L: Ledger> Link<L> {
             tokio::time::sleep(RETRY).await;
         }
         let result = self.with(|i| {
-            i.retry_reports()?;
             if i.connection != conn || i.pending.is_none() {
                 return Err(Error::Closed);
             }
+            i.retry_reports()?;
             i.pending = None;
             let outcome = match sent {
                 Sent::Written => Ok(unknown()),

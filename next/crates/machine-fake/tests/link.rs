@@ -1479,3 +1479,6 @@ fn replaced_owner_never_resumes_a_send() {
         assert!(!store.leased());
     }
 }
+
+#[path = "link/silence.rs"]
+mod silence;

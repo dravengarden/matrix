@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Durable {
     records: records::Records,
+    commit_barrier: Option<Arc<std::sync::Barrier>>,
     page_barrier: Option<Arc<std::sync::Barrier>>,
     transcript: BTreeMap<String, Vec<(u64, Accepted)>>,
 
@@ -196,6 +197,9 @@ impl Machine {
                 ..Trace::default()
             })),
         }
+    }
+    pub fn attached(&self) -> bool {
+        Arc::strong_count(&self.trace) > 1
     }
     pub fn resume(&self) {
         self.trace.lock().unwrap().stall = None;

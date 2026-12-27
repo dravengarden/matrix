@@ -1,5 +1,6 @@
 mod delivery;
 mod evidence;
+mod silence;
 use super::{Channel, Error, Ledger, wire};
 use actor_contract::Outcome;
 use machine_wire::{
@@ -7,7 +8,8 @@ use machine_wire::{
     MachineEnrollRequest, MachineEnrollResponse, MachineFrame, MachineHello, WorkerSnapshot,
 };
 use std::collections::BTreeMap;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 #[derive(Clone)]
 pub struct Challenge {
@@ -30,9 +32,15 @@ pub struct Connection(u64);
 #[derive(PartialEq)]
 enum Phase {
     Closed,
-    Challenge,
     Inventory,
     Online,
+}
+
+struct Candidate {
+    id: Connection,
+    challenge: Challenge,
+    socket: Box<dyn Channel>,
+    created: Instant,
 }
 
 pub(super) struct Inner<L> {
@@ -41,7 +49,11 @@ pub(super) struct Inner<L> {
     trust: Box<dyn Trust>,
     socket: Option<Box<dyn Channel>>,
     connection: Connection,
-    challenge: Option<Challenge>,
+    serial: u64,
+    candidate: Option<Candidate>,
+    clock: Box<dyn Fn() -> Instant + Send>,
+    last_frame: Instant,
+    alarm: Option<std::sync::mpsc::SyncSender<()>>,
     phase: Phase,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
@@ -52,18 +64,50 @@ pub(super) struct Inner<L> {
 
 /// Owned by a single service instance. Its generation token fences callbacks
 /// from sockets that have been replaced in the meantime.
-pub struct Link<L: Ledger>(Mutex<Inner<L>>, Mutex<Option<std::task::Waker>>);
+pub struct Link<L: Ledger>(Arc<Shared<L>>);
+
+struct Shared<L> {
+    inner: Mutex<Inner<L>>,
+    waiter: Mutex<Option<std::task::Waker>>,
+}
+
+impl<L: Ledger> Shared<L> {
+    fn with<T>(&self, f: impl FnOnce(&mut Inner<L>) -> Result<T, Error>) -> Result<T, Error> {
+        let mut inner = self.inner.lock().map_err(|_| Error::Closed)?;
+        let result = inner.expire().and_then(|()| f(&mut inner));
+        drop(inner);
+        let wake = self.waiter.lock().map_err(|_| Error::Closed)?.take();
+        if let Some(w) = wake {
+            w.wake();
+        }
+        result
+    }
+}
 
 impl<L: Ledger> Link<L> {
     pub fn new(machine: String, ledger: L, trust: impl Trust + 'static) -> Self {
-        Self(
-            Mutex::new(Inner {
+        Self::with_clock(machine, ledger, trust, Instant::now)
+    }
+    /// Silence uses only local elapsed time. Challenge expiry still uses the
+    /// service's own timestamps supplied to connect and receive.
+    pub fn with_clock(
+        machine: String,
+        ledger: L,
+        trust: impl Trust + 'static,
+        clock: impl Fn() -> Instant + Send + 'static,
+    ) -> Self {
+        Self(Arc::new(Shared {
+            inner: Mutex::new(Inner {
                 ledger,
                 machine,
                 trust: Box::new(trust),
                 socket: None,
                 connection: Connection(0),
-                challenge: None,
+                serial: 0,
+                candidate: None,
+                last_frame: clock(),
+                clock: Box::new(clock),
+                alarm: None,
                 phase: Phase::Closed,
                 workers: BTreeMap::new(),
                 pending: None,
@@ -71,27 +115,20 @@ impl<L: Ledger> Link<L> {
                 controls: Default::default(),
                 changed: false,
             }),
-            Mutex::new(None),
-        )
+            waiter: Mutex::new(None),
+        }))
     }
-
     pub(super) fn with<T>(
         &self,
         f: impl FnOnce(&mut Inner<L>) -> Result<T, Error>,
     ) -> Result<T, Error> {
-        let mut inner = self.0.lock().map_err(|_| Error::Closed)?;
-        let result = f(&mut inner);
-        drop(inner);
-        let wake = self.1.lock().map_err(|_| Error::Closed)?.take();
-        if let Some(w) = wake {
-            w.wake();
-        }
-        result
+        self.0.with(f)
     }
 
     pub fn enroll(&self, request: MachineEnrollRequest) -> Result<MachineEnrollResponse, Error> {
         self.with(|i| {
             if i.phase != Phase::Closed
+                || i.candidate.is_some()
                 || request.token.is_empty()
                 || request.public_key.is_empty()
                 || request.encryption_public_key.is_empty()
@@ -102,16 +139,18 @@ impl<L: Ledger> Link<L> {
         })
     }
 
+    /// The candidate gets only a challenge. It cannot displace the current
+    /// channel or extend its lifetime until its own Hello is verified.
     pub fn connect(
         &self,
-        socket: impl Channel + 'static,
+        mut socket: impl Channel + 'static,
         challenge: Challenge,
         now: i64,
-    ) -> Result<Connection, Error> {
+    ) -> Result<Connection, Error>
+    where
+        L: 'static,
+    {
         self.with(|i| {
-            if i.phase != Phase::Closed {
-                return Err(Error::Conflict);
-            }
             if i.machine.is_empty()
                 || challenge.id.is_empty()
                 || challenge.nonce.is_empty()
@@ -119,21 +158,30 @@ impl<L: Ledger> Link<L> {
             {
                 return Err(Error::Untrusted);
             }
-            i.connection.0 = i.connection.0.checked_add(1).ok_or(Error::Limit)?;
-            i.socket = Some(Box::new(socket));
-            i.phase = Phase::Challenge;
-            i.send(MachineFrame::Challenge {
+            self.arm(i)?;
+            i.serial = i.serial.checked_add(1).ok_or(Error::Limit)?;
+            let id = Connection(i.serial);
+            socket.control(&wire::encode(&MachineFrame::Challenge {
                 challenge_id: challenge.id.clone(),
                 nonce: challenge.nonce.clone(),
                 expires_at_ms: challenge.expires_at_ms,
                 proof_version: 3,
-            })?;
-            i.challenge = Some(challenge);
-            Ok(i.connection)
+            })?)?;
+            i.candidate = Some(Candidate {
+                id,
+                challenge,
+                socket: Box::new(socket),
+                created: (i.clock)(),
+            });
+            Ok(id)
         })
     }
     pub fn disconnect(&self, conn: Connection) -> Result<(), Error> {
         self.with(|i| {
+            if i.candidate.as_ref().is_some_and(|c| c.id == conn) {
+                i.candidate = None;
+                return Ok(());
+            }
             if i.connection != conn {
                 return Err(Error::Stale);
             }
@@ -143,13 +191,17 @@ impl<L: Ledger> Link<L> {
 
     pub fn receive(&self, conn: Connection, text: &str, now: i64) -> Result<(), Error> {
         self.with(|i| {
+            if i.candidate.as_ref().is_some_and(|c| c.id == conn) {
+                return i.accept(text, now);
+            }
             if i.connection != conn {
                 return Err(Error::Stale);
             }
             if i.phase == Phase::Closed {
                 return Err(Error::Closed);
             }
-            let result = i.receive(text, now);
+            i.last_frame = (i.clock)();
+            let result = i.receive(text);
             if result.is_err() {
                 i.close()?;
             }
@@ -177,7 +229,6 @@ impl<L: Ledger> Inner<L> {
         self.controls.clear();
         self.phase = Phase::Closed;
         self.socket = None;
-        self.challenge = None;
         self.workers.clear();
         if authenticated {
             self.recover()?;
@@ -240,8 +291,18 @@ impl<L: Ledger> Inner<L> {
         }))
     }
 
-    fn accept(&mut self, hello: MachineHello, now: i64) -> Result<(), Error> {
-        let c = self.challenge.take().ok_or(Error::Protocol)?;
+    fn accept(&mut self, text: &str, now: i64) -> Result<(), Error> {
+        let Candidate {
+            id,
+            challenge: c,
+            mut socket,
+            ..
+        } = self.candidate.take().ok_or(Error::Protocol)?;
+        let Ok(MachineFrame::Hello { hello, .. }) =
+            machine_wire::decode_from(machine_wire::FromPeer::Machine, text)
+        else {
+            return Err(Error::UnknownFrame);
+        };
         if hello.machine_id != self.machine
             || hello.connection_mode != ConnectionMode::OutboundTls
             || hello.min_protocol > VERSION
@@ -256,12 +317,16 @@ impl<L: Ledger> Inner<L> {
                 .is_none_or(String::is_empty)
             || !self.trust.verify(&c, &hello)
         {
-            self.send(MachineFrame::Reject {
+            socket.control(&wire::encode(&MachineFrame::Reject {
                 reason: "handshake refused".into(),
-            })?;
+            })?)?;
             return Err(Error::Untrusted);
         }
+        self.close()?;
         self.recover()?;
+        self.connection = id;
+        self.socket = Some(socket);
+        self.last_frame = (self.clock)();
         self.phase = Phase::Inventory;
         self.send(MachineFrame::Welcome {
             protocol: VERSION,
@@ -300,13 +365,12 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
 
-    fn receive(&mut self, text: &str, now: i64) -> Result<(), Error> {
+    fn receive(&mut self, text: &str) -> Result<(), Error> {
         if text.len() > MAX_FRAME_BYTES {
             return Err(Error::Limit);
         }
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, text);
-        if self.phase != Phase::Challenge
-            && let Ok(ref decoded) = frame
+        if let Ok(ref decoded) = frame
             && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
         {
             self.ledger
@@ -315,9 +379,6 @@ impl<L: Ledger> Inner<L> {
                 .map_err(|_| Error::Account)?;
         }
         match frame {
-            Ok(MachineFrame::Hello { hello, .. }) if self.phase == Phase::Challenge => {
-                self.accept(hello, now)
-            }
             Ok(MachineFrame::Runtime {
                 frame: Frame::Welcome { workers, .. },
             }) if self.phase == Phase::Inventory => {
@@ -329,13 +390,11 @@ impl<L: Ledger> Inner<L> {
                 self.phase = Phase::Online;
                 Ok(())
             }
-            Ok(MachineFrame::Event { .. }) if self.phase != Phase::Challenge => {
-                self.ledger.keep(text)
-            }
+            Ok(MachineFrame::Event { .. }) => self.ledger.keep(text),
             Ok(MachineFrame::Runtime {
                 frame: Frame::Heartbeat {},
-            }) if self.phase != Phase::Challenge => Ok(()),
-            Ok(MachineFrame::Heartbeat { .. }) if self.phase != Phase::Challenge => Ok(()),
+            }) => Ok(()),
+            Ok(MachineFrame::Heartbeat { .. }) => Ok(()),
             Ok(MachineFrame::Runtime {
                 frame: Frame::WorkerEvent { .. },
             }) if self.phase == Phase::Inventory => self.ledger.keep(text),
@@ -455,7 +514,7 @@ impl<L: Ledger> Inner<L> {
 
 impl<L: Ledger> Drop for Link<L> {
     fn drop(&mut self) {
-        if let Ok(inner) = self.0.get_mut() {
+        if let Ok(mut inner) = self.0.inner.lock() {
             let _ = inner.close();
         }
     }

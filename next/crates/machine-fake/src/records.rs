@@ -72,6 +72,12 @@ impl Store {
         self.0.lock().unwrap().page_barrier = Some(barrier.clone());
         barrier
     }
+    /// Let a test hold an event commit while a heartbeat arrives.
+    pub fn hold_one_commit(&self) -> Arc<std::sync::Barrier> {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        self.0.lock().unwrap().commit_barrier = Some(barrier.clone());
+        barrier
+    }
     pub fn proof(&self, id: &str) -> Option<String> {
         self.0
             .lock()
@@ -288,6 +294,10 @@ impl Ledger for Store {
         written: Option<&Attempt>,
     ) -> Result<(), Error> {
         self.transaction(|d| {
+            if let Some(barrier) = d.commit_barrier.take() {
+                barrier.wait();
+                barrier.wait();
+            }
             let key = (s.session.to_string(), s.epoch.to_string());
             if d.records.views.get(s.session) != Some(prior)
                 || d.records.events.get(&key).map_or(0, Vec::len) as u64 + 1 != s.position

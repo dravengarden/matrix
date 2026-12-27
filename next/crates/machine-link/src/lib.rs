@@ -15,6 +15,8 @@ use std::sync::Arc;
 
 /// One non-buffering text stream. A short write continues the same frame.
 /// Only protocol and stop/permission controls use the immediate path.
+/// Dropping the channel must close its transport and release a blocked reader.
+/// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
     fn control(&mut self, text: &str) -> Result<(), Error>;
 }
