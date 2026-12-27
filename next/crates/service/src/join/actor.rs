@@ -162,12 +162,6 @@ impl Ledger for Host {
                     |r|r.get::<_,bool>(0)
                 )?,"operation conflict");
                 if i.create {
-                    ensure!(
-                        tx.query_row("SELECT count(*) FROM service_sessions", [], |r| r
-                            .get::<_, u64>(0))?
-                            < 64,
-                        "full"
-                    );
                     tx.execute(
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
@@ -327,6 +321,6 @@ impl Joined {
     }
 
     pub(super) fn registration(&self, session: &str) -> Result<Registration> {
-        self.register()?.remove(session).context("missing session")
+        self.find_registration(session)?.context("missing session")
     }
 }

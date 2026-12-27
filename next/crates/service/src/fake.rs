@@ -333,6 +333,7 @@ impl Session {
             });
         }
         RecordPage {
+            next: None,
             tag: RecordTag::Record,
             summary,
             items,
@@ -362,6 +363,7 @@ impl Memory {
         let session = match request {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
+                    next: None,
                     tag: ListingTag::Listing,
                     sessions: self
                         .sessions

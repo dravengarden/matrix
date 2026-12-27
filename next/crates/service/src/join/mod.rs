@@ -102,18 +102,17 @@ impl Joined {
         self
     }
 
-    fn register(&self) -> Result<BTreeMap<String, Registration>> {
+    fn find_registration(&self, session: &str) -> Result<Option<Registration>> {
+        use rusqlite::OptionalExtension;
         self.db.read_with(|tx| {
-            let mut stmt = tx.prepare(
-                "SELECT session, registration FROM service_sessions ORDER BY rowid LIMIT 65",
-            )?;
-            let mut rows = stmt.query([])?;
-            let mut directory = BTreeMap::new();
-            while let Some(r) = rows.next()? {
-                directory.insert(r.get(0)?, serde_json::from_slice(&r.get::<_, Vec<u8>>(1)?)?);
-            }
-            ensure!(directory.len() <= 64, "session limit");
-            Ok(directory)
+            let bytes = tx
+                .query_row(
+                    "SELECT registration FROM service_sessions WHERE session=?",
+                    [session],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )
+                .optional()?;
+            Ok(bytes.map(|b| serde_json::from_slice(&b)).transpose()?)
         })
     }
 
@@ -128,28 +127,25 @@ impl Joined {
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
-        let mut directory = self.register()?;
+        let mut registration = self.find_registration(session)?;
         let create = matches!(request, Request::Create(_));
         if let Request::Create(c) = request
-            && !directory.contains_key(session)
+            && registration.is_none()
         {
             ensure!(
-                directory.len() < 64 && session.starts_with("n-") && session.len() > 2,
-                "invalid session or full"
+                session.starts_with("n-") && session.len() > 2,
+                "invalid session"
             );
             let provider = self.catalog.pin(&c.provider)?;
-            directory.insert(
-                session.into(),
-                Registration {
-                    owner: caller.clone(),
-                    provider: c.provider.clone(),
-                    digest: provider.digest().into(),
-                    creation: op.into(),
-                },
-            );
+            registration = Some(Registration {
+                owner: caller.clone(),
+                provider: c.provider.clone(),
+                digest: provider.digest().into(),
+                creation: op.into(),
+            });
         }
-        let reg = directory
-            .get(session)
+        let reg = registration
+            .as_ref()
             .filter(|r| {
                 r.owner == caller
                     || (matches!(caller, Principal::Person(_))
@@ -268,12 +264,11 @@ impl Backend for Joined {
                     | "wrong held input"
                     | "unknown session"
                     | "operation conflict"
-                    | "history full"
                     | "stale approval"
                     | "not running"
                     | "unknown attempt"
                     | "session already exists"
-                    | "invalid session or full"
+                    | "invalid session"
                     | "unavailable provider" => &reason,
                     _ => "unavailable, inspect history before acting",
                 });

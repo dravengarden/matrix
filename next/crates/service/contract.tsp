@@ -2,6 +2,7 @@ namespace Service;
 
 alias Id = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-", 128>;
 alias Count = Int<0, 9007199254740991>;
+model PageCursor { position: Count; }
 alias Body = Text<8192>;
 alias Detail = Text<512>;
 alias CreateTag = "create";
@@ -17,9 +18,9 @@ model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
-model ListSessions { tag: ListTag; }
-model History { tag: HistoryTag; session: Id; }
-model Reasons { tag: ReasonsTag; session: Id; }
+model ListSessions { tag: ListTag; after?: PageCursor; }
+model History { tag: HistoryTag; session: Id; after?: PageCursor; }
+model Reasons { tag: ReasonsTag; session: Id; after?: PageCursor; }
 alias ResumeTag = "resume";
 model Resume { tag: ResumeTag; operation: Id; session: Id; }
 alias ReplyTag = "reply";
@@ -77,8 +78,8 @@ alias ListingTag = "listing";
 alias RecordTag = "record";
 alias ErrorTag = "error";
 model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
-model Listing { tag: ListingTag; sessions: Sessions; }
-model RecordPage { tag: RecordTag; summary: Summary; items: Entries; }
+model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
+model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; }

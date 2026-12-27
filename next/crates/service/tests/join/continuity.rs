@@ -2,6 +2,43 @@ use super::*;
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn pages_continue_after_thirty_two_prompts() -> Result<()> {
+    let (_dir, _db, s) = setup().await?;
+    call(&s, create()).await?;
+    for i in 1..35 {
+        call(&s,json!({"tag":"prompt","session":"n-a","operation":format!("p{i}"),"text":format!("text {i}")})).await?;
+    }
+    let first = history(&s).await?;
+    assert_eq!(first["items"].as_array().unwrap().len(), 32);
+    let second = call(
+        &s,
+        json!({"tag":"history","session":"n-a","after":first["next"]}),
+    )
+    .await?;
+    assert_eq!(second["items"].as_array().unwrap().len(), 3);
+    assert_eq!(second["items"][0]["prompt"], "p32");
+    assert_eq!(second["items"][2]["prompt"], "p34");
+    assert!(second["next"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn directory_continues_after_sixty_four_sessions() -> Result<()> {
+    let (_dir, _db, s) = setup().await?;
+    for i in 0..65 {
+        call(&s,json!({"tag":"create","session":format!("n-{i}"),"operation":format!("op{i}"),"provider":"fixture"})).await?;
+    }
+    let first = call(&s, json!({"tag":"list"})).await?;
+    assert_eq!(first["sessions"].as_array().unwrap().len(), 64);
+    let second = call(&s, json!({"tag":"list","after":first["next"]})).await?;
+    assert_eq!(second["sessions"][0]["session"], "n-64");
+    assert!(second["next"].is_null());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
     let dir = tempfile::tempdir()?;
     let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
