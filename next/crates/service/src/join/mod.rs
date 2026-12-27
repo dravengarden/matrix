@@ -11,6 +11,7 @@ mod events;
 mod idle;
 mod recovery;
 mod reply;
+mod resume;
 pub use dispatch::Reservation;
 mod view;
 
@@ -87,7 +88,9 @@ fn command(id: &str) -> String {
     format!("command:{id}")
 }
 
+#[derive(Clone)]
 struct Intake {
+    restart: Option<resume::Restart>,
     input: a::Input,
     registration: Registration,
     caller: Principal,
@@ -190,6 +193,7 @@ impl Joined {
             .context("unknown session")?;
         let by = caller.sender();
         let submit = |text: &str| json!({"id":op,"text":text,"by":by});
+        let mut restart = None;
         let message = match request {
             Request::Create(c) => {
                 ensure!(
@@ -229,7 +233,18 @@ impl Joined {
             }
             Request::Resume(_) => {
                 ensure!(by == "person", "person required");
-                json!({"tag":"resume","by":by})
+                let mut body = json!({"tag":"resume","by":by});
+                if self.db.item(&key(session), &command(op))?.is_some() {
+                    if let Some(start) = self.message(session, &command(op))?.get("start") {
+                        body["start"] = start.clone();
+                    }
+                } else {
+                    restart = self.resume_start(session, reg)?;
+                    if let Some(r) = &restart {
+                        body["start"] = r.gate().clone();
+                    }
+                }
+                body
             }
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
@@ -263,6 +278,7 @@ impl Joined {
                 self.check_action(session, request)?;
             }
             let intake = Intake {
+                restart,
                 input: a::Input::Message(input),
                 registration: reg.clone(),
                 caller,

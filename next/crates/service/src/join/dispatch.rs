@@ -152,9 +152,9 @@ impl Joined {
                             &input
                         } else {
                             ensure!(
-                                input["tag"] == "submit"
-                                    && reg.idle_restart
-                                    && idle::permits_idle(&reg.provider),
+                                idle::permits_idle(&reg.provider)
+                                    && ((input["tag"] == "submit" && reg.idle_restart)
+                                        || (input["tag"] == "resume" && input["by"] == "person")),
                                 "unauthorized restart"
                             );
                             &input["start"]
@@ -292,7 +292,13 @@ impl Joined {
             } else {
                 None
             },
-            by: reg.owner.by(),
+            by: if effect.kind == "start_worker"
+                && self.message(session, &turn.input_id)?["tag"] == "resume"
+            {
+                account_authority::By::Person
+            } else {
+                reg.owner.by()
+            },
             scope: self.scope.clone(),
             db: self.db.clone(),
         }))

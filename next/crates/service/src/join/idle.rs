@@ -108,8 +108,8 @@ impl Joined {
         if let Some(epoch) = epoch {
             if !i.create {
                 let (prior,worker):(u64,String)=tx.query_row(
-                    "SELECT epoch,worker FROM service_runs WHERE session=? AND exited=1 AND restart=1",
-                    [session],|r|Ok((r.get(0)?,r.get(1)?)))?;
+                    "SELECT epoch,worker FROM service_runs WHERE session=? AND exited=1 AND (restart=1 OR ?)",
+                    (session,i.restart.is_some() && matches!(i.caller,Principal::Person(_))),|r|Ok((r.get(0)?,r.get(1)?)))?;
                 let pos = Stream::new(session, &worker)?.position(tx)?;
                 ensure!(
                     prior + 1 == epoch
