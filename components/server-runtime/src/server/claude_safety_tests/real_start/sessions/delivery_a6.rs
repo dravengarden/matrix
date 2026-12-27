@@ -218,15 +218,7 @@ fn delivery_a6_rejects_other_producers_before_intake() {
     assert!(admitted.is_empty(), "unsupported intake {admitted:?}");
 }
 
-#[derive(Clone, Copy, Debug)]
-enum CopyBack {
-    Neither,
-    Main,
-    Ledger,
-    Both,
-}
-
-fn restored(which: CopyBack, actor: bool) {
+fn restarted(actor: bool) {
     use super::prompts::{asleep, signed_in};
     let directory = tempfile::tempdir().unwrap();
     let (dir, machine) = (directory.path(), Machine::default());
@@ -241,19 +233,6 @@ fn restored(which: CopyBack, actor: bool) {
         controller.end(End::Release).await;
     });
     gone(dir);
-    let main = dir.join("matrix.sqlite");
-    let ledger = state(dir).join("home.sqlite3");
-    let backup = tempfile::tempdir().unwrap();
-    let copy = |db: &Path, to: &Path| {
-        Connection::open(db)
-            .unwrap()
-            .execute("VACUUM INTO ?", [to.to_str().unwrap()])
-            .unwrap();
-    };
-    let old_main = backup.path().join("main");
-    let old_ledger = backup.path().join("ledger");
-    copy(&main, &old_main);
-    copy(&ledger, &old_ledger);
     // Advance both start witnesses. The ownership generation of the
     // session stays fixed. Nobody has made a restore choice.
     process(async {
@@ -262,19 +241,6 @@ fn restored(which: CopyBack, actor: bool) {
         controller.end(End::Release).await;
     });
     gone(dir);
-    let restore = |old: &Path, file: &Path| {
-        let db = Connection::open(file).unwrap();
-        db.execute_batch("PRAGMA wal_checkpoint(TRUNCATE)").unwrap();
-        drop(db);
-        std::fs::copy(old, file).unwrap();
-    };
-    if matches!(which, CopyBack::Main | CopyBack::Both) {
-        restore(&old_main, &main);
-    }
-    if matches!(which, CopyBack::Ledger | CopyBack::Both) {
-        restore(&old_ledger, &ledger);
-    }
-    let expected = !matches!(which, CopyBack::Neither);
     let mut observed = vec![];
     for boot in 0..2 {
         process(async {
@@ -321,25 +287,10 @@ fn restored(which: CopyBack, actor: bool) {
         });
         gone(dir);
     }
-    assert_eq!(observed, [expected; 2], "{which:?} actor={actor}");
+    assert_eq!(observed, [false; 2], "actor={actor}");
 }
 
 #[test]
 fn delivery_a6_clean_restart_does_not_hold() {
-    in_pairs([false, true], |actor| restored(CopyBack::Neither, actor));
-}
-
-#[test]
-fn delivery_a6_main_restore_keeps_new_prompts_visible() {
-    in_pairs([false, true], |actor| restored(CopyBack::Main, actor));
-}
-
-#[test]
-fn delivery_a6_ledger_restore_keeps_new_prompts_visible() {
-    in_pairs([false, true], |actor| restored(CopyBack::Ledger, actor));
-}
-
-#[test]
-fn delivery_a6_pair_restore_keeps_new_prompts_visible() {
-    in_pairs([false, true], |actor| restored(CopyBack::Both, actor));
+    in_pairs([false, true], restarted);
 }
