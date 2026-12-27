@@ -168,6 +168,19 @@ After a stop, the person uses `resume OPERATION SESSION` to release the
 queue once the stop is settled. A completed turn leaves the worker ready.
 An exit closes that worker. Neither event makes a sent prompt unsent.
 
+For an unknown prompt or start with a bound worker, a person can use
+`end-worker OPERATION SESSION ATTEMPT_ID` (HTTP tag `end_worker`). Use
+the original attempt ID from history or lookup. Repeating the operation
+returns the same receipt. Acceptance records a request for that worker
+only. Wait for its exit and the rest of its transcript before using
+`resume` with a fresh operation ID. An acknowledgement alone cannot
+release the session. The unknown text stays in history.
+
+On a cold session, including a held creation or a proven unwritten start,
+Resume asks the Pack to start under current admission and the current
+provider version. Resume and Start commit together. The host must bind
+the new epoch on the link before dispatch can leave the waiting state.
+
 The wire tags `waiting`, `sending`, `running`, `delivered`, `ended`,
 `kept` and `unknown` distinguish queued, being sent, running, answered,
 sent without a reply, unsent with text retained, and uncertain outcomes.

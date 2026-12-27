@@ -7,6 +7,7 @@ mod dismiss;
 mod dispatch;
 mod machine;
 pub use machine::{MachineJournal, MachineRoute};
+mod end;
 mod events;
 mod idle;
 mod recovery;
@@ -318,7 +319,9 @@ impl Backend for Joined {
             Caller::Person { subject } => Principal::Person(subject),
             Caller::AgentSession { session } => Principal::Agent(session),
         };
-        let result = if let Request::Dismiss(q) = &request {
+        let result = if let Request::EndWorker(q) = &request {
+            self.end_worker(&owner, q)
+        } else if let Request::Dismiss(q) = &request {
             self.dismiss(&owner, q)
         } else if let Request::Reevaluate(q) = &request {
             self.reevaluate(&owner, q).await
@@ -333,6 +336,8 @@ impl Backend for Joined {
                 .strip_prefix("not accepted: ")
                 .unwrap_or(match reason.as_str() {
                     "person required"
+                    | "worker not resolved"
+                    | "no matching worker"
                     | "session held"
                     | "wrong held input"
                     | "unknown session"

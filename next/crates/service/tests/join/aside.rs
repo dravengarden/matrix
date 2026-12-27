@@ -65,7 +65,7 @@ fn remove(plugins: &Catalog) -> Result<()> {
     let hash = plugins.pin("session")?.digest().to_owned();
     plugins.remove("session", &hash)
 }
-async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
+pub(super) async fn broken(plugins: &Catalog, returned: &str) -> Result<()> {
     let tmp = tempfile::tempdir()?;
     fs::write(tmp.path().join("manifest.json"),json!({"id":"session","version":"broken","actors":["session"],"requested_rights":[],"settings_schema":"{}","contract_version":"1"}).to_string())?;
     let answer = r#"{"state":"ok","log":[],"messages":[],"timers":[],"effects":[]}"#;

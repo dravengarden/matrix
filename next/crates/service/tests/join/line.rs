@@ -767,3 +767,170 @@ fn recovered_unknown_without_a_callback_still_blocks_a_second_start() {
     assert!(adapter.pending_report().unwrap().is_none());
     assert!(lab.service.reserve(SESSION).unwrap().is_none());
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bb_cold_resume_requires_fresh_admission() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+    let held = s.clone().with_admission(|_| service::join::StartGate::Held);
+    call(&held,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    assert!(held.reserve(SESSION)?.is_none());
+    let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
+    call(&s, resume.clone()).await?;
+    call(&s, resume).await?;
+    let store = Store::default();
+    let link = Link::new(
+        "node".into(),
+        account::adapter(db.clone(), s.clone(), store.clone()),
+        store.clone(),
+    );
+    let peer = Machine::new(&store, None);
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    let c = open(&link, &peer, "one", vec![]);
+    let first = s.reserve(SESSION)?.unwrap();
+    assert!(first.request().action == Action::Start);
+    unknown(first.send(&link).await?);
+    let refusal = ack("ensure:n-a", false).replace("provider package missing", "unhanded: refused");
+    peer.deliver(&link, c, &refusal, 3).unwrap();
+    s.recover(10).await?;
+    call(
+        &s,
+        json!({"tag":"resume","session":SESSION,"operation":"again"}),
+    )
+    .await?;
+    let second = s.reserve(SESSION)?.unwrap();
+    assert!(second.request().action == Action::Start);
+    assert_eq!(second.request().attempt.epoch, 2);
+    link.bind(next_epoch()).unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bb_person_ends_one_unknown_worker() -> Result<()> {
+    for (prompt, dismissed) in [(true, false), (false, false), (true, true)] {
+        let root = tempfile::tempdir()?;
+        let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+        Joined::install_events(&db)?;
+        let plugins = catalog().await?;
+        let mut s = fixture_service(db.clone(), plugins.clone(), "fixture".into());
+        let store = Store::default();
+        let link = Link::new(
+            "node".into(),
+            account::adapter(db.clone(), s.clone(), store.clone()),
+            store.clone(),
+        );
+        let peer = Machine::new(&store, None);
+        link.enroll(enrollment()).unwrap();
+        link.bind(session(SESSION, None)).unwrap();
+        let c = open(&link, &peer, "one", vec![]);
+        call(&s,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+        let start = s.reserve(SESSION)?.unwrap();
+        let mut id = start.request().attempt.attempt_id.clone();
+        unknown(start.send(&link).await?);
+        link.bind(session(SESSION, Some("w"))).unwrap();
+        peer.deliver(&link, c, &snap("w", 0, "running"), 3).unwrap();
+        if prompt {
+            peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
+                .unwrap();
+            s.recover(5).await?;
+            let p = s.reserve(SESSION)?.unwrap();
+            id = p.request().attempt.attempt_id.clone();
+            unknown(p.send(&link).await?);
+        }
+        s.recover(10).await?;
+        if dismissed {
+            peer.deliver(&link, c, &started(1, &id), 5).unwrap();
+            s.recover(11).await?;
+            peer.deliver(&link, c, &ended(2, &id), 6).unwrap();
+            super::aside::broken(&plugins, "{unexpected:'answer'}").await?;
+            assert!(s.follow(SESSION, "w", 12).await.is_err());
+            let held = history(&s).await?["summary"]["issue"]["input_id"].clone();
+            call(
+                &s,
+                json!({"tag":"dismiss","session":SESSION,"operation":"dismiss","input_id":held}),
+            )
+            .await?;
+            s = fixture_service(db.clone(), catalog().await?, "fixture".into());
+        }
+        let end = json!({"tag":"end_worker","operation":"end","session":SESSION,"attempt_id":id});
+        assert!(
+            s.execute(
+                Caller::AgentSession {
+                    session: "creator".into()
+                },
+                serde_json::from_value(end.clone())?
+            )
+            .await
+            .is_err()
+        );
+        let mut wrong = end.clone();
+        wrong["attempt_id"] = json!("another");
+        assert!(
+            s.execute(
+                Caller::Person {
+                    subject: "reader".into()
+                },
+                serde_json::from_value(wrong)?
+            )
+            .await
+            .is_err()
+        );
+        call(&s, end.clone()).await?;
+        call(&s, end.clone()).await?;
+        let control = s.reserve(SESSION)?.unwrap();
+        assert!(control.request().action == Action::StopSession);
+        unknown(control.send(&link).await?);
+        assert_eq!(peer.commands().last().unwrap()["command"], "stop_session");
+        assert!(s.reserve(SESSION)?.is_none());
+        let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
+        use service::http::Backend as _;
+        assert!(
+            s.execute(
+                Caller::Person {
+                    subject: "reader".into()
+                },
+                serde_json::from_value(resume.clone())?
+            )
+            .await
+            .is_err()
+        );
+        peer.deliver(
+            &link,
+            c,
+            &event(
+                if dismissed { 3 } else { u64::from(prompt) },
+                json!({"event":"status","state":"exited"}),
+            ),
+            6,
+        )
+        .unwrap();
+        s.recover(20).await?;
+        call(&s, resume).await?;
+        let fresh = s.reserve(SESSION)?.unwrap();
+        assert!(fresh.request().action == Action::Start);
+        assert_eq!(fresh.request().attempt.epoch, 2);
+        link.bind(next_epoch()).unwrap();
+        call(&s, end).await?;
+        assert!(s.reserve(SESSION)?.unwrap().request().action == Action::Start);
+        let sent = peer.commands().len();
+        let verdict = fresh.send(&link).await?;
+        assert!(
+            matches!(verdict, Outcome::Unknown(_)),
+            "prompt={prompt} dismissed={dismissed} {verdict:?}"
+        );
+        assert_eq!(peer.commands().len(), sent + 1);
+        assert_eq!(
+            peer.commands()
+                .iter()
+                .filter(|v| v["command"] == "stop_session")
+                .count(),
+            1
+        );
+    }
+    Ok(())
+}

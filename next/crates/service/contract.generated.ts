@@ -1,7 +1,28 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Approval, decodeApproval, type T_Queued, decodeQueued, type T_Unknown, decodeUnknown, type T_Unavailable, decodeUnavailable, type T_WaitingTag, decodeWaitingTag, type T_Body, decodeBody, type T_Detail, decodeDetail, type T_Id, decodeId, type T_Held, decodeHeld, array, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest } from "./contract.part1.generated.ts";
+import { Refusal, refusal, record, type T_Detail, decodeDetail, type T_Approval, decodeApproval, type T_Queued, decodeQueued, type T_Unknown, decodeUnknown, type T_WaitingTag, decodeWaitingTag, type T_Body, decodeBody, type T_Id, decodeId, type T_Held, decodeHeld, array, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest } from "./contract.part1.generated.ts";
 
+
+export type T_UnavailableTag = "unavailable";
+
+export function decodeUnavailableTag(raw: unknown): T_UnavailableTag | Refusal {
+  return raw === "unavailable" ? raw : refusal;
+}
+
+export type T_Unavailable = { readonly tag: T_UnavailableTag; readonly reason: T_Detail };
+
+export function decodeUnavailable(raw: unknown): T_Unavailable | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "reason"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeUnavailableTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeDetail(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { tag: v_tag, reason: v_reason };
+}
 
 export type T_Wait = T_Approval | T_Queued | T_Unknown | T_Unavailable;
 

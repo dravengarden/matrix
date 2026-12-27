@@ -198,6 +198,9 @@ impl Joined {
                 if let Some(session) = actor.strip_prefix("session:") {
                     work.entry(session.into()).or_default();
                 }
+                if actor.starts_with("end:") {
+                    self.drain_control(&actor, now)?;
+                }
                 after = actor;
             }
         }

@@ -16,26 +16,29 @@ impl Joined {
         session: &str,
         reg: &mut Registration,
     ) -> Result<Option<Restart>> {
-        if !idle::permits_idle(&reg.provider) {
-            return Ok(None);
-        }
         let turn = self
             .db
             .read(&key(session), None)?
             .context("unknown session")?;
         let state: Value = serde_json::from_str(&turn.proposal.state)?;
         let cursor = &state["cursor"];
-        if cursor["phase"] != "cold" || !cursor["queue"].as_array().is_some_and(|q| !q.is_empty()) {
+        if cursor["phase"] != "cold" {
+            ensure!(
+                cursor["phase"] != "uncertain"
+                    && cursor["phase"] != "starting"
+                    && cursor["phase"] != "writing",
+                "worker not resolved"
+            );
+            ensure!(
+                cursor["stopped"] == true,
+                "not accepted: session is not stopped"
+            );
             return Ok(None);
         }
-        let epoch = cursor["epoch"].as_u64().context("missing epoch")?;
-        if !self.db.read_with(|tx| {
-            Ok(tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=? AND epoch=? AND exited=1)",
-            (session,epoch),|r|r.get::<_,bool>(0))?)
-        })? {
-            return Ok(None);
-        }
+        ensure!(
+            matches!((self.gate)(session), StartGate::Open),
+            "not accepted: start waiting for admission"
+        );
         let pin = self
             .catalog
             .pin(&reg.provider)

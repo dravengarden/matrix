@@ -499,3 +499,29 @@ async fn repeated_long_questions_leave_state_only_after_write() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn bb_normal_end_drains_on_the_same_worker() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    let id = running(&db, &s, agent()).await?;
+    let later = json!({"tag":"prompt","session":"n-a","operation":"two","text":"later"});
+    s.execute(agent(), serde_json::from_value(later)?)
+        .await
+        .unwrap();
+    receive(
+        &db,
+        2,
+        &event(
+            1,
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        ),
+    )?;
+    s.follow("n-a", "w", 5).await?;
+    let second = s
+        .reserve("n-a")?
+        .expect("queued prompt after ordinary finish");
+    assert!(second.request().action == machine_link::Action::Prompt("later".into()));
+    assert_eq!(second.request().attempt.epoch, 1);
+    Ok(())
+}

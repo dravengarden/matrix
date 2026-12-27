@@ -42,6 +42,12 @@ enum Action {
         session: Id,
         input_id: Detail,
     },
+    /// End the exact worker of an unresolved start or prompt.
+    EndWorker {
+        operation: Id,
+        session: Id,
+        attempt_id: Id,
+    },
     /// Resume a stopped queue as a person.
     Resume { operation: Id, session: Id },
     /// Stop the specified pending prompt and keep its text.
@@ -118,6 +124,16 @@ impl From<Action> for Request {
                 operation,
                 session,
                 text,
+            }),
+            Action::EndWorker {
+                operation,
+                session,
+                attempt_id,
+            } => Self::EndWorker(EndWorker {
+                tag: EndWorkerTag::EndWorker,
+                operation,
+                session,
+                attempt_id,
             }),
             Action::Resume { operation, session } => Self::Resume(Resume {
                 tag: ResumeTag::Resume,

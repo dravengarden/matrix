@@ -286,7 +286,7 @@ impl Joined {
                 let id = self.db.read_with(|tx| {
                     Ok(tx
                         .query_row(
-                            "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                            "SELECT id FROM service_ops WHERE session=? AND attempt=? AND NOT EXISTS(SELECT 1 FROM link_targets WHERE id=service_ops.attempt AND reviewed=1)",
                             (session, &row.attempt.attempt_id),
                             |r| r.get::<_, String>(0),
                         )
