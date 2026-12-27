@@ -266,43 +266,70 @@ impl Joined {
         })
     }
 
-    pub(super) fn check_action(
-        &self,
-        session: &str,
-        reg: &Registration,
-        r: &Request,
-    ) -> Result<()> {
+    // Only unsettled attempts need a text comparison. Do not materialize
+    // completed turns and their transcript pages to accept a command.
+    fn check_prompt(&self, session: &str, text: &str) -> Result<()> {
+        use rusqlite::OptionalExtension;
         let mut after = 0;
         loop {
-            let page = self.page(session, reg, after)?;
-            match r {
-                Request::Prompt(x) => ensure!(
-                    !page.items.iter().any(|i| i.text == x.text
-                        && matches!(i.state, Visible::Unknown(_) | Visible::Sending(_))),
-                    "unknown attempt"
-                ),
-                Request::Approve(x) => {
-                    if page.items.iter().any(|i|matches!(&i.state,Visible::Running(Running{approval:Some(q),..}) if q.epoch==x.epoch && q.sequence==x.sequence && q.request==x.request && q.options.contains(&x.option))) {return Ok(())}
-                    ensure!(page.next.is_some(), "stale approval");
-                }
-                Request::Stop(x) => {
-                    if page
-                        .items
-                        .iter()
-                        .any(|i| i.prompt == x.prompt && matches!(i.state, Visible::Running(_)))
-                    {
-                        return Ok(());
-                    }
-                    ensure!(page.next.is_some(), "not running");
-                }
-                Request::Resume(_) => return Ok(()),
-                _ => bail!("invalid action"),
-            }
-            let Some(cursor) = page.next else {
+            let page = self.db.unresolved(after, 64)?;
+            if page.is_empty() {
                 return Ok(());
-            };
-            after = cursor.position;
+            }
+            for row in page {
+                after = row.cursor;
+                if row.attempt.session != session {
+                    continue;
+                }
+                let id = self.db.read_with(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                            (session, &row.attempt.attempt_id),
+                            |r| r.get::<_, String>(0),
+                        )
+                        .optional()?)
+                })?;
+                if let Some(id) = id {
+                    let body = self.message(session, &id)?;
+                    ensure!(
+                        body["first"]["text"] != text && body["prompt"]["text"] != text,
+                        "unknown attempt"
+                    );
+                }
+            }
         }
+    }
+
+    pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
+        match r {
+            Request::Prompt(x) => return self.check_prompt(session, &x.text),
+            Request::Resume(_) => return Ok(()),
+            Request::Stop(_) | Request::Approve(_) => {}
+            _ => bail!("invalid action"),
+        }
+        let latest = self
+            .db
+            .read(&key(session), None)?
+            .context("missing session")?;
+        let state: Value = serde_json::from_str(&latest.proposal.state)?;
+        let current = state["cursor"]["current"].as_str().context("not running")?;
+        let status = self.prompt_status(session, &command(current))?;
+        let Visible::Running(turn) = self.visible(session, status, &state)? else {
+            bail!("not running")
+        };
+        match r {
+            Request::Stop(x) => ensure!(x.prompt == current, "not running"),
+            Request::Approve(x) => ensure!(
+                turn.approval.is_some_and(|q| q.epoch == x.epoch
+                    && q.sequence == x.sequence
+                    && q.request == x.request
+                    && q.options.contains(&x.option)),
+                "stale approval"
+            ),
+            _ => bail!("invalid action"),
+        }
+        Ok(())
     }
 
     fn listing(&self, owner: &Principal, after: u64) -> Result<Response> {

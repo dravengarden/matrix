@@ -167,14 +167,20 @@ impl Joined {
                     reg.creation == op && reg.provider == c.provider,
                     "session already exists"
                 );
-                let admission = if self.db.item(&key(session), &command(op))?.is_some() {
-                    self.message(session, &command(op))?["admission"].clone()
+                // Host-selected start data belongs to the original receipt.
+                // A later cold start can select a different provider version.
+                let (provider, admission) = if self.db.item(&key(session), &command(op))?.is_some()
+                {
+                    let original = self.message(session, &command(op))?;
+                    (original["provider"].clone(), original["admission"].clone())
                 } else {
                     let gate = (self.gate)(session);
-                    json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)})
+                    (
+                        json!({"id":reg.provider,"enabled":true,"digest":reg.digest}),
+                        json!({"held":matches!(gate,StartGate::Held),"spaced":!matches!(gate,StartGate::Spacing),"brake":matches!(gate,StartGate::Brake)}),
+                    )
                 };
-                let mut body = json!({"tag":"create","session":session,"provider":{"id":reg.provider,"enabled":true,"digest":reg.digest},
-                    "admission":admission});
+                let mut body = json!({"tag":"create","session":session,"provider":provider,"admission":admission});
                 if let Some(text) = &c.first {
                     body["first"] = submit(text);
                 }
@@ -215,7 +221,7 @@ impl Joined {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
             if !create {
                 ensure!(!self.blocked(session)?, "session held");
-                self.check_action(session, reg, request)?;
+                self.check_action(session, request)?;
             }
             let intake = Intake {
                 input: a::Input::Message(input),

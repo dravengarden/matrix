@@ -156,3 +156,53 @@ async fn long_question_can_be_read_and_answered() -> Result<()> {
     assert!(history(&s).await?["items"][0]["state"]["approval"].is_null());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Result<()> {
+    let (_dir, db, s) = setup().await?;
+    let mut attempt = running(&db, &s, person()).await?;
+    for i in 1..=33 {
+        receive(
+            &db,
+            2 * i,
+            &event(
+                2 * i - 1,
+                json!({"event":"turn_ended","turn_id":attempt,"stop_reason":"end_turn"}),
+            ),
+        )?;
+        s.follow("n-a", "w", 3 * i + 1).await?;
+        let state: Value =
+            serde_json::from_str(&db.read("session:n-a", None)?.unwrap().proposal.state)?;
+        assert_eq!(state["prompts"], json!([]));
+        call(&s,json!({"tag":"prompt","session":"n-a","operation":format!("p{i}"),"text":format!("prompt {i}")})).await?;
+        let claim = s.reserve("n-a")?.unwrap();
+        let a = &claim.request().attempt;
+        attempt = a.attempt_id.clone();
+        s.record_result(
+            a,
+            &Outcome::Written(a::Written {
+                tag: a::WrittenTag::Written,
+            }),
+        )?;
+        s.step("n-a", 3 * i + 2).await?;
+        receive(&db, 2 * i + 1, &started(2 * i, &attempt))?;
+        s.follow("n-a", "w", 3 * i + 3).await?;
+    }
+    let last = call(
+        &s,
+        json!({"tag":"lookup","session":"n-a","operation":"p33"}),
+    )
+    .await?;
+    assert_eq!(last["record"]["items"][0]["text"], "prompt 33");
+    call(
+        &s,
+        json!({"tag":"stop","session":"n-a","operation":"stop","prompt":"p33"}),
+    )
+    .await?;
+    assert!(matches!(
+        s.reserve("n-a")?.unwrap().request().action,
+        machine_link::Action::Cancel
+    ));
+    Ok(())
+}
