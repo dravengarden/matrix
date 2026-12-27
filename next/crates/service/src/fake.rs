@@ -88,6 +88,17 @@ fn waiting(reason: Wait) -> Visible {
     })
 }
 
+fn approval(request: &str, sequence: u64) -> Visible {
+    waiting(Wait::Approval(Approval {
+        tag: ApprovalTag::Approval,
+        request: request.into(),
+        epoch: 1,
+        sequence,
+        question: "Deliver this fixture prompt?".into(),
+        options: vec!["allow".into(), "deny".into()],
+    }))
+}
+
 fn kept(reason: &str) -> Visible {
     Visible::Kept(Kept {
         tag: KeptTag::Kept,
@@ -147,18 +158,27 @@ impl Memory {
                     tag: ReadyTag::Ready,
                 }),
             };
-            self.pages.insert(
-                x.session.clone(),
-                RecordPage {
-                    tag: RecordTag::Record,
-                    summary: Summary {
-                        session: x.session.clone(),
-                        provider: x.provider.clone(),
-                        start,
-                    },
-                    items: Vec::new(),
+            let mut page = RecordPage {
+                tag: RecordTag::Record,
+                summary: Summary {
+                    session: x.session.clone(),
+                    provider: x.provider.clone(),
+                    start,
                 },
-            );
+                items: Vec::new(),
+            };
+            if let Some(first) = &x.first {
+                let state = match &page.summary.start {
+                    Start::Unknown(u) => waiting(Wait::Unknown(u.clone())),
+                    Start::Ready(_) => approval(&x.operation, 1),
+                };
+                page.items.push(Entry {
+                    prompt: x.operation.clone(),
+                    text: first.clone(),
+                    state,
+                });
+            }
+            self.pages.insert(x.session.clone(), page);
             return Ok(());
         }
         let (_, session) = request.key().expect("mutation");
@@ -215,7 +235,7 @@ impl Memory {
             }
             Request::Approve(x) => {
                 let entry = page.items.iter_mut().find(|e| matches!(&e.state,
-                    Visible::Waiting(Waiting { reason: Wait::Approval(a), .. }) if a.request == x.request
+                    Visible::Waiting(Waiting { reason: Wait::Approval(a), .. }) if a.request == x.request && a.epoch == x.epoch && a.sequence == x.sequence
                 )).ok_or_else(|| problem("request", "expected a pending request in this session", &x.request))?;
                 entry.state = match x.option.as_str() {
                     "deny" => kept("denied"),
@@ -232,10 +252,11 @@ impl Memory {
             _ => unreachable!("only prompt, stop and approve edit a page"),
         }
         // Unknown blocks later requests just like an outstanding approval.
-        if let Some(head) = page
+        if let Some((index, head)) = page
             .items
             .iter_mut()
-            .find(|e| matches!(e.state, Visible::Waiting(_)))
+            .enumerate()
+            .find(|(_, e)| matches!(e.state, Visible::Waiting(_)))
             && matches!(
                 head.state,
                 Visible::Waiting(Waiting {
@@ -244,11 +265,7 @@ impl Memory {
                 })
             )
         {
-            head.state = waiting(Wait::Approval(Approval {
-                tag: ApprovalTag::Approval,
-                request: head.prompt.clone(),
-                options: vec!["allow".into(), "deny".into()],
-            }));
+            head.state = approval(&head.prompt, index as u64 + 1);
         }
         Ok(())
     }

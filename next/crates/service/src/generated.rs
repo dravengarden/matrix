@@ -28,7 +28,10 @@ pub enum AcceptedTag {
 #[serde(deny_unknown_fields)]
 pub struct Approval {
     pub tag: ApprovalTag,
+    pub epoch: Count,
+    pub sequence: Count,
     pub request: Id,
+    pub question: Body,
     pub options: Options,
 }
 
@@ -44,6 +47,8 @@ pub struct Approve {
     pub tag: ApproveTag,
     pub operation: Id,
     pub session: Id,
+    pub epoch: Count,
+    pub sequence: Count,
     pub request: Id,
     pub option: Id,
 }
@@ -63,6 +68,8 @@ pub struct Contract {
     pub state: Response,
 }
 
+pub type Count = u64;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Create {
@@ -70,6 +77,12 @@ pub struct Create {
     pub operation: Id,
     pub session: Id,
     pub provider: Id,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present"
+    )]
+    pub first: Option<Body>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]

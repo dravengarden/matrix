@@ -39,6 +39,19 @@ fn id(field: &str, value: &str) -> Result<(), Problem> {
     }
 }
 
+const MAX_COUNT: u64 = 9_007_199_254_740_991;
+
+fn text(field: &str, value: &str) -> Result<(), Problem> {
+    if value.trim().is_empty() || value.chars().count() > 8192 {
+        return Err(problem(
+            field,
+            "nonblank, at most 8192 characters",
+            &format!("{} bytes", value.len()),
+        ));
+    }
+    Ok(())
+}
+
 impl Request {
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
@@ -56,22 +69,31 @@ impl Request {
             id("session", session)?;
         }
         match self {
-            Self::Create(x) => id("provider", &x.provider),
-            Self::Prompt(x) if x.text.trim().is_empty() || x.text.chars().count() > 8192 => {
-                Err(problem(
-                    "text",
-                    "nonblank, at most 8192 characters",
-                    &format!("{} bytes", x.text.len()),
-                ))
+            Self::Create(x) => {
+                id("provider", &x.provider)?;
+                if let Some(first) = &x.first {
+                    text("first", first)?;
+                }
+                Ok(())
             }
+            Self::Prompt(x) => text("text", &x.text),
             Self::Stop(x) => id("prompt", &x.prompt),
             Self::Approve(x) => {
+                for (field, count) in [("epoch", x.epoch), ("sequence", x.sequence)] {
+                    if count > MAX_COUNT {
+                        return Err(problem(
+                            field,
+                            "expected a safe integer",
+                            &count.to_string(),
+                        ));
+                    }
+                }
                 id("request", &x.request)?;
                 id("option", &x.option)
             }
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
-            Self::ListSessions(_) | Self::Prompt(_) => Ok(()),
+            Self::ListSessions(_) => Ok(()),
         }
     }
 }
@@ -101,6 +123,9 @@ fn valid_item(item: &Entry) -> bool {
                 Wait::Unknown(y) => valid_detail(&y.link),
                 Wait::Approval(y) => {
                     id("request", &y.request).is_ok()
+                        && y.epoch <= MAX_COUNT
+                        && y.sequence <= MAX_COUNT
+                        && text("question", &y.question).is_ok()
                         && (1..=16).contains(&y.options.len())
                         && y.options.iter().all(|o| id("option", o).is_ok())
                 }

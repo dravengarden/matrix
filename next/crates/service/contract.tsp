@@ -1,6 +1,7 @@
 namespace Service;
 
 alias Id = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-", 128>;
+alias Count = Int<0, 9007199254740991>;
 alias Body = Text<8192>;
 alias Detail = Text<512>;
 alias CreateTag = "create";
@@ -10,10 +11,10 @@ alias ApproveTag = "approve";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; }
+model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; first?: Body; }
 model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
-model Approve { tag: ApproveTag; operation: Id; session: Id; request: Id; option: Id; }
+model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
 model ListSessions { tag: ListTag; }
 model History { tag: HistoryTag; session: Id; }
 model Reasons { tag: ReasonsTag; session: Id; }
@@ -29,7 +30,7 @@ alias Sessions = List<Summary, 64>;
 
 alias ApprovalTag = "approval";
 alias QueuedTag = "queued";
-model Approval { tag: ApprovalTag; request: Id; options: Options; }
+model Approval { tag: ApprovalTag; epoch: Count; sequence: Count; request: Id; question: Body; options: Options; }
 alias Options = List<Id, 16>;
 model Queued { tag: QueuedTag; }
 union Wait { Approval, Queued, Unknown }

@@ -22,6 +22,8 @@ enum Action {
         operation: Id,
         session: Id,
         provider: Id,
+        #[arg(allow_hyphen_values = true)]
+        first: Option<Body>,
     },
     /// Submit text once. Its operation ID identifies the prompt in history.
     Prompt {
@@ -42,6 +44,8 @@ enum Action {
         session: Id,
         request: Id,
         option: Id,
+        epoch: Count,
+        sequence: Count,
     },
     /// Show sessions and their start status.
     List,
@@ -58,11 +62,13 @@ impl From<Action> for Request {
                 operation,
                 session,
                 provider,
+                first,
             } => Self::Create(Create {
                 tag: CreateTag::Create,
                 operation,
                 session,
                 provider,
+                first,
             }),
             Action::Prompt {
                 operation,
@@ -89,12 +95,16 @@ impl From<Action> for Request {
                 session,
                 request,
                 option,
+                epoch,
+                sequence,
             } => Self::Approve(Approve {
                 tag: ApproveTag::Approve,
                 operation,
                 session,
                 request,
                 option,
+                epoch,
+                sequence,
             }),
             Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
             Action::History { session } => Self::History(History {

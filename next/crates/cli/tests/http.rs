@@ -78,7 +78,7 @@ impl Server {
 const CREATE: &[&str] = &["create", "c", "s", "fixture"];
 const FIRST: &[&str] = &["prompt", "p", "s", "  one\n🫧  "];
 const SECOND: &[&str] = &["prompt", "q", "s", "two"];
-const APPROVE: &[&str] = &["approve", "a", "s", "p", "allow"];
+const APPROVE: &[&str] = &["approve", "a", "s", "p", "allow", "1", "1"];
 
 #[tokio::test]
 async fn every_accepted_prompt_has_one_state_and_full_text() {
@@ -90,20 +90,23 @@ async fn every_accepted_prompt_has_one_state_and_full_text() {
     );
     s.accept(FIRST).await;
     s.accept(SECOND).await;
-    s.refuse(&["approve", "early", "s", "q", "allow"], "request")
-        .await;
-    s.refuse(&["approve", "bad", "s", "p", "other"], "option")
+    s.refuse(
+        &["approve", "early", "s", "q", "allow", "1", "2"],
+        "request",
+    )
+    .await;
+    s.refuse(&["approve", "bad", "s", "p", "other", "1", "1"], "option")
         .await;
     let items = s.page("history").await;
     assert_eq!(items.len(), 2);
     assert_eq!(
         items[0]["state"]["reason"],
-        json!({"tag":"approval","request":"p","options":["allow","deny"]})
+        json!({"tag":"approval","request":"p","epoch":1,"sequence":1,"question":"Deliver this fixture prompt?","options":["allow","deny"]})
     );
     assert_eq!(items[1]["state"]["reason"]["tag"], "queued");
     s.accept(APPROVE).await;
     s.accept(&["stop", "b", "s", "q"]).await;
-    s.refuse(&["approve", "late", "s", "q", "allow"], "request")
+    s.refuse(&["approve", "late", "s", "q", "allow", "1", "2"], "request")
         .await;
     s.refuse(&["stop", "again", "s", "p"], "prompt").await;
     let history = s.page("history").await;
@@ -130,11 +133,15 @@ async fn concurrent_replay_does_not_duplicate_or_retarget() {
     s.accept(SECOND).await;
     s.accept(APPROVE).await;
     s.accept(APPROVE).await;
-    s.refuse(&["approve", "a", "s", "q", "allow"], "operation")
+    s.refuse(&["approve", "a", "s", "q", "allow", "1", "2"], "operation")
         .await;
-    s.refuse(&["approve", "again", "s", "p", "allow"], "request")
+    s.refuse(
+        &["approve", "again", "s", "p", "allow", "1", "1"],
+        "request",
+    )
+    .await;
+    s.accept(&["approve", "d", "s", "q", "deny", "1", "2"])
         .await;
-    s.accept(&["approve", "d", "s", "q", "deny"]).await;
     let rows = s.page("history").await;
     assert_eq!(rows.len(), 2);
     assert_eq!(rows[0]["text"], FIRST[3]);
@@ -157,8 +164,11 @@ async fn uncertainty_is_visible_without_a_second_draft_or_send() {
     s.accept(FIRST).await;
     s.accept(SECOND).await;
     s.refuse(&["stop", "st", "s", "p"], "prompt").await;
-    s.refuse(&["approve", "retry", "s", "p", "allow"], "request")
-        .await;
+    s.refuse(
+        &["approve", "retry", "s", "p", "allow", "1", "1"],
+        "request",
+    )
+    .await;
     let rows = s.page("reasons").await;
     assert_eq!(rows.len(), 2);
     assert_eq!(
@@ -249,4 +259,30 @@ async fn a_bad_receipt_or_redirect_is_unknown_and_never_retried() {
         assert!(error.contains("outcome unknown for p"));
         assert_eq!(count.load(Ordering::Relaxed), 1);
     }
+}
+
+#[tokio::test]
+async fn create_preserves_first_text_and_only_its_exact_approval_can_settle_it() {
+    let create = &["create", "c", "s", "fixture", "begin here"];
+    let s = Server::fixture(Fixture::Normal).await;
+    s.accept(create).await;
+    s.accept(create).await;
+    for (epoch, sequence) in [("2", "1"), ("1", "2")] {
+        s.refuse(
+            &["approve", "stale", "s", "c", "allow", epoch, sequence],
+            "request",
+        )
+        .await;
+    }
+    s.accept(&["approve", "a", "s", "c", "allow", "1", "1"])
+        .await;
+    let items = s.page("history").await;
+    assert_eq!(items.len(), 1);
+    assert_eq!(items[0]["text"], "begin here");
+    assert_eq!(items[0]["state"]["tag"], "delivered");
+    let lost = Server::fixture(Fixture::LostStart).await;
+    lost.accept(create).await;
+    let pending = lost.page("reasons").await;
+    assert_eq!(pending[0]["text"], "begin here");
+    assert_eq!(pending[0]["state"]["reason"]["tag"], "unknown");
 }

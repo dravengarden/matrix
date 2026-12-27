@@ -38,22 +38,31 @@ export function decodeAcceptedTag(raw: unknown): T_AcceptedTag | Refusal {
   return raw === "accepted" ? raw : refusal;
 }
 
-export type T_Approval = { readonly tag: T_ApprovalTag; readonly request: T_Id; readonly options: T_Options };
+export type T_Approval = { readonly tag: T_ApprovalTag; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly question: T_Body; readonly options: T_Options };
 
 export function decodeApproval(raw: unknown): T_Approval | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "request", "options"];
+  const keys: readonly string[] = ["tag", "epoch", "sequence", "request", "question", "options"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   if (!Object.hasOwn(raw, "tag")) return refusal;
   const v_tag = decodeApprovalTag(raw["tag"]);
   if (v_tag instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "epoch")) return refusal;
+  const v_epoch = decodeCount(raw["epoch"]);
+  if (v_epoch instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "sequence")) return refusal;
+  const v_sequence = decodeCount(raw["sequence"]);
+  if (v_sequence instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "request")) return refusal;
   const v_request = decodeId(raw["request"]);
   if (v_request instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "question")) return refusal;
+  const v_question = decodeBody(raw["question"]);
+  if (v_question instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "options")) return refusal;
   const v_options = decodeOptions(raw["options"]);
   if (v_options instanceof Refusal) return refusal;
-  return { tag: v_tag, request: v_request, options: v_options };
+  return { tag: v_tag, epoch: v_epoch, sequence: v_sequence, request: v_request, question: v_question, options: v_options };
 }
 
 export type T_ApprovalTag = "approval";
@@ -62,11 +71,11 @@ export function decodeApprovalTag(raw: unknown): T_ApprovalTag | Refusal {
   return raw === "approval" ? raw : refusal;
 }
 
-export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; readonly session: T_Id; readonly request: T_Id; readonly option: T_Id };
+export type T_Approve = { readonly tag: T_ApproveTag; readonly operation: T_Id; readonly session: T_Id; readonly epoch: T_Count; readonly sequence: T_Count; readonly request: T_Id; readonly option: T_Id };
 
 export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "request", "option"];
+  const keys: readonly string[] = ["tag", "operation", "session", "epoch", "sequence", "request", "option"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   if (!Object.hasOwn(raw, "tag")) return refusal;
   const v_tag = decodeApproveTag(raw["tag"]);
@@ -77,13 +86,19 @@ export function decodeApprove(raw: unknown): T_Approve | Refusal {
   if (!Object.hasOwn(raw, "session")) return refusal;
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "epoch")) return refusal;
+  const v_epoch = decodeCount(raw["epoch"]);
+  if (v_epoch instanceof Refusal) return refusal;
+  if (!Object.hasOwn(raw, "sequence")) return refusal;
+  const v_sequence = decodeCount(raw["sequence"]);
+  if (v_sequence instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "request")) return refusal;
   const v_request = decodeId(raw["request"]);
   if (v_request instanceof Refusal) return refusal;
   if (!Object.hasOwn(raw, "option")) return refusal;
   const v_option = decodeId(raw["option"]);
   if (v_option instanceof Refusal) return refusal;
-  return { tag: v_tag, operation: v_operation, session: v_session, request: v_request, option: v_option };
+  return { tag: v_tag, operation: v_operation, session: v_session, epoch: v_epoch, sequence: v_sequence, request: v_request, option: v_option };
 }
 
 export type T_ApproveTag = "approve";
@@ -120,11 +135,24 @@ export function decodeContract(raw: unknown): T_Contract | Refusal {
   return { command: v_command, state: v_state };
 }
 
-export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id };
+export type T_Count = number & { readonly [brand]: "Service.Count" };
+
+export function isCount(raw: unknown): raw is T_Count {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 9007199254740991;
+}
+export function makeCount(raw: unknown): T_Count | Refusal {
+  return isCount(raw) ? raw : refusal;
+}
+
+export function decodeCount(raw: unknown): T_Count | Refusal {
+  return makeCount(raw);
+}
+
+export type T_Create = { readonly tag: T_CreateTag; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly first?: T_Body };
 
 export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "provider"];
+  const keys: readonly string[] = ["tag", "operation", "session", "provider", "first"];
   if (Object.keys(raw).some(k => !keys.includes(k))) return refusal;
   if (!Object.hasOwn(raw, "tag")) return refusal;
   const v_tag = decodeCreateTag(raw["tag"]);
@@ -138,7 +166,9 @@ export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!Object.hasOwn(raw, "provider")) return refusal;
   const v_provider = decodeId(raw["provider"]);
   if (v_provider instanceof Refusal) return refusal;
-  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider };
+  const v_first = Object.hasOwn(raw, "first") ? decodeBody(raw["first"]) : undefined;
+  if (v_first instanceof Refusal) return refusal;
+  return { tag: v_tag, operation: v_operation, session: v_session, provider: v_provider, ...(v_first === undefined ? {} : { first: v_first }) };
 }
 
 export type T_CreateTag = "create";
