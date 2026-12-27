@@ -636,6 +636,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         }
         Ok(())
     }
+    fn questions_ended(&self, v: &View, requests: &[String]) -> Result<bool, Error> {
+        self.db()
+            .read_with(|tx| super::answers::ended(tx, v, requests))
+            .map_err(storage)
+    }
     fn hibernated(&self, v: &View, last: u64) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         self.db().write_with(|tx|{
