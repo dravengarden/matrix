@@ -43,6 +43,7 @@ class Host(story.Trial):
                 op = json.loads(data).get("operation")
                 if op and json.loads(data)["tag"] != "lookup":
                     lookup = json.dumps(dict(tag="lookup", session="n-test", operation=op))
+                    print("HTTP 500",self.root,op,"checking original ID",file=sys.stderr)
                     found = self.request(path, lookup)
                     print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)
             assert response.status == 200, (path, response.status, body[:250])
@@ -146,6 +147,13 @@ class Host(story.Trial):
                                     launch.update(provider_generation_digest=story.DIGEST,
                                                   provider_auth_generation=1)
                                     raw = json.dumps(packet)
+                            # Delay only the guest link. The worker must
+                            # remain free to replay turn_started after a cut.
+                            if (self.local and inner.get("type") == "worker_event"
+                                    and inner["event"]["event"] == "update"):
+                                while not self.queued_prompt.wait(.02):
+                                    if killed.is_set():
+                                        return
                             self.last_frame = time.monotonic()
                             host.send(raw)
                     except Exception as e:
@@ -164,7 +172,10 @@ class Host(story.Trial):
                 if isinstance(e,(AssertionError,IndexError)):
                     self.error = e
         finally:
-            peer.close_socket()
+            # The relay remains alive when only the service is killed.
+            # Do not discard a queued command by resetting the Machine TCP
+            # socket while a reply is arriving.
+            peer.close()
 
     def listen(self, addr):
         trial = self
@@ -172,6 +183,9 @@ class Host(story.Trial):
             def do_POST(self):
                 assert self.path == "/api/machine/enroll"
                 body = self.rfile.read(int(self.headers["Content-Length"]))
+                # Enrollment can arrive during a startup cut. Forward
+                # only once, to the listener of the running process.
+                assert trial.ready.wait(15)
                 reply = json.dumps(trial.request(self.path,body)).encode()
                 self.send_response(200)
                 self.send_header("Content-Length",str(len(reply)))
@@ -200,6 +214,7 @@ class Host(story.Trial):
         self.path = self.root/"ledger/ledger.sqlite"
         self.killed = threading.Event()
         self.ready = threading.Event()
+        self.queued_prompt = threading.Event()
         self.runner = threading.current_thread()
         self.local = self.root != Path.cwd()
         self.machine = None
@@ -222,8 +237,8 @@ class Host(story.Trial):
         self.root.mkdir()
         (self.root/"state").mkdir()
         self.setup()
-        if sys.argv[3] not in ("race", "overlap"):
-            (self.root/"hold-question").touch()
+        if sys.argv[3] in ("race", "overlap"):
+            self.queued_prompt.set()
         with contextlib.ExitStack() as self.stack:
             if self.cut:
                 (self.root/"cut").write_text(str(self.cut))
@@ -246,7 +261,7 @@ class Host(story.Trial):
         # has a receipt. A restart can also find the turn already finished.
         if not self.restarted:
             assert self.state["items"][1]["state"]["tag"] == "waiting"
-        (self.root/"queued").touch()
+        self.queued_prompt.set()
         super().queued()
 
     def launch(self):
