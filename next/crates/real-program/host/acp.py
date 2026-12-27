@@ -49,7 +49,14 @@ for line in sys.stdin:
                 time.sleep(.02)
         send(method="session/update", params=dict(sessionId=session, update=dict(
             sessionUpdate="agent_message_chunk", content=dict(type="text", text="answer " + name))))
-        if name == "first" and (root/"suspend").exists():
+        if name == "first" and (root/"crash").exists():
+            data = dict(codexErrorInfo="contextWindowExceeded")
+            if (root/"uncertain").exists():
+                # The release worker allocates its own uncertainty sequence.
+                data["cowboy"] = dict(uncertain_effect="fixture")
+            send(id=turn, error=dict(code=-32603, message="Internal error", data=data))
+            turn = None
+        elif name == "first" and (root/"suspend").exists():
             send(id=turn, error=dict(code=-32603, message="Internal error",
                                      data=dict(codexErrorInfo="misalignmentPolicyViolation")))
             turn = None
@@ -60,6 +67,9 @@ for line in sys.stdin:
                          dict(kind="reject_once", optionId="no", name="Reject")]))
             if (root/"remote").exists():
                 (root/"produced").touch()
+        elif name == "first" and (root/"idle").exists():
+            send(id=turn,result=dict(stopReason="end_turn"))
+            turn = None
         elif name == "second" and (root/"thread-story").exists():
             send(id=turn, result=dict(stopReason="end_turn"))
             turn = None

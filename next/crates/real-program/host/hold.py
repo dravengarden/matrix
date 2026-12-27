@@ -10,29 +10,32 @@ from guest import Refused
 def suspension(installed, base, source):
     class Hold(installed):
         ending = None
-        sleeping = False
+        drained = False
         released = False
 
         def send(self, raw):
             cmd = json.loads(raw).get("frame", {}).get("command", {})
-            if cmd.get("command") == "hibernate_session":
+            if cmd.get("command") == "drain_crashed_worker":
                 assert self.ending is None
-                assert cmd["expected_worker_epoch"] == self.snapshot["worker_epoch"]
+                assert cmd["worker_epoch"] == self.snapshot["worker_epoch"]
+                assert cmd["acknowledged_uncertain_sequence"] == 0
+                self.epoch = cmd["worker_epoch"]
+                print("drain requested",file=sys.stderr)
                 self.ending = cmd["command_id"]
                 self.ws.send(raw)
                 return
             if cmd.get("command") == "ensure_session" and self.writes:
-                assert self.released and self.sleeping and not self.pid.exists()
+                assert self.released and self.drained and not self.pid.exists()
                 assert cmd["session"]["agent_session_id"] == "guest-thread-codex"
             super().send(raw)
 
         def observe(self, frame):
             super().observe(frame)
-            if self.ending and frame.get("type") == "snapshot":
-                worker = frame["worker"]
-                if worker["state"] == "exited":
-                    assert worker["exit_detail"] == "hibernated"
-                    self.sleeping = True
+            if frame.get("type") == "crashed_worker_drained":
+                assert self.ending and frame["worker_epoch"] == self.epoch
+                assert frame["session_id"] == "n-test" and not self.drained
+                self.drained = True
+                print("drain confirmed",file=sys.stderr)
 
         def admin(self, tag="status", **args):
             return self.request("/v1/account", json.dumps(dict(tag=tag, **args)))["holds"]
@@ -53,12 +56,12 @@ def suspension(installed, base, source):
             assert all(h["releasable"] for h in holds)
             print("person holds", [h["reason"] for h in holds], file=sys.stderr)
             try:
-                self.wait_for(lambda: self.sleeping and not self.pid.exists(), 35)
+                self.wait_for(lambda: self.drained and not self.pid.exists(), 35)
             except AssertionError:
                 self.input("inspect")
                 live = (self.pid/"exe").exists() and (self.pid/"exe").samefile("/etc/release-worker")
                 summary = self.state["sessions"][0]
-                print("suspension failure", dict(worker_process_live=live, hibernated=self.sleeping,
+                print("suspension failure", dict(worker_process_live=live, drained=self.drained,
                       end_requested=self.ending is not None, worker_shown=bool(summary.get("worker")),
                       issue_shown=bool(summary.get("issue")), calls=calls(self.root)), file=sys.stderr)
                 raise

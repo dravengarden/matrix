@@ -17,6 +17,8 @@ assert provider in ("codex", "antigravity")
 root = Path("/run/user/1000/story")/provider
 assert Path(args[args.index("--socket")+1]) == root/"broker"
 assert args[args.index("--session-id")+1] == "n-test"
+if (root/"local-gap").exists():
+    args[args.index("--socket")+1] = str(root/"peer.sock")
 source = Path(os.environ["COWBOY_PROVIDER_PACKAGE_PATH"])
 assert source.samefile(root/"state/plugins"/provider/"active/content/package.cowboy-provider")
 # The Machine has checked the signed release. Give the worker a private

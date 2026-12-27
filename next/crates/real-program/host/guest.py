@@ -54,6 +54,8 @@ class Host(story.Trial):
                     found = self.request(path, lookup)
                     print("outcome unknown", self.root, op, "lookup", found, file=sys.stderr)
             if response.status == 409:
+                if path == "/v1/account" and not body:
+                    raise Refused("account conflict")
                 raise Refused(json.loads(body)["rule"])
             assert response.status == 200, (path, response.status, body[:250])
             return json.loads(body)
@@ -116,7 +118,8 @@ class Host(story.Trial):
             items = self.request("/v1/commands",'{"tag":"history","session":"n-test"}')["items"] if listing else []
             with contextlib.closing(sqlite3.connect(self.path.as_uri()+"?mode=ro", uri=True)) as db:
                 events = [json.loads(row[0])["frame"]["event"] for row in db.execute(
-                    "SELECT frame FROM transcript_events WHERE session='n-test' ORDER BY seq")]
+                    "SELECT frame FROM transcript_events LEFT JOIN transcript_numbers USING(session,epoch,seq) "
+                    "WHERE session='n-test' ORDER BY number NULLS LAST, epoch, seq")]
                 attempts = list(db.execute("SELECT attempt_id FROM attempts ORDER BY number"))
             self.state = dict(items=items, sessions=listing, events=events, attempts=attempts)
         except Exception:
