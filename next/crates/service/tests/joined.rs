@@ -176,7 +176,7 @@ async fn story() -> Result<()> {
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
 
     let store = Store::default();
-    let account = account::Adapter::new(db.clone(), store.clone());
+    let account = account::adapter(db.clone(), service.clone(), store.clone());
     let link = machine_link::Link::new("node".into(), account, store.clone());
     let peer = Machine::new(&store, None);
     link.enroll(enrollment()).unwrap();
@@ -187,11 +187,12 @@ async fn story() -> Result<()> {
     feed(inventory(vec![]));
     let send = || async {
         let claim = service.reserve("n-a")?.expect("expected committed effect");
-        let attempt = store.approve(claim.request().clone());
+        let attempt = claim.request().attempt.clone();
         assert_eq!(&attempt, &claim.request().attempt);
         assert_eq!(claim.by(), account_authority::By::Person);
-        assert!(service.reserve("n-a")?.is_none());
+        assert!(db.attempt(&attempt.attempt_id)?.is_none());
         assert!(matches!(claim.send(&link).await?, Outcome::Unknown(_)));
+        assert!(service.reserve("n-a")?.is_none());
         Ok::<_, anyhow::Error>(attempt)
     };
     let start = send().await?;
@@ -468,7 +469,12 @@ fn refusal_scope() -> Result<()> {
     use machine_link::Ledger;
     let home = tempfile::tempdir()?;
     let db = Journal::create(&home.path().join("db"), &home.path().join("witness"))?;
-    let mut adapter = account::Adapter::new(db, Store::default());
+    Joined::install_events(&db)?;
+    let mut adapter = account::adapter(
+        db.clone(),
+        fixture_service(db, Arc::default(), "fixture".into()),
+        Store::default(),
+    );
     let mut binding = session("n-a", Some("w"));
     binding.launch.provider = "codex".into();
     let mut view = machine_link::View::new(binding).unwrap();
@@ -621,3 +627,24 @@ fn refusal_requires_the_current_worker_and_turn() -> Result<()> {
     }
     Ok(())
 }
+
+// Actor-only fixtures inject a claim directly. The Machine story uses the real writer.
+fn fixture_claim(db: &Journal, s: &Joined, session: &str) -> Result<service::join::Reservation> {
+    let candidate = s.reserve(session)?.unwrap();
+    let a = &candidate.request().attempt;
+    let (stored, _) = db.claim(
+        "fixture",
+        &format!("session:{session}"),
+        None,
+        &a::AttemptRef {
+            attempt_id: a.attempt_id.clone(),
+            session: session.into(),
+            epoch: a.epoch,
+        },
+    )?;
+    assert_eq!(stored, *a);
+    Ok(candidate)
+}
+
+#[path = "join/line.rs"]
+mod line;

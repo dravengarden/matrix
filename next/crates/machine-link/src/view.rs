@@ -44,7 +44,8 @@ pub struct Receipt {
     pub reviewed: bool,
 }
 
-#[derive(Clone, PartialEq)]
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct View {
     pub binding: Session,
     pub position: u64,

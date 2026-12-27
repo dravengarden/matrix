@@ -1,0 +1,523 @@
+//! Scripted frames with real SQLite reservations, transcript and account authority.
+use super::*;
+use a::Attempt;
+use machine_link::{Action, Connection, Error, Ledger as _, Link};
+type Line = Link<account::Adapter>;
+const SESSION: &str = "n-a";
+const ACTOR: &str = "session:n-a";
+
+fn run<T>(f: impl Future<Output = T>) -> T {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+        .block_on(f)
+}
+struct Lab {
+    root: tempfile::TempDir,
+    db: Journal,
+    service: Joined,
+    cat: Arc<Catalog>,
+    store: Store,
+}
+impl Lab {
+    fn line(&self) -> Line {
+        Link::new(
+            "node".into(),
+            account::adapter(self.db.clone(), self.service.clone(), self.store.clone()),
+            self.store.clone(),
+        )
+    }
+    fn reopen(self) -> Self {
+        let Self {
+            root,
+            db,
+            service,
+            cat,
+            store,
+        } = self;
+        drop(service);
+        drop(db);
+        let db = Journal::open(&root.path().join("db"), &root.path().join("stamp")).unwrap();
+        let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+        Self {
+            root,
+            db,
+            service,
+            cat,
+            store,
+        }
+    }
+    fn peer(&self) -> Machine {
+        Machine::new(&self.store, None)
+    }
+    fn state(&self) -> account_authority::State {
+        account::state(&self.db).unwrap()
+    }
+    fn receipt(&self, id: &str) -> Option<Outcome> {
+        self.db.attempt(id).unwrap().and_then(|r| r.2)
+    }
+    // Feed the same native checks as a Pack proposal, with deterministic IDs.
+    fn effect(&self, id: &str, action: Action) -> Attempt {
+        let epoch = self
+            .db
+            .read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT body FROM link_views WHERE session=?",
+                    [SESSION],
+                    |r| r.get::<_, Vec<u8>>(0),
+                )?)
+            })
+            .unwrap();
+        let epoch = serde_json::from_slice::<machine_link::View>(&epoch)
+            .unwrap()
+            .binding
+            .epoch;
+        let mut payload = json!({"session":SESSION,"epoch":epoch,"attempt_id":id});
+        let digest = self.cat.pin("fixture").unwrap().digest().to_string();
+        let (kind, class, input) = match &action {
+            Action::Start => {
+                payload["provider"] = json!({"id":"fixture","enabled":true,"digest":digest});
+                (
+                    "start_worker",
+                    "lookup",
+                    json!({"tag":"create","provider":payload["provider"],"admission":{"held":false,"spaced":true,"brake":false}}),
+                )
+            }
+            Action::Prompt(text) => {
+                payload["prompt"] = json!({"prompt":id,"text_id":id});
+                (
+                    "write_prompt",
+                    "lookup",
+                    json!({"tag":"submit","prompt":{"id":id,"by":"person","text":text}}),
+                )
+            }
+            Action::Cancel => {
+                let target = id.split('-').nth(1).unwrap();
+                payload["running"] = json!(target);
+                (
+                    "stop",
+                    "never_repeat",
+                    json!({"tag":"stop","prompt":target}),
+                )
+            }
+            _ => unreachable!(),
+        };
+        let mut db = self.db.clone();
+        let input_id = format!("command:{id}");
+        let revision = db
+            .read(ACTOR, None)
+            .unwrap()
+            .map_or(0, |t| t.expected_rev + 1);
+        let turn:a::Turn=serde_json::from_value(json!({"actor":ACTOR,"expected_rev":revision,"source_pos":revision+1,"input_id":input_id,
+ "proposal":{"state":"v","log":[],"messages":[],"timers":[],"effects":[{"effect_id":id,"kind":kind,"class":class,"payload":payload.to_string()}]}})).unwrap();
+        db.accept(
+            ACTOR,
+            &input_id,
+            &a::Input::Message(a::Message {
+                tag: a::MessageTag::Message,
+                payload: input.to_string(),
+            }),
+        )
+        .unwrap();
+        let owner = json!({"Person":"reader"});
+        assert_eq!(
+            db.commit_with(turn, |tx| {
+                if action == Action::Start {
+                    tx.execute(
+                        "INSERT OR REPLACE INTO service_runs(session,revision,epoch) VALUES(?,?,?)",
+                        (SESSION, revision + 1, epoch),
+                    )?;
+                    let reg =
+                        json!({"owner":owner,"provider":"fixture","digest":digest,"creation":id});
+                    tx.execute(
+                        "INSERT OR REPLACE INTO service_sessions VALUES(?,?)",
+                        (SESSION, serde_json::to_vec(&reg)?),
+                    )?;
+                }
+                if matches!(action, Action::Prompt(_)) {
+                    tx.execute(
+                        "INSERT INTO service_ops VALUES(?,?,?,?)",
+                        (SESSION, input_id, serde_json::to_vec(&owner)?, id),
+                    )?;
+                }
+                Ok(())
+            })
+            .unwrap(),
+            a::Commit::Committed
+        );
+        let candidate = self.service.reserve(SESSION).unwrap().unwrap();
+        assert!(candidate.request().action == action);
+        candidate.request().attempt.clone()
+    }
+}
+fn open(link: &Line, peer: &Machine, id: &str, workers: Vec<Value>) -> Connection {
+    let c = link.connect(peer.clone(), challenge(id), 0).unwrap();
+    peer.deliver(link, c, &hello(id).to_string(), 1).unwrap();
+    peer.deliver(link, c, &inventory(workers), 2).unwrap();
+    c
+}
+fn setup(ready: bool) -> (Lab, Line) {
+    let root = tempfile::tempdir().unwrap();
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp")).unwrap();
+    Joined::install_events(&db).unwrap();
+    let cat = run(catalog()).unwrap();
+    let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
+    let lab = Lab {
+        root,
+        db,
+        service,
+        cat,
+        store: Store::default(),
+    };
+    let link = lab.line();
+    link.enroll(enrollment()).unwrap();
+    link.bind(session(SESSION, None)).unwrap();
+    if ready {
+        let peer = lab.peer();
+        let c = open(&link, &peer, "setup", vec![]);
+        let start = lab.effect("initial", Action::Start);
+        unknown(run(link.start(&start)));
+        assert_eq!(peer.commands().len(), 1);
+        link.bind(session(SESSION, Some("w"))).unwrap();
+        peer.deliver(&link, c, &snap("w", 1, "running"), 3).unwrap();
+        peer.deliver(&link, c, &event(0, json!({"event":"ready"})), 4)
+            .unwrap();
+        link.disconnect(c).unwrap();
+    }
+    (lab, link)
+}
+fn unknown(o: Outcome) {
+    assert!(matches!(o, Outcome::Unknown(_)), "{o:?}");
+}
+fn written(o: Outcome) {
+    assert!(matches!(o, Outcome::Written(_)), "{o:?}");
+}
+fn ended(n: u64, id: &str) -> String {
+    event(
+        n,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"done"}),
+    )
+}
+fn snap(epoch: &str, seq: u64, state: &str) -> String {
+    let mut w = worker(0);
+    w["worker_epoch"] = json!(epoch);
+    w["last_runtime_seq"] = json!(seq);
+    w["state"] = json!(state);
+    frame(json!({"type":"snapshot","worker":w}))
+}
+fn ack(id: &str, accepted: bool) -> String {
+    frame(
+        json!({"type":"command_ack","session_id":SESSION,"command_id":id,"accepted":accepted,"reason":if accepted{None}else{Some("provider package missing")}}),
+    )
+}
+fn next_epoch() -> Session {
+    let mut v = session(SESSION, None);
+    v.epoch += 1;
+    v
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn offline_and_held_wait_without_claiming() {
+    let (lab, link) = setup(false);
+    let a = lab.effect("start", Action::Start);
+    let send = || run(lab.service.reserve(SESSION).unwrap().unwrap().send(&link)).unwrap();
+    assert!(matches!(send(),Outcome::NotWritten(n) if n.proof=="waiting-offline"));
+    assert!(lab.db.attempt(&a.attempt_id).unwrap().is_none());
+    let peer = lab.peer();
+    open(&link, &peer, "live", vec![]);
+    let b = account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone());
+    b.authority().hold("fixture", "hold").unwrap();
+    let held = Link::new("node".into(), b, lab.store.clone());
+    open(&held, &peer, "hold", vec![]);
+    let out = run(lab.service.reserve(SESSION).unwrap().unwrap().send(&held)).unwrap();
+    assert!(matches!(out,Outcome::NotWritten(n) if n.proof=="waiting-admission"));
+    assert!(lab.db.attempt("start").unwrap().is_none());
+    assert!(peer.commands().is_empty());
+}
+#[test]
+#[ignore = "staged Pack"]
+fn t1_reopen_reports_committed_end() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    let c = open(&link, &peer, "first", vec![worker(0)]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    unknown(run(link.write(&a, "t")));
+    peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+    // Invalidate the authority before the event so its report cannot commit.
+    account_authority::Store::take(&lab.db, "fixture").unwrap();
+    assert_eq!(
+        peer.deliver(&link, c, &ended(2, "a"), 4),
+        Err(Error::Account)
+    );
+    assert!(lab.state().sessions[SESSION].turn.is_some());
+    drop(link);
+    let lab = lab.reopen();
+    let next = lab.line();
+    let c = open(&next, &peer, "second", vec![worker(2)]);
+    assert!(lab.state().sessions[SESSION].turn.is_none());
+    peer.deliver(&next, c, &ended(2, "a"), 5).unwrap();
+    let b = lab.effect("b", Action::Prompt("u".into()));
+    unknown(run(next.write(&b, "u")));
+    assert_eq!(peer.commands().len(), 2);
+}
+#[test]
+#[ignore = "staged Pack"]
+fn t2_event_and_snapshot_before_first_byte() {
+    for raw in [
+        event(1, json!({"event":"context_usage","used":1,"size":2})),
+        snap("w", 1, "running"),
+    ] {
+        let (lab, link) = setup(true);
+        let peer = lab.peer();
+        let c = open(&link, &peer, "first", vec![worker(0)]);
+        let a = lab.effect("a", Action::Prompt("t".into()));
+        peer.stall_after(0);
+        let out = run(async {
+            let mut write = std::pin::pin!(link.write(&a, "t"));
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            peer.deliver(&link, c, &raw, 3).unwrap();
+            peer.resume();
+            write.await
+        });
+        assert!(matches!(out, Outcome::NotWritten(_)));
+        assert_eq!(peer.bytes(), 0);
+        peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 5)
+            .unwrap();
+    }
+}
+#[test]
+#[ignore = "staged Pack"]
+fn t3_t6_killed_worker_and_placeholder() {
+    for via_event in [false, true] {
+        let (lab, link) = setup(true);
+        let peer = lab.peer();
+        let c = open(&link, &peer, "first", vec![worker(0)]);
+        let raw = if via_event {
+            event(1, json!({"event":"status","state":"crashed"}))
+        } else {
+            snap("w", 1, "crashed")
+        };
+        peer.deliver(&link, c, &raw, 3).unwrap();
+        assert!(lab.state().sessions[SESSION].start.is_none());
+        link.disconnect(c).unwrap();
+        link.bind(next_epoch()).unwrap();
+        let mut w = worker(0);
+        w["worker_epoch"] = json!("broker-n-a");
+        w["last_runtime_seq"] = json!(0);
+        w["state"] = json!("crashed");
+        open(&link, &peer, "again", vec![w]);
+        let a = lab.effect("again", Action::Start);
+        unknown(run(link.start(&a)));
+        assert_eq!(peer.commands().len(), 1);
+    }
+}
+#[test]
+#[ignore = "staged Pack"]
+fn t4_u1_two_stops_even_if_ack_is_lost() {
+    for lose in [false, true] {
+        let (lab, link) = setup(true);
+        let peer = lab.peer();
+        let mut c = open(&link, &peer, "first", vec![worker(0)]);
+        for (n, id) in [(1, "a"), (3, "b")] {
+            let a = lab.effect(id, Action::Prompt("t".into()));
+            unknown(run(link.write(&a, "t")));
+            peer.deliver(&link, c, &started(n, id), 3).unwrap();
+            let stop = lab.effect(&format!("stop-{id}"), Action::Cancel);
+            unknown(run(link.stop(&stop)));
+            if lose && n == 1 {
+                link.disconnect(c).unwrap();
+                c = open(&link, &peer, "again", vec![worker(2)]);
+            } else {
+                peer.deliver(&link, c, &ack(&stop.attempt_id, true), 4)
+                    .unwrap();
+                written(lab.receipt(&stop.attempt_id).unwrap());
+            }
+            peer.deliver(&link, c, &ended(n + 1, id), 5).unwrap();
+        }
+        assert_eq!(
+            peer.commands()
+                .iter()
+                .filter(|v| v["command"] == "cancel_turn")
+                .count(),
+            2
+        );
+    }
+}
+#[test]
+#[ignore = "staged Pack"]
+fn t5_review_failed_launch() {
+    let (lab, link) = setup(false);
+    let peer = lab.peer();
+    let c = open(&link, &peer, "first", vec![]);
+    let a = lab.effect("s1", Action::Start);
+    unknown(run(link.start(&a)));
+    peer.deliver(&link, c, &ack("ensure:n-a", false), 3)
+        .unwrap();
+    link.confirm_review(&a).unwrap();
+    let b = lab.effect("s2", Action::Start);
+    unknown(run(link.start(&b)));
+    assert_eq!(peer.commands().len(), 2);
+}
+#[test]
+#[ignore = "staged Pack"]
+fn u2_u3_replay_before_rebinding_even_after_restart() {
+    for restart in [false, true] {
+        let (lab, link) = setup(true);
+        let peer = lab.peer();
+        let c = open(&link, &peer, "first", vec![worker(0)]);
+        let a = lab.effect("a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        let (lab, link, c) = if restart {
+            drop(link);
+            let lab = lab.reopen();
+            let link = lab.line();
+            assert!(link.bind(next_epoch()).is_err());
+            let c = open(&link, &peer, "reopen", vec![worker(2)]);
+            (lab, link, c)
+        } else {
+            (lab, link, c)
+        };
+        assert!(link.bind(next_epoch()).is_err());
+        peer.deliver(&link, c, &started(1, "a"), 4).unwrap();
+        assert!(link.bind(next_epoch()).is_err());
+        peer.deliver(&link, c, &ended(2, "a"), 5).unwrap();
+        written(run(link.lookup("a")));
+        assert!(lab.state().sessions[SESSION].turn.is_none());
+        link.bind(next_epoch()).unwrap();
+    }
+}
+#[test]
+#[ignore = "staged Pack"]
+fn u4_u5_u6_review_before_or_after_rebinding_or_proven_turn() {
+    for mode in 4..=6 {
+        let (lab, link) = setup(true);
+        let peer = lab.peer();
+        let c = open(&link, &peer, "first", vec![worker(0)]);
+        let a = lab.effect("a", Action::Prompt("t".into()));
+        unknown(run(link.write(&a, "t")));
+        if mode == 6 {
+            peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+            let stop = lab.effect("stop-a", Action::Cancel);
+            unknown(run(link.stop(&stop)));
+        }
+        peer.deliver(
+            &link,
+            c,
+            &snap("w", if mode == 6 { 2 } else { 1 }, "crashed"),
+            4,
+        )
+        .unwrap();
+        if mode == 4 {
+            link.confirm_review(&a).unwrap();
+        }
+        link.bind(next_epoch()).unwrap();
+        if mode == 5 {
+            link.confirm_review(&a).unwrap();
+        }
+        assert!(lab.state().sessions[SESSION].turn.is_none());
+        let s = lab.effect("again", Action::Start);
+        unknown(run(link.start(&s)));
+        assert_eq!(
+            peer.commands()
+                .iter()
+                .filter(|v| v["command"] == "ensure_session")
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn stored_start_proves_the_prompt_after_reopening() {
+    let (lab, link) = setup(true);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    let peer = lab.peer();
+    open(&link, &peer, "online", vec![worker(0)]);
+    unknown(run(link.write(&a, "t")));
+    let raw = started(1, "a");
+    Joined::receive(
+        &lab.db,
+        &machine_link::Source {
+            session: SESSION,
+            epoch: "w",
+            position: 2,
+            raw: &raw,
+            event: None,
+        },
+    )
+    .unwrap();
+    drop(link);
+    let lab = lab.reopen();
+    unknown(lab.receipt("a").unwrap());
+    for n in 1..=2 {
+        run(lab.service.follow(SESSION, "w", n)).unwrap();
+        written(lab.receipt("a").unwrap());
+    }
+    let count=lab.db.items(ACTOR,0,32).unwrap().iter().filter(|row|matches!(&row.item.input,a::Input::EffectResult(r) if r.attempt_id=="a" && matches!(r.outcome,Outcome::Written(_)))).count();
+    assert_eq!(count, 1);
+    assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn missing_worker_leaves_a_prompt_unclaimed() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    open(&link, &peer, "empty", vec![]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    let out = run(lab.service.reserve(SESSION).unwrap().unwrap().send(&link)).unwrap();
+    assert!(matches!(&out,Outcome::NotWritten(n) if n.proof=="waiting-worker"));
+    lab.service.record_result(&a, &out).unwrap();
+    assert!(lab.db.attempt("a").unwrap().is_none());
+    assert!(peer.commands().is_empty());
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn explicit_disconnect_before_first_byte_is_not_a_possible_write() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    let c = open(&link, &peer, "first", vec![worker(0)]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    peer.stall_after(0);
+    let out = run(async {
+        let mut write = std::pin::pin!(link.write(&a, "t"));
+        std::future::poll_fn(|cx| {
+            assert!(write.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        link.disconnect(c).unwrap();
+        write.await
+    });
+    assert!(matches!(out, Outcome::NotWritten(_)));
+    assert_eq!(peer.bytes(), 0);
+    assert!(matches!(lab.receipt("a"), Some(Outcome::NotWritten(_))));
+}
+
+#[test]
+#[ignore = "staged Pack"]
+fn lost_ack_still_blocks_a_second_stop_of_the_same_turn() {
+    let (lab, link) = setup(true);
+    let peer = lab.peer();
+    let c = open(&link, &peer, "first", vec![worker(0)]);
+    let a = lab.effect("a", Action::Prompt("t".into()));
+    unknown(run(link.write(&a, "t")));
+    peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+    let stop = lab.effect("stop-a", Action::Cancel);
+    unknown(run(link.stop(&stop)));
+    link.disconnect(c).unwrap();
+    open(&link, &peer, "again", vec![worker(1)]);
+    let second = lab.effect("stop-a-again", Action::Cancel);
+    assert!(matches!(run(link.stop(&second)),Outcome::NotWritten(n) if n.proof=="waiting-attempt"));
+    assert!(lab.db.attempt(&second.attempt_id).unwrap().is_none());
+    assert_eq!(peer.commands().len(), 2);
+}

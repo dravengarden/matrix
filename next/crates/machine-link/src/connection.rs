@@ -273,6 +273,7 @@ impl<L: Ledger> Inner<L> {
             && let Some(worker) = self.workers.get(id)
             && stream.accepts(worker)
         {
+            self.ledger.observe(stream, worker.last_runtime_seq)?;
             if !wire::live(worker) && !stream.exited {
                 self.worker_gone(stream)?;
             }
@@ -354,10 +355,11 @@ impl<L: Ledger> Inner<L> {
         }
         self.invalidate(&id);
         let bound = self.ledger.view(&id)?.filter(|s| s.accepts(&worker));
-        if let Some(v) = &bound
-            && !wire::live(&worker)
-        {
-            self.worker_gone(v)?;
+        if let Some(v) = &bound {
+            self.ledger.observe(v, worker.last_runtime_seq)?;
+            if !wire::live(&worker) {
+                self.worker_gone(v)?;
+            }
         }
         self.workers.insert(id.clone(), worker);
         if let Some(v) = bound {
@@ -487,6 +489,7 @@ impl<L: Ledger> Inner<L> {
         let cursor = stream.cursor();
         worker.last_runtime_seq = worker.last_runtime_seq.max(runtime_seq);
         if runtime_seq > cursor + 1 {
+            self.ledger.observe(&stream, runtime_seq)?;
             return self.replay(&session_id, cursor);
         }
         let source = crate::Source {

@@ -2,10 +2,13 @@ use super::*;
 use a::{AttemptRef, EffectClass, Outcome, WorkerLink};
 use machine_link::Action;
 
-/// A unique native reservation. Losing this value allows lookup only.
+/// A checked candidate. Only the link can claim it, after checking line,
+/// worker and account. A concurrent claim can invalidate the preview number.
 pub struct Reservation {
     request: machine_link::Request,
     by: account_authority::By,
+    pub(super) item: String,
+    pub(super) target: Option<String>,
     scope: String,
     db: Journal,
 }
@@ -40,9 +43,24 @@ impl Reservation {
             }
             _ => bail!("unsupported action"),
         };
-        self.db.settle(&self.scope, &attempt, &result)?;
+        if !waiting(&result)
+            && let Some((scope, stored, prior)) = self.db.attempt(&attempt.attempt_id)?
+        {
+            ensure!(
+                scope == self.scope && stored == attempt,
+                "different attempt"
+            );
+            if let Some(outcome) = prior {
+                return Ok(outcome);
+            }
+            self.db.settle(&self.scope, &attempt, &result)?;
+        }
         Ok(result)
     }
+}
+
+fn waiting(outcome: &Outcome) -> bool {
+    matches!(outcome, Outcome::NotWritten(n) if n.proof.starts_with("waiting-"))
 }
 
 fn string<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
@@ -245,14 +263,27 @@ impl Joined {
             .then(|| self.provider(&reg))
             .transpose()?;
         let checked = self.check(session, &turn, &reg, None)?;
-        let (attempt, stored) =
-            self.db
-                .claim(&self.scope, &actor, Some(&pending.item), &checked.reference)?;
-        ensure!(stored == *effect, "changed effect");
+        // Journal::claim_with allocates the authoritative number and rolls
+        // back if the preview is stale.
+        let number=self.db.read_with(|tx| Ok(tx.query_row(
+            "SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews))+1 FROM attempts WHERE scope=?",
+            [&self.scope],|r|r.get(0))?))?;
+        let attempt = a::Attempt {
+            session: checked.reference.session,
+            epoch: checked.reference.epoch,
+            attempt_id: checked.reference.attempt_id,
+            number,
+        };
         Ok(Some(Reservation {
             request: machine_link::Request {
                 attempt,
                 action: checked.action,
+            },
+            item: pending.item,
+            target: if effect.kind == "stop" {
+                Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
+            } else {
+                None
             },
             by: reg.owner.by(),
             scope: self.scope.clone(),
@@ -262,6 +293,9 @@ impl Joined {
 
     /// The ledger settles and enqueues the actor input atomically.
     pub fn record_result(&self, attempt: &a::Attempt, outcome: &Outcome) -> Result<()> {
+        if waiting(outcome) {
+            return Ok(());
+        }
         self.db.settle(&self.scope, attempt, outcome)
     }
 }

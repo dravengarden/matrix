@@ -15,6 +15,7 @@ impl Joined {
     pub fn install_events(db: &Journal) -> Result<()> {
         db.write_with(|tx|{
             transcript::install(tx)?;
+            machine::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_runs (
                 session TEXT PRIMARY KEY, revision INTEGER NOT NULL, epoch INTEGER NOT NULL, worker TEXT,
@@ -100,10 +101,14 @@ impl Joined {
                 ensure!(
                     scope == self.scope
                         && attempt.session == session
-                        && matches!(result, Some(a::Outcome::Written(_))),
+                        && !matches!(result, Some(a::Outcome::NotWritten(_))),
                     "missing turn evidence"
                 );
-                self.db.write_with(|tx|{
+                let written = a::Outcome::Written(a::Written {
+                    tag: a::WrittenTag::Written,
+                });
+                self.db.settle_with(&scope,&attempt,&written,|tx,_|{
+                    machine::check_source(tx,&attempt,worker)?;
                     // A written start or control command is not a prompt.
                     ensure!(tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND attempt=?)",

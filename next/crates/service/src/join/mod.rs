@@ -5,6 +5,8 @@ pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refu
 mod actor;
 mod dismiss;
 mod dispatch;
+mod machine;
+pub use machine::{MachineJournal, MachineRoute};
 mod events;
 mod idle;
 mod recovery;
