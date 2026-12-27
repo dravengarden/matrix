@@ -1,4 +1,6 @@
 import { askQueue, waitingTexts } from "./after-stop.ts";
+
+import { title, rememberTitle, nextTitle } from "./titles.ts";
 import { el, line, button } from "./dom.ts";
 import { clearDraft, notSent, openDrafts, selectDraft } from "./drafts.ts";
 import { command, refreshAccount, showSessions, signedOut, owner, Expired } from "./access.ts";
@@ -12,6 +14,7 @@ import {
   forget,
   restore,
   description,
+  progressLabel,
   confirmed,
 } from "./pending.ts";
 import type {
@@ -163,18 +166,19 @@ function list() {
   const missing = [...affected].filter(
     (id) => !sessions.some((x) => x.session === id),
   );
-  const key = JSON.stringify([sessions, selected, [...affected]]);
+  const key = JSON.stringify([sessions, sessions.map((s) => title(s.session)), selected, [...affected]]);
   if (listed === key) return;
   listed = key;
   el("total").textContent = String(sessions.length);
   const nodes = sessions.map((s) => {
     const b = button("", () => choose(s.session));
     b.append(
-      line("strong", s.session),
+      line("strong", title(s.session)),
+      line("small", title(s.session) === s.session ? "" : s.session),
       line(
         "span",
         affected.has(s.session)
-          ? "Outcome unknown"
+          ? "Check delivery"
           : s.start.tag === "ready"
             ? s.provider
             : startLabels[s.start.tag],
@@ -184,7 +188,7 @@ function list() {
     return b;
   });
   for (const id of missing)
-    nodes.push(button(id + " · Unknown", () => choose(id)));
+    nodes.push(button(id + " · Check delivery", () => choose(id)));
   el("list").replaceChildren(...nodes);
   if (nodes.length === 0) el("list").append(line("p", "No sessions yet."));
 }
@@ -439,11 +443,7 @@ function recovery() {
   for (const q of changes) {
     const row = line(
       "div",
-      (submitting.has(q) ? "Still in progress · " : "Outcome unknown · ") +
-        q.tag +
-        " · " +
-        q.operation +
-        "\n" +
+      progressLabel(q, submitting.has(q)) + "\n" +
         description(q),
     );
     row.append(
@@ -470,8 +470,8 @@ function recovery() {
 }
 function render() {
   list();
-  el("title").textContent = selected === "" ? "New session" : selected;
-  el("provider").textContent = page?.summary.provider ?? "";
+  el("title").textContent = selected === "" ? "New session" : title(selected);
+  el("provider").textContent = title(selected) === selected ? (page?.summary.provider ?? "") : selected;
   for (const id of ["history", "queue", "reasons"])
     el(id).setAttribute("aria-pressed", String(tab === id));
   if (page !== undefined) history(page);
@@ -534,6 +534,7 @@ async function refresh() {
     if (result.status === "rejected") throw result.reason;
     const record = result.value;
     if (record?.tag === "record") {
+      rememberTitle(record);
       page = record;
       if (record.worker?.state === "ended" && messages.get(id) === endNotice) {
         messages.delete(id);
@@ -542,6 +543,7 @@ async function refresh() {
       fresh = true;
       for (const q of unresolved(id)) if (confirmed(page, q)) remove(q);
     }
+    run(nextTitle(sessions.map((s) => s.session), id, list));
     disconnected = false;
     el("live").textContent = "Live";
     el("live").className = "online";
@@ -557,7 +559,9 @@ async function refresh() {
   } catch (e) {
     if (token !== revision || signedOut()) return;
     if (!listedOnce) {
-      show("accessMessage", "Can't reach your sessions. Trying again…");
+      show("accessMessage", e instanceof Refused
+        ? "You don’t have access to these sessions."
+        : "Can’t reach your sessions. Trying again…");
       disconnected = true;
       return;
     }

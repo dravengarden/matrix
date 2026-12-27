@@ -138,3 +138,23 @@ export function sameAction(old: Write, q: Write): boolean {
     JSON.stringify({ ...old, operation: q.operation }) === JSON.stringify(q)
   );
 }
+
+
+const actions: Readonly<Record<Write["tag"], string>> = {
+  create: "Creating the session",
+  prompt: "Sending the prompt",
+  approve: "Answering the question",
+  stop: "Stopping the prompt",
+  resume: "Resuming the session",
+  dismiss: "Dismissing the input",
+  reevaluate: "Checking the input",
+  end_worker: "Ending the worker",
+  end_anyway: "Ending the worker",
+};
+
+export function progressLabel(q: Write, busy: boolean): string {
+  if (busy) return actions[q.tag] + "…";
+  if (q.tag === "create") return "We couldn’t confirm that the session was created.";
+  if (q.tag === "prompt") return "We couldn’t confirm that the prompt was sent.";
+  return actions[q.tag] + " was not confirmed.";
+}

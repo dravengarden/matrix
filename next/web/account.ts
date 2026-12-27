@@ -81,7 +81,7 @@ export function accountView(value: unknown): Status {
 // that it cannot restore a stale button after a person's click.
 export function accountPanel(
   panel: HTMLElement,
-  signedIn: (owner: string) => void,
+  signedIn: (owner: string, confirmed: boolean) => void,
 ): () => Promise<void> {
   let reading = false,
     releasing = false,
@@ -123,12 +123,12 @@ export function accountPanel(
       const status = await account(hold);
       if (token === revision) {
         releasing = false;
-        signedIn(status.owner);
+        signedIn(status.owner, status.login_confirmed);
         display("", status.holds);
       }
     } catch (e) {
       if (token !== revision) return;
-      if (e instanceof Unavailable) signedIn("");
+      if (e instanceof Unavailable) signedIn("", false);
       releasing = false;
       if (hold !== undefined) {
         display("Release unconfirmed. Checking account…", []);

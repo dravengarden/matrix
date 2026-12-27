@@ -16,11 +16,30 @@ function challengePanel(el: ElementById, submit: (code: string) => void) {
     code = el("loginCode"),
     form = el<HTMLFormElement>("loginForm"),
     input = el<HTMLInputElement>("loginInput");
+  const result = el("copyResult");
+  function copy(value: string) {
+    result.textContent = "";
+    if (value === "" || Date.now() >= until) return;
+    const report = (message: string) => {
+      if (until > Date.now() && (value === url.textContent || value === code.textContent))
+        result.textContent = message;
+    };
+    if (navigator.clipboard === undefined) report("Select the text to copy it.");
+    else navigator.clipboard.writeText(value).then(
+      () => report("Copied"),
+      () => report("Select the text to copy it."),
+    );
+  }
+  el("copyAddress").onclick = () => copy(url.textContent);
+  el("copyCode").onclick = () => copy(code.textContent);
   let expiry = 0,
     until = 0;
   function erase() {
     clearTimeout(expiry);
     until = 0;
+    url.removeAttribute("href");
+    result.textContent = "";
+    el("copyCode").hidden = true;
     url.textContent =
       code.textContent =
       el("loginExpiry").textContent =
@@ -47,7 +66,11 @@ function challengePanel(el: ElementById, submit: (code: string) => void) {
       )
         erase();
       until = details.expires;
-      if (url.textContent !== details.url) url.textContent = details.url;
+      if (url.textContent !== details.url) {
+        url.textContent = details.url;
+        url.setAttribute("href", details.url);
+      }
+      el("copyCode").hidden = details.code === "";
       if (code.textContent !== details.code) code.textContent = details.code;
       code.hidden = details.code === "";
       challenge.hidden = false;
@@ -139,6 +162,7 @@ export function loginPanel(el: ElementById): (owner: string) => void {
         check.hidden = false;
       });
   }
+  el("connect").onclick = () => open.click();
   open.onclick = () => {
     if (owner === "" || dialog.open) return;
     dialog.showModal();
