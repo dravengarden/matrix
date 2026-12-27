@@ -1985,7 +1985,7 @@ fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
         peer.deliver(&link, c, text, 3).unwrap();
     }
     assert_eq!(store.kept(), ["unknown frame"; 2]);
-    assert!(link.floor_reader()().is_err());
+    assert!(link.floor_reader()(machine_link::Vendor::Google).is_err());
     let request = || machine_wire::MachineCommand::CancelLoginRequest {
         request_id: "cancel".into(),
         login_request_id: "first".into(),
@@ -2130,7 +2130,8 @@ fn floor_follows_the_live_socket_before_declaration_and_each_start() {
         store.route(&binding.launch);
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "old", vec![]).unwrap();
-        let read = link.floor_reader();
+        let check = link.floor_reader();
+        let read = || check(machine_link::Vendor::Google);
         assert_eq!(link.bind(binding.clone()), Err(Error::Untrusted));
         peer.allow_google();
         link.bind(binding).unwrap();
@@ -2202,4 +2203,56 @@ fn floor_revocation_during_a_blocked_prompt_stops_the_first_byte() {
     assert!(matches!(result, Outcome::NotWritten(_)));
     assert_eq!(peer.bytes(), bytes);
     assert_eq!(peer.commands().len(), 1);
+}
+
+#[test]
+fn anthropic_is_closed_in_the_link_even_with_google_evidence() {
+    for provider in [
+        "claude-code",
+        "claude-code.anthropic",
+        "claude-code.anthropic.subscription",
+        "matrix-pi-anthropic",
+        "matrix-pi.anthropic",
+        "Claude",
+        "Claude-DeepSeek",
+        "ANTHROPIC",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider = provider.into();
+        store.route(&binding.launch);
+        let peer = Machine::new(&store, None);
+        open(&link, &peer, "line", vec![]).unwrap();
+        peer.allow_google();
+        assert_eq!(
+            link.bind(binding.clone()),
+            Err(Error::Untrusted),
+            "{provider}"
+        );
+        binding.worker = Some("w".into());
+        assert_eq!(link.bind(binding), Err(Error::Untrusted), "{provider}");
+        assert!(peer.commands().is_empty());
+    }
+}
+
+#[test]
+fn anthropic_pin_and_restored_start_cannot_use_google_or_bypass_cutover() {
+    use machine_link::Vendor;
+    let (store,link)=setup(None);
+    let peer=Machine::new(&store,None);
+    open(&link,&peer,"line",vec![]).unwrap();
+    store.pin_vendor(Vendor::Anthropic);
+    let check=link.floor_reader();
+    peer.allow_google();
+    assert!(check(Vendor::Google).is_ok());
+    assert_eq!(check(Vendor::Anthropic),Err("No fresh observation".into()));
+    peer.allow_anthropic();
+    assert_eq!(check(Vendor::Anthropic),Err("Provider not admitted".into()));
+    assert_eq!(link.bind(session("n-a",None)),Err(Error::Untrusted));
+    let a=commit(&store,"start",Action::Start);
+    waiting(run(link.start(&a)),"waiting-floor");
+    assert!(store.receipt("start").unwrap().is_none());
+    assert!(peer.commands().is_empty());
 }

@@ -6,6 +6,7 @@ pub(super) const SOON: Duration = Duration::from_millis(250);
 
 pub(super) struct Floor {
     line: Result<Connection, Refusal>,
+    anthropic: bool,
     schedule: Schedule,
 }
 struct Schedule {
@@ -16,6 +17,7 @@ struct Schedule {
 impl Floor {
     pub(super) fn open(policy: Option<&FloorPolicy>, key: &str, id: &str) -> Self {
         Self {
+            anthropic: policy.is_some_and(|p| p.anthropic),
             line: policy
                 .ok_or(Refusal::Policy)
                 .and_then(|p| Connection::open(&p.path, &p.digest, key, id)),
@@ -25,11 +27,14 @@ impl Floor {
             },
         }
     }
-    pub(super) fn google(&self) -> Result<(), Refusal> {
+    pub(super) fn check(&self, vendor: Vendor) -> Result<(), Refusal> {
+        if vendor == Vendor::Anthropic && !self.anthropic {
+            return Err(Refusal::Authorization);
+        }
         self.line
             .as_ref()
             .map_err(|e| *e)?
-            .check(Vendor::Google, Instant::now())
+            .check(vendor, Instant::now())
     }
     pub(super) fn consume(&mut self, text: &str, unix_ms: i64) -> bool {
         if let Ok(line) = &mut self.line {
@@ -37,7 +42,8 @@ impl Floor {
             if line.consume(text, now, unix_ms) {
                 self.schedule.reply(
                     now,
-                    line.check(Vendor::Google, now).is_ok(),
+                    line.check(Vendor::Google, now).is_ok()
+                        || (self.anthropic && line.check(Vendor::Anthropic, now).is_ok()),
                     text == machine_link::FLOOR_PREFIX,
                 );
                 return true;

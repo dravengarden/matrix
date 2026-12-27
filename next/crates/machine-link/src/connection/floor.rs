@@ -1,18 +1,50 @@
 //! Only the live channel can vouch for a route. A view can ask for the
 //! current refusal but cannot use a previous answer as a grant.
 use super::*;
-use crate::FloorCheck;
+use crate::{FloorCheck, Vendor};
 
-pub fn google(provider: &str) -> bool {
-    matches!(
-        provider,
-        "antigravity" | "antigravity.google" | "matrix-pi-gemini" | "matrix-pi.google"
-    )
+// Machine vendor names at 68e580ad7a plus the service's protected aliases.
+pub fn vendor(provider: &str) -> Option<Vendor> {
+    match provider.to_ascii_lowercase().as_str() {
+        "antigravity" | "antigravity.google" | "matrix-pi-gemini" | "matrix-pi.google" => {
+            Some(Vendor::Google)
+        }
+        "claude-code"
+        | "claude-code.anthropic"
+        | "claude-code.anthropic.subscription"
+        | "matrix-pi-anthropic"
+        | "matrix-pi.anthropic"
+        | "claude"
+        | "claude-deepseek"
+        | "anthropic" => Some(Vendor::Anthropic),
+        _ => None,
+    }
 }
 
+// Independent of service admission. Only a reviewed release can remove this gate.
+const BEFORE_CUTOVER: bool = true;
+
 impl<L: Ledger> Inner<L> {
-    pub(crate) fn google(&self) -> Result<(), String> {
-        self.socket.as_ref().ok_or("Machine disconnected")?.google()
+    pub(crate) fn required(
+        &self,
+        launch: &machine_wire::StartSession,
+    ) -> Result<Option<Vendor>, Error> {
+        let named = vendor(&launch.provider);
+        let pinned = self.ledger.plugin_vendor(&launch.session_id)?;
+        if named.is_some() && pinned.is_some() && named != pinned {
+            return Err(Error::Untrusted);
+        }
+        Ok(named.or(pinned))
+    }
+    pub(crate) fn floor(&self, required: Option<Vendor>) -> Result<(), String> {
+        let Some(vendor) = required else {
+            return Ok(());
+        };
+        self.socket.as_ref().ok_or("Machine disconnected")?.floor(vendor)?;
+        if BEFORE_CUTOVER && vendor == Vendor::Anthropic {
+            return Err("Provider not admitted".into());
+        }
+        Ok(())
     }
 }
 
@@ -22,9 +54,9 @@ impl<L: Ledger> Link<L> {
         L: 'static,
     {
         let weak = Arc::downgrade(&self.0);
-        Arc::new(move || {
+        Arc::new(move |vendor| {
             weak.upgrade()
-                .and_then(|link| link.with(|i| Ok(i.google())).ok())
+                .and_then(|link| link.with(|i| Ok(i.floor(Some(vendor)))).ok())
                 .unwrap_or(Err("Machine disconnected".into()))
         })
     }

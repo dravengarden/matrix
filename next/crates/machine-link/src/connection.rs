@@ -2,7 +2,7 @@ mod absence;
 mod delivery;
 mod evidence;
 mod floor;
-pub use floor::google;
+pub use floor::vendor;
 mod silence;
 mod snapshot;
 use super::{Channel, Error, Ledger, wire};

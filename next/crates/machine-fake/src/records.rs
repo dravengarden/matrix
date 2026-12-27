@@ -115,6 +115,9 @@ impl Store {
 }
 
 impl Ledger for Store {
+    fn plugin_vendor(&self,_session:&str)->Result<Option<machine_link::Vendor>,Error>{
+        Ok(self.0.lock().unwrap().vendor)
+    }
     type Guard = Guard;
     type Accounts = account::ArcDisk;
     type Time = account::Time;

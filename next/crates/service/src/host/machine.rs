@@ -96,8 +96,8 @@ impl Controls {
     }
 }
 impl Channel for Controls {
-    fn google(&self) -> Result<(), String> {
-        self.floor.google().map_err(|e| e.to_string())
+    fn floor(&self, vendor: machine_floor::Vendor) -> Result<(), String> {
+        self.floor.check(vendor).map_err(|e| e.to_string())
     }
     fn floor_reply(&mut self, text: &str, unix_ms: i64) -> bool {
         self.floor.consume(text, unix_ms)

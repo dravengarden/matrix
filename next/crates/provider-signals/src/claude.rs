@@ -9,7 +9,14 @@ pub const LOGIN: &str = "login_rejected";
 pub fn matches(provider: &str) -> bool {
     matches!(
         provider.to_ascii_lowercase().as_str(),
-        "claude" | "claude-code" | "claude-deepseek" | "matrix-pi-anthropic" | "anthropic"
+        "claude"
+            | "claude-code"
+            | "claude-code.anthropic"
+            | "claude-code.anthropic.subscription"
+            | "matrix-pi.anthropic"
+            | "claude-deepseek"
+            | "matrix-pi-anthropic"
+            | "anthropic"
     )
 }
 

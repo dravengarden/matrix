@@ -73,6 +73,12 @@ impl Account {
         Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
+        if machine_link::vendor(&self.provider) == Some(machine_link::Vendor::Anthropic) {
+            ensure!(
+                super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
+                "Anthropic Machine mismatch"
+            );
+        }
         ensure!(
             cfg.machines.len() == 1
                 && cfg.machines.contains_key(&self.place.machine)
