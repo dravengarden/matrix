@@ -831,3 +831,43 @@ async fn only_people_administer_the_live_account() -> Result<()> {
     );
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "requires the staged session Pack"]
+async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = prepare_for(root.path(), "codex")?;
+    let host = Process::start(&path).await?;
+    let (key, encryption) = enroll(&host, root.path()).await?;
+    api(&host,&json!({"tag":"create","session":"n-a","operation":"first","provider":"codex","first":"waiting"})).await?;
+    host.stop().await?;
+    // The digest can impose a floor even when the launch name is generic.
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let digest = cfg["plugins"][1]["digest"].as_str().unwrap().to_owned();
+    cfg["provider_kinds"] = json!({(digest):"antigravity"});
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    ws.send(Message::Text(machine_link::FLOOR_PREFIX.into()))
+        .await?;
+    let store = Store::default();
+    let mut fake = Machine::new(&store, None);
+    assert!(
+        timeout(
+            Duration::from_millis(1100),
+            command(&mut ws, &store, &mut fake, "ensure_session")
+        )
+        .await
+        .is_err()
+    );
+    let page = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
+    assert_eq!(page["summary"]["start"]["tag"], "held", "{page}");
+    assert_eq!(
+        page["summary"]["start"]["reason"],
+        "Missing or invalid Machine floor policy"
+    );
+    assert_eq!(page["items"][0]["text"], "waiting");
+    assert_eq!(page["items"][0]["state"]["tag"], "held");
+    host.stop().await?;
+    Ok(())
+}

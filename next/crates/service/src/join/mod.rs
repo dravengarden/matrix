@@ -57,6 +57,7 @@ pub struct Joined {
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
     now: Arc<dyn Fn() -> u64 + Send + Sync>,
     recovered: Option<Arc<tokio::sync::Notify>>,
+    pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
@@ -124,6 +125,7 @@ impl Joined {
                     .try_into()
                     .unwrap_or(u64::MAX)
             }),
+            floor: Default::default(),
             absence: Default::default(),
             dispatch: Arc::default(),
             recovered: None,

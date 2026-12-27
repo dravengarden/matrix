@@ -21,11 +21,20 @@ pub struct Config {
     pub page: PathBuf,
     pub signin: signin::Config,
     pub scope: String,
+    #[serde(default)]
+    pub(super) floors: BTreeMap<String, FloorPolicy>,
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
     plugins: Vec<Plugin>,
     #[serde(default)]
     provider_kinds: BTreeMap<String, ConfiguredKind>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct FloorPolicy {
+    pub path: PathBuf,
+    pub digest: String,
 }
 
 // This is the operator's allowlist. The join also knows about providers
@@ -110,6 +119,14 @@ impl Config {
             );
         }
         let mut used = BTreeSet::new();
+        ensure!(
+            cfg.floors
+                .iter()
+                .all(|(id, p)| cfg.machines.contains_key(id)
+                    && p.path.is_absolute()
+                    && digest(&p.digest)),
+            "invalid Machine floor placement"
+        );
         for (id, token) in &cfg.machines {
             ensure!(
                 crate::id("machine", id).is_ok() && digest(token) && used.insert(token),

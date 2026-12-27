@@ -68,6 +68,23 @@ impl Joined {
         self.provider_kinds.get(&reg.digest) != Some(&ProviderKind::Antigravity)
     }
 
+    pub(super) fn google(&self, reg: &Registration) -> bool {
+        machine_link::google(&reg.provider)
+            || self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
+    }
+    pub(super) fn floor_reason(&self, reg: &Registration) -> Option<String> {
+        if !self.google(reg) {
+            return None;
+        }
+        match self.floor.get() {
+            Some(check) => check().err(),
+            None if self.recovered.is_some() => {
+                Some("No Machine configured for the floor check".into())
+            }
+            None => None,
+        }
+    }
+
     pub(super) fn login_reason(
         &self,
         reg: &Registration,

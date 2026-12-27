@@ -1996,6 +1996,7 @@ fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
          "verification_url":"https://example.invalid","user_code":"synthetic","input_required":false,"secret_input":false,"expires_at_ms":1}}).to_string();
     peer.deliver(&link, c, &secret, 2).unwrap();
     assert!(store.kept().is_empty());
+    peer.allow_google();
     for text in [
         "matrix.egress_facts.v1:{}",
         r#"{"type":"future"}"#,
@@ -2003,7 +2004,8 @@ fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
     ] {
         peer.deliver(&link, c, text, 3).unwrap();
     }
-    assert_eq!(store.kept(), ["unknown frame"; 3]);
+    assert_eq!(store.kept(), ["unknown frame"; 2]);
+    assert!(link.floor_reader()().is_err());
     let request = || machine_wire::MachineCommand::CancelLoginRequest {
         request_id: "cancel".into(),
         login_request_id: "first".into(),
@@ -2075,8 +2077,8 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
         store.route(launch);
         w["generation"] = json!(launch.generation);
         w["launch"] = json!(launch);
-        link.bind(binding).unwrap();
         let peer = Machine::new(&store, None);
+        peer.allow_google();
         let connect = |id: &str| {
             let c = link.connect(peer.clone(), challenge(id), 0).unwrap();
             let mut h = hello(id);
@@ -2088,6 +2090,7 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
             c
         };
         let mut c = connect("start");
+        link.bind(binding).unwrap();
         let reason = match case {
             "prefix" => "unhanded: refused",
             "suffix" => "session Provider auth replica is missing ",
@@ -2129,4 +2132,94 @@ fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
             "{case}"
         );
     }
+}
+
+#[test]
+fn floor_follows_the_live_socket_before_declaration_and_each_start() {
+    for provider in [
+        "antigravity",
+        "antigravity.google",
+        "matrix-pi-gemini",
+        "matrix-pi.google",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        binding.launch.provider = provider.into();
+        store.route(&binding.launch);
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "old", vec![]).unwrap();
+        let read = link.floor_reader();
+        assert_eq!(link.bind(binding.clone()), Err(Error::Untrusted));
+        peer.allow_google();
+        link.bind(binding).unwrap();
+        assert!(read().is_ok());
+        let next = Machine::new(&store, None);
+        let live = open(&link, &next, "new", vec![]).unwrap();
+        assert!(read().is_err());
+        let a = commit(&store, "a", Action::Start);
+        waiting(run(link.start(&a)), "waiting-floor");
+        assert!(store.receipt("a").unwrap().is_none());
+        assert!(next.commands().is_empty());
+        next.allow_google();
+        assert_eq!(
+            link.receive(c, machine_link::FLOOR_PREFIX, 4),
+            Err(Error::Stale)
+        );
+        assert!(read().is_ok());
+        unknown(run(link.start(&a)));
+        assert_eq!(next.commands().len(), 1);
+        link.disconnect(live).unwrap();
+        assert!(read().is_err());
+    }
+}
+
+#[test]
+fn floor_revocation_during_a_blocked_prompt_stops_the_first_byte() {
+    let store = Store::default();
+    let link = store.link();
+    link.enroll(enrollment()).unwrap();
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "google", vec![]).unwrap();
+    let mut binding = session("n-a", None);
+    binding.launch.provider = "antigravity".into();
+    store.route(&binding.launch);
+    peer.allow_google();
+    link.bind(binding.clone()).unwrap();
+    unknown(run(link.start(&commit(&store, "launch", Action::Start))));
+    binding.worker = Some("w".into());
+    link.bind(binding.clone()).unwrap();
+    let mut w = worker(0);
+    w["launch"] = json!(binding.launch);
+    peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+        .unwrap();
+    peer.deliver(
+        &link,
+        c,
+        &event(0, json!({"event":"status","state":"running"})),
+        4,
+    )
+    .unwrap();
+    let bytes = peer.bytes();
+    let a = commit(&store, "p", Action::Prompt("text".into()));
+    link.receive(c, machine_link::FLOOR_PREFIX, 5).unwrap();
+    waiting(run(link.write(&a, "text")), "waiting-floor");
+    assert!(store.receipt("p").unwrap().is_none());
+    peer.allow_google();
+    peer.stall_after(bytes);
+    let result = run(async {
+        let mut p = std::pin::pin!(link.write(&a, "text"));
+        std::future::poll_fn(|cx| {
+            assert!(p.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        link.receive(c, machine_link::FLOOR_PREFIX, 6).unwrap();
+        peer.resume();
+        p.await
+    });
+    assert!(matches!(result, Outcome::NotWritten(_)));
+    assert_eq!(peer.bytes(), bytes);
+    assert_eq!(peer.commands().len(), 1);
 }

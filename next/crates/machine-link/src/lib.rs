@@ -7,6 +7,9 @@ mod view;
 mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
+pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
+pub use connection::google;
+pub type FloorCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 pub use connection::{Challenge, Connection, Link, Trust};
 pub use view::{Action, Receipt, Request, Session, View, question_key};
 
@@ -18,6 +21,16 @@ use std::sync::Arc;
 /// Dropping the channel must close its transport and release a blocked reader.
 /// The link drops it on silence, replacement or explicit disconnection.
 pub trait Channel: account_authority::Stream + Send {
+    fn google(&self) -> Result<(), String> {
+        Err("Missing Machine floor policy".into())
+    }
+    fn refresh_floor(&mut self) -> Result<Option<std::time::Duration>, Error> {
+        Ok(None)
+    }
+    /// True means the verifier consumed the reply, including failures.
+    fn floor_reply(&mut self, _text: &str, _unix_ms: i64) -> bool {
+        false
+    }
     fn control(&mut self, text: &str) -> Result<(), Error>;
 }
 
@@ -71,6 +84,9 @@ pub trait Ledger: Send {
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
+    fn google_provider(&self, _session: &str) -> Result<bool, Error> {
+        Ok(false)
+    }
     fn register_check(&self, _check: CheckGone) {}
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)
@@ -180,7 +196,16 @@ impl<L: Ledger> Link<L> {
     /// Provision a session from the service's checked placement. The numeric
     /// attempt epoch and the worker's opaque epoch are distinct.
     pub fn bind(&self, session: Session) -> Result<(), Error> {
-        self.with(|inner| inner.bind(session))
+        self.with(|inner| {
+            if session.worker.is_none()
+                && (google(&session.launch.provider)
+                    || inner.ledger.google_provider(&session.launch.session_id)?)
+                && inner.google().is_err()
+            {
+                return Err(Error::Untrusted);
+            }
+            inner.bind(session)
+        })
     }
     /// A person verified that this exact worker is gone after an empty inventory.
     /// Absence alone never ends a binding.
