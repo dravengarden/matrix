@@ -262,7 +262,7 @@ async fn story() -> Result<()> {
     service.step("n-a", 6).await?;
     feed(event(
         4,
-        json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"cancelled"}),
+        json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"Cancelled"}),
     ));
     drop(link);
     drop(service);
@@ -543,7 +543,7 @@ fn refusal_scope() -> Result<()> {
         None
     );
     assert_eq!(
-        refusal(json!({"event":"turn_ended","turn_id":"turn","stop_reason":"done"})),
+        refusal(json!({"event":"turn_ended","turn_id":"turn","stop_reason":"EndTurn"})),
         None
     );
     Ok(())

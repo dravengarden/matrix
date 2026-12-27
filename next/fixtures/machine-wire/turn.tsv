@@ -25,7 +25,7 @@ machine	{"frame":{"accepted":true,"command_id":"b","reason":null,"session_id":"n
 machine	{"frame":{"event":{"event":"permission_resolved","option_id":"once","request_id":"ask-1"},"runtime_seq":7,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
 controller	{"frame":{"command":{"cmid":"a","command":"cancel_turn","command_id":"c","session_id":"n-1","target":{"turn_id":"a","worker_epoch":"worker-1"}},"type":"core_command"},"type":"runtime"}
 machine	{"frame":{"accepted":true,"command_id":"c","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
-machine	{"frame":{"event":{"event":"turn_ended","stop_reason":"cancelled","turn_id":"a"},"runtime_seq":8,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
+machine	{"frame":{"event":{"event":"turn_ended","stop_reason":"Cancelled","turn_id":"a"},"runtime_seq":8,"session_id":"n-1","type":"worker_event","worker_epoch":"worker-1"},"type":"runtime"}
 controller	{"frame":{"command":{"command":"hibernate_session","command_id":"d","expected_worker_epoch":"worker-1","session_id":"n-1"},"type":"core_command"},"type":"runtime"}
 machine	{"frame":{"accepted":true,"command_id":"d","reason":null,"session_id":"n-1","type":"command_ack"},"type":"runtime"}
 controller	{"frame":{"command":{"command":"stop_session","command_id":"e","session_id":"n-1"},"type":"core_command"},"type":"runtime"}

@@ -69,6 +69,12 @@ pub enum MachineCommand {
         adapter: WorkspaceAdapter,
         payload: WorkspaceRequest,
     },
+    AttestExistingColocated {
+        request_id: String,
+        pending: Box<execution::ColocatedPendingV1>,
+        expected_cwd: String,
+        allow_in_place: bool,
+    },
     InstallPluginStep {
         request_id: String,
         step: Box<InstallStep>,

@@ -182,7 +182,9 @@ impl Network {
                 && r.online(&table.lines)
             {
                 launch.cwd = binding.runtime.cwd.clone();
-                launch.execution_binding = Some(Box::new(binding.clone()));
+                launch.execution_binding = Some(Box::new(
+                    machine_wire::execution::LaunchBinding::Split(binding.clone()),
+                ));
                 return Ok(());
             }
             return Err(Error::Busy);
@@ -570,7 +572,17 @@ impl Execution for Network {
             {
                 continue;
             }
-            send(&frame.encode().map_err(|_| Error::Protocol)?)?;
+            match send(&frame.encode().map_err(|_| Error::Protocol)?) {
+                Ok(()) => {}
+                // The line is behind. The next round starts with this frame.
+                Err(Error::Busy) => {
+                    if let Some(peer) = table.lines.0.get_mut(&line.machine) {
+                        peer.out.push_front(frame);
+                    }
+                    break;
+                }
+                Err(e) => return Err(e),
+            }
         }
         Ok(())
     }

@@ -495,7 +495,7 @@ fn online_pair(
     ));
     n.place("worker", &mut launch).unwrap();
     assert_eq!(launch.cwd, "/runtime");
-    assert_eq!(launch.execution_binding.as_deref(), Some(&binding()));
+    assert_eq!(launch.split_binding(), Some(&binding()));
     assert!(n.allowed("n-test", true));
     assert!(!n.allowed("n-test", false));
     let view = machine_link::View::new(machine_link::Session {
@@ -735,7 +735,7 @@ fn resume(restart: bool) {
     assert!(n.place("worker", &mut next).is_err());
     proof(&n, 1, Scope::from_binding(&binding()));
     n.place("worker", &mut next).unwrap();
-    assert_eq!(next.execution_binding.as_deref(), Some(&binding()));
+    assert_eq!(next.split_binding(), Some(&binding()));
     v.exited = false;
     v.binding.epoch += 1;
     v.binding.worker = Some("next".into());
@@ -908,13 +908,12 @@ fn recovery_rejects_unproven_owners() {
         match mismatch {
             0 => v.binding.worker = Some("stale".into()),
             1 => {
-                v.binding
-                    .launch
-                    .execution_binding
-                    .as_mut()
-                    .unwrap()
-                    .workspace
-                    .cwd = "/other".into()
+                let Some(machine_wire::execution::LaunchBinding::Split(b)) =
+                    v.binding.launch.execution_binding.as_deref_mut()
+                else {
+                    unreachable!()
+                };
+                b.workspace.cwd = "/other".into();
             }
             _ => {}
         }
@@ -1185,7 +1184,7 @@ fn recovery_after_a_cut_keeps_the_call_unknown_and_the_same_recovery_id() {
     }}),Action::Call{binding:b,command:Command::Describe,..} if *b==successor())
     );
     n.place("worker", &mut l).unwrap();
-    assert_eq!(l.execution_binding.as_deref(), Some(&successor()));
+    assert_eq!(l.split_binding(), Some(&successor()));
     v.binding.launch = l;
     v.binding.worker = Some("next".into());
     v.previous_worker = Some("current".into());
@@ -1204,4 +1203,47 @@ fn recovery_after_a_cut_keeps_the_call_unknown_and_the_same_recovery_id() {
     )
     .unwrap();
     assert!(drain(&n, "code").is_empty());
+}
+
+// The line of a slow Machine takes nothing for a while. No frame may be lost
+// or change its place, and the line stays.
+#[test]
+fn a_full_line_keeps_its_frames_in_order() {
+    let root = tempfile::tempdir().unwrap();
+    let n = network(database(&root));
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    n.online(line("worker"), tx).unwrap();
+    for id in ["a", "b", "c"] {
+        let mut request = request();
+        request.request_id = id.into();
+        n.accept(
+            &line("worker"),
+            Frame::Runtime {
+                frame: Runtime::ExecutionRequest {
+                    request: Box::new(request),
+                },
+            },
+        )
+        .unwrap();
+    }
+    let mut seen = vec![];
+    for room in [1, 0, 5] {
+        let mut left = room;
+        n.flush(&line("worker"), &mut |text| {
+            if left == 0 {
+                return Err(machine_link::Error::Busy);
+            }
+            left -= 1;
+            let v: serde_json::Value = serde_json::from_str(text).unwrap();
+            seen.push(
+                v["frame"]["reply"]["request_id"]
+                    .as_str()
+                    .unwrap()
+                    .to_owned(),
+            );
+            Ok(())
+        })
+        .unwrap();
+    }
+    assert_eq!(seen, ["a", "b", "c"]);
 }

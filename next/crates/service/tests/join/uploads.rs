@@ -79,7 +79,19 @@ async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result
     );
     assert_eq!(upload(&s, "GET", &digest, &[], false).await?.0, 403);
     assert_eq!(upload(&s, "GET", &digest, &[], true).await?.1, data);
+    let waits = || -> Result<bool> {
+        let refusal = calls::refusal(&path)?;
+        if let Some(text) = &refusal {
+            assert!(
+                text.contains("pictures and long prompts") && text.contains("n-a"),
+                "{text}"
+            );
+        }
+        Ok(refusal.is_some())
+    };
+    assert!(!waits()?);
     call(&s, prompt.clone()).await?;
+    assert!(waits()?);
     drop(s);
     drop(db);
     let db = Journal::open(&path, &witness)?;
@@ -120,7 +132,10 @@ async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result
     s.step("n-a", 1).await?;
     s.step("n-a", 1).await?;
     let p = s.reserve("n-a")?.unwrap();
+    assert!(waits()?);
+    let attempt = p.request().attempt.clone();
     p.send(&link).await?;
+    assert!(waits()?);
     assert!(s.reserve("n-a")?.is_none());
     let sent = peer.commands();
     assert_eq!(sent.len(), 2);
@@ -132,6 +147,24 @@ async fn lost_upload_receipt_and_restart_deliver_one_complete_prompt() -> Result
         base64::engine::general_purpose::STANDARD.decode(blocks[0]["data"].as_str().unwrap())?
             == data
     );
+    s.record_result(
+        &attempt,
+        &Outcome::Written(a::Written {
+            tag: a::WrittenTag::Written,
+        }),
+    )?;
+    assert!(!waits()?);
+    s.step("n-a", 2).await?;
+    s.step("n-a", 2).await?;
+    let long = json!({"tag":"prompt","session":"n-a","operation":"three","text":"x".repeat(8193)});
+    call(&s, long).await?;
+    assert!(waits()?);
+    call(
+        &s,
+        json!({"tag":"withdraw","session":"n-a","operation":"four","prompt":"three"}),
+    )
+    .await?;
+    assert!(!waits()?);
     Ok(())
 }
 

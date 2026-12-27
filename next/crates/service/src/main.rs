@@ -1,3 +1,4 @@
+use actor_contract as a;
 use anyhow::{Result, bail};
 use service::host::{Config, credential, serve};
 use std::path::Path;
@@ -90,7 +91,8 @@ async fn fixture(provider: &str, person: bool) -> Result<()> {
     Ok(())
 }
 
-/// Run with the service stopped, before switching to a reader without calls.
+/// Run with the service stopped, before switching to a reader without calls,
+/// steering or uploads.
 fn check_call_rollback(path: &Path) -> Result<()> {
     let dir = std::fs::File::open(path)?;
     dir.try_lock()?;
@@ -112,11 +114,43 @@ fn check_call_rollback(path: &Path) -> Result<()> {
     let parents = q
         .query_map([], |r| r.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    if !parents.is_empty() {
-        bail!(
-            "Drain pending call notices before rollback for {}",
-            parents.join(", ")
-        )
+    // An older reader decodes the action of each unresolved, unreviewed
+    // attempt and closes the line at one it does not know.
+    let unknown = serde_json::to_vec(&a::Outcome::Unknown(a::Unknown {
+        tag: a::UnknownTag::Unknown,
+    }))?;
+    let named = |sql: &str| {
+        db.prepare(sql)?
+            .query_map([&unknown], |r| r.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()
+    };
+    let steers = named(
+        "SELECT DISTINCT s.session FROM service_steers s
+        LEFT JOIN attempts a ON a.attempt_id=s.effect LEFT JOIN link_targets t ON t.id=s.effect
+        WHERE s.state IN ('waiting','sending') OR (a.attempt_id IS NOT NULL
+          AND (a.outcome IS NULL OR a.outcome=?1) AND coalesce(t.reviewed,0)=0) ORDER BY 1",
+    )?;
+    // Such an input is stored by its hash, which an older reader would send
+    // as the text. Without an attempt it still waits.
+    let inputs = named(
+        "SELECT DISTINCT m.session FROM service_prompt_more m
+        LEFT JOIN service_ops o ON o.session=m.session AND o.id=m.id
+        LEFT JOIN attempts a ON a.attempt_id=o.attempt LEFT JOIN link_targets t ON t.id=o.attempt
+        WHERE NOT EXISTS(SELECT 1 FROM service_dropped d WHERE d.session=m.session AND d.id=m.id)
+          AND (a.attempt_id IS NULL OR ((a.outcome IS NULL OR a.outcome=?1)
+          AND coalesce(t.reviewed,0)=0)) ORDER BY 1",
+    )?;
+    let blocked: Vec<_> = [
+        ("Drain pending call notices", parents),
+        ("Settle additions to a running turn", steers),
+        ("Send or withdraw pictures and long prompts", inputs),
+    ]
+    .into_iter()
+    .filter(|(_, sessions)| !sessions.is_empty())
+    .map(|(what, sessions)| format!("{what} before rollback for {}", sessions.join(", ")))
+    .collect();
+    if !blocked.is_empty() {
+        bail!(blocked.join("\n"))
     }
     Ok(())
 }

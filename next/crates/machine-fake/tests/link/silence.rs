@@ -158,7 +158,7 @@ fn outage_mid_answer_resumes_at_first_missing_event() {
         let second = event(3, json!({"event":"update","update":{"text":"second"}}));
         let end = event(
             4,
-            json!({"event":"turn_ended","turn_id":"p","stop_reason":"done"}),
+            json!({"event":"turn_ended","turn_id":"p","stop_reason":"EndTurn"}),
         );
         line.round_trip(&peer, c, &first);
         line.advance(gap);

@@ -19,7 +19,7 @@ async fn finish(db: &Journal, s: &Joined, id: &str) -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 4).await

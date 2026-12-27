@@ -272,7 +272,7 @@ async fn recover_worktree_before_launch_and_keep_it_across_end() -> Result<()> {
     event(
         &mut ws,
         4,
-        json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
     let history = json!({"tag":"history","session":"n-a"});

@@ -89,7 +89,7 @@ async fn replacement_does_not_interrupt_running_worker() -> Result<()> {
         3,
         &event(
             2,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;
@@ -172,7 +172,7 @@ async fn finished_prompts_leave_working_state_and_later_turns_can_stop() -> Resu
             2 * i,
             &event(
                 2 * i - 1,
-                json!({"event":"turn_ended","turn_id":attempt,"stop_reason":"end_turn"}),
+                json!({"event":"turn_ended","turn_id":attempt,"stop_reason":"EndTurn"}),
             ),
         )?;
         s.follow("n-a", "w", 3 * i + 1).await?;

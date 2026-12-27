@@ -10,6 +10,7 @@ use std::time::Instant;
 pub(super) type Pending = BTreeMap<String, Preparation>;
 pub(super) struct Preparation {
     id: String,
+    attest: Option<project::colocated::Attestation>,
     service: Joined,
     db: Journal,
     root: String,
@@ -19,14 +20,32 @@ pub(super) struct Preparation {
 }
 
 impl Machines {
-    pub(in crate::host) fn prepared(&self, machine: &str, service: &Joined, session: &str) -> bool {
+    pub(in crate::host) fn prepared(
+        &self,
+        machine: &str,
+        service: &Joined,
+        session: &str,
+        account: Option<&machine_wire::ProviderAccountId>,
+    ) -> bool {
         let Some(peer) = self.peers.get(machine) else {
             return false;
         };
         let mut state = peer.presence.lock().unwrap();
-        let (root, name) = match service.checkout(session) {
-            Ok(Checkout::Legacy | Checkout::Ready(_)) => return true,
-            Ok(Checkout::Prepare(root, name)) => (root, name),
+        let (root, name, attest) = match service.checkout(session) {
+            Ok(Checkout::Legacy) => return true,
+            Ok(Checkout::Ready(cwd)) => {
+                let Some(account) = account else { return true };
+                match service.attestation(session, machine, account, cwd) {
+                    Ok(None) => return true,
+                    Ok(Some(request)) => (
+                        request.pending.source_path.clone(),
+                        session.into(),
+                        Some(request),
+                    ),
+                    Err(_) => return false,
+                }
+            }
+            Ok(Checkout::Prepare(root, name)) => (root, name, None),
             _ => return false,
         };
         let Some(conn) = state
@@ -37,15 +56,20 @@ impl Machines {
         };
         if let Some(work) = state.preparing.get(session) {
             if work.since.elapsed() >= Duration::from_secs(330)
-                && project::finish(
-                    &self.db,
-                    session,
-                    machine,
-                    &root,
-                    &work.name,
-                    Err("Machine request timed out.".into()),
-                )
-                .is_ok()
+                && if let Some(a) = &work.attest {
+                    a.finish(&self.db, Err("Machine response timed out.".into()))
+                        .is_ok()
+                } else {
+                    project::finish(
+                        &self.db,
+                        session,
+                        machine,
+                        &root,
+                        &work.name,
+                        Err("Machine request timed out.".into()),
+                    )
+                    .is_ok()
+                }
             {
                 state.preparing.remove(session);
             }
@@ -56,15 +80,19 @@ impl Machines {
             return false;
         }
         let id = format!("workspace-{:032x}", u128::from_be_bytes(bytes));
-        if peer
-            .link
-            .prepare_workspace(conn, id.clone(), &name, &root)
-            .is_ok()
-        {
+        let sent = match &attest {
+            Some(a) => {
+                peer.link
+                    .attest_workspace(conn, id.clone(), a.pending.clone(), a.cwd.clone())
+            }
+            None => peer.link.prepare_workspace(conn, id.clone(), &name, &root),
+        };
+        if sent.is_ok() {
             state.preparing.insert(
                 session.into(),
                 Preparation {
                     id,
+                    attest,
                     service: service.clone(),
                     db: self.db.clone(),
                     root,
@@ -125,12 +153,25 @@ pub(super) fn response(
         return Ok(None);
     };
     let result = if *accepted {
-        validate(&work.name, &work.root, payload.as_ref())
+        payload
+            .as_ref()
+            .ok_or_else(|| "Missing workspace response.".to_string())
     } else {
         Err(public_detail(detail.as_deref().unwrap_or_default()))
     };
-    project::finish(&work.db, s, &work.machine, &work.root, &work.name, result)
-        .map_err(|_| Error::Storage)?;
+    if let Some(a) = &work.attest {
+        a.finish(&work.db, result)
+    } else {
+        project::finish(
+            &work.db,
+            s,
+            &work.machine,
+            &work.root,
+            &work.name,
+            result.and_then(|p| validate(&work.name, &work.root, Some(p))),
+        )
+    }
+    .map_err(|_| Error::Storage)?;
     let session = s.clone();
     Ok(pending.remove(&session).map(|p| p.service))
 }

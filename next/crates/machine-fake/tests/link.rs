@@ -367,7 +367,7 @@ fn scenario(link: &Link<Store>, peer: &Machine, store: &Store) -> Result<(), Err
     unknown(run(link.stop(&cancel)));
     send(&event(
         4,
-        json!({"event":"turn_ended","turn_id":"prompt","stop_reason":"cancelled"}),
+        json!({"event":"turn_ended","turn_id":"prompt","stop_reason":"Cancelled"}),
     ))?;
     let sleep = commit(store, "sleep", Action::Hibernate);
     unknown(link.hibernate(&sleep));
@@ -759,7 +759,7 @@ fn leases_track_the_numbered_start_and_turn_through_end() {
         c,
         &event(
             2,
-            json!({"event":"turn_ended","turn_id":"a","stop_reason":"done"}),
+            json!({"event":"turn_ended","turn_id":"a","stop_reason":"EndTurn"}),
         ),
         4,
     )
@@ -862,6 +862,29 @@ fn silent_stream_is_timed_out_and_closed_even_after_a_partial_write() {
 }
 
 #[test]
+fn answers_waiting_behind_a_partial_write_are_bounded() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "live", vec![worker(0)]).unwrap();
+    peer.stall_after(1);
+    let a = commit(&store, "a", Action::Prompt("wait".into()));
+    run(async {
+        let mut pending = std::pin::pin!(link.write(&a, "wait"));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            std::task::Poll::Ready(())
+        })
+        .await;
+        let text = event(1, json!({"event":"status","state":"idle"}));
+        let refused = (0..70_000).find_map(|_| link.receive(c, &text, 4).err());
+        assert_eq!(refused, Some(Error::Limit));
+        assert_eq!(link.receive(c, &text, 4), Err(Error::Closed));
+        unknown(pending.await);
+    });
+    assert_eq!(peer.bytes(), 1);
+}
+
+#[test]
 fn dropped_write_releases_the_guard_and_closes_the_connection() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -956,7 +979,7 @@ fn source_numbers_stay_in_the_link_across_two_turns() {
             ),
             event(
                 offset + 4,
-                json!({"event":"turn_ended","turn_id":id,"stop_reason":"done"}),
+                json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
             ),
         ];
         peer.play(
@@ -1566,7 +1589,7 @@ mod recovery {
     fn ended(seq: u64, id: &str) -> String {
         event(
             seq,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"done"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         )
     }
     fn snap(epoch: &str, seq: u64, state: &str) -> String {
@@ -2355,7 +2378,7 @@ fn ended_workers_free_live_slots_on_one_line() {
         );
         event(
             3,
-            json!({"event":"turn_ended","turn_id":t,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":t,"stop_reason":"EndTurn"}),
         );
         event(4, json!({"event":"status","state":"exited"}));
         w["state"] = json!("exited");

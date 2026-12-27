@@ -1,4 +1,5 @@
 use super::*;
+use anyhow::Context;
 
 #[test]
 fn calls_record_round_trip() -> Result<()> {
@@ -341,6 +342,9 @@ async fn pending(root: &Path, cat: Arc<Catalog>) -> Result<(Journal, Joined, Str
     ))
 }
 async fn end_event(db: &Journal, s: &Joined, child: &str) -> Result<()> {
+    end_as(db, s, child, "EndTurn").await
+}
+async fn end_as(db: &Journal, s: &Joined, child: &str, reason: &str) -> Result<()> {
     let id = delivered(db, s, child)?;
     s.step(child, 3).await?;
     receive(db, child, 1, started(0, &id))?;
@@ -351,9 +355,54 @@ async fn end_event(db: &Journal, s: &Joined, child: &str) -> Result<()> {
         2,
         event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":reason}),
         ),
     )
+}
+// The words of the installed worker and those of the protocol below it.
+#[tokio::test]
+#[ignore = "staged session"]
+async fn calls_continue_after_every_known_end() -> Result<()> {
+    for (reason, want) in [
+        ("EndTurn", "finished"),
+        ("end_turn", "finished"),
+        ("Cancelled", "stopped"),
+        ("cancelled", "stopped"),
+        ("Refusal", "failed"),
+        ("MaxTokens", "unclear"),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (db, s, child, id) = pending(root.path(), catalog().await?).await?;
+        end_as(&db, &s, &child, reason).await?;
+        s.follow(&child, "w", 5).await?;
+        assert_eq!(state(&db)?.0, want, "{reason}");
+        s.recover(6).await?;
+        let page = history(&s).await?;
+        let text = page["items"][0]["text"].as_str().unwrap();
+        assert!(text.contains(&format!("ended: {want}")), "{text}");
+        let next = ask(
+            &s,
+            "n-a",
+            "calls.continue",
+            json!({"call":id,"text":"go on"}),
+            "again",
+            Limits::default(),
+        )
+        .await;
+        if want == "unclear" {
+            assert!(next.is_err());
+            continue;
+        }
+        let next = next?;
+        assert_eq!(next["child"], child);
+        s.step(&child, 7).await?;
+        let sent = s.reserve(&child)?.context("nothing to send")?;
+        assert!(matches!(
+            &sent.request().action,
+            machine_link::Action::Prompt(_)
+        ));
+    }
+    Ok(())
 }
 #[tokio::test]
 #[ignore = "staged session"]
@@ -434,7 +483,7 @@ async fn calls_interrupted_write() -> Result<()> {
         2,
         event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.recover(60012).await?;
@@ -581,7 +630,7 @@ async fn calls_stopped_parent_waits_for_person() -> Result<()> {
         2,
         event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"cancelled"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"Cancelled"}),
         ),
     )?;
     s.follow("n-a", "w", 6).await?;
@@ -648,6 +697,27 @@ async fn calls_notice_loop_stops_at_budget() -> Result<()> {
     Ok(())
 }
 
+/// The service has to be stopped, which here means no open Journal.
+pub(super) fn rollback(path: &std::path::Path) -> std::io::Result<std::process::Output> {
+    std::process::Command::new(env!("CARGO_BIN_EXE_service"))
+        .arg("--check-call-rollback")
+        .arg(path)
+        .output()
+}
+
+/// The refusal for a running service, taken from a copy of its files.
+pub(super) fn refusal(path: &std::path::Path) -> Result<Option<String>> {
+    let root = tempfile::tempdir()?;
+    for file in std::fs::read_dir(path)? {
+        let file = file?;
+        if file.file_type()?.is_file() {
+            std::fs::copy(file.path(), root.path().join(file.file_name()))?;
+        }
+    }
+    let output = rollback(root.path())?;
+    Ok((!output.status.success()).then(|| String::from_utf8_lossy(&output.stderr).into()))
+}
+
 #[tokio::test]
 #[ignore = "staged session"]
 async fn calls_exit_proof_and_return_guard() -> Result<()> {
@@ -675,13 +745,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     assert_eq!(state(&db)?, ("unclear".into(), "queued".into()));
     drop(s);
     drop(db);
-    let check = || {
-        std::process::Command::new(env!("CARGO_BIN_EXE_service"))
-            .arg("--check-call-rollback")
-            .arg(&path)
-            .output()
-    };
-    let refusal = check()?;
+    let refusal = rollback(&path)?;
     assert!(!refusal.status.success() && String::from_utf8_lossy(&refusal.stderr).contains("n-a"));
     let db = Journal::open(&path, &root.path().join("witness"))?;
     let s = fixture_service(db.clone(), catalog().await?, "fixture".into());
@@ -689,7 +753,7 @@ async fn calls_exit_proof_and_return_guard() -> Result<()> {
     s.step("n-a", 13).await?;
     drop(s);
     drop(db);
-    assert!(check()?.status.success());
+    assert!(rollback(&path)?.status.success());
     Ok(())
 }
 

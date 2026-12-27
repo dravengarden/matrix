@@ -1,7 +1,7 @@
 use super::*;
-const SECOND: &str = "22222222-3333-4444-5555-666666666666";
+pub(super) const SECOND: &str = "22222222-3333-4444-5555-666666666666";
 const SERVICE: &str = "svc-0123456789abcdef0123456789abcdef";
-fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
+pub(super) fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
     // Successful routing needs two usable accounts without a Google floor.
     placements(root, separate, "codex")
 }
@@ -36,7 +36,7 @@ fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
     fs::write(&path, cfg.to_string())?;
     Ok(path)
 }
-async fn other(host: &Process, cmd: Value) -> Result<Value> {
+pub(super) async fn other(host: &Process, cmd: Value) -> Result<Value> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let (code, body) = host
         .request("/v1/account/other", Some(&cmd.to_string()), &headers)
@@ -44,7 +44,7 @@ async fn other(host: &Process, cmd: Value) -> Result<Value> {
     ensure!(code == 200, "account {code}: {body}");
     Ok(serde_json::from_str(&body)?)
 }
-async fn scoped(host: &Process, uuid: &str, command: &Value) -> Result<Value> {
+pub(super) async fn scoped(host: &Process, uuid: &str, command: &Value) -> Result<Value> {
     let scope = if uuid == SECOND { "other" } else { "fixture" };
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let path = format!("/accounts/{scope}/v1/commands");
@@ -67,7 +67,7 @@ async fn scoped(host: &Process, uuid: &str, command: &Value) -> Result<Value> {
         return Ok(serde_json::from_str(&body)?);
     }
 }
-async fn start(
+pub(super) async fn start(
     host: &Process,
     ws: &mut Socket,
     s: &str,
@@ -85,7 +85,7 @@ async fn start(
     assert_eq!(start["session"]["provider_account_id"], uuid);
     Ok(start)
 }
-async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Result<()> {
+pub(super) async fn adopt(host: &Process, ws: &mut Socket, wrong: bool) -> Result<()> {
     let status = json!({"tag":"status"});
     let version =
         serde_json::from_slice::<Value>(include_bytes!("../../../../plugins/codex/manifest.json"))?
@@ -545,7 +545,7 @@ pub(crate) async fn way_back(binary: &Path) -> Result<()> {
     host.stop().await
 }
 
-async fn second_line(host: &Process, root: &Path) -> Result<Socket> {
+pub(super) async fn second_line(host: &Process, root: &Path) -> Result<Socket> {
     let second_key = root.join("second-key");
     let encryption = STANDARD.encode([2; 32]);
     let enrollment = serde_json::to_string(&EnrollmentRequest {

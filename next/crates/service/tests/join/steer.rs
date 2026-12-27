@@ -10,6 +10,7 @@ async fn steer_delivery() -> Result<()> {
         "refusal",
         "google-stop",
         "google-cancel",
+        "google-cancel-protocol",
     ] {
         scenario(case).await?;
     }
@@ -23,6 +24,17 @@ async fn steer_cuts() -> Result<()> {
     }
     Ok(())
 }
+fn blocks_return(path: &std::path::Path) -> Result<bool> {
+    let refusal = calls::refusal(path)?;
+    if let Some(text) = &refusal {
+        assert!(
+            text.contains("additions to a running turn") && text.contains("n-a"),
+            "{text}"
+        );
+    }
+    Ok(refusal.is_some())
+}
+
 async fn scenario(case: &str) -> Result<()> {
     eprintln!("case {case}");
     let root = tempfile::tempdir()?;
@@ -123,6 +135,7 @@ async fn scenario(case: &str) -> Result<()> {
             .await
             .is_err()
     );
+    assert!(!blocks_return(&path)?);
     let receipt = call(&service, q.clone()).await?;
     assert_eq!(receipt, call(&service, q.clone()).await?);
     let mut wrong = q.clone();
@@ -139,6 +152,7 @@ async fn scenario(case: &str) -> Result<()> {
         Ok::<_, anyhow::Error>(item["state"].clone())
     };
     assert_eq!(state().await?, "waiting");
+    assert!(blocks_return(&path)?);
     let end = |reason: &str| {
         event(
             2,
@@ -153,16 +167,18 @@ async fn scenario(case: &str) -> Result<()> {
                 .recover(5)
                 .await?;
         } else {
-            feed(end("end_turn"));
+            feed(end("EndTurn"));
             service.recover(5).await?;
         }
         assert_eq!(state().await?, "not_delivered");
         assert_eq!(peer.commands().len(), 2);
+        assert!(!blocks_return(&path)?);
         return Ok(());
     }
     let more = send().await?;
     assert_eq!(peer.commands()[2]["next_checkpoint"], false);
     assert_eq!(state().await?, "sending");
+    assert!(blocks_return(&path)?);
     if case == "kill" {
         std::process::Command::new("kill")
             .args(["-KILL", &std::process::id().to_string()])
@@ -185,7 +201,7 @@ async fn scenario(case: &str) -> Result<()> {
             "unclear"
         }
         "timeout" | "late" => {
-            feed(end("end_turn"));
+            feed(end("EndTurn"));
             service.recover(59999).await?;
             assert_eq!(state().await?, "sending");
 
@@ -212,8 +228,12 @@ async fn scenario(case: &str) -> Result<()> {
             feed(event(2, result(&more.attempt_id, "not_delivered")));
             "unclear"
         }
-        "google-cancel" => {
-            feed(end("cancelled"));
+        "google-cancel" | "google-cancel-protocol" => {
+            feed(end(if case == "google-cancel" {
+                "Cancelled"
+            } else {
+                "cancelled"
+            }));
             feed(event(3, result(&more.attempt_id, "not_delivered")));
             "unclear"
         }
@@ -237,6 +257,7 @@ async fn scenario(case: &str) -> Result<()> {
         }
     };
     assert_eq!(state().await?, expected);
+    assert_eq!(blocks_return(&path)?, expected == "unclear", "{case}");
     if expected == "taken" {
         assert!(matches!(
             link.lookup(&more.attempt_id).await,

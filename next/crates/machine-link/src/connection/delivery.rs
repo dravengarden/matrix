@@ -241,6 +241,10 @@ pub(super) enum Control {
     Request(Request, String),
 }
 
+/// While one frame is being written. The write limit ends the wait, this
+/// number bounds what a very busy Machine can add in that time.
+const MAX_WAITING: usize = 65_536;
+
 pub(super) fn not_written(proof: &str) -> Outcome {
     Outcome::NotWritten(actor_contract::NotWritten {
         tag: actor_contract::NotWrittenTag::NotWritten,
@@ -249,6 +253,14 @@ pub(super) fn not_written(proof: &str) -> Outcome {
 }
 
 impl<L: Ledger> Inner<L> {
+    pub(super) fn wait(&mut self, control: Control) -> Result<(), Error> {
+        if self.controls.len() >= MAX_WAITING {
+            self.close()?;
+            return Err(Error::Limit);
+        }
+        self.controls.push_back(control);
+        Ok(())
+    }
     fn refused(&mut self, a: &Attempt, why: &account_authority::Refusal) -> Result<Outcome, Error> {
         let outcome = not_written(&a.attempt_id);
         self.ledger.settle(
@@ -321,7 +333,7 @@ impl<L: Ledger> Inner<L> {
             None
         } else {
             let route = self.ledger.session_execution(&stream.binding)?;
-            if route.is_some() != stream.binding.launch.execution_binding.is_some()
+            if route.is_some() != stream.binding.launch.split_binding().is_some()
                 || route
                     .as_ref()
                     .is_some_and(|r| !r.allowed(session, req.action == Action::Start))
@@ -377,8 +389,7 @@ impl<L: Ledger> Inner<L> {
             if kind.is_some() {
                 return Ok(Err(not_written("waiting-write")));
             }
-            self.controls
-                .push_back(Control::Request(req.clone(), frame));
+            self.wait(Control::Request(req.clone(), frame))?;
             return Ok(Err(unknown()));
         }
         let mut grant = None;
@@ -578,6 +589,36 @@ impl<L: Ledger> Link<L> {
                         session_id: session.into(),
                         base_session_id: None,
                     },
+                },
+            })
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
+    pub fn attest_workspace(
+        &self,
+        conn: Connection,
+        request_id: String,
+        pending: machine_wire::execution::ColocatedPendingV1,
+        expected_cwd: String,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if pending.machine_id != i.machine || !pending.valid() {
+                return Err(Error::Untrusted);
+            }
+            i.send(machine_wire::MachineFrame::Command {
+                command: machine_wire::MachineCommand::AttestExistingColocated {
+                    request_id,
+                    pending: Box::new(pending),
+                    expected_cwd,
+                    allow_in_place: false,
                 },
             })
         })

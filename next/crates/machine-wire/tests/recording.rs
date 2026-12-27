@@ -77,7 +77,7 @@ impl Worker {
                     "tool_call":{"title":"Read fixture"},"options":[{"optionId":"once","kind":"allow_once"}]}));
             }
             "permission" => self.event(json!({"event":"permission_resolved","request_id":command["request_id"],"option_id":command["option_id"]})),
-            "cancel_turn" => self.event(json!({"event":"turn_ended","turn_id":command["target"]["turn_id"],"stop_reason":"cancelled"})),
+            "cancel_turn" => self.event(json!({"event":"turn_ended","turn_id":command["target"]["turn_id"],"stop_reason":"Cancelled"})),
             "stop_session" | "hibernate_session" => {}
             _ => panic!("unexpected command"),
         }

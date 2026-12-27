@@ -67,7 +67,7 @@ async fn c5_pending_prompt_keeps_its_person_across_restart() -> Result<()> {
         2,
         &event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 6).await?;
@@ -139,7 +139,7 @@ async fn c5_immediate_prompt_checks_native_sender_again_at_reservation() -> Resu
         2,
         &event(
             1,
-            json!({"event":"turn_ended","turn_id":id,"stop_reason":"end_turn"}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
         ),
     )?;
     s.follow("n-a", "w", 5).await?;
