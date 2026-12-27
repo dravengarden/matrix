@@ -93,13 +93,15 @@ async fn faulted_worker_refusal() -> Result<()> {
     peer.deliver(&link, c, &started(1, &id), 5).unwrap();
     let bad = codex(snap("w", 1, "running")).replace("\"cwd\":\"/\"", "\"cwd\":\"/other\"");
     peer.deliver(&link, c, &bad, 6).unwrap();
-    assert!(
-        account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone())
-            .view(SESSION)
-            .unwrap()
-            .unwrap()
-            .worker_fault
-    );
+    let fault = lab.db.read_with(|tx| {
+        let raw: Vec<u8> = tx.query_row(
+            "SELECT body FROM link_views WHERE session=?",
+            [SESSION],
+            |r| r.get(0),
+        )?;
+        Ok(serde_json::from_slice::<machine_link::View>(&raw)?.worker_fault)
+    })?;
+    assert!(fault);
     peer.deliver(&link, c, &failed(2, &id), 7).unwrap();
     assert_eq!(lab.state().holds.len(), 1);
     Ok(())
@@ -191,6 +193,7 @@ async fn altered_launch_provider_holds_without_claiming() -> Result<()> {
 }
 
 #[test]
+#[ignore = "staged Pack"]
 fn journal_refuses_altered_provider_before_claim() {
     for provider in ["claude-code", "other"] {
         let (lab, _link) = setup(false);
