@@ -69,6 +69,7 @@ def suspension(installed, base, source):
             self.pump(1)
             assert [i["text"] for i in self.state["items"]] == ["one","two"]
             pending = self.state["items"][1]["state"]
+            self.diagnostic("suspended")
             print("suspended prompt",pending,"writes",self.writes,"ACP",calls(self.root),
                   "holds",[h["reason"] for h in self.admin()],file=sys.stderr)
             assert len(self.writes) == 2 and "second" not in calls(self.root)
@@ -96,6 +97,7 @@ def suspension(installed, base, source):
             self.until(lambda: self.state["items"][1]["state"]["tag"] == "delivered")
             assert [w.split()[0] for w in self.writes] == self.order
             actual = calls(self.root)
+            self.diagnostic("released")
             assert actual[:4] == ["initialize","initialize","session/new","first"]
             assert actual[4:-4] in ([], ["cancel-after-finish"])
             assert actual[-4:] == ["initialize","initialize","session/load","second"]

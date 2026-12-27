@@ -194,6 +194,9 @@ def exercise(installed, base, source, suite):
             assert len(self.writes) == 2 and not (self.root/"overlap").exists()
             actual = calls(self.root)
             expected = ["initialize","initialize","session/new","first"]
+            if self.case == "end":
+                self.input("inspect")
+                self.diagnostic("end")
             print("crash ACP",self.case,actual,file=sys.stderr)
             # An idle ACP shutdown can issue a final cancellation after
             # the failed turn has already returned. Never allow active Stop.

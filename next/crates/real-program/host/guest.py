@@ -275,6 +275,12 @@ class Host(story.Trial):
             config["account"]["provider_generation_digest"] = MISSING_DIGEST
         path.write_text(json.dumps(config))
 
+    def diagnostic(self, stage):
+        from cuts import calls
+        data = dict(stage=stage, calls=calls(self.root), writes=self.writes,
+                    drained=self.drained, alive=self.pid.exists(), state=self.state)
+        print("worker diagnostic", json.dumps(data), file=sys.stderr)
+
     def run(self):
         self.root.mkdir()
         (self.root/"state").mkdir()

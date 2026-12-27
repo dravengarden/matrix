@@ -1,4 +1,4 @@
-{ search ? false, pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
+{ repetition ? 1, search ? false, pkgs, host, python, acpWorker, candidate, packages, suite, setup }:
 assert builtins.elem suite [ "codex-local-gap" "codex-uncertain" "codex-end" "codex-recovery" "codex-resend" "codex-seventy" "codex-crash" "codex-frames" "codex" "startup" "antigravity" "normal" "refusals" "codex-refusals" "codex-login" "codex-thread" "codex-number" "codex-control" "codex-stop" "codex-drain" "codex-hold" "codex-background" ];
 assert acpWorker != null;
 let
@@ -46,6 +46,7 @@ pkgs.testers.runNixOSTest {
     environment.etc."acp.py".source = ./acp.py;
   };
   testScript = ''
+    print("Independent boot ${toString repetition}")
     guest.start()
     guest.wait_for_unit("user@1000.service")
     guest.succeed("${setup}", "for dev in /sys/class/net/eth*; do ip link set $(basename $dev) down; done")
