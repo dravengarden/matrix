@@ -155,6 +155,14 @@ impl Ledger for Adapter {
     fn keep(&mut self, raw: &str) -> Result<(), Error> {
         self.transport.keep(raw)
     }
+    fn commit_event(
+        &mut self,
+        next: &History,
+        source: machine_link::Source<'_>,
+    ) -> Result<(), Error> {
+        service::join::Joined::receive(&self.db, &source).map_err(|_| Error::Storage)?;
+        self.transport.commit_event(next, source)
+    }
     fn commit(&mut self, next: &History, request: Option<&Request>) -> Result<Guard, Error> {
         if let Some(req) = request {
             let (scope, attempt, outcome) = self

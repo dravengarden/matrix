@@ -26,29 +26,24 @@ impl Joined {
         })
     }
 
-    /// The link supplies a checked session and worker binding. Process a bounded
-    /// page, preserving the raw frame before applying its actor consequence.
-    pub async fn follow(
-        &self,
-        link: &impl a::WorkerLink,
-        session: &str,
-        worker: &str,
-        now: u64,
-    ) -> Result<()> {
+    /// Called by the Machine ledger adapter before it acknowledges the source.
+    pub fn receive(db: &Journal, source: &machine_link::Source<'_>) -> Result<()> {
+        let stream = Stream::new(source.session, source.epoch)?;
+        let event = stream.decode(source.raw.into())?;
+        ensure!(event.sequence() == source.position, "wrong source position");
+        db.write_with(|tx| {
+            stream.receive(tx, source.raw.into())?;
+            Ok(())
+        })
+    }
+
+    /// Use only the durable transcript, including on the first call after restart.
+    pub async fn follow(&self, session: &str, worker: &str, now: u64) -> Result<()> {
         let stream = Stream::new(session, worker)?;
-        let position = self.db.read_with(|tx| Ok(stream.position(tx)?))?;
-        let page = link
-            .follow(session, &position.through.to_string())
-            .await
-            .map_err(|_| anyhow::anyhow!("link read failed"))?;
-        for frame in page.events {
-            let event = self
-                .db
-                .write_with(|tx| {
-                    stream.receive(tx, frame.payload)?;
-                    Ok(stream.next(tx)?)
-                })?
-                .context("gap in worker stream")?;
+        for _ in 0..64 {
+            let Some(event) = self.db.read_with(|tx| Ok(stream.next(tx)?))? else {
+                break;
+            };
             let raw: Value = serde_json::from_str(event.raw())?;
             let body = &raw["frame"]["event"];
             let (seq, active) = self.db.read_with(|tx| {

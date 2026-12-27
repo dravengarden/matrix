@@ -208,6 +208,10 @@ async fn story() -> Result<()> {
     )?;
     service.step("n-a", 1).await?;
     service.step("n-a", 1).await?;
+    // A later committed turn cannot hide the previous turn's unsent effect.
+    let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
+    call(&service, second.clone()).await?;
+
     let prompt = send().await?;
     feed(started(1, &prompt.attempt_id));
     let proof = link.lookup(&prompt.attempt_id).await;
@@ -215,9 +219,6 @@ async fn story() -> Result<()> {
     service.record_result(&prompt, &proof)?;
     service.step("n-a", 2).await?;
     service.step("n-a", 2).await?;
-    let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
-    call(&service, second.clone()).await?;
-
     assert!(service.reserve("n-a")?.is_none());
     let page = history(&service).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "running");
@@ -226,7 +227,7 @@ async fn story() -> Result<()> {
         2,
         json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"option_id":"yes"},{"option_id":"no"}]}),
     ));
-    service.follow(&link, "n-a", "w", 4).await?;
+    service.follow("n-a", "w", 4).await?;
     call(&service,json!({"tag":"approve","session":"n-a","operation":"approval","request":"request","epoch":1,"sequence":1,"option":"yes"})).await?;
 
     send().await?;
@@ -248,8 +249,8 @@ async fn story() -> Result<()> {
         4,
         json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"cancelled"}),
     ));
-    service.follow(&link, "n-a", "w", 7).await?;
-    service.follow(&link, "n-a", "w", 8).await?;
+    service.follow("n-a", "w", 7).await?;
+    service.follow("n-a", "w", 8).await?;
     drop(link);
     drop(service);
     drop(db);
@@ -281,7 +282,7 @@ async fn recovery() -> Result<()> {
     }
     let service = Joined::new(db.clone(), catalog().await?, "fixture".into());
     if db.item("session:n-a", "command:one")?.is_none() {
-        assert!(db.read("directory", None)?.is_none());
+        assert!(db.item("session:n-a", "command:two")?.is_none());
         assert!(db.read("session:n-a", None)?.is_none());
         assert_eq!(
             call(&service, json!({"tag":"list"})).await?["sessions"],

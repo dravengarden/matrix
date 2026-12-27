@@ -13,16 +13,26 @@ struct Host {
 }
 
 impl TurnHost for Host {
-    fn set_aside(&mut self, snapshot: &Snapshot, reason: &str) -> Result<()> {
+    fn set_aside(
+        &mut self,
+        snapshot: &Snapshot,
+        cause: pack_host::Cause,
+        reason: &str,
+        answer: Option<&[u8]>,
+    ) -> Result<()> {
         ensure!(snapshot.expected_rev == self.revision, "stale failure");
         if self.intake.is_none() {
             self.service.db.set_aside(
                 &key(&self.session),
                 &self.input,
                 self.revision,
-                ledger::Cause::Failed,
+                match cause {
+                    pack_host::Cause::Failed => ledger::Cause::Failed,
+                    pack_host::Cause::NotEvaluated => ledger::Cause::NotEvaluated,
+                    pack_host::Cause::AnswerRefused => ledger::Cause::AnswerRefused,
+                },
                 reason,
-                None,
+                answer,
             )?;
         }
         Ok(())
