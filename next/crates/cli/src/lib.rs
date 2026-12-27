@@ -47,6 +47,8 @@ enum Action {
         epoch: Count,
         sequence: Count,
     },
+    /// Check a start or write by its original attempt ID without repeating it.
+    Lookup { session: Id, operation: Id },
     /// Show sessions and their start status.
     List,
     /// Show every accepted prompt and its current state.
@@ -106,6 +108,11 @@ impl From<Action> for Request {
                 epoch,
                 sequence,
             }),
+            Action::Lookup { session, operation } => Self::Lookup(Lookup {
+                tag: LookupTag::Lookup,
+                session,
+                operation,
+            }),
             Action::List => Self::ListSessions(ListSessions { tag: ListTag::List }),
             Action::History { session } => Self::History(History {
                 tag: HistoryTag::History,
@@ -130,6 +137,7 @@ impl Cli {
         }
         send(self.endpoint, &request).await.map_err(|error| {
             match request.key() {
+                Some((operation, session)) if matches!(request,Request::Create(_)) => format!("start unknown: {error}. Use lookup {session} {operation}. No retry."),
                 Some((operation, session)) => format!("outcome unknown for {operation}: {error}. Inspect list or history {session} before acting. No retry."),
                 None => format!("read failed: {error}"),
             }

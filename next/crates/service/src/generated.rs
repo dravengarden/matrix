@@ -714,6 +714,127 @@ impl TryFrom<String> for ListingTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Lookup {
+    pub tag: LookupTag,
+    pub session: Id,
+    pub operation: Id,
+}
+impl<'de> serde::Deserialize<'de> for Lookup {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: LookupTag,
+            session: Id,
+            operation: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Lookup.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Lookup.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            operation: wire.operation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LookupResult {
+    pub tag: LookupResultTag,
+    pub operation: Id,
+    pub record: RecordPage,
+}
+impl<'de> serde::Deserialize<'de> for LookupResult {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: LookupResultTag,
+            operation: Id,
+            record: RecordPage,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "LookupResult.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            record: wire.record,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum LookupResultTag {
+    #[serde(rename = "lookup_result")]
+    LookupResult,
+}
+impl TryFrom<String> for LookupResultTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "lookup_result" => Ok(Self::LookupResult),
+            _ => Err(format!("expected LookupResultTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum LookupTag {
+    #[serde(rename = "lookup")]
+    Lookup,
+}
+impl TryFrom<String> for LookupTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "lookup" => Ok(Self::Lookup),
+            _ => Err(format!("expected LookupTag, got {:?}", value)),
+        }
+    }
+}
+
 pub type Options = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1007,6 +1128,7 @@ pub enum Request {
     Prompt(Prompt),
     Stop(Stop),
     Approve(Approve),
+    Lookup(Lookup),
     ListSessions(ListSessions),
     History(History),
     Reasons(Reasons),
@@ -1016,6 +1138,7 @@ pub enum Request {
 #[serde(untagged)]
 pub enum Response {
     Accepted(Accepted),
+    LookupResult(LookupResult),
     Listing(Listing),
     RecordPage(RecordPage),
     Problem(Problem),
@@ -1164,8 +1287,53 @@ impl<'de> serde::Deserialize<'de> for Summary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Unavailable {
+    pub tag: UnavailableTag,
+    pub reason: Detail,
+}
+impl<'de> serde::Deserialize<'de> for Unavailable {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: UnavailableTag,
+            reason: Detail,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Unavailable.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            reason: wire.reason,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum UnavailableTag {
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+impl TryFrom<String> for UnavailableTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "unavailable" => Ok(Self::Unavailable),
+            _ => Err(format!("expected UnavailableTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Unknown {
     pub tag: UnknownTag,
+    pub attempt_id: Id,
     pub link: Detail,
 }
 impl<'de> serde::Deserialize<'de> for Unknown {
@@ -1174,10 +1342,24 @@ impl<'de> serde::Deserialize<'de> for Unknown {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: UnknownTag,
+            attempt_id: Id,
             link: Detail,
         }
         let wire: Wire = object(d)?;
 
+        if wire.attempt_id.len() > 128
+            || !wire.attempt_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.attempt_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Unknown.attempt_id: expected Id token up to 128, got {:?}",
+                wire.attempt_id
+            )));
+        }
         if wire.link.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Unknown.link: expected length <= 512, got {:?}",
@@ -1186,6 +1368,7 @@ impl<'de> serde::Deserialize<'de> for Unknown {
         }
         Ok(Self {
             tag: wire.tag,
+            attempt_id: wire.attempt_id,
             link: wire.link,
         })
     }
@@ -1221,6 +1404,7 @@ pub enum Wait {
     Approval(Approval),
     Queued(Queued),
     Unknown(Unknown),
+    Unavailable(Unavailable),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

@@ -8,6 +8,7 @@ alias CreateTag = "create";
 alias PromptTag = "prompt";
 alias StopTag = "stop";
 alias ApproveTag = "approve";
+alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
@@ -15,15 +16,16 @@ model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; first?:
 model Prompt { tag: PromptTag; operation: Id; session: Id; text: Body; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; }
+model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; }
 model History { tag: HistoryTag; session: Id; }
 model Reasons { tag: ReasonsTag; session: Id; }
-union Request { Create, Prompt, Stop, Approve, ListSessions, History, Reasons }
+union Request { Create, Prompt, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
 model Ready { tag: ReadyTag; }
-model Unknown { tag: UnknownTag; link: Detail; }
+model Unknown { tag: UnknownTag; attempt_id: Id; link: Detail; }
 union Start { Ready, Unknown }
 model Summary { session: Id; provider: Id; start: Start; }
 alias Sessions = List<Summary, 64>;
@@ -33,7 +35,9 @@ alias QueuedTag = "queued";
 model Approval { tag: ApprovalTag; epoch: Count; sequence: Count; request: Id; question: Body; options: Options; }
 alias Options = List<Id, 16>;
 model Queued { tag: QueuedTag; }
-union Wait { Approval, Queued, Unknown }
+alias UnavailableTag = "unavailable";
+model Unavailable { tag: UnavailableTag; reason: Detail; }
+union Wait { Approval, Queued, Unknown, Unavailable }
 alias WaitingTag = "waiting";
 alias DeliveredTag = "delivered";
 alias KeptTag = "kept";
@@ -52,5 +56,7 @@ model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
 model Listing { tag: ListingTag; sessions: Sessions; }
 model RecordPage { tag: RecordTag; summary: Summary; items: Entries; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
-union Response { Accepted, Listing, RecordPage, Problem }
+alias LookupResultTag = "lookup_result";
+model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; }
+union Response { Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }
