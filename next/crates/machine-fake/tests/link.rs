@@ -475,6 +475,24 @@ fn start_cut_before_or_after_delivery_never_causes_another_create() {
 }
 
 #[test]
+fn missing_worker_epoch_is_rejected_without_settling_the_command() {
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![worker(0)]).unwrap();
+    let a = commit(&store, "p", Action::Prompt("test".into()));
+    unknown(run(link.write(&a, "test")));
+    // A worker event without its epoch is still a broken frame.
+    let text = frame(
+        json!({"type":"worker_event","session_id":"n-a","runtime_seq":2,
+        "event":{"event":"future","command_id":"p"}}),
+    );
+    assert_eq!(peer.deliver(&link, c, &text, 3), Err(Error::UnknownFrame));
+    assert_eq!(store.kept(), [text]);
+    unknown(run(link.lookup("p")));
+    assert!(run(link.follow("n-a", "1")).unwrap().events.is_empty());
+}
+
+#[test]
 fn opaque_frames_are_kept_and_never_settle_commands() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
@@ -483,6 +501,7 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     unknown(run(link.write(&a, "test")));
     let text = event(1, json!({"event":"future","command_id":"p"}));
     peer.deliver(&link, c, &text, 3).unwrap();
+    assert_eq!(peer.sent().last().unwrap()["frame"]["type"], "ack");
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 2);
     assert_eq!(store.kept(), [text]);
     unknown(run(link.lookup("p")));
@@ -490,6 +509,8 @@ fn opaque_frames_are_kept_and_never_settle_commands() {
     let page = run(link.follow("n-a", "1")).unwrap();
     assert!(page.events.is_empty());
     assert_eq!(page.cursor, "2");
+    peer.deliver(&link, c, &started(2, "p"), 4).unwrap();
+    written(run(link.lookup("p")));
 }
 
 #[test]

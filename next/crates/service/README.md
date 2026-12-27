@@ -5,7 +5,7 @@ address with an ephemeral port. Use that address as `$endpoint` in another
 terminal. All identifiers and choices in this example are fixture data.
 
 ```sh
-cargo run -p service -- --fake fixture
+cargo run -p service -- --fake-person fixture
 ```
 
 ```sh
@@ -17,6 +17,8 @@ cargo run -p cli -- --endpoint "$endpoint" list
 cargo run -p cli -- --endpoint "$endpoint" history s
 cargo run -p cli -- --endpoint "$endpoint" stop b s q
 cargo run -p cli -- --endpoint "$endpoint" reasons s
+cargo run -p cli -- --endpoint "$endpoint" resume r s
+cargo run -p cli -- --endpoint "$endpoint" wait s p --seconds 10
 ```
 
 Every command uses `POST /v1/commands` with a JSON body. See
@@ -36,17 +38,22 @@ History contains one entry per accepted prompt with its full text. The
 fixture asks one question at a time. Read the request ID, options, epoch and
 sequence from the waiting entry. Approve takes those values in that order,
 with one selected option. Stop names a prompt. A stopped or denied item stays
-in history with its reason. Reasons omits delivered items. When an outcome
-is unknown the entry stays waiting with a reference to the previous session.
-That reference is synthetic. If the previous service may hold a draft,
-the fixture rejects the same text under a new ID in this session. It offers
-no local draft or resend.
+in history with its reason. Reasons omits delivered items. Stop holds the remaining queue, including later prompts, until a person resumes it.
+Resume never sends the stopped item again. A held item needs attention. Running
+and ended items have already been sent. A bad row stays visible as held while
+other rows remain readable. Replies longer than 8,192 characters carry a
+bounded extract and a reference to the original in the native transcript.
+The HTTP view does not serve the full transcript.
 
-For an unknown start, use `lookup SESSION CREATE_OPERATION`. For an unknown
-write, use `lookup SESSION APPROVAL_OPERATION`. The waiting reason gives the
-attempt ID. Lookup checks that it belongs to that session and reports the
-current history without creating or sending anything. Only configured test
-fixtures simulate finding confirmation.
+For an unknown outcome, use `lookup SESSION ATTEMPT`. Use the attempt ID
+in the response. It can differ from the create operation. Lookup checks
+session membership without creating or sending anything. Only configured
+test fixtures simulate finding confirmation. A disconnected HTTP client
+does not cancel a command already handed to the backend.
+
+`wait SESSION PROMPT` polls history and writes JSON. Exit 0 indicates an
+answer, 1 a read error or refusal, 2 a stopped, unsent or ended item, and
+3 an unresolved outcome, hold or timeout. The default timeout is 300 seconds.
 
 Rust keeps accepted text and reads start and write outcomes from its own
 attempt records. Tests can simulate a failed, timed out, limited or unreadable
@@ -67,13 +74,12 @@ a valid identity the router returns HTTP 401. The backend receives that
 identity separately from the command. The target session, prompt text and
 caller headers cannot supply it. The CLI has no identity switch.
 
-The fixture binary assigns one synthetic agent identity to its loopback
-listener. Anyone reaching that listener shares it. Only use synthetic data.
-Tests simulate distinct verified callers. Agents see their own sessions.
-A verified person can inspect every session and answer an agent session's
-pending request. Only a person can approve or resume. The standalone agent
-fixture cannot exercise these actions. Receipts bind the caller to the
-exact operation and request.
+The loopback fixture assigns one synthetic identity to its listener.
+Use `--fake` for an agent or `--fake-person` to exercise approvals and Resume.
+Anyone reaching that listener shares the fake identity. Use synthetic data only.
+A person can inspect all sessions and approve or resume them. Other changes
+require the creator. Agents see only their own sessions and cannot approve or
+resume. Receipts bind the caller to the exact operation and request.
 
 At integration, map a verified person acting directly to `By::Person` and
 an agent to `By::Program`. Keep the agent session with the accepted operation

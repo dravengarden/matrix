@@ -311,3 +311,32 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
         assert_eq!(refusal.why, Reason::SessionsAtOnce, "{name}");
     }
 }
+
+#[test]
+fn a_connection_failure_holds_the_whole_account_for_one_minute() {
+    for name in ["codex", "antigravity"] {
+        let host = hosts().remove(name).unwrap();
+        let plugin = plugin(name);
+        for mut policy in [host.clone(), host.with(&plugin)] {
+            policy.places.insert(place());
+            let world = World::with(policy);
+            world.worker("a", 1);
+            let mut failure = signal("serverOverloaded");
+            failure.group = Some("one".into());
+            world.accounts.signal(ACCOUNT, failure).unwrap();
+            let holds = world.state().holds;
+            assert_eq!(holds.len(), 1);
+            assert_eq!(holds[0].group, None);
+            world.time.pass(MINUTE - 1);
+            assert_eq!(
+                world.ask(&start("b", 2)).unwrap_err().why,
+                Reason::Held {
+                    hold: "overloaded".into()
+                },
+                "{name}"
+            );
+            world.time.pass(1);
+            world.ask(&start("b", 2)).unwrap();
+        }
+    }
+}

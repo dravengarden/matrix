@@ -76,6 +76,7 @@ impl Joined {
                     }
                     None | Some((_, _, None)) => Start::Starting(Starting {
                         tag: StartingTag::Starting,
+                        reason: "Waiting for worker readiness.".into(),
                         attempt_id: e.effect_id.clone(),
                     }),
                 },

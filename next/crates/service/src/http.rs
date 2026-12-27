@@ -98,7 +98,7 @@ async fn command<B: Backend>(
     } else {
         backend.execute(caller, input).await
     };
-    match outcome.map(bound_history) {
+    match outcome.map(crate::presentation::bounded) {
         Ok(response)
             if response.matches_request(&request) && !matches!(response, Response::Problem(_)) =>
         {
@@ -122,30 +122,4 @@ async fn command<B: Backend>(
             ))),
         ),
     }
-}
-
-/// Retain valid neighbours when one display state cannot cross the wire.
-/// Identity, ownership, original text and duplicate checks still apply.
-fn bound_history(mut response: Response) -> Response {
-    use crate::generated::{Held, HeldTag, Visible};
-    let page = match &mut response {
-        Response::RecordPage(page) => page,
-        Response::LookupResult(x) => &mut x.record,
-        _ => return response,
-    };
-    for entry in &mut page.items {
-        if let Visible::Delivered(answer) = &mut entry.state
-            && answer.reference.as_deref().is_some_and(crate::valid_detail)
-            && let Some((end, _)) = answer.reply.char_indices().nth(8192)
-        {
-            answer.reply.truncate(end);
-        }
-        if !crate::valid_item(entry) {
-            entry.state = Visible::Held(Held {
-                tag: HeldTag::Held,
-                reason: "State unavailable. Inspect the original before acting.".into(),
-            });
-        }
-    }
-    response
 }

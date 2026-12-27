@@ -668,7 +668,7 @@ impl TryFrom<String> for EndWorkerTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Ended {
     pub tag: EndedTag,
-    pub reason: Detail,
+    pub reason: HeldReason,
 }
 impl<'de> serde::Deserialize<'de> for Ended {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -676,13 +676,19 @@ impl<'de> serde::Deserialize<'de> for Ended {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: EndedTag,
-            reason: Detail,
+            reason: HeldReason,
         }
         let wire: Wire = object(d)?;
 
         if wire.reason.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Ended.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Ended.reason: expected nonblank text, got {:?}",
                 wire.reason.chars().count()
             )));
         }
@@ -1225,7 +1231,7 @@ impl<'de> serde::Deserialize<'de> for PageCursor {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Pending {
     pub tag: PendingTag,
-    pub reason: Detail,
+    pub reason: HeldReason,
 }
 impl<'de> serde::Deserialize<'de> for Pending {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1233,13 +1239,19 @@ impl<'de> serde::Deserialize<'de> for Pending {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: PendingTag,
-            reason: Detail,
+            reason: HeldReason,
         }
         let wire: Wire = object(d)?;
 
         if wire.reason.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Pending.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Pending.reason: expected nonblank text, got {:?}",
                 wire.reason.chars().count()
             )));
         }
@@ -1692,7 +1704,7 @@ impl TryFrom<String> for ReevaluateTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Refused {
     pub tag: RefusedTag,
-    pub reason: Detail,
+    pub reason: HeldReason,
 }
 impl<'de> serde::Deserialize<'de> for Refused {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1700,13 +1712,19 @@ impl<'de> serde::Deserialize<'de> for Refused {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: RefusedTag,
-            reason: Detail,
+            reason: HeldReason,
         }
         let wire: Wire = object(d)?;
 
         if wire.reason.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Refused.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Refused.reason: expected nonblank text, got {:?}",
                 wire.reason.chars().count()
             )));
         }
@@ -2024,6 +2042,7 @@ pub enum Start {
 pub struct Starting {
     pub tag: StartingTag,
     pub attempt_id: Id,
+    pub reason: HeldReason,
 }
 impl<'de> serde::Deserialize<'de> for Starting {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2032,6 +2051,7 @@ impl<'de> serde::Deserialize<'de> for Starting {
         struct Wire {
             tag: StartingTag,
             attempt_id: Id,
+            reason: HeldReason,
         }
         let wire: Wire = object(d)?;
 
@@ -2048,9 +2068,22 @@ impl<'de> serde::Deserialize<'de> for Starting {
                 wire.attempt_id
             )));
         }
+        if wire.reason.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "Starting.reason: expected length <= 512, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
+        if wire.reason.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Starting.reason: expected nonblank text, got {:?}",
+                wire.reason.chars().count()
+            )));
+        }
         Ok(Self {
             tag: wire.tag,
             attempt_id: wire.attempt_id,
+            reason: wire.reason,
         })
     }
 }

@@ -44,8 +44,7 @@ impl Attempts {
 
     pub(super) fn write(&mut self, id: &str, fixture: Fixture) -> Result<(), Problem> {
         self.once(id, || match fixture {
-            // A retained draft is not proof that we may offer another copy.
-            Fixture::HeldAsDraft | Fixture::LostWrite | Fixture::LostWriteFound => Outcome::Unknown,
+            Fixture::LostWrite | Fixture::LostWriteFound => Outcome::Unknown,
             _ => Outcome::Confirmed,
         })
     }
@@ -65,7 +64,7 @@ mod tests {
         attempts.lookup("start", Fixture::LostStartFound);
         assert_eq!(attempts.outcome("start"), Outcome::Confirmed);
         assert!(attempts.once("start", || panic!("second start")).is_err());
-        attempts.write("write", Fixture::HeldAsDraft).unwrap();
+        attempts.write("write", Fixture::LostWrite).unwrap();
         assert!(attempts.once("write", || panic!("second write")).is_err());
         assert_eq!(attempts.outcome("write"), Outcome::Unknown);
     }
