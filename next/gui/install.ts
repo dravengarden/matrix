@@ -1,85 +1,174 @@
-// Loaded by index.html before the unchanged GUI bundle. The GUI has two ways out:
-// fetch for /api and one WebSocket for /ws. Both end here.
-import { array, record } from "../crates/service/contract.generated.ts";
-import { away, Both, owner, route, type Shelf, type Side, sides } from "./both.ts";
+// Installed before the GUI bundle. Keep the original signed line and request
+// bytes for the old service. The second login never authorizes that line.
+import { record } from "../crates/service/contract.generated.ts";
+import { away, Both, route, type Side, sides } from "./both.ts";
+import { Creation, destination, refuse } from "./create.ts";
+import { inspect } from "./paths.ts";
+import { access, Saved, type Access } from "./shelf.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
+import { signedTransport } from "./proof.ts";
+signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
-// Set by the page that carries this script, for as long as the old server exists.
 const migrating = document.currentScript?.dataset["old"] === "on";
-const matrix = new Matrix(new Service((path, init) => network(path, init)));
-const json = (body: unknown, status = 200): Response => Response.json(body, { status });
-const person = { account: "owner", user_id: "owner", role: "owner", auth_enabled: false };
-const missing = new Map<string, number>();
-Object.assign(globalThis, { matrixMissing: missing });
+const json = (error: string, status = 503): Response => Response.json({ error }, { status });
+let active: Line | undefined;
+function activate(line: Line): void {
+  active = line;
+}
+let state: Access | undefined;
+let expires = 0;
+let timer: ReturnType<typeof setTimeout> | undefined;
 
-const fixed: Readonly<Record<string, unknown>> = {
-  "/api/auth/status": {
-    registration: { enabled: false, mode: "disabled", accepts_registration: false },
-    me: person,
-  },
-  "/api/auth/me": person,
-  "/api/sync/dataset": {
-    schema: "dravengarden.cowboy.product-sync-dataset/v1",
-    dataset_id: `dataset-${"0".repeat(64)}`,
-    user_id: "owner",
-    database_version: 2,
-    outbox_contract: "atomic-delta-v1",
-  },
-  "/api/plugins": { providers: [], authentications: [], authentication_executors: [], platform: { hosts: [] } },
-};
-
-// Lists survive a start without one of the two sides.
-const shelf: Shelf = {
-  read(side) {
-    const text = localStorage.getItem(`matrix.sessions.${side}`);
-    const raw: unknown = text === null ? undefined : JSON.parse(text);
-    return array(raw) ? raw.filter(record) : undefined;
-  },
-  write: (side, rows) => localStorage.setItem(`matrix.sessions.${side}`, JSON.stringify(rows)),
-};
-
-// What the GUI must know before it opens its line. Kept, so the old side may be away.
-const boot: ReadonlySet<string> = new Set(Object.keys(fixed));
-async function old(path: string, input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  const reply = await network(input, init).catch(() => undefined);
-  if (reply !== undefined && reply.status < 500) {
-    if (boot.has(path) && reply.ok) localStorage.setItem(`matrix.old.${path}`, await reply.clone().text());
-    return reply;
-  }
-  const kept = boot.has(path) ? localStorage.getItem(`matrix.old.${path}`) : null;
-  return kept === null ? json({ error: away("old") }, 503) : json(JSON.parse(kept));
+function publish(next: Access): void {
+  if (next === state) return;
+  state = next;
+  Object.assign(globalThis, { matrixNewAccess: state });
+  globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
+  if (next !== "ready") active?.expired();
 }
 
-async function api(path: string, query: URLSearchParams): Promise<Response> {
-  const known = fixed[path];
-  if (known !== undefined) return json(known);
-  const session = /^\/api\/sessions\/([^/]+)\/bootstrap$/.exec(path)?.[1];
-  if (session !== undefined) {
-    const body = await matrix.bootstrap(decodeURIComponent(session));
-    return body === undefined ? json({}, 404) : json(body);
+// Use only the principal the GUI can still open offline. Never extend
+// its idle, primary login or passkey deadline.
+function principal(): string | undefined {
+  const raw: unknown = JSON.parse(localStorage.getItem("cowboy:auth-status-cache") ?? "null");
+  if (!record(raw) || !record(raw["me"])) return undefined;
+  const until = raw["expiresAt"];
+  const user = raw["me"]["user_id"];
+  return (until === null || (typeof until === "number" && until > Date.now())) &&
+    typeof user === "string"
+    ? user
+    : undefined;
+}
+const dataset = "/api/sync/dataset";
+const cached = (path: string, user: string) => "matrix.boot." + JSON.stringify([user, path]);
+const boot = new Set([dataset, "/api/plugins", "/api/auth/me"]);
+let identity: string | undefined;
+function bind(raw: unknown): void {
+  if (!record(raw) || typeof raw["user_id"] !== "string" || typeof raw["dataset_id"] !== "string")
+    return;
+  identity = JSON.stringify([raw["user_id"], raw["dataset_id"]]);
+}
+function saved(): Saved {
+  if (identity === undefined) {
+    const user = principal();
+    if (user !== undefined) bind(JSON.parse(localStorage.getItem(cached(dataset, user)) ?? "null"));
   }
-  const history = /^\/api\/history\/([^/]+)$/.exec(path)?.[1];
-  if (history !== undefined)
-    return json(await matrix.older(decodeURIComponent(history), Number(query.get("before_seq"))));
-  if (path.startsWith("/api/telemetry/") || path.startsWith("/api/observability/"))
-    return new Response(null, { status: 204 });
-  // Every function without a counterpart answers the same way, so its screen is hidden or says so.
-  missing.set(path, (missing.get(path) ?? 0) + 1);
-  return json({ error: "Not available in the new system yet." }, 404);
+  if (identity === undefined) throw new Error("Waiting for the session dataset.");
+  return new Saved(localStorage, identity);
 }
 
-const intercepted = async (input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
+async function old(req: Request): Promise<Response> {
+  const path = new URL(req.url).pathname;
+  const keep = req.method === "GET" && boot.has(path);
+  const response = migrating ? await network(req).catch(() => undefined) : undefined;
+  if (req.signal.aborted) req.signal.throwIfAborted();
+  if (response !== undefined && response.status < 500) {
+    if (path === "/api/auth/logout" || response.status === 401) identity = undefined;
+    if (keep && response.ok) {
+      try {
+        const raw: unknown = await response.clone().json();
+        if (path === dataset) bind(raw);
+        const who = raw;
+        const user =
+          record(who) && typeof who["user_id"] === "string" ? who["user_id"] : principal();
+        if (user !== undefined) localStorage.setItem(cached(path, user), JSON.stringify(raw));
+      } catch {
+        /* An uncached boot still has the server's answer. */
+      }
+    }
+    return response;
+  }
+  if (keep) {
+    const user = principal();
+    if (user !== undefined) {
+      const text = localStorage.getItem(cached(path, user));
+      if (text !== null)
+        return new Response(text, { headers: { "content-type": "application/json" } });
+    }
+  }
+  return response ?? json(away("old"));
+}
+
+async function check(signal: AbortSignal): Promise<boolean> {
+  const reply = await network("/v1/me", { cache: "no-store", redirect: "error", signal });
+  const raw: unknown = reply.ok ? await reply.json() : reply.status === 401 ? null : undefined;
+  if (signal.aborted) return false;
+  const next = access(saved(), raw, Date.now());
+  clearTimeout(timer);
+  if (next === "ready" && record(raw) && typeof raw["expires_ms"] === "number") {
+    expires = raw["expires_ms"];
+    timer = setTimeout(() => publish("signed-out"), Math.min(2147483647, expires - Date.now()));
+  }
+  publish(next);
+  return next === "ready";
+}
+
+async function call(path: string, init: RequestInit): Promise<Response> {
+  if (path === "/api/agents") return migrating ? network(path, init) : json(away("old"));
+  if (path === "/v1/projects" && !(await check(init.signal ?? AbortSignal.timeout(4000))))
+    return json("Sign in to the new Matrix.", 401);
+  if (
+    (path === "/v1/projects" || path.startsWith("/accounts/")) &&
+    active?.connected() === undefined
+  )
+    return json(away("new"));
+  if (state !== "ready" || Date.now() >= expires)
+    return json("New service unavailable.", state === "away" ? 503 : 401);
+  const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
+  if (reply.status === 401) publish("signed-out");
+  return reply;
+}
+
+async function create(req: Request): Promise<Response> {
+  const scope = saved();
+  const writer = new Creation({
+    read: (k) => scope.load(k),
+    write: (k, v) => scope.save(k, v),
+    old,
+    side: destination,
+    call,
+  });
+  if (typeof navigator === "undefined" || !("locks" in navigator))
+    return refuse("Cannot safely save the creation. Open in a secure browser.");
+  return navigator.locks.request(
+    "matrix.create." + String(req.headers.get("idempotency-key")),
+    () => writer.handle(req),
+  );
+}
+
+async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
-  if (url.origin !== location.origin || !url.pathname.startsWith("/api/")) return await network(input, init);
-  const mine = url.pathname.split("/").some((part) => owner(decodeURIComponent(part)) === "new");
-  return migrating && !mine
-    ? await old(url.pathname, input, init)
-    : await api(url.pathname, url.searchParams);
-};
+  if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
+    return network(input, init);
+  const req = new Request(input instanceof Request ? input : url, init);
+  switch (await inspect(req.clone())) {
+    case "old":
+      return old(req);
+    case "refused":
+      return json("This action is unavailable for new sessions.", 409);
+    case "create":
+      return create(req).catch(() => json("Cannot confirm creation."));
+    case "new": {
+      const matrix = active?.connected();
+      if (matrix === undefined) return json(away("new"));
+      const parts = decodeURIComponent(url.pathname).split("/");
+      const session = parts[3] ?? "";
+      try {
+        const body =
+          parts[2] === "history"
+            ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
+            : await matrix.bootstrap(session);
+        return body === undefined ? json("Conversation unavailable.", 404) : Response.json(body);
+      } catch {
+        return json(away("new"));
+      }
+    }
+  }
+}
 Object.assign(globalThis, { fetch: intercepted });
 
 class Line extends EventTarget {
@@ -95,19 +184,29 @@ class Line extends EventTarget {
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
   readonly #end = new AbortController();
-  readonly #both = new Both(shelf, (message) => this.#emit(message));
+  readonly #both = new Both(saved(), (message) => this.#emit(message));
+  readonly #matrix = new Matrix(new Service(call));
+  readonly #lostSides = new Set<Side>();
+  connected(): Matrix | undefined {
+    return this.#both.up.has("new") && state === "ready" ? this.#matrix : undefined;
+  }
+  expired(): void {
+    if (this.#both.up.has("new")) this.#finish(1012, false);
+  }
   #old: WebSocket | undefined;
 
   constructor(url: string, protocols: readonly string[]) {
     super();
+    activate(this);
     this.url = url;
     this.protocol = protocols[0] ?? "";
-    if (migrating) this.#oldSide(protocols);
+    if (migrating && !protocols.includes("cowboy-device.offline")) this.#oldSide(protocols);
+    else if (migrating) this.#lost("old");
     else this.#both.missing("old");
-    void this.#newSide();
+    this.#newSide().catch(() => this.#lost("new"));
     // A side that stays silent must not keep the other one from working.
     setTimeout(() => {
-      if (this.#both.open) return;
+      if (this.readyState === Line.CLOSED || this.#both.open) return;
       if (this.#both.up.size === 0) return this.#finish(1006, false);
       for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
     }, 4000);
@@ -127,19 +226,31 @@ class Line extends EventTarget {
   #lost(side: Side): void {
     if (this.readyState === Line.CLOSED) return;
     if (this.#both.up.has(side)) return this.#finish(1012, false);
+    // No trustworthy old baseline yet. The first partial list would
+    // delete the existing GUI's local drafts before we can cache them.
+    if (side === "old" && saved().read("old") === undefined) return this.#finish(1012, false);
+    if (this.#lostSides.has(side)) return;
+    this.#lostSides.add(side);
+    if (side === "old") this.#old?.close();
+    else if (state !== "signed-out") publish("away");
     this.#both.missing(side);
     if (this.#both.open && this.#both.up.size === 0) return this.#finish(1006, false);
-    if (side === "new" || migrating) void this.#await(side);
+    if (side === "new" || migrating) this.#await(side).catch(() => this.#finish(1012, false));
   }
 
   async #await(side: Side): Promise<void> {
-    const path = side === "new" ? "/v1/watch" : "/api/auth/status";
     while (!this.#end.signal.aborted) {
       await new Promise((resolve) => setTimeout(resolve, 5000));
-      const probe = new AbortController();
-      const reply = await network(path, { signal: probe.signal, cache: "no-store" }).catch(() => undefined);
-      probe.abort();
-      if (reply?.ok === true) return this.#finish(1012, false);
+      if (this.#end.signal.aborted) return;
+      const signal = AbortSignal.any([this.#end.signal, AbortSignal.timeout(4000)]);
+      const ok =
+        side === "new"
+          ? await check(signal).catch(() => false)
+          : await network("/api/auth/status", { cache: "no-store", signal }).then(
+              (r) => r.ok,
+              () => false,
+            );
+      if (ok) return this.#finish(1012, false);
     }
   }
 
@@ -147,6 +258,7 @@ class Line extends EventTarget {
     const socket = new Native(this.url, [...protocols]);
     this.#old = socket;
     socket.onmessage = (event: MessageEvent<unknown>): void => {
+      if (this.#end.signal.aborted) return;
       const message: unknown = typeof event.data === "string" ? JSON.parse(event.data) : undefined;
       if (record(message)) this.#both.receive("old", message);
     };
@@ -155,20 +267,23 @@ class Line extends EventTarget {
 
   async #newSide(): Promise<void> {
     try {
-      const notices = matrix.watch(this.#end.signal);
+      if (!(await check(this.#end.signal))) return this.#lost("new");
+      const notices = this.#matrix.watch(this.#end.signal);
       // The first line proves the connection. Notices start before the list is read.
       if ((await notices.next()).done === true) throw new Error("watch");
-      await matrix.connect((message) => {
+      await this.#matrix.connect((message) => {
         // While the old server exists, titles, order, folders and Machines come from there.
-        const shared = message["type"] === "machines" || (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
-        if (!(migrating && shared)) this.#both.receive("new", message);
+        const shared =
+          message["type"] === "machines" ||
+          (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+        if (!this.#end.signal.aborted && !(migrating && shared)) this.#both.receive("new", message);
       });
       for await (const session of notices) {
         if (session === null) this.#both.receive("new", { type: "ping" });
-        else await matrix.changed(session);
+        else if (session.startsWith("n-")) await this.#matrix.changed(session);
       }
-    } catch (error) {
-      if (!this.#end.signal.aborted) console.warn("matrix line", error);
+    } catch {
+      // The missing side retains its shelf until the next complete connection.
     }
     this.#lost("new");
   }
@@ -176,21 +291,29 @@ class Line extends EventTarget {
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
     this.readyState = Line.CLOSED;
-    matrix.close();
+    if (active === this) {
+      active = undefined;
+      clearTimeout(timer);
+    }
+    this.#matrix.close();
     this.#end.abort();
     this.#old?.close();
     this.onclose?.(new CloseEvent("close", { code, wasClean }));
   }
 
   send(raw: string): void {
+    if (this.readyState !== Line.OPEN) return;
     const message: unknown = JSON.parse(raw);
     if (!record(message)) return;
     if (message["type"] === "connection_probe") return this.#emit(message);
     const target = route(message, this.#both.up);
-    if (target.tag === "refused" && target.session === undefined && message["type"] !== "sync") return;
     if (target.tag === "refused")
-      return this.#emit({ type: "error", ...(target.session === undefined ? {} : { session_id: target.session }), message: target.reason });
-    if (target.side === "new") void matrix.receive(message);
+      return this.#emit({
+        type: "error",
+        ...(target.session === undefined ? {} : { session_id: target.session }),
+        message: target.reason,
+      });
+    if (target.side === "new") this.#matrix.receive(message).catch(() => this.#lost("new"));
     else this.#old?.send(raw);
   }
 
@@ -201,17 +324,13 @@ class Line extends EventTarget {
 
 Object.assign(globalThis, {
   WebSocket: new Proxy(Native, {
-    construct(target, [url, protocols]: [string, string[]]): object {
-      return new URL(url, location.href).pathname === "/ws"
-        ? new Line(url, protocols)
+    construct(target, [url, protocols]: [string, string[] | string | undefined]): object {
+      const address = new URL(url, location.href);
+      return address.pathname === "/ws" &&
+        address.host === location.host &&
+        address.protocol.replace(/^ws/, "http") === location.protocol
+        ? new Line(url, typeof protocols === "string" ? [protocols] : (protocols ?? []))
         : new target(url, protocols);
     },
   }),
-  // Sign-in is the cookie of the new service. The device signature has no reader there.
-  CowboyDeviceProof: {
-    proof: (): Promise<string> => Promise.resolve("none"),
-    resetChallenge: (): void => undefined,
-    clearChallengeCooldown: (): void => undefined,
-    install: (): void => undefined,
-  },
 });
