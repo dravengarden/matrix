@@ -46,6 +46,16 @@ pub fn command(
         CoreCommand::EnsureSession {
             session: stream.binding.launch.clone(),
         }
+    } else if req.action == Action::Hibernate
+        && stream.unreachable
+        && stream.binding.worker.is_some()
+        && !snapshot.is_some_and(live)
+    {
+        CoreCommand::HibernateSession {
+            expected_worker_epoch: stream.binding.worker.clone(),
+            session_id,
+            command_id,
+        }
     } else {
         let s = snapshot.ok_or(Error::Stale)?;
         if !stream.accepts(s)
@@ -79,10 +89,6 @@ pub fn command(
                 session_id,
                 command_id,
                 expected_worker_epoch: Some(worker_epoch),
-            },
-            Action::StopSession => CoreCommand::StopSession {
-                session_id,
-                command_id,
             },
             Action::Cancel => {
                 let turn_id = stream.turn().ok_or(Error::Stale)?.to_owned();

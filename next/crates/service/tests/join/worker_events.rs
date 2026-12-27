@@ -116,12 +116,24 @@ async fn killed(turn: &str) -> Result<()> {
         }
         _ => assert_eq!(h["items"][0]["state"]["tag"], "unknown"),
     }
-    let reason =
-        refuse(json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}))
-            .await?;
-    assert!(reason.contains("unconfirmed"), "{reason}");
+    assert_eq!(h["summary"]["issue"]["input_id"], id);
+    call(
+        &lab.service,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}),
+    )
+    .await?;
+    let stop = lab.service.reserve(SESSION)?.unwrap();
+    let end = stop.request().attempt.attempt_id.clone();
+    unknown(stop.send(&link).await?);
+    assert_eq!(
+        peer.commands().last().unwrap()["command"],
+        "hibernate_session"
+    );
+    peer.deliver(&link, c, &ack(&end, true), 9).unwrap();
+    refuse(json!({"tag":"end_anyway","session":SESSION,"operation":"too-early","end_id":end}))
+        .await?;
     refuse(json!({"tag":"resume","session":SESSION,"operation":"resume"})).await?;
-    assert_eq!(peer.commands().len(), 2);
+    assert_eq!(peer.commands().len(), 3);
     assert!(lab.state().sessions[SESSION].start.is_some());
     // A worker can reappear after the broker lost contact. A replayed
     // terminal event can now release it without inferring exit from absence.
@@ -149,9 +161,12 @@ async fn killed(turn: &str) -> Result<()> {
         .await?;
         link.bind(next_epoch()).unwrap();
     }
-    assert_eq!(peer.commands().len(), 2);
+    assert_eq!(peer.commands().len(), 3);
     Ok(())
 }
+
+#[path = "anyway.rs"]
+mod anyway;
 
 fn through(lab: &Lab) -> Result<u64> {
     lab.db

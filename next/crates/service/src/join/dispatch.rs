@@ -30,7 +30,7 @@ impl Reservation {
         let result = match self.request.action {
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write(&attempt, &text).await,
-            Action::StopSession => link.stop_session(&attempt),
+            Action::Hibernate => link.hibernate(&attempt),
             Action::Cancel => link.stop(&attempt).await,
             Action::Permission {
                 request,
@@ -301,7 +301,8 @@ impl Joined {
         };
         let checked = if let Some((epoch, id, _)) = &ending {
             ensure!(
-                effect.kind == "end_worker" && effect.class == EffectClass::NeverRepeat,
+                matches!(effect.kind.as_str(), "end_worker" | "end_cancel")
+                    && effect.class == EffectClass::NeverRepeat,
                 "wrong control"
             );
             Checked {
@@ -310,7 +311,11 @@ impl Joined {
                     epoch: *epoch,
                     attempt_id: id.clone(),
                 },
-                action: Action::StopSession,
+                action: if effect.kind == "end_cancel" {
+                    Action::Cancel
+                } else {
+                    Action::Hibernate
+                },
                 item: None,
             }
         } else {
@@ -334,14 +339,14 @@ impl Joined {
             },
             actor,
             item: pending.item,
-            target: if let Some((_, _, worker)) = ending {
-                Some(worker)
+            target: if let Some((_, _, worker)) = &ending {
+                Some(worker.clone())
             } else if effect.kind == "stop" {
                 Some(string(&serde_json::from_str(&effect.payload)?, "running")?.into())
             } else {
                 None
             },
-            by: if effect.kind == "end_worker"
+            by: if ending.is_some()
                 || effect.kind == "start_worker"
                     && self.message(session, &turn.input_id)?["tag"] == "resume"
             {
@@ -444,12 +449,7 @@ impl Joined {
         let Some(candidate) = self.reserve(session)? else {
             return Ok(());
         };
-        if held
-            && !matches!(
-                candidate.request.action,
-                Action::Cancel | Action::StopSession
-            )
-        {
+        if held && !matches!(candidate.request.action, Action::Cancel | Action::Hibernate) {
             return Ok(());
         }
         let id = candidate.request.attempt.attempt_id.clone();

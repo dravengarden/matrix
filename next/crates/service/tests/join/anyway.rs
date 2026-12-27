@@ -1,0 +1,280 @@
+use super::*;
+use service::{http::Backend, join::ProviderKind};
+use std::{
+    sync::atomic::{AtomicU64, Ordering},
+    time::{Duration, Instant},
+};
+
+fn person() -> Caller {
+    Caller::Person {
+        subject: "reader".into(),
+    }
+}
+fn agent() -> Caller {
+    Caller::AgentSession {
+        session: "other".into(),
+    }
+}
+fn confirm(end: &str) -> Value {
+    json!({"tag":"end_anyway","session":SESSION,"operation":"review","end_id":end})
+}
+async fn refused(s: &Joined, by: Caller, q: Value) -> Result<()> {
+    assert!(s.execute(by, serde_json::from_value(q)?).await.is_err());
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
+    let (lab, link, peer, _, target) = prompt().await?;
+    drop(link);
+    let base = Instant::now();
+    let time = Arc::new(AtomicU64::new(0));
+    let t = time.clone();
+    let s = &lab.service;
+    let link = Link::with_clock(
+        "node".into(),
+        account::adapter(lab.db.clone(), s.clone(), lab.store.clone()),
+        lab.store.clone(),
+        move || base + Duration::from_millis(t.load(Ordering::SeqCst)),
+    );
+    let c = open(&link, &peer, "back", vec![worker(0)]);
+    let end = json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target});
+    refused(s, agent(), end.clone()).await?;
+    call(s, end).await?;
+    let control = s.reserve(SESSION)?.unwrap();
+    let id = control.request().attempt.attempt_id.clone();
+    unknown(control.send(&link).await?);
+    link.disconnect(c).unwrap();
+    time.store(60_000, Ordering::SeqCst);
+    let c = open(&link, &peer, "no-ack", vec![]);
+    let q = confirm(&id);
+    refused(s, person(), q.clone()).await?;
+    peer.deliver(
+        &link,
+        c,
+        &ack(&id, false).replace("provider package missing", "session has no live worker"),
+        7,
+    )
+    .unwrap();
+    time.store(119_999, Ordering::SeqCst);
+    let c = open(&link, &peer, "early", vec![]);
+    refused(s, person(), q.clone()).await?;
+    link.disconnect(c).unwrap();
+    time.store(120_000, Ordering::SeqCst);
+    refused(s, person(), q.clone()).await?;
+    let c = open(&link, &peer, "live", vec![worker(0)]);
+    refused(s, person(), q.clone()).await?;
+    peer.deliver(&link, c, &snap("broker-n-a", 0, "crashed"), 8)
+        .unwrap();
+    refused(s, person(), q.clone()).await?;
+    open(&link, &peer, "fresh", vec![]);
+    time.store(120_020, Ordering::SeqCst);
+    refused(s, agent(), q.clone()).await?;
+    refused(s, person(), confirm("other")).await?;
+    let digest = lab.cat.pin("fixture")?.digest().to_string();
+    let claude = s
+        .clone()
+        .with_provider_kinds([(digest.clone(), ProviderKind::Claude)]);
+    refused(&claude, person(), q.clone()).await?;
+    drop(claude);
+    let c = open(&link, &peer, "aging", vec![]);
+    time.store(140_000, Ordering::SeqCst);
+    peer.deliver(&link, c, &frame(json!({"type":"heartbeat"})), 9)
+        .unwrap();
+    time.store(150_020, Ordering::SeqCst);
+    refused(s, person(), q.clone()).await?;
+    let c = open(&link, &peer, "ready", vec![]);
+    let h = history(s).await?;
+    assert!(
+        h["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("End anyway"),
+        "{h}"
+    );
+    call(s, q.clone()).await?;
+    call(s, q.clone()).await?;
+    s.recover(11).await?;
+    assert!(matches!(lab.receipt(&target), Some(Outcome::Unknown(_))));
+    assert_eq!(history(s).await?["items"][0]["state"]["tag"], "unknown");
+    assert_eq!(peer.commands().len(), 3);
+    call(
+        s,
+        json!({"tag":"resume","operation":"resume","session":SESSION}),
+    )
+    .await?;
+    link.bind(next_epoch()).unwrap();
+    let raw = started(1, &target);
+    peer.deliver(&link, c, &raw, 12).unwrap();
+    assert!(matches!(lab.receipt(&target), Some(Outcome::Unknown(_))));
+    let h = history(s).await?;
+    assert!(
+        h["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("closed worker"),
+        "{h}"
+    );
+    assert_eq!(peer.commands().len(), 3);
+    drop(link);
+    let lab = lab.reopen();
+    call(&lab.service, q).await?;
+    assert!(history(&lab.service).await?["summary"]["issue"].is_object());
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn end_anyway_after_restart_waits_again_and_closes_a_running_turn() -> Result<()> {
+    let (lab, link, peer, c, target) = prompt().await?;
+    peer.deliver(&link, c, &started(1, &target), 5).unwrap();
+    lab.service.recover(6).await?;
+    peer.deliver(&link, c, &snap("w", 2, "crashed"), 7).unwrap();
+    call(
+        &lab.service,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target}),
+    )
+    .await?;
+    let control = lab.service.reserve(SESSION)?.unwrap();
+    let id = control.request().attempt.attempt_id.clone();
+    unknown(control.send(&link).await?);
+    peer.deliver(
+        &link,
+        c,
+        &ack(&id, false).replace("provider package missing", "session has no live worker"),
+        8,
+    )
+    .unwrap();
+    drop(link);
+    let mut lab = lab.reopen();
+    let digest = lab.cat.pin("fixture")?.digest().to_owned();
+    lab.service = lab
+        .service
+        .with_provider_kinds([(digest, ProviderKind::Antigravity)]);
+    let s = &lab.service;
+    let base = Instant::now();
+    let time = Arc::new(AtomicU64::new(0));
+    let t = time.clone();
+    let link = Link::with_clock(
+        "node".into(),
+        account::adapter(lab.db.clone(), s.clone(), lab.store.clone()),
+        lab.store.clone(),
+        move || base + Duration::from_millis(t.load(Ordering::SeqCst)),
+    );
+    open(&link, &peer, "opened", vec![]);
+    time.store(59_999, Ordering::SeqCst);
+    let c = open(&link, &peer, "inventory", vec![]);
+    let q = confirm(&id);
+    refused(s, person(), q.clone()).await?;
+    time.store(60_000, Ordering::SeqCst);
+    assert_eq!(history(s).await?["items"][0]["state"]["tag"], "held");
+    call(s, q).await?;
+    peer.deliver(&link, c, &ended(2, &target), 10).unwrap();
+    drop(link);
+    let lab = lab.reopen();
+    lab.service.recover(11).await?;
+    let h = history(&lab.service).await?;
+    assert_eq!(h["items"][0]["state"]["tag"], "ended", "{h}");
+    assert!(
+        h["summary"]["issue"]["reason"]
+            .as_str()
+            .unwrap_or("")
+            .contains("closed worker")
+    );
+    assert_eq!(peer.commands().len(), 3);
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn hard_kill_end_cancels_once_then_hibernates_without_deleting() -> Result<()> {
+    let (lab, link, peer, c, target) = prompt().await?;
+    let s = &lab.service;
+    peer.deliver(&link, c, &started(1, &target), 5).unwrap();
+    s.recover(6).await?;
+    call(
+        s,
+        json!({"tag":"stop","session":SESSION,"operation":"stop","prompt":"one"}),
+    )
+    .await?;
+    unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+    call(
+        s,
+        json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target}),
+    )
+    .await?;
+    unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(peer.commands().last().unwrap()["command"], "cancel_turn");
+    assert!(s.reserve(SESSION)?.is_none());
+    peer.deliver(&link, c, &ended(2, &target), 7).unwrap();
+    s.recover(8).await?;
+    assert!(s.pending_sessions()?.iter().any(|id| id == SESSION));
+    let h = s.reserve(SESSION)?.unwrap();
+    let id = h.request().attempt.attempt_id.clone();
+    unknown(h.send(&link).await?);
+    let commands = peer.commands();
+    let sleep = commands.last().unwrap();
+    assert_eq!(sleep["command"], "hibernate_session");
+    assert_eq!(sleep["expected_worker_epoch"], "w");
+    let mut snapshot: Value = serde_json::from_str(&snap("w", 3, "exited"))?;
+    peer.deliver(&link, c, &snapshot.to_string(), 9).unwrap();
+    assert!(link.bind(next_epoch()).is_err());
+    snapshot["frame"]["worker"]["exit_detail"] = json!("hibernated");
+    peer.deliver(&link, c, &snapshot.to_string(), 10).unwrap();
+    peer.deliver(&link, c, &ack(&id, true), 11).unwrap();
+    s.recover(12).await?;
+    assert!(history(s).await?["summary"]["issue"].is_null());
+    call(
+        s,
+        json!({"tag":"resume","session":SESSION,"operation":"resume"}),
+    )
+    .await?;
+    link.bind(next_epoch()).unwrap();
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn end_anyway_requires_exact_missing_reply_even_after_a_minute() -> Result<()> {
+    for (accepted, reason) in [
+        (true, ""),
+        (false, "session is busy"),
+        (false, "worker stop is unconfirmed"),
+    ] {
+        let (lab, link, peer, c, target) = prompt().await?;
+        peer.deliver(&link, c, &snap("w", 1, "crashed"), 1).unwrap();
+        let s = &lab.service;
+        call(
+            s,
+            json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":target}),
+        )
+        .await?;
+        let control = s.reserve(SESSION)?.unwrap();
+        let id = control.request().attempt.attempt_id.clone();
+        unknown(control.send(&link).await?);
+        peer.deliver(
+            &link,
+            c,
+            &ack(&id, accepted).replace("provider package missing", reason),
+            2,
+        )
+        .unwrap();
+        drop(link);
+        let lab = lab.reopen();
+        let base = Instant::now();
+        let t = Arc::new(AtomicU64::new(0));
+        let time = t.clone();
+        let link = Link::with_clock(
+            "node".into(),
+            account::adapter(lab.db.clone(), lab.service.clone(), lab.store.clone()),
+            lab.store.clone(),
+            move || base + Duration::from_secs(time.load(Ordering::SeqCst)),
+        );
+        open(&link, &peer, "start", vec![]);
+        t.store(61, Ordering::SeqCst);
+        open(&link, &peer, "absent", vec![]);
+        refused(&lab.service, person(), confirm(&id)).await?;
+        assert!(link.bind(next_epoch()).is_err());
+    }
+    Ok(())
+}

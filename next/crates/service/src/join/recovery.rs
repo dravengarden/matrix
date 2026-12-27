@@ -50,14 +50,8 @@ impl Joined {
                 reason: "Worker reported an unrecognized command. Review this session.".into(),
             }));
         }
-        if let Some(epoch) = self.unreachable_epoch(session)? {
-            return Ok(Some(InputIssue {
-                input_id: format!("worker:{epoch}"),
-                state: IssueState::Held,
-                reason:
-                    "Worker is not reachable. End requires confirmation that the worker stopped."
-                        .into(),
-            }));
+        if let Some(issue) = self.end_issue(session)? {
+            return Ok(Some(issue));
         }
         let Some(row) = self.failure(session)? else {
             return self.dispatch_error(session);
@@ -281,6 +275,7 @@ impl Joined {
         }
         if !self.db.needs_review() {
             self.retire_closed(now, &mut pending).await?;
+            self.continue_ends(&mut pending)?;
         }
         pending.sort();
         pending.dedup();

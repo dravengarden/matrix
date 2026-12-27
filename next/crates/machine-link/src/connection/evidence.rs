@@ -167,10 +167,11 @@ impl<L: Ledger> Inner<L> {
         self.retry_reports()
     }
 
-    pub(super) fn accepted_control(
+    pub(super) fn control_reply(
         &mut self,
         session: &str,
         id: &str,
+        missing: bool,
         text: &str,
     ) -> Result<(), Error> {
         let Some(r) = self.ledger.receipt(id)? else {
@@ -191,14 +192,22 @@ impl<L: Ledger> Inner<L> {
             && a.epoch == v.binding.epoch
             && r.worker == v.binding.worker
         {
-            self.ledger.settle(
-                a,
-                &Outcome::Written(actor_contract::Written {
-                    tag: actor_contract::WrittenTag::Written,
-                }),
-                text,
-                None,
-            )?;
+            if missing {
+                if r.request.action == Action::Hibernate {
+                    self.ledger.settle(a, &r.outcome, text, None)?;
+                    self.evidence
+                        .acknowledged(session, id, (self.clock)(), self.connection);
+                }
+            } else {
+                self.ledger.settle(
+                    a,
+                    &Outcome::Written(actor_contract::Written {
+                        tag: actor_contract::WrittenTag::Written,
+                    }),
+                    text,
+                    None,
+                )?;
+            }
         }
         Ok(())
     }

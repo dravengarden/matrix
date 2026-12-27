@@ -367,8 +367,8 @@ fn scenario(link: &Link<Store>, peer: &Machine, store: &Store) -> Result<(), Err
     let sleep = commit(store, "sleep", Action::Hibernate);
     unknown(link.hibernate(&sleep));
     send(&ack("sleep", false))?;
-    let stop = commit(store, "stop", Action::StopSession);
-    unknown(link.stop_session(&stop));
+    let stop = commit(store, "stop", Action::Hibernate);
+    unknown(link.hibernate(&stop));
     send(&ack("stop", true))?;
     Ok(())
 }
@@ -389,7 +389,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
             "permission",
             "cancel_turn",
             "hibernate_session",
-            "stop_session"
+            "hibernate_session"
         ]
     );
     assert_eq!(commands[0]["expected_worker_epoch"], "w");
@@ -445,8 +445,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Permission { .. } => run(restarted.answer(&permission(&store))),
                         Action::Cancel => run(restarted.stop(&req.attempt)),
                         Action::Hibernate => restarted.hibernate(&req.attempt),
-                        Action::StopSession => restarted.stop_session(&req.attempt),
-                        Action::Start => unreachable!(),
+                        Action::Start | Action::StopSession => unreachable!(),
                     };
                     assert_eq!(outcome, row.outcome);
                 }

@@ -73,6 +73,7 @@ export function confirmed(record: T_RecordPage, q: Write): boolean {
     case "resume":
     case "dismiss":
     case "reevaluate":
+    case "end_anyway":
     case "end_worker":
       return false;
   }
@@ -95,6 +96,8 @@ export function description(q: Write): string {
     case "reevaluate":
       return "Re-evaluate input " + q.input_id;
     case "end_worker":
-      return "End worker for attempt " + q.attempt_id;
+      return "End worker. A running turn will be cancelled first.";
+    case "end_anyway":
+      return "End anyway. The worker may still be running. Unknown prompts will not be resent.";
   }
 }

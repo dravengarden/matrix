@@ -905,9 +905,12 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         call(&s, end.clone()).await?;
         call(&s, end.clone()).await?;
         let control = s.reserve(SESSION)?.unwrap();
-        assert!(control.request().action == Action::StopSession);
+        assert!(control.request().action == Action::Hibernate);
         unknown(control.send(&link).await?);
-        assert_eq!(peer.commands().last().unwrap()["command"], "stop_session");
+        assert_eq!(
+            peer.commands().last().unwrap()["command"],
+            "hibernate_session"
+        );
         assert!(s.reserve(SESSION)?.is_none());
         let resume = json!({"tag":"resume","session":SESSION,"operation":"resume"});
         use service::http::Backend as _;
@@ -949,7 +952,7 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
         assert_eq!(
             peer.commands()
                 .iter()
-                .filter(|v| v["command"] == "stop_session")
+                .filter(|v| v["command"] == "hibernate_session")
                 .count(),
             1
         );

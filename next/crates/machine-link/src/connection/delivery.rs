@@ -251,12 +251,11 @@ impl<L: Ledger> Inner<L> {
         let Some(stream) = self.ledger.view(session)? else {
             return Ok(Err(not_written("waiting-binding")));
         };
-        if stream.binding.epoch != req.attempt.epoch
-            || stream.held
-            || stream.worker_fault
-            || stream.unreachable
-        {
+        if stream.binding.epoch != req.attempt.epoch || stream.held || stream.worker_fault {
             return Ok(Err(not_written("waiting-binding")));
+        }
+        if stream.unreachable && req.action != Action::Hibernate {
+            return Ok(Err(not_written("waiting-worker")));
         }
         let account = stream.binding.account.clone();
         let kind = match req.action {
