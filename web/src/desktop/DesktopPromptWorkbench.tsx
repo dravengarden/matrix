@@ -1,3 +1,5 @@
+import { joinedSession } from "../joinedSession";
+import { JoinedQueue } from "../JoinedQueue";
 import { type ComponentProps, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { AvailableCommand, Status } from "../protocol";
@@ -157,6 +159,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
   return (
     <>
       {beforeCanvas}
+      {joinedSession(sessionId) && <JoinedQueue retained items={drafts} />}
       <PromptLayout
         prompt={browsing ? newPrompt : undefined}
         sessionId={sessionId}

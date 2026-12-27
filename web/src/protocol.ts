@@ -498,6 +498,8 @@ export type WireDeliveryOrigin =
   | { kind: "cowboy"; source: string };
 
 export interface WireQueued {
+  /** Reason supplied by the joined history for a kept prompt. */
+  kept_reason?: string;
   id: string;
   text: string;
   content: ContentBlock[];

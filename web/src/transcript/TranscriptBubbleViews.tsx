@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { tokenVar } from "../ui/themes/variables";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
@@ -21,6 +22,7 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
+import { CopyPrompt, promptReason } from "../JoinedQueue";
 import { useLayoutEffect, useRef, useState } from "react";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "../attachments";
 import {
@@ -451,7 +453,12 @@ export function OptimisticUserBubble({
           </Typography>
         </Stack>
       )}
-      {failed && (
+      {failed && joinedSession(sessionId) ? (
+        <Stack direction="row" spacing={0.5} alignItems="center">
+          <Typography variant="caption" color="error">{promptReason(message.failure, message.text)}</Typography>
+          <CopyPrompt text={message.text} />
+        </Stack>
+      ) : failed && (
         <Stack direction="row" spacing={0.25} alignItems="center">
           <Typography variant="caption" sx={{ color: "error.main" }}>
             {message.failure ?? "Delivery not confirmed. Your message is kept here."}

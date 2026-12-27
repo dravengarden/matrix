@@ -32,6 +32,8 @@ export interface ErrorNotice {
 /// daemon; `attachments` are reconstructed from the wire content blocks for
 /// display / re-edit.
 export interface QueuedMessage extends WrapUpOutboxFields, NativeDeliveryState {
+  /** Original prompt outcome, independent of the local draft's sync status. */
+  retainedReason?: string;
   /** Local-only native delivery intent; restored outboxes only read its receipt. */
   nativeDelivery?: "current_turn" | "next_checkpoint" | "interrupt";
   id: string;

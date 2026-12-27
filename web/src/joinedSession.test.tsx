@@ -1,7 +1,9 @@
+import { fromWire } from "./queueWire";
+import { recoveryDraftCmid } from "./localFirstDelivery";
 import { test, expect } from "bun:test";
 import { DesktopSessionMenu, MobileSessionMenu } from "./sessions/SessionListMenus";
 import { renderToStaticMarkup } from "react-dom/server";
-import { JoinedQueue } from "./JoinedQueue";
+import { JoinedQueue, promptReason } from "./JoinedQueue";
 import { unavailableLabel } from "./joinedSession";
 
 test("new session rows omit the legacy action menu on both layouts", () => {
@@ -35,4 +37,29 @@ test("an outage names its side and leaves other row details alone", () => {
     expect(unavailableLabel(reason)).toBe(reason);
   }
   expect(unavailableLabel("other")).toBeUndefined();
+});
+
+test("kept prompts and unresolved local copies show the full text, reason and copy action", () => {
+  const reason = "Worker did not send this prompt";
+  const text = "start" + "x".repeat(9000) + "<end>";
+  const wire = { id: "p", cmid: "p", content: [], text, kept_reason: reason };
+  const items = [...fromWire([wire]), {
+    id: "local", cmid: recoveryDraftCmid("lost"), text: "earlier text", attachments: [],
+    status: "failed" as const, failure: "Unsupported draft action",
+  }];
+  const html = renderToStaticMarkup(<JoinedQueue items={items} retained />);
+  expect(html).toContain(reason);
+  expect(html).toContain("start" + "x".repeat(9000) + "&lt;end&gt;");
+  expect(html).toContain("Not confirmed");
+  expect(html).toContain("earlier text");
+  expect(html).not.toContain("Unsupported draft action");
+  expect(html.match(/>Copy</g)).toHaveLength(2);
+  expect(html).not.toMatch(/>Queued<|>Retry<|>Send</);
+});
+
+test("only a known body refusal above the scalar limit explains the length limit", () => {
+  const limit = "🦀".repeat(8192);
+  expect(promptReason("text: Body", limit)).toBe("text: Body");
+  expect(promptReason("text: Body", limit + "!")).toContain("8192 characters");
+  expect(promptReason(undefined, limit + "!")).toContain("Not confirmed");
 });

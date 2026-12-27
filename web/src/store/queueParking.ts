@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { isContextClear } from "../contextBoundaries";
 import { deliveryDiagnostic } from "../deliveryUiTelemetry";
 import {
@@ -214,10 +215,12 @@ export async function saveRecoveredSendAsDraft(sessionId: string, id: string, ex
         id,
         row,
       ));
+    const reason = joinedSession(sessionId) && qFailure.get(id);
     if (!existing)
       await rt.ops.qAdd("drafts", sessionId, row.text, row.attachments, {
         origin: "composer",
         cmid,
+        ...(reason && { retainedReason: reason }),
       });
     else await client?.flush();
     await rt.ops.discardQueued(sessionId, id);
@@ -271,7 +274,9 @@ export function parkUnconfirmedSend(sessionId: string, id: string, phase: Delive
         mutation_id: id,
         phase,
       });
-      notify("Message wasn't delivered. Saved to drafts.", "info");
+      notify(joinedSession(sessionId)
+        ? "Not confirmed. Text kept below."
+        : "Message wasn't delivered. Saved to drafts.", "info");
     })
     .catch((error: unknown) => {
       reportClientLog("warn", "unconfirmed_send_park_failed", error, {

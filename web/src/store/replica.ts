@@ -1,3 +1,4 @@
+import { joinedSession } from "../joinedSession";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { recordActionFailure } from "../clientFailure";
 import type { OtlpSignalCode } from "../signalCodes.generated";
@@ -340,7 +341,12 @@ export function persistHeld(sessionId: string): void {
     const outcome = qNativeReceipts.get(id);
     return outcome === undefined ? [] : [[id, outcome]];
   }));
+  const heldReasons = joinedSession(sessionId) ? Object.fromEntries(held.flatMap((id) => {
+    const reason = qFailure.get(id);
+    return reason ? [[id, reason]] : [];
+  })) : {};
   void replica.session(sessionId).saveDelivery({
+    ...(Object.keys(heldReasons).length ? { heldReasons } : {}),
     held, ...(Object.keys(nativeReceipts).length ? { nativeReceipts } : {}),
   });
 }
@@ -351,6 +357,8 @@ export async function restoreHeld(sessionId: string): Promise<readonly string[]>
   for (const id of delivery.held) {
     if (!qStatus.has(id)) {
       qStatus.set(id, "failed");
+      const reason = delivery.heldReasons?.[id];
+      if (joinedSession(sessionId) && typeof reason === "string") qFailure.set(id, reason);
       const outcome = delivery.nativeReceipts?.[id];
       if (outcome !== undefined) qNativeReceipts.set(id, outcome);
     }
