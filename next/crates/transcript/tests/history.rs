@@ -370,3 +370,69 @@ fn pending_limit_leaves_room_for_the_next_missing_frame() {
     s.receive(&tx, event(2)).unwrap();
     apply(&tx);
 }
+
+#[test]
+fn unknown_worker_event_survives_reopen_without_a_session_number() {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    let raw = r#"{"type":"runtime","frame":{"type":"worker_event","session_id":"one","worker_epoch":"first","runtime_seq":2,"event":{"event":"future_kind", "value":[1,2]}}}"#;
+    let s = stream();
+    {
+        let mut db = Connection::open(file.path()).unwrap();
+        setup(&mut db);
+        let tx = db.transaction().unwrap();
+        assert_eq!(s.receive(&tx, raw.into()).unwrap().received, 0);
+        assert!(s.next(&tx).unwrap().is_none());
+        tx.commit().unwrap();
+    }
+    let mut db = Connection::open(file.path()).unwrap();
+    let tx = db.transaction().unwrap();
+    s.receive(&tx, event(1)).unwrap();
+    s.advance_accepted(&tx, &s.next(&tx).unwrap().unwrap(), 1)
+        .unwrap();
+    let opaque = s.next(&tx).unwrap().unwrap();
+    assert_eq!(
+        tx.query_row("SELECT count(*) FROM transcript_opaque", [], |row| row
+            .get::<_, u64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(s.advance_accepted(&tx, &opaque, 2), Err(Error::Invalid));
+    s.advance(&tx, &opaque).unwrap();
+    tx.commit().unwrap();
+    let tx = db.transaction().unwrap();
+    assert_eq!(s.receive(&tx, raw.into()).unwrap().through, 2);
+    assert_eq!(s.candidate(&tx).unwrap(), 2);
+    let page = s.page(&tx, 1, 1).unwrap();
+    assert_eq!(page.events[0].raw(), raw);
+    assert_eq!(page.events[0].session_sequence(), None);
+    assert_eq!(
+        s.receive(&tx, raw.replace("first", "other")),
+        Err(Error::Foreign)
+    );
+    for broken in [
+        raw.replace("future_kind", "turn_ended"),
+        raw.replace("[1,2]", r#"{"x":1,"x":2}"#),
+    ] {
+        assert_eq!(s.receive(&tx, broken), Err(Error::Invalid));
+    }
+}
+
+#[test]
+fn decoder_upgrade_cannot_authorize_an_observation() {
+    let mut db = Connection::open_in_memory().unwrap();
+    setup(&mut db);
+    let tx = db.transaction().unwrap();
+    let s = stream();
+    s.receive(&tx, event(1)).unwrap();
+    // Simulate an older decoder that stored this kind as unknown.
+    tx.execute("INSERT INTO transcript_opaque VALUES('one','first',1)", [])
+        .unwrap();
+    let e = s.next(&tx).unwrap().unwrap();
+    assert!(e.is_opaque());
+    assert_eq!(
+        s.advance_accepted(&tx, &s.decode(event(1)).unwrap(), 1),
+        Err(Error::Invalid)
+    );
+    s.advance(&tx, &e).unwrap();
+    assert!(s.page(&tx, 0, 1).unwrap().events[0].is_opaque());
+}

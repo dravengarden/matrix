@@ -27,3 +27,11 @@ CREATE TABLE IF NOT EXISTS transcript_numbers (
     UNIQUE(session, epoch, seq),
     FOREIGN KEY(session, epoch, seq) REFERENCES transcript_events(session, epoch, seq)
 ) STRICT, WITHOUT ROWID;
+
+CREATE TABLE IF NOT EXISTS transcript_opaque (
+    session TEXT NOT NULL,
+    epoch TEXT NOT NULL,
+    seq INTEGER NOT NULL,
+    PRIMARY KEY(session, epoch, seq),
+    FOREIGN KEY(session, epoch, seq) REFERENCES transcript_events(session, epoch, seq)
+) STRICT, WITHOUT ROWID;
