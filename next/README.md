@@ -94,7 +94,7 @@ At that point review any drift since this initial snapshot before enabling it.
   `python3 -B tools/stability_probe.py` exercises both generators on a
   disposable fixture after setup.
 
-### Returning to a service without calls, steering or uploads
+### Returning to a service without calls, steering, uploads or Antigravity
 
 Stop the service and keep it stopped. Run the current binary with
 `service --check-call-rollback LEDGER_DIRECTORY` before replacing it.
@@ -103,9 +103,18 @@ version until their notices drain, then stop and check again. An older
 reader cannot dispatch these prompts. Notices still owed outside the parent
 queue remain on disk until the current version returns.
 
-The check also names sessions with an unsettled addition to a running turn,
-or with a picture or long prompt that is waiting or whose delivery is not
-known. Let the current version send them, or withdraw a waiting input, then
-check again. An addition whose result stays unclear keeps blocking the switch.
-A session that has ever had one of these inputs can stay unreadable in the
-older version, even when the check passes.
+The check also names children that still run, since the older version never
+reports their end to the parent. Let them end first. It names sessions with a
+waiting picture or long prompt too. Withdraw it, or let a long prompt without
+a picture or file be delivered.
+
+There is no way back for a ledger from the first of these moments:
+
+- a prompt with a picture or file is handed to a Machine
+- an addition to a running turn is handed to a Machine, or given up before
+- a checkout is confirmed for an Antigravity start
+
+The outcome does not matter, and neither do later turns. The older version
+cannot read these records and can close the Machine's line for all its
+sessions. The check then always refuses and names the sessions. The only way
+is forward to a corrected new version.
