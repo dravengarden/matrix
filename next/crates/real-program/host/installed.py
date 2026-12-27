@@ -232,7 +232,7 @@ if __name__ == "__main__":
         from seventy import exercise
         exercise(Installed, BASE, Path(sys.argv[4]))
         sys.exit(0)
-    if sys.argv[3] in ("codex-crash", "codex-frames", "codex-recovery"):
+    if sys.argv[3] in ("codex-crash", "codex-frames", "codex-recovery", "codex-local-gap", "codex-uncertain", "codex-end"):
         from crash import exercise
         exercise(Installed, BASE, Path(sys.argv[4]), sys.argv[3])
         sys.exit(0)

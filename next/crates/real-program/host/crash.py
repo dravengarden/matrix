@@ -14,6 +14,9 @@ from guest import Refused, thread
 
 
 def exercise(installed, base, source, suite):
+    selected = suite.removeprefix("codex-")
+    if selected in ("local-gap", "uncertain", "end"):
+        suite = "codex-crash" if selected == "end" else "codex-recovery"
     class Probe(installed):
         drain = None
         drained = False
@@ -198,6 +201,8 @@ def exercise(installed, base, source, suite):
 
     failures = []
     cases = ("end","resume","reconnect") if suite == "codex-crash" else ("idle","busy","local-gap","uncertain")
+    if selected in cases:
+        cases = (selected,)
     for case in cases:
         trial = Probe(base/"codex",None,False)
         trial.provider, trial.account, trial.content = "codex","11111111-1111-4111-8111-111111111111",source
