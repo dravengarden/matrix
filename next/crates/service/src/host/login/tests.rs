@@ -692,6 +692,7 @@ fn placed_checks_the_registered_vendor_and_shares_the_relay() -> Result<()> {
             executor_digest: format!("sha256:{}", "a".repeat(64)),
         })?;
     let adapter = super::super::Adapter {
+        original:"scope".into(),
         machine: "node".into(),
         db,
         auth: route.authority.clone(),

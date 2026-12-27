@@ -52,6 +52,7 @@ pub struct Joined {
     db: Journal,
     catalog: Arc<Catalog>,
     scope: String,
+    original: String,
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
@@ -71,7 +72,7 @@ pub struct Joined {
 #[derive(Serialize, Deserialize, Clone, PartialEq)]
 #[serde(deny_unknown_fields)]
 struct Registration {
-    #[serde(default)]
+    #[serde(default,skip_serializing_if="Option::is_none")]
     scope: Option<String>,
     owner: Principal,
     provider: String,
@@ -141,6 +142,7 @@ impl Joined {
             execution: None,
             db,
             catalog,
+            original: scope.clone(),
             scope,
             members: Default::default(),
             selected: None,
@@ -163,7 +165,8 @@ impl Joined {
         )?));
         Ok(self)
     }
-    pub(crate) fn hosted(mut self) -> Self {
+    pub(crate) fn hosted(mut self, original: &str) -> Self {
+        self.original = original.to_owned();
         self.recovered = Some(Arc::default());
         self
     }
@@ -271,7 +274,7 @@ impl Joined {
             Self::check_name(&c.provider)?;
             let provider = self.catalog.pin(&c.provider)?;
             registration = Some(Registration {
-                scope: Some(self.scope.clone()),
+                scope: (self.scope != self.original).then(||self.scope.clone()),
                 owner: caller.clone(),
                 provider: c.provider.clone(),
                 digest: provider.digest().into(),

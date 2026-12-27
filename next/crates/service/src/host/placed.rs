@@ -7,6 +7,7 @@ use machine_wire::{Frame, MachineFrame, WorkerSnapshot};
 use std::collections::BTreeMap;
 pub(in crate::host) struct Placed {
     pub machine: String,
+    pub original: String,
     pub execution: Option<Arc<crate::execution::Network>>,
     pub routes: BTreeMap<String, Route>,
     pub db: Journal,
@@ -21,7 +22,7 @@ impl Placed {
             .ok_or(Error::Untrusted)
     }
     fn lookup(&self, s: &str) -> Result<Option<Lane>, Error> {
-        let Some(scope) = Joined::account_of(&self.db, s).map_err(|_| Error::Storage)? else {
+        let Some(scope) = Joined::account_of(&self.db, s,&self.original).map_err(|_| Error::Storage)? else {
             return Ok(None);
         };
         Ok(self.routes.get(&scope).map(Route::journal))

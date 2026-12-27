@@ -310,7 +310,7 @@ pub(super) fn connect(
             .with_login_generation(move || logins.as_ref()?.generation())
             .with_provider_kinds(cfg.provider_kinds())
             .with_clock(now)
-            .hosted()
+            .hosted(&cfg.scope)
             .with_admission(move |_| {
                 let Some(a) = &configured else {
                     return StartGate::Held;
@@ -368,6 +368,7 @@ pub(super) fn connect(
         .with_clock(now)
         .directory(members);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
+        original: cfg.scope.clone(),
         execution: execution.clone(),
         machine: id.into(),
         db: db.clone(),
@@ -490,7 +491,7 @@ fn pin_routes(
         let same:bool=tx.query_row("SELECT service=? AND original=? FROM service_identity WHERE id=1",
             (service,&cfg.scope),|r|r.get(0))?;
         ensure!(same,"changed service identity");
-        Joined::pin_legacy(tx,&cfg.scope)?;
+
         let mut matched=std::collections::BTreeSet::new();
         for (scope,a) in accounts {
             let values=(scope,&a.provider,a.uuid(),&a.place.machine);

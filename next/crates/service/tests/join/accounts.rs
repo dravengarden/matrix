@@ -458,3 +458,97 @@ async fn refused_welcome_holds_both_accounts() -> Result<()> {
     );
     host.stop().await
 }
+
+fn registration(root: &Path, session: &str) -> Result<Vec<u8>> {
+    let db = Journal::open(&root.join("ledger"), &root.join("witness"))?;
+    Ok(db.read_with(|tx| {
+        Ok(tx.query_row(
+            "SELECT registration FROM service_sessions WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )?)
+    })?)
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn original_registration_stays_byte_identical() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = prepare(root.path())?;
+    let host = Process::start(&path).await?;
+    api(&host,&json!({"tag":"create","session":"n-old","provider":"codex","operation":"first","first":"before"})).await?;
+    host.stop().await?;
+    let original = registration(root.path(), "n-old")?;
+    assert!(
+        serde_json::from_slice::<Value>(&original)?
+            .get("scope")
+            .is_none()
+    );
+    let host = Process::start(&path).await?;
+    host.stop().await?;
+    assert_eq!(registration(root.path(), "n-old")?, original);
+    Ok(())
+}
+
+pub(crate) async fn way_back(binary: &Path) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), false)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg.as_object_mut().unwrap().remove("accounts");
+    cfg.as_object_mut().unwrap().remove("service_id");
+    let previous = root.path().join("previous.json");
+    fs::write(&previous, cfg.to_string())?;
+    let old = Process::start_with(&previous, binary).await?;
+    api(&old,&json!({"tag":"create","session":"n-old","provider":"codex","operation":"first","first":"before"})).await?;
+    old.stop().await?;
+    let original = registration(root.path(), "n-old")?;
+    let host = Process::start(&path).await?;
+    for (session, uuid) in [("n-main", UUID), ("n-extra", SECOND)] {
+        scoped(&host,uuid,&json!({"tag":"create","session":session,"provider":"codex","operation":"create","first":session})).await?;
+        scoped(
+            &host,
+            uuid,
+            &json!({"tag":"prompt","session":session,"operation":"two","text":"second"}),
+        )
+        .await?;
+    }
+    host.stop().await?;
+    assert_eq!(registration(root.path(), "n-old")?, original);
+    let main: Value = serde_json::from_slice(&registration(root.path(), "n-main")?)?;
+    assert!(main.get("scope").is_none());
+    let extra: Value = serde_json::from_slice(&registration(root.path(), "n-extra")?)?;
+    assert_eq!(extra["scope"], "other");
+    let host = Process::start_with(&previous, binary).await?;
+    for s in ["n-old", "n-main", "n-extra"] {
+        let page = api(&host, &json!({"tag":"history","session":s})).await?;
+        let texts: Vec<_> = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["text"].as_str().unwrap())
+            .collect();
+        if s == "n-old" {
+            assert_eq!(texts, ["before"]);
+        } else {
+            assert_eq!(texts, [s, "second"]);
+        }
+        let start = &page["summary"]["start"];
+        if s == "n-extra" {
+            assert_eq!(start["tag"], "held");
+            assert!(start["reason"].as_str().unwrap().contains("account"));
+            assert!(api(&host,&json!({"tag":"prompt","session":s,"operation":"forbidden","text":"not accepted"})).await.is_err());
+        } else {
+            api(
+                &host,
+                &json!({"tag":"prompt","session":s,"operation":"still-open","text":"after"}),
+            )
+            .await?;
+        }
+    }
+    host.stop().await?;
+    assert_eq!(registration(root.path(), "n-old")?, original);
+    let host = Process::start(&path).await?;
+    let page = api(&host, &json!({"tag":"history","session":"n-extra"})).await?;
+    assert_eq!(page["items"].as_array().unwrap().len(), 2);
+    host.stop().await
+}

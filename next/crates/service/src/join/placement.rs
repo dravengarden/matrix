@@ -14,8 +14,8 @@ impl Joined {
             ..self.clone()
         }
     }
-    pub(crate) fn account_of(db: &Journal, session: &str) -> Result<Option<String>> {
-        db.read_with(|tx| Ok(Self::registration_in(tx, session)?.and_then(|r| r.scope)))
+    pub(crate) fn account_of(db: &Journal, session: &str, original:&str) -> Result<Option<String>> {
+        db.read_with(|tx| Ok(Self::registration_in(tx, session)?.map(|r| r.scope.unwrap_or_else(||original.to_owned()))))
     }
     pub(crate) fn owns(&self, session: &str) -> Result<bool> {
         if self.recovered.is_none() {
@@ -23,10 +23,10 @@ impl Joined {
         }
         Ok(self
             .find_registration(session)?
-            .is_some_and(|r| r.scope.as_ref() == Some(&self.scope)))
+            .is_some_and(|r| r.scope.as_ref().unwrap_or(&self.original) == &self.scope))
     }
     pub(super) fn member(&self, reg: &Registration) -> Option<&Self> {
-        let (provider, service) = self.members.get(reg.scope.as_ref()?)?;
+        let (provider, service) = self.members.get(reg.scope.as_ref().unwrap_or(&self.original))?;
         (provider == &reg.provider && self.selected.as_ref().is_none_or(|s| s == &service.scope))
             .then_some(service)
     }
@@ -56,7 +56,7 @@ impl Joined {
         };
         if let Some(reg) = self.find_registration(session)? {
             ensure!(
-                self.selected.is_none() || self.selected == reg.scope,
+                self.selected.as_ref().is_none_or(|selected| selected==reg.scope.as_ref().unwrap_or(&self.original)),
                 "different account"
             );
             if req.key().is_none() {
@@ -77,13 +77,5 @@ impl Joined {
         }
         // Retain normal missing-session and lookup replies.
         Ok(self.clone())
-    }
-    pub(crate) fn pin_legacy(tx: &rusqlite::Transaction<'_>, scope: &str) -> Result<()> {
-        // Old registrations all belonged to the service's sole scope.
-        // Change only that field and keep the original row IDs for pagination.
-        tx.execute(
-            "UPDATE service_sessions SET registration=CAST(json_set(CAST(registration AS TEXT),'$.scope',?) AS BLOB)
-             WHERE json_type(CAST(registration AS TEXT),'$.scope') IS NULL", [scope])?;
-        Ok(())
     }
 }

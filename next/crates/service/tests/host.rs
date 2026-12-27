@@ -148,7 +148,10 @@ struct Process {
 }
 impl Process {
     async fn start(config: &Path) -> Result<Self> {
-        let mut child = tokio::process::Command::new(BIN)
+        Self::start_with(config, Path::new(BIN)).await
+    }
+    async fn start_with(config: &Path, binary: &Path) -> Result<Self> {
+        let mut child = tokio::process::Command::new(binary)
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
@@ -794,3 +797,11 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
 
 #[path = "join/websocket.rs"]
 mod websocket;
+
+#[tokio::test]
+#[ignore = "requires the staged session Pack and the previous service with the rollback reader"]
+async fn previous_service_reads_every_message() -> Result<()> {
+    let binary =
+        PathBuf::from(std::env::var_os("ROLLBACK_SERVICE").context("missing rollback binary")?);
+    websocket::accounts::way_back(&binary).await
+}
