@@ -1,5 +1,6 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
-//! Only the fixture transport is enabled until the Machine can prove a start.
+mod account;
+pub use account::{PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod dispatch;
 mod machine;
@@ -39,6 +40,7 @@ pub struct Joined {
     catalog: Arc<Catalog>,
     scope: String,
     gate: Arc<dyn Fn(&str) -> StartGate + Send + Sync>,
+    clock: fn() -> u64,
     dispatch: Arc<tokio::sync::Notify>,
 }
 
@@ -92,6 +94,7 @@ impl Joined {
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
             dispatch: Arc::default(),
+            clock: || 0,
             db,
             catalog,
             scope,
@@ -99,6 +102,16 @@ impl Joined {
         };
         service.check_pending();
         service
+    }
+    pub(crate) fn with_clock(mut self, clock: fn() -> u64) -> Self {
+        self.clock = clock;
+        self
+    }
+    pub(crate) fn provider_id(&self, session: &str) -> Result<String> {
+        Ok(self.registration(session)?.provider)
+    }
+    pub(crate) fn wake(&self) {
+        self.dispatch.notify_one();
     }
     pub fn with_admission(
         mut self,
@@ -230,7 +243,9 @@ impl Joined {
                 id,
                 create,
             };
-            let result = self.run_input(session, 0, None, Some(intake)).await?;
+            let result = self
+                .run_input(session, (self.clock)(), None, Some(intake))
+                .await?;
             ensure!(result == a::Commit::Committed, "concurrent change");
         }
         Ok(Response::Accepted(Accepted {

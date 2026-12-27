@@ -33,7 +33,7 @@ pub trait MachineRoute: Send {
     type Guard: machine_link::Gate;
     fn machine(&self) -> &str;
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
-    fn policy(&self) -> (ac::Policy, ac::Now);
+    fn policy(&self) -> Option<(ac::Policy, ac::Now)>;
     fn guard(&self, request: &Request) -> Result<Self::Guard, Error>;
     fn refusal(&self, frame: &machine_wire::MachineFrame) -> Result<Option<ac::Signal>, Error>;
 }
@@ -227,7 +227,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if machine != self.route.machine() {
             return Err(Error::Untrusted);
         }
-        Ok(vec![self.service.scope.clone()])
+        Ok(self
+            .route
+            .policy()
+            .map(|_| self.service.scope.clone())
+            .into_iter()
+            .collect())
     }
     fn admission(&self, request: &Request) -> Result<Admission, Error> {
         let candidate = self.candidate(request)?;
@@ -239,7 +244,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     }
     fn preflight(&self, account: &str, attempt: &ac::Attempt) -> Result<(), Error> {
         let mut state = self.authority.state(account).map_err(|_| Error::Account)?;
-        let (policy, now) = self.route.policy();
+        let (policy, now) = self.route.policy().ok_or(Error::Account)?;
         ac::apply(
             &mut state,
             &policy,
@@ -331,6 +336,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)
     }
     fn view(&self, session: &str) -> Result<Option<View>, Error> {
+        if self.route.policy().is_none() {
+            return Ok(None);
+        }
         self.db().read_with(|tx| view(tx, session)).map_err(storage)
     }
     fn receipt(&self, id: &str) -> Result<Option<Receipt>, Error> {

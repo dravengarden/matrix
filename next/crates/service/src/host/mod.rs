@@ -44,13 +44,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let catalog = Arc::new(cfg.catalog().await?);
     if !db.needs_review() {
         Joined::install_events(&db)?;
-        storage::Receive::install(&db)?;
     }
-    let peers = machine::Machines::new(cfg, db.clone(), stop, |id| {
-        storage::Receive::new(id, db.clone())
-    })?;
-    let service = Joined::new(db.clone(), catalog, cfg.scope.clone())
-        .with_admission(|_| crate::join::StartGate::Held);
+    let (service, peers) = storage::connect(cfg, db.clone(), catalog, stop)?;
     let name = cfg.public_name.clone();
     let routes = peers.clone().routes();
     let health = move || async move {

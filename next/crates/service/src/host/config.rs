@@ -21,6 +21,7 @@ pub struct Config {
     pub signin: signin::Config,
     pub scope: String,
     pub machines: BTreeMap<String, String>,
+    pub(super) account: Option<super::storage::Account>,
     plugins: Vec<Plugin>,
 }
 
@@ -105,6 +106,9 @@ impl Config {
                 file.is_file() && !fs::read(file)?.is_empty(),
                 "missing page file {name}"
             );
+        }
+        if let Some(account) = &cfg.account {
+            account.validate(&cfg)?;
         }
         Ok(cfg)
     }

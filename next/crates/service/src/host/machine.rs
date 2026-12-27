@@ -1,3 +1,4 @@
+use super::storage::{Adapter, Route};
 use super::{Config, now, trust::Keys};
 use anyhow::{Context, Result, ensure};
 use axum::{
@@ -7,10 +8,17 @@ use axum::{
     response::IntoResponse,
     routing::{get, post},
 };
+use futures_util::{Sink, Stream};
 use futures_util::{SinkExt, StreamExt};
 use hyper_util::rt::TokioIo;
 use ledger::Journal;
+use std::{future::poll_fn, pin::Pin};
 use tokio::io::AsyncReadExt;
+use tokio::io::AsyncWrite;
+use tokio_tungstenite::tungstenite::protocol::frame::{
+    Frame,
+    coding::{Data, OpCode},
+};
 use tokio_tungstenite::{
     WebSocketStream,
     tungstenite::{
@@ -21,7 +29,7 @@ use tokio_tungstenite::{
 };
 type Socket = TokioIo<hyper::upgrade::Upgraded>;
 type WebSocket = WebSocketStream<Socket>;
-use machine_link::{Challenge, Channel, Connection, Error, Ledger, Link, Trust};
+use machine_link::{Challenge, Channel, Connection, Error, Link, Trust};
 use machine_wire::{FromPeer, MAX_FRAME_BYTES, MachineEnrollResponse, MachineFrame};
 use std::{
     collections::BTreeMap,
@@ -31,38 +39,73 @@ use std::{
     time::Duration,
 };
 use tokio::{
-    sync::{mpsc, watch},
+    sync::{oneshot, watch},
     task::spawn_blocking,
     time::timeout,
 };
 
 const PROOF: Duration = Duration::from_secs(2);
 const HELLO_BYTES: usize = 16 * 1024;
-const HANDSHAKE: Duration = Duration::from_secs(15);
+
 const SILENCE: Duration = Duration::from_secs(30);
 
-// Only handshake, replay and ACK frames may take this control path.
-// A queued frame is never evidence of an account write.
+// The account lease covers the actual socket poll. A buffered Sink could
+// accept a command before the first byte leaves. Never finish a short frame
+// on a later grant or interleave it with a control frame.
 struct Controls {
     challenge: Option<String>,
-    tx: mpsc::Sender<String>,
+    socket: Arc<Mutex<WebSocket>>,
+    closed: Option<oneshot::Sender<()>>,
+}
+impl Controls {
+    fn write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        if self.closed.is_none() {
+            return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+        }
+        let mut ws = self.socket.lock().unwrap();
+        match Pin::new(&mut *ws).poll_flush(cx) {
+            Poll::Pending => return Poll::Pending,
+            Poll::Ready(Err(_)) => {
+                self.closed.take();
+                return Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()));
+            }
+            Poll::Ready(Ok(())) => {}
+        }
+        let mut frame = Vec::with_capacity(bytes.len() + 10);
+        Frame::message(bytes.to_vec(), OpCode::Data(Data::Text), true)
+            .format(&mut frame)
+            .map_err(io::Error::other)?;
+        match Pin::new(ws.get_mut()).poll_write(cx, &frame) {
+            Poll::Pending => Poll::Pending,
+            Poll::Ready(Ok(n)) if n == frame.len() => Poll::Ready(Ok(bytes.len())),
+            Poll::Ready(_) => {
+                self.closed.take();
+                Poll::Ready(Err(io::ErrorKind::BrokenPipe.into()))
+            }
+        }
+    }
 }
 impl Channel for Controls {
     fn control(&mut self, text: &str) -> Result<(), Error> {
         if let Some(sent) = self.challenge.take() {
-            // The socket needed the challenge before we knew the Machine id.
             return if text == sent {
                 Ok(())
             } else {
                 Err(Error::Protocol)
             };
         }
-        self.tx.try_send(text.into()).map_err(|_| Error::Closed)
+        match self.write(
+            &mut Task::from_waker(std::task::Waker::noop()),
+            text.as_bytes(),
+        ) {
+            Poll::Ready(Ok(_)) => Ok(()),
+            _ => Err(Error::Closed),
+        }
     }
 }
 impl account_authority::Stream for Controls {
-    fn poll_write(&mut self, _: &mut Task<'_>, _: &[u8]) -> Poll<io::Result<usize>> {
-        Poll::Ready(Err(io::ErrorKind::NotConnected.into()))
+    fn poll_write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
+        self.write(cx, bytes)
     }
 }
 
@@ -70,32 +113,35 @@ struct Presence {
     active: Option<Connection>,
     away: Option<u64>,
 }
-struct Peer<L: Ledger> {
-    link: Link<L>,
+struct Peer {
+    route: Route,
+    link: Link<Adapter>,
     presence: Mutex<Presence>,
 }
-pub(super) struct Machines<L: Ledger> {
-    peers: BTreeMap<String, Arc<Peer<L>>>,
+pub(super) struct Machines {
+    peers: BTreeMap<String, Arc<Peer>>,
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
 }
-impl<L: Ledger + 'static> Machines<L> {
+impl Machines {
     pub fn new(
         cfg: &Config,
         db: Journal,
         stop: watch::Receiver<bool>,
-        make: impl Fn(&str) -> L,
+        make: impl Fn(&str) -> Route,
     ) -> Result<Arc<Self>> {
         let keys = Keys::open(cfg)?;
         let peers = cfg
             .machines
             .keys()
             .map(|id| {
+                let route = make(id);
                 (
                     id.clone(),
                     Arc::new(Peer {
-                        link: Link::new(id.clone(), make(id), keys.clone()),
+                        link: Link::new(id.clone(), route.journal(), keys.clone()),
+                        route,
                         presence: Mutex::new(Presence {
                             active: None,
                             away: Some(now()),
@@ -112,6 +158,15 @@ impl<L: Ledger + 'static> Machines<L> {
         }))
     }
 
+    pub fn online(&self, id: &str) -> Option<&Link<Adapter>> {
+        let peer = self.peers.get(id)?;
+        peer.presence
+            .lock()
+            .unwrap()
+            .away
+            .is_none()
+            .then_some(&peer.link)
+    }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
             .iter()
@@ -123,9 +178,9 @@ impl<L: Ledger + 'static> Machines<L> {
         Router::new()
             .route(
                 "/api/machine/enroll",
-                post(enroll::<L>).layer(DefaultBodyLimit::max(16384)),
+                post(enroll).layer(DefaultBodyLimit::max(16384)),
             )
-            .route("/api/machine/connect", get(connect::<L>))
+            .route("/api/machine/connect", get(connect))
             .with_state(self)
     }
 
@@ -147,8 +202,10 @@ impl<L: Ledger + 'static> Machines<L> {
             proof_version: 3,
         })
         .map_err(|_| anyhow::anyhow!("challenge"))?;
-        let (mut ws, text) = timeout(PROOF, hello_frame(io, &sent)).await??;
-        let (tx, mut rx) = mpsc::channel(96);
+        let (ws, text) = timeout(PROOF, hello_frame(io, &sent)).await??;
+        let (tx, mut rx) = oneshot::channel();
+        let ws = Arc::new(Mutex::new(ws));
+        let socket = ws.clone();
         let keys = self.keys.clone();
         let MachineFrame::Hello { hello, .. } = machine_wire::decode_from(FromPeer::Machine, &text)
             .map_err(|_| anyhow::anyhow!("bad hello"))?
@@ -181,7 +238,8 @@ impl<L: Ledger + 'static> Machines<L> {
                 .connect(
                     Controls {
                         challenge: Some(sent),
-                        tx,
+                        socket,
+                        closed: Some(tx),
                     },
                     challenge,
                     now() as i64,
@@ -203,21 +261,27 @@ impl<L: Ledger + 'static> Machines<L> {
                 biased;
                 _=&mut revoked=>break,
                 _=tokio::time::sleep_until(deadline)=>break,
-                output=rx.recv()=>{
-                    let Some(text)=output else { break };
-                    timeout(HANDSHAKE,ws.send(Message::Text(text.into()))).await??;
-                }
-                frame=ws.next()=>{
+                _=&mut rx=>break,
+                frame=poll_fn(|cx|Pin::new(&mut *ws.lock().unwrap()).poll_next(cx))=>{
                     match frame {
                         Some(Ok(Message::Text(text)))=>{
                             deadline=tokio::time::Instant::now()+SILENCE;
                             let peer=session.peer.clone();
                             let id=session.id;
                             spawn_blocking(move||{
+                                let mut state=peer.presence.lock().unwrap();
+                                if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
-                                if matches!(machine_wire::decode(&text),Ok(MachineFrame::Runtime{frame:machine_wire::Frame::Welcome{..}})){
-                                    let mut state=peer.presence.lock().unwrap();
-                                    if state.active==Some(id){state.away=None;}
+                                if let Ok(MachineFrame::Runtime{frame})=machine_wire::decode(&text){
+                                    match frame{
+                                        machine_wire::Frame::Welcome{workers,..}=>{
+                                            for w in &workers{peer.route.observe(&peer.link,w)?;}
+                                            state.away=None;
+                                        }
+                                        machine_wire::Frame::Snapshot{worker}=>peer.route.observe(&peer.link,&worker)?,
+                                        _=>{}
+                                    }
+                                    peer.route.wake();
                                 }
                                 Ok::<_,Error>(())
                             }).await?.map_err(|_|anyhow::anyhow!("link closed"))?;
@@ -232,11 +296,11 @@ impl<L: Ledger + 'static> Machines<L> {
     }
 }
 
-struct Session<L: Ledger> {
-    peer: Arc<Peer<L>>,
+struct Session {
+    peer: Arc<Peer>,
     id: Connection,
 }
-impl<L: Ledger> Drop for Session<L> {
+impl Drop for Session {
     fn drop(&mut self) {
         let mut state = self.peer.presence.lock().unwrap();
         if state.active == Some(self.id) {
@@ -246,8 +310,8 @@ impl<L: Ledger> Drop for Session<L> {
         }
     }
 }
-async fn enroll<L: Ledger + 'static>(
-    State(host): State<Arc<Machines<L>>>,
+async fn enroll(
+    State(host): State<Arc<Machines>>,
     text: String,
 ) -> Result<Json<MachineEnrollResponse>, StatusCode> {
     let req = machine_wire::decode_enroll_request(&text).map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -303,10 +367,7 @@ async fn hello_frame(io: Socket, challenge: &str) -> Result<(WebSocket, String)>
     Ok((ws, text.to_string()))
 }
 
-async fn connect<L: Ledger + 'static>(
-    State(host): State<Arc<Machines<L>>>,
-    mut request: Request,
-) -> impl IntoResponse {
+async fn connect(State(host): State<Arc<Machines>>, mut request: Request) -> impl IntoResponse {
     if host.db.needs_review() || *host.stop.borrow() {
         return StatusCode::SERVICE_UNAVAILABLE.into_response();
     }
