@@ -1,0 +1,252 @@
+use axum::{Router, routing::post};
+use clap::Parser;
+use cli::Cli;
+use serde_json::{Value, json};
+use service::{
+    PATH,
+    fake::{Fake, Fixture},
+    generated::Response,
+    http::router,
+};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+use tokio::{net::TcpListener, task::JoinHandle};
+
+struct Server {
+    endpoint: String,
+    task: JoinHandle<()>,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+impl Server {
+    async fn serve(app: Router) -> Self {
+        let socket = TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
+            .await
+            .unwrap();
+        let endpoint = socket.local_addr().unwrap().to_string();
+        let task = tokio::spawn(async move { axum::serve(socket, app).await.unwrap() });
+        Self { endpoint, task }
+    }
+
+    async fn fixture(fixture: Fixture) -> Self {
+        Self::serve(router(Fake::new("fixture".into(), fixture))).await
+    }
+
+    fn cli(&self, args: &[&str]) -> Cli {
+        Cli::try_parse_from(
+            ["cli", "--endpoint", &self.endpoint]
+                .into_iter()
+                .chain(args.iter().copied()),
+        )
+        .unwrap()
+    }
+
+    async fn call(&self, args: &[&str]) -> Value {
+        let reply = self.cli(args).execute().await.unwrap();
+        serde_json::to_value(reply).unwrap()
+    }
+
+    async fn accept(&self, args: &[&str]) {
+        let reply = self.call(args).await;
+        assert_eq!(reply["tag"], "accepted", "{reply}");
+        assert_eq!(reply["operation"], args[1]);
+        assert_eq!(reply["session"], args[2]);
+    }
+
+    async fn refuse(&self, args: &[&str], field: &str) {
+        let error = self.call(args).await;
+        assert_eq!(error["tag"], "error", "{error}");
+        assert_eq!(error["field"], field, "{error}");
+        assert!(!error["rule"].as_str().unwrap().is_empty());
+    }
+
+    async fn page(&self, name: &str) -> Vec<Value> {
+        self.call(&[name, "s"]).await["items"]
+            .as_array()
+            .unwrap()
+            .clone()
+    }
+}
+
+const CREATE: &[&str] = &["create", "c", "s", "fixture"];
+const FIRST: &[&str] = &["prompt", "p", "s", "  one\n🫧  "];
+const SECOND: &[&str] = &["prompt", "q", "s", "two"];
+const APPROVE: &[&str] = &["approve", "a", "s", "p", "allow"];
+
+#[tokio::test]
+async fn every_accepted_prompt_has_one_state_and_full_text() {
+    let s = Server::fixture(Fixture::Normal).await;
+    s.accept(CREATE).await;
+    assert_eq!(
+        s.call(&["list"]).await["sessions"],
+        json!([{"session":"s","provider":"fixture","start":{"tag":"ready"}}])
+    );
+    s.accept(FIRST).await;
+    s.accept(SECOND).await;
+    s.refuse(&["approve", "early", "s", "q", "allow"], "request")
+        .await;
+    s.refuse(&["approve", "bad", "s", "p", "other"], "option")
+        .await;
+    let items = s.page("history").await;
+    assert_eq!(items.len(), 2);
+    assert_eq!(
+        items[0]["state"]["reason"],
+        json!({"tag":"approval","request":"p","options":["allow","deny"]})
+    );
+    assert_eq!(items[1]["state"]["reason"]["tag"], "queued");
+    s.accept(APPROVE).await;
+    s.accept(&["stop", "b", "s", "q"]).await;
+    s.refuse(&["approve", "late", "s", "q", "allow"], "request")
+        .await;
+    s.refuse(&["stop", "again", "s", "p"], "prompt").await;
+    let history = s.page("history").await;
+    assert_eq!(
+        history,
+        vec![
+            json!({"prompt":"p","text":FIRST[3],"state":{"tag":"delivered","reply":"fixture reply"}}),
+            json!({"prompt":"q","text":"two","state":{"tag":"kept","reason":"stopped"}})
+        ]
+    );
+    assert_eq!(s.page("reasons").await, history[1..]);
+}
+
+#[tokio::test]
+async fn concurrent_replay_does_not_duplicate_or_retarget() {
+    let s = Server::fixture(Fixture::Normal).await;
+    s.accept(CREATE).await;
+    s.accept(CREATE).await;
+    s.refuse(&["create", "different", "s", "fixture"], "session")
+        .await;
+    tokio::join!(s.accept(FIRST), s.accept(FIRST));
+    s.refuse(&["prompt", "p", "s", "changed"], "operation")
+        .await;
+    s.accept(SECOND).await;
+    s.accept(APPROVE).await;
+    s.accept(APPROVE).await;
+    s.refuse(&["approve", "a", "s", "q", "allow"], "operation")
+        .await;
+    s.refuse(&["approve", "again", "s", "p", "allow"], "request")
+        .await;
+    s.accept(&["approve", "d", "s", "q", "deny"]).await;
+    let rows = s.page("history").await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0]["text"], FIRST[3]);
+    assert_eq!(rows[1]["state"], json!({"tag":"kept","reason":"denied"}));
+}
+
+#[tokio::test]
+async fn uncertainty_is_visible_without_a_second_draft_or_send() {
+    let s = Server::fixture(Fixture::LostStart).await;
+    let unknown = json!({"tag":"unknown","link":"/previous/sessions/s"});
+    assert_eq!(s.call(CREATE).await["start"], unknown);
+    assert_eq!(s.call(CREATE).await["start"], unknown);
+    s.refuse(FIRST, "session").await;
+    assert_eq!(s.call(&["reasons", "s"]).await["summary"]["start"], unknown);
+
+    let s = Server::fixture(Fixture::LostWrite).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(APPROVE).await;
+    s.accept(FIRST).await;
+    s.accept(SECOND).await;
+    s.refuse(&["stop", "st", "s", "p"], "prompt").await;
+    s.refuse(&["approve", "retry", "s", "p", "allow"], "request")
+        .await;
+    let rows = s.page("reasons").await;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(
+        rows[0],
+        json!({"prompt":"p","text":FIRST[3],"state":{"tag":"waiting","reason":unknown}})
+    );
+    assert_eq!(rows[1]["state"]["reason"]["tag"], "queued");
+}
+
+#[tokio::test]
+async fn full_history_preserves_every_item_and_allows_stop_and_replay() {
+    let s = Server::fixture(Fixture::Normal).await;
+    s.accept(CREATE).await;
+    for i in 0..32 {
+        s.accept(&["prompt", &format!("p{i}"), "s", "text"]).await;
+    }
+    s.refuse(FIRST, "text").await;
+    s.accept(&["prompt", "p0", "s", "text"]).await;
+    s.accept(&["stop", "stop", "s", "p0"]).await;
+    let rows = s.page("history").await;
+    assert_eq!(rows.len(), 32);
+    assert_eq!(rows[0]["state"]["tag"], "kept");
+    assert_eq!(rows[1]["state"]["reason"]["request"], "p1");
+}
+
+#[tokio::test]
+async fn raw_http_rejects_unknown_duplicate_and_oversized_data_before_acceptance() {
+    let s = Server::fixture(Fixture::Normal).await;
+    s.refuse(&["create", "x", "s", "disabled"], "provider")
+        .await;
+    s.accept(CREATE).await;
+    let client = reqwest::Client::builder().no_proxy().build().unwrap();
+    let url = format!("http://{}{PATH}", s.endpoint);
+    for body in [
+        r#"{"tag":"future"}"#.into(),
+        r#"{"tag":"prompt","session":"s","text":"x","operation":"p","extra":1}"#.into(),
+        r#"{"tag":"prompt","session":"s","text":"x","operation":"p","operation":"q"}"#.into(),
+        json!({"tag":"prompt","session":"s","text":"  ","operation":"p"}).to_string(),
+        json!({"tag":"prompt","session":"s","text":"x","operation":"?"}).to_string(),
+        json!({"tag":"prompt","session":"s","text":"x".repeat(8193),"operation":"p"}).to_string(),
+        " ".repeat(65537),
+    ] {
+        let reply = client
+            .post(&url)
+            .header("content-type", "application/json")
+            .body(body)
+            .send()
+            .await
+            .unwrap();
+        assert!(reply.status().is_client_error());
+        let Response::Problem(error) =
+            serde_json::from_slice(&reply.bytes().await.unwrap()).unwrap()
+        else {
+            panic!("expected problem")
+        };
+        assert!(!error.field.is_empty() && !error.rule.is_empty());
+    }
+    assert!(s.page("history").await.is_empty());
+    s.accept(FIRST).await;
+}
+
+#[tokio::test]
+async fn a_bad_receipt_or_redirect_is_unknown_and_never_retried() {
+    for (code, body) in [
+        (
+            200,
+            r#"{"tag":"accepted","operation":"other","session":"s"}"#,
+        ),
+        (
+            200,
+            r#"{"tag":"accepted","operation":"p","session":"s","future":true}"#,
+        ),
+        (200, "{"),
+        (307, ""),
+    ] {
+        let count = Arc::new(AtomicUsize::new(0));
+        let seen = count.clone();
+        let route = post(move || async move {
+            seen.fetch_add(1, Ordering::Relaxed);
+            (
+                axum::http::StatusCode::from_u16(code).unwrap(),
+                [("location", PATH)],
+                body,
+            )
+        });
+        let s = Server::serve(Router::new().route(PATH, route)).await;
+        let error = s.cli(FIRST).execute().await.unwrap_err();
+        assert!(error.contains("outcome unknown for p"));
+        assert_eq!(count.load(Ordering::Relaxed), 1);
+    }
+}
