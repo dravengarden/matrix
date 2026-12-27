@@ -129,14 +129,13 @@ fn installing_over_older_heads_discovers_every_epoch_once() {
     let mut db = Connection::open_in_memory().unwrap();
     let tx = db.transaction().unwrap();
     install(&tx).unwrap();
-    tx.execute_batch("DROP TRIGGER transcript_stream_created; DROP TABLE transcript_streams;")
-        .unwrap();
     for epoch in ["a", "b"] {
         Stream::new("one", epoch)
             .unwrap()
             .receive(&tx, frame(epoch, 1, END))
             .unwrap();
     }
+    tx.execute_batch("DROP TABLE transcript_streams;").unwrap();
     install(&tx).unwrap();
     install(&tx).unwrap();
     assert_eq!(streams(&tx, Streams::Pending, 0, 128).unwrap().len(), 2);

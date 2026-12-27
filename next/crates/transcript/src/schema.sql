@@ -46,11 +46,6 @@ CREATE TABLE IF NOT EXISTS transcript_streams (
 
 CREATE INDEX IF NOT EXISTS transcript_session_order ON transcript_streams(session, ordinal);
 
-CREATE TRIGGER IF NOT EXISTS transcript_stream_created
-AFTER INSERT ON transcript_heads BEGIN
-    INSERT INTO transcript_streams(session, epoch) VALUES(NEW.session, NEW.epoch);
-END;
-
 -- Older development stores have no creation times. Index them once in key order.
 INSERT INTO transcript_streams(session, epoch)
 SELECT session, epoch FROM transcript_heads

@@ -167,6 +167,14 @@ impl<'a> Stream<'a> {
              WHERE observed<excluded.observed",
             params![self.session, self.epoch, sequence],
         )?;
+        self.register(tx)
+    }
+
+    fn register(self, tx: &Transaction<'_>) -> Result<()> {
+        tx.execute(
+            "INSERT OR IGNORE INTO transcript_streams(session,epoch) VALUES(?,?)",
+            [self.session, self.epoch],
+        )?;
         Ok(())
     }
 
@@ -236,6 +244,7 @@ impl<'a> Stream<'a> {
         {
             return Err(Error::Limit);
         }
+        self.register(tx)?;
         tx.execute(
             "INSERT INTO transcript_events(session,epoch,seq,frame) VALUES(?,?,?,?)",
             params![self.session, self.epoch, seq, event.raw],
