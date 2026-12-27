@@ -1,15 +1,53 @@
 import {
-  request as decodeRequest,
-  reply as decodeResponse,
-  type Page as T_RecordPage,
-  type Request as T_Request,
-  type Reply as T_Response,
-} from "./preview.ts";
+  decodeResume,
+  decodeCommandAnswer,
+  Refusal as ContractRefusal,
+  type T_Resume,
+  type T_PromptState,
+  type T_StartState,
+} from "../contract/contract.generated.ts";
 import {
+  decodeRequest,
+  decodeResponse,
+  type T_RecordPage,
+  type T_Request,
+  type T_Response,
+  type T_Entry,
+  type T_Approve,
   Refusal,
   type T_Approval,
 } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
+
+// The fixture supplies delivery evidence, not a separate progress field.
+export function promptState(item: T_Entry): T_PromptState {
+  const state = item.state;
+  switch (state.tag) {
+    case "delivered":
+      return state.reply === "" ? "ended_without_reply" : "answered";
+    case "kept":
+      return "not_sent";
+    case "waiting":
+      return state.reason.tag === "unknown" ? "unknown" : "waiting";
+  }
+}
+export const promptLabels: Readonly<Record<T_PromptState, string>> = {
+  waiting: "Waiting",
+  being_sent: "Being sent",
+  running: "Running",
+  answered: "Answered",
+  ended_without_reply: "Ended without a reply",
+  not_sent: "Not sent",
+  unknown: "Delivery unknown",
+};
+export const startLabels: Readonly<Record<T_StartState, string>> = {
+  held: "Start held",
+  waiting: "Waiting to start",
+  starting: "Starting",
+  ready: "Ready",
+  refused: "Start refused",
+  unknown: "Start unknown",
+};
 
 function same(page: T_RecordPage, session: string): boolean {
   return (
@@ -18,7 +56,7 @@ function same(page: T_RecordPage, session: string): boolean {
   );
 }
 
-function matches(q: T_Request, r: T_Response): boolean {
+function matches(q: T_Request | T_Resume, r: T_Response): boolean {
   switch (r.tag) {
     case "error":
       return r.rule.trim() !== "" && r.field.trim() !== "";
@@ -57,11 +95,14 @@ export async function command(
   raw: unknown,
   send: (url: string, options: RequestInit) => Promise<Response> = fetch,
 ): Promise<T_Response> {
-  const request = decodeRequest(raw);
-  if (request instanceof Refusal)
+  const fixture = decodeRequest(raw);
+  const request = fixture instanceof Refusal ? decodeResume(raw) : fixture;
+  if (request instanceof ContractRefusal)
     throw new Refused(
       "Check " +
-        (request.field === "" ? "the fields" : request.field) +
+        (fixture instanceof Refusal && fixture.field !== ""
+          ? fixture.field
+          : "the fields") +
         ". Use a valid ID and up to 8,192 characters per prompt.",
     );
   const response = await send("/v1/commands", {
@@ -72,14 +113,24 @@ export async function command(
     cache: "no-store",
     signal: AbortSignal.timeout(8000),
   });
-  const value = decodeResponse(
-    strictJson(await response.text(), 4 * 1024 * 1024, 24),
-  );
+  const rawReply = strictJson(await response.text(), 4 * 1024 * 1024, 24);
+  const refusalStatus = [400, 401, 403, 409, 422].includes(response.status);
+  const value = decodeResponse(rawReply);
+  if (value instanceof Refusal) {
+    const answer = decodeCommandAnswer(rawReply);
+    // A refusal gives a reason. Bare acceptance cannot replace a scoped receipt.
+    if (
+      "operation" in request &&
+      request.tag !== "lookup" &&
+      !(answer instanceof ContractRefusal) &&
+      answer.tag === "not_accepted" &&
+      (response.ok || refusalStatus)
+    )
+      throw new Refused(answer.reason);
+    throw new Error("Unexpected service reply");
+  }
   if (!matches(request, value)) throw new Error("Unexpected service reply");
-  if (
-    value.tag === "error" &&
-    [400, 401, 403, 409, 422].includes(response.status)
-  )
+  if (value.tag === "error" && refusalStatus)
     throw new Refused(value.field + " · " + value.rule);
   if (!response.ok || value.tag === "error")
     throw new Error("No confirmed response");
@@ -88,14 +139,8 @@ export async function command(
 
 export function approval(
   reason: T_Approval,
-  option: string,
-): {
-  readonly tag: "approve";
-  readonly epoch: number;
-  readonly sequence: number;
-  readonly request: string;
-  readonly option: string;
-} {
+  option: T_Approve["option"],
+): Omit<T_Approve, "operation" | "session"> {
   const { epoch, sequence, request } = reason;
   return { tag: "approve", epoch, sequence, request, option };
 }

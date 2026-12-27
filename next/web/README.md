@@ -41,23 +41,21 @@ bun build web/app.ts --target browser --outfile target/page/app.js
 bun test ./web
 ```
 
-## Preview contract
+## Generated contracts
 
-The shared schema at 4f430ad949 supports prompt-specific Stop. A stopped
-prompt stays in history with its text. Resume applies to a paused session
-only and never sends the stopped text. The fixture cannot pause or resume yet.
+The page uses the service's generated HTTP request and response decoders
+and the shared generated Resume, CommandAnswer, PromptState and StartState.
+A command refusal leaves the input available for correction. A successful
+write needs a receipt matching both the operation and the session. An
+uncertain change remains visible without automatic replay.
 
-Until the service generates these fields, `preview.ts` accepts the following
-local extensions for synthetic tests. It still validates shared fields with
-the generated decoders.
-
-- A summary may include boolean `paused`. When true, Resume sends
-  `{tag:"resume", session, operation}` and expects a matching acceptance.
-- Starts may have tag `held`, `waiting`, `starting` or `refused` with a
-  `reason`. Prompt progress may have tag `sending`, `running` or `ended`
-  with a `reason`. A delivered empty reply also means ended without a reply.
-- A definite command refusal leaves the input available for correction.
-  An uncertain change remains visible without automatic replay.
+The HTTP fixture at c7a25101f1 still supports only prompt-specific Stop.
+Queue offers Resume as a separate session command. The fixture rejects it
+and the page shows the reason. The page never resubmits stopped text.
+The fixture reports ready or unknown starts and waiting, kept or delivered
+prompts. The page maps those to shared states, without inferring a pause
+or a running turn. Further states need the service's generated HTTP schema
+to carry them.
 
 The fixture limits bodies to 8,192 characters and history to 32 entries.
 Larger native transcripts need a paged service contract. This page shows the

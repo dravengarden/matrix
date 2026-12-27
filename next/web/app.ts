@@ -1,11 +1,18 @@
 import type {
-  Entry as T_Entry,
-  Page as T_RecordPage,
-  Summary as T_Summary,
-  Request as T_Request,
-} from "./preview.ts";
-import { approval, command, Refused } from "./api.ts";
-
+  T_Entry,
+  T_RecordPage,
+  T_Summary,
+  T_Request,
+} from "../crates/service/contract.generated.ts";
+import type { T_Resume } from "../contract/contract.generated.ts";
+import {
+  promptState,
+  promptLabels,
+  startLabels,
+  approval,
+  command,
+  Refused,
+} from "./api.ts";
 function el<T extends HTMLElement = HTMLElement>(id: string): T {
   const node = document.querySelector<T>("#" + id);
   if (node === null) throw new Error("Missing " + id);
@@ -136,11 +143,7 @@ function list() {
       line("strong", s.session),
       line(
         "span",
-        s.paused === true
-          ? "Paused"
-          : s.start.tag === "ready"
-            ? s.provider
-            : "Start " + s.start.tag,
+        s.start.tag === "ready" ? s.provider : startLabels[s.start.tag],
       ),
     );
     if (s.session === selected) b.setAttribute("aria-current", "page");
@@ -162,43 +165,21 @@ function entry(item: T_Entry): HTMLElement {
   row.append(line("strong", "You"));
   article.append(row, line("p", item.text, "body"));
   const state = item.state;
+  const label = promptLabels[promptState(item)];
   switch (state.tag) {
-    case "sending":
-    case "running":
-    case "ended":
-      row.append(
-        line(
-          "span",
-          state.tag === "sending"
-            ? "Being sent"
-            : state.tag === "running"
-              ? "Running"
-              : "Ended without a reply",
-        ),
-      );
-      if (state.tag !== "ended")
-        row.append(
-          button(
-            "Stop",
-            () => run(change({ tag: "stop", prompt: item.prompt })),
-            "stop",
-          ),
-        );
-      article.append(line("p", state.reason, "reason"));
-      break;
     case "delivered":
       if (state.reply === "") {
-        row.append(line("span", "Ended without a reply"));
+        row.append(line("span", label));
         break;
       }
-      row.append(line("span", "Answered", "success"));
+      row.append(line("span", label, "success"));
       article.append(
         line("strong", "Reply", "reply"),
         line("p", state.reply, "body"),
       );
       break;
     case "kept":
-      row.append(line("span", "Not sent"));
+      row.append(line("span", label));
       article.append(line("p", state.reason, "reason"));
       break;
     case "waiting": {
@@ -213,20 +194,20 @@ function entry(item: T_Entry): HTMLElement {
       }
       switch (why.tag) {
         case "queued":
-          row.insertBefore(line("span", "Waiting", "queued"), row.lastChild);
+          row.insertBefore(line("span", label, "queued"), row.lastChild);
           break;
         case "unavailable":
-          row.append(line("span", "Waiting"));
+          row.append(line("span", label));
           article.append(line("p", why.reason, "reason"));
           break;
         case "unknown":
           article.append(
-            line("p", "Delivery unknown · " + why.attempt_id, "reason"),
+            line("p", label + " · " + why.attempt_id, "reason"),
             lookup(why.attempt_id),
           );
           break;
         case "approval": {
-          row.insertBefore(line("span", "Waiting"), row.lastChild);
+          row.insertBefore(line("span", label), row.lastChild);
           const box = line("div", "", "approval");
           box.append(
             line("strong", "Approval needed"),
@@ -262,11 +243,7 @@ scroll.onscroll = () => {
 };
 el("latest").onclick = follow;
 function inProgress(i: T_Entry) {
-  return (
-    i.state.tag === "waiting" ||
-    i.state.tag === "sending" ||
-    i.state.tag === "running"
-  );
+  return i.state.tag === "waiting";
 }
 function history(record: T_RecordPage) {
   const waiting = record.items.filter(inProgress);
@@ -287,21 +264,11 @@ function history(record: T_RecordPage) {
   if (start.tag === "unknown") {
     const status = line(
       "div",
-      "Start unknown · " + start.attempt_id + " ",
+      startLabels[start.tag] + " · " + start.attempt_id + " ",
       "reason",
     );
     status.append(lookup(start.attempt_id));
     nodes.unshift(status);
-  } else if (start.tag !== "ready")
-    nodes.unshift(
-      line("p", "Start " + start.tag + " · " + start.reason, "reason"),
-    );
-  if (record.summary.paused === true) {
-    const paused = line("div", "Paused ", "reason");
-    paused.append(
-      button("Resume", () => run(change({ tag: "resume" })), "option"),
-    );
-    nodes.unshift(paused);
   }
   if (nodes.length === 0)
     nodes.push(
@@ -315,6 +282,17 @@ function history(record: T_RecordPage) {
         "empty",
       ),
     );
+  if (tab === "queue" && start.tag === "ready") {
+    const controls = line(
+      "div",
+      "Resume the session without resending stopped prompts. ",
+      "reason",
+    );
+    controls.append(
+      button("Resume", () => run(change({ tag: "resume" })), "option"),
+    );
+    nodes.push(controls);
+  }
   thread.replaceChildren(...nodes);
   if (bottom) follow();
   else {
@@ -353,7 +331,7 @@ function render() {
   if (uncertain !== undefined) {
     const kind = uncertain.action.tag;
     el("uncertain").append(
-      kind === "create" || kind === "approve"
+      kind === "create" || kind === "approve" || kind === "resume"
         ? lookup(uncertain.operation)
         : button("Check history", () => run(refresh()), "lookup"),
     );
@@ -479,7 +457,7 @@ type FormFields<T> = {
 };
 type Change =
   | FormFields<
-      Extract<T_Request, { tag: "stop" | "approve" | "prompt" | "resume" }>
+      Extract<T_Request, { tag: "stop" | "approve" | "prompt" }> | T_Resume
     >
   | (FormFields<Extract<T_Request, { tag: "create" }>> & {
       readonly session: string;
@@ -496,7 +474,7 @@ function observed(record: T_RecordPage, action: Change, operation: string) {
           record.summary.start.attempt_id === operation)
       );
     case "resume":
-      return record.summary.paused === false;
+      return false; // History has no receipt for this command.
     case "stop":
       return record.items.some(
         (i) => i.prompt === action.prompt && !inProgress(i),

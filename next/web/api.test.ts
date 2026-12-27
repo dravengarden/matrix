@@ -1,7 +1,16 @@
+import { strictJson } from "../contract/strict-json.ts";
 import { test, expect } from "bun:test";
-import { command, Refused, approval } from "./api.ts";
+import {
+  promptState,
+  promptLabels,
+  startLabels,
+  command,
+  Refused,
+  approval,
+} from "./api.ts";
 import {
   decodeApproval,
+  decodeEntry,
   Refusal,
 } from "../crates/service/contract.generated.ts";
 
@@ -90,7 +99,9 @@ test("approval binds request, sequence, epoch and chosen option", () => {
     options: ["yes", "no"],
   });
   if (question instanceof Refusal) throw new Error("bad fixture");
-  expect(approval(question, "no")).toEqual({
+  const no = question.options[1];
+  if (no === undefined) throw new Error("missing option");
+  expect<unknown>(approval(question, no)).toEqual({
     tag: "approve",
     epoch: 3,
     sequence: 4,
@@ -136,7 +147,8 @@ test("resume is session scoped and carries neither prompt nor identity", async (
   const resume = { tag: "resume", session: "s", operation: "op" };
   expect<unknown>(
     await command(resume, async (_, init) => {
-      expect(init.body).toBe(JSON.stringify(resume));
+      if (typeof init.body !== "string") throw new Error("missing request");
+      expect<unknown>(strictJson(init.body, 4096, 4)).toEqual(resume);
       return Response.json(receipt);
     }),
   ).toEqual(receipt);
@@ -147,39 +159,43 @@ test("resume is session scoped and carries neither prompt nor identity", async (
     command(resume, answer({ ...receipt, operation: "other" })),
   ).rejects.toThrow();
 });
-test("progress carries reasons and preserves every prompt, invalid states fail closed", async () => {
-  const q = { tag: "history", session: "s" };
-  const items = ["sending", "running", "ended"].map((tag) => ({
-    prompt: tag,
-    text: "x".repeat(8100),
-    state: { tag, reason: "progress" },
-  }));
-  for (const tag of ["held", "waiting", "starting", "refused"]) {
-    const record = {
-      tag: "record",
-      summary: { ...summary, paused: true, start: { tag, reason: "capacity" } },
-      items,
-    };
-    expect<unknown>(await command(q, answer(record))).toEqual(record);
-    await expect(
-      command(
-        q,
-        answer({ ...record, summary: { ...record.summary, paused: 1 } }),
-      ),
-    ).rejects.toThrow();
-    await expect(
-      command(
-        q,
-        answer({
-          ...record,
-          items: [
-            {
-              ...items[0],
-              state: { tag: "running", reason: "ok", extra: true },
-            },
-          ],
-        }),
-      ),
-    ).rejects.toThrow();
+test("a command refusal gives its reason but bare acceptance is no receipt", async () => {
+  const denial = { tag: "not_accepted", reason: "session busy" };
+  for (const status of [200, 409])
+    await expect(command(prompt, answer(denial, status))).rejects.toThrow(
+      "session busy",
+    );
+  for (const data of [
+    { tag: "accepted" },
+    { ...denial, reason: "  " },
+    { ...denial, extra: true },
+  ]) {
+    await expect(command(prompt, answer(data))).rejects.toThrow(
+      "Unexpected service reply",
+    );
   }
+  await expect(command(prompt, answer(denial, 500))).rejects.toThrow(
+    "Unexpected service reply",
+  );
+});
+test("fixture evidence maps to generated prompt and start labels", () => {
+  for (const [state, label] of [
+    [{ tag: "delivered", reply: "" }, "Ended without a reply"],
+    [{ tag: "delivered", reply: "text" }, "Answered"],
+    [{ tag: "kept", reason: "stopped" }, "Not sent"],
+    [{ tag: "waiting", reason: { tag: "queued" } }, "Waiting"],
+    [
+      {
+        tag: "waiting",
+        reason: { tag: "unknown", attempt_id: "op", link: "link" },
+      },
+      "Delivery unknown",
+    ],
+  ]) {
+    const entry = decodeEntry({ prompt: "op", text: "x".repeat(8100), state });
+    if (entry instanceof Refusal) throw new Error("invalid fixture");
+    expect<unknown>(promptLabels[promptState(entry)]).toBe(label);
+  }
+  expect(startLabels.unknown).toBe("Start unknown");
+  expect(promptLabels.being_sent).toBe("Being sent");
 });
