@@ -68,11 +68,16 @@ def exercise(installed, base, release):
             assert [i["text"] for i in self.state["items"]] == ["one"]
             assert not (self.root/"provider-calls").exists()
             assert (self.root/"worker-pids").exists() == (self.case == "exit")
-            start = self.state["sessions"][0]["start"]
-            if self.case == "exit":
+            summary = self.state["sessions"][0]
+            start = summary["start"]
+            if expected == MISSING:
+                assert start["tag"] == "refused" and expected in start["reason"]
+            else:
                 assert start["tag"] == "unknown"
+                issue = summary.get("issue") or {}
+                assert expected in issue.get("reason", ""), self.case
             print("Machine ack", self.case, repr(expected), "view", start["tag"],
-                  "reason shown", expected in json.dumps(start), file=sys.stderr)
+                  "reason verified", file=sys.stderr)
 
     for case in ("missing", "revoked", "logout", "unbound", "no-login-generation", "exit"):
         trial = Probe(base/("codex" if case == "exit" else case), None, False)
