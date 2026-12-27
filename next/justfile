@@ -5,7 +5,12 @@ setup:
     tools/setup
 
 generate: setup
-    bun contract/build.ts
+    just bindings
+
+bindings flag="":
+    bun contract/build.ts contract {{flag}}
+    bun contract/build.ts crates/service {{flag}}
+    bash packs/session/generate.sh {{flag}}
 
 isolation:
     tools/check-isolation

@@ -1,4 +1,21 @@
 // Generated from contract.tsp. Do not edit.
+// Derived struct decoders also accept positional arrays. Require a map on the wire.
+fn object<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
+    d: D,
+) -> Result<T, D::Error> {
+    struct Object<T>(std::marker::PhantomData<T>);
+    impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Object<T> {
+        type Value = T;
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("an object")
+        }
+        fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<T, A::Error> {
+            T::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+        }
+    }
+    d.deserialize_map(Object(std::marker::PhantomData))
+}
+
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     d: D,
 ) -> Result<Option<T>, D::Error> {
@@ -21,7 +38,7 @@ impl<'de> serde::Deserialize<'de> for ActorInput {
             state: Data,
             input: Input,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if !(0..=9007199254740991).contains(&wire.now_ms) {
             return Err(serde::de::Error::custom(format!(
                 "ActorInput.now_ms: expected 0..=9007199254740991, got {:?}",
@@ -77,7 +94,7 @@ impl<'de> serde::Deserialize<'de> for AnswerPermission {
             request_id: Id,
             option_id: Id,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
 
         if wire.answer_id.len() > 256
             || !wire.answer_id.starts_with(|c: char| {
@@ -159,7 +176,7 @@ impl<'de> serde::Deserialize<'de> for Attempt {
             session: Id,
             epoch: Number,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.attempt_id.len() > 256
             || !wire.attempt_id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -237,7 +254,7 @@ impl<'de> serde::Deserialize<'de> for Contract {
             command: ActorInput,
             effects: Effects,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.state.chars().count() > 1048576 {
             return Err(serde::de::Error::custom(format!(
                 "Contract.state: expected length <= 1048576, got {:?}",
@@ -278,7 +295,7 @@ impl<'de> serde::Deserialize<'de> for Effect {
             class: EffectClass,
             payload: Data,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.effect_id.len() > 256
             || !wire.effect_id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -358,7 +375,7 @@ impl<'de> serde::Deserialize<'de> for EffectResult {
             attempt_id: Id,
             outcome: Outcome,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
 
         if wire.attempt_id.len() > 256
             || !wire.attempt_id.starts_with(|c: char| {
@@ -439,7 +456,7 @@ impl<'de> serde::Deserialize<'de> for Manifest {
             #[serde(default, deserialize_with = "present")]
             machine_program: Option<Id>,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.id.len() > 256
             || !wire.id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -570,7 +587,7 @@ impl<'de> serde::Deserialize<'de> for Message {
             tag: MessageTag,
             payload: Data,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
 
         if wire.payload.chars().count() > 1048576 {
             return Err(serde::de::Error::custom(format!(
@@ -616,7 +633,7 @@ impl<'de> serde::Deserialize<'de> for NotWritten {
             tag: NotWrittenTag,
             proof: Id,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
 
         if wire.proof.len() > 256
             || !wire.proof.starts_with(|c: char| {
@@ -679,7 +696,7 @@ impl<'de> serde::Deserialize<'de> for Outgoing {
             input_id: Id,
             input: Message,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.actor.len() > 256
             || !wire.actor.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -727,7 +744,7 @@ impl<'de> serde::Deserialize<'de> for Page {
             cursor: Data,
             events: Events,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.cursor.chars().count() > 1048576 {
             return Err(serde::de::Error::custom(format!(
                 "Page.cursor: expected length <= 1048576, got {:?}",
@@ -766,7 +783,7 @@ impl<'de> serde::Deserialize<'de> for Proposal {
             timers: Timers,
             effects: Effects,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.state.chars().count() > 1048576 {
             return Err(serde::de::Error::custom(format!(
                 "Proposal.state: expected length <= 1048576, got {:?}",
@@ -830,7 +847,7 @@ impl<'de> serde::Deserialize<'de> for Schedule {
             due_ms: Number,
             timer: Timer,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if !(0..=9007199254740991).contains(&wire.due_ms) {
             return Err(serde::de::Error::custom(format!(
                 "Schedule.due_ms: expected 0..=9007199254740991, got {:?}",
@@ -859,7 +876,7 @@ impl<'de> serde::Deserialize<'de> for Timer {
             timer_id: Id,
             payload: Data,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
 
         if wire.timer_id.len() > 256
             || !wire.timer_id.starts_with(|c: char| {
@@ -925,7 +942,7 @@ impl<'de> serde::Deserialize<'de> for Turn {
             expected_rev: Number,
             proposal: Proposal,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         if wire.actor.len() > 256
             || !wire.actor.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -985,7 +1002,7 @@ impl<'de> serde::Deserialize<'de> for Unknown {
         struct Wire {
             tag: UnknownTag,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         Ok(Self { tag: wire.tag })
     }
 }
@@ -1019,7 +1036,7 @@ impl<'de> serde::Deserialize<'de> for WorkerEvent {
             tag: WorkerEventTag,
             payload: Data,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
 
         if wire.payload.chars().count() > 1048576 {
             return Err(serde::de::Error::custom(format!(
@@ -1061,7 +1078,7 @@ impl<'de> serde::Deserialize<'de> for Written {
         struct Wire {
             tag: WrittenTag,
         }
-        let wire: Wire = super::object(d)?;
+        let wire: Wire = object(d)?;
         Ok(Self { tag: wire.tag })
     }
 }

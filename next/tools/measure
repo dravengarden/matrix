@@ -26,7 +26,7 @@ def measure(directory, label):
 if sys.argv[1] == "gate":
     now = time.monotonic()
     run(".", "just", "isolation", "setup")
-    run(".", "bun", "contract/build.ts", "contract", "--check")
+    run(".", "just", "bindings", "--check")
     run(".", "just", "typescript", "lint", "build", "test")
     seconds = time.monotonic() - now
     print(f"gate: {seconds:.2f}s")

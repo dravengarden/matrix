@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { check, type Descriptor, type Shape } from "./ir.ts";
 
 function pascal(s: string): string {
@@ -59,7 +60,7 @@ function model(d: Descriptor, name: string, shape: Extract<Shape, {kind:"object"
     "impl<'de> serde::Deserialize<'de> for " + name + " {\n" +
     "fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {\n" +
     "#[derive(serde::Deserialize)] #[serde(deny_unknown_fields)] struct Wire {" + input.join("\n") + "}\n" +
-    "let wire: Wire = super::object(d)?;\n" + checks.join("\n") +
+    "let wire: Wire = object(d)?;\n" + checks.join("\n") +
     "Ok(Self {" + fields.map((f) => f.name + ": wire." + f.name + ",").join("\n") + "})}}";
 }
 
@@ -102,6 +103,7 @@ function declaration(d: Descriptor, name: string, shape: Shape): string {
 
 export function rust(d: Descriptor): string {
   const source = `// Generated from contract.tsp. Do not edit.
+${readFileSync(new URL("./object.rs", import.meta.url), "utf8")}
 fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(d: D) -> Result<Option<T>, D::Error> {
   T::deserialize(d).map(Some)
 }
