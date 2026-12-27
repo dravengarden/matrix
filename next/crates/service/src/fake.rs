@@ -22,7 +22,6 @@ pub enum Fixture {
     LostStartFound,
     LostWrite,
     LostWriteFound,
-    HeldAsDraft,
 }
 
 #[derive(Clone, Copy)]
@@ -53,7 +52,7 @@ pub struct Fake {
 struct Memory {
     sessions: BTreeMap<Id, Session>,
     attempts: Attempts,
-    // At most one create and two accepted operations per prompt per session.
+    // A resume requires a new stop. Both are bounded by the prompt count.
     receipts: BTreeMap<Id, (Caller, Request)>,
     plugins: BTreeMap<Id, Plugin>,
 }
@@ -72,6 +71,7 @@ struct Session {
     start_plugin: Fixture,
     turn: Option<(usize, Fixture)>,
     items: Vec<Item>,
+    stopped: bool,
 }
 
 struct Item {
@@ -151,11 +151,6 @@ impl Fake {
         let Some((operation, session)) = request.key() else {
             return memory.read(&caller, &request);
         };
-        if matches!(request, Request::Approve(_) | Request::Resume(_))
-            && !matches!(caller, Caller::Person { .. })
-        {
-            return Err(problem("caller", "not accepted: person required", ""));
-        }
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
             start: None,
@@ -172,17 +167,23 @@ impl Fake {
                 ));
             }
         } else {
+            if matches!(request, Request::Approve(_) | Request::Resume(_))
+                && !matches!(caller, Caller::Person { .. })
+            {
+                memory.owned(&caller, session)?;
+                return Err(problem("caller", "a person must decide", session));
+            }
             let provider = match &request {
                 Request::Create(x) => &x.provider,
-                Request::Prompt(_)
-                    if memory
-                        .sessions
-                        .get(session)
-                        .is_none_or(|s| s.owner != caller) =>
-                {
-                    return Err(missing(session));
+                _ => {
+                    let target = memory.owned(&caller, session)?;
+                    if target.owner != caller
+                        && !matches!(request, Request::Approve(_) | Request::Resume(_))
+                    {
+                        return Err(missing(session));
+                    }
+                    &target.provider
                 }
-                _ => &memory.owned(&caller, session)?.provider,
             };
             let plugin = memory.plugins.get(provider).ok_or_else(|| {
                 problem(
@@ -220,7 +221,7 @@ fn unknown(session: &str, attempt: &str) -> Unknown {
     Unknown {
         tag: UnknownTag::Unknown,
         attempt_id: attempt.into(),
-        link: format!("/previous/sessions/{session}"),
+        link: format!("/sessions/{session}"),
     }
 }
 
@@ -234,10 +235,10 @@ fn waiting(reason: Wait) -> Visible {
 fn approval(request: &str, sequence: u64) -> Approval {
     Approval {
         tag: ApprovalTag::Approval,
+        reference: None,
         request: request.into(),
         epoch: 1,
         sequence,
-        reference: None,
         question: "Deliver this fixture prompt?".into(),
         options: vec!["allow".into(), "deny".into()],
     }
@@ -313,6 +314,10 @@ impl Session {
                         reference: None,
                     }),
                 },
+                Stage::Pending if self.stopped => Visible::Held(Held {
+                    tag: HeldTag::Held,
+                    reason: "Stopped. A person must resume the queue.".into(),
+                }),
                 Stage::Pending => match (&summary.start, self.unavailable(memory)) {
                     (Start::Unknown(u), _) => waiting(Wait::Unknown(u.clone())),
                     (_, Some(f)) => waiting(Wait::Unavailable(Unavailable {
@@ -334,8 +339,8 @@ impl Session {
             });
         }
         RecordPage {
-            next: None,
             tag: RecordTag::Record,
+            next: None,
             summary,
             items,
         }
@@ -352,7 +357,7 @@ impl Memory {
         }
     }
 
-    // The fake has no sharing grants. Caller identity is independent of target ID.
+    // A verified person can inspect all sessions and answer their questions.
     fn owned(&self, caller: &Caller, id: &str) -> Result<&Session, Problem> {
         self.sessions
             .get(id)
@@ -364,8 +369,8 @@ impl Memory {
         let session = match request {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
-                    next: None,
                     tag: ListingTag::Listing,
+                    next: None,
                     sessions: self
                         .sessions
                         .values()
@@ -398,6 +403,7 @@ impl Memory {
                 }
                 let session = &self.sessions[&x.session];
                 return Ok(Response::LookupResult(LookupResult {
+                    not_written: None,
                     tag: LookupResultTag::LookupResult,
                     operation: x.operation.clone(),
                     record: session.page(self, false),
@@ -441,6 +447,7 @@ impl Memory {
                 start_id: x.operation.clone(),
                 start_plugin: fixture,
                 turn: None,
+                stopped: false,
                 items,
             },
         );
@@ -464,7 +471,7 @@ impl Memory {
         if let Start::Unknown(start) = s.start(&self.attempts) {
             return Err(problem(
                 "session",
-                "start unknown, inspect previous session",
+                "start unknown, inspect this session",
                 &start.link,
             ));
         }
@@ -477,33 +484,20 @@ impl Memory {
                         "32",
                     ));
                 }
-                for item in &s.items {
-                    if item.text == x.text
-                        && let Stage::Attempt(id) = &item.stage
-                        && self.attempts.outcome(id) == Outcome::Unknown
-                    {
-                        return Err(problem(
-                            "text",
-                            "unknown, inspect previous session",
-                            &unknown(session, id).link,
-                        ));
-                    }
-                }
                 s.items.push(Item {
                     prompt: x.operation.clone(),
                     text: x.text.clone(),
                     stage: Stage::Pending,
                 });
             }
-            Request::EndWorker(_)
-            | Request::Dismiss(_)
-            | Request::Reevaluate(_)
-            | Request::Resume(_) => {
-                return Err(problem(
-                    "session",
-                    "no stopped queue in the basic fixture",
-                    session,
-                ));
+            Request::EndWorker(_) | Request::Dismiss(_) | Request::Reevaluate(_) => {
+                return Err(problem("operation", "requires joined service", session));
+            }
+            Request::Resume(_) => {
+                if !s.stopped {
+                    return Err(problem("session", "queue is not stopped", session));
+                }
+                s.stopped = false;
             }
             Request::Stop(x) => {
                 let item = s
@@ -518,6 +512,7 @@ impl Memory {
                         )
                     })?;
                 item.stage = Stage::Kept("stopped");
+                s.stopped = true;
             }
             Request::Approve(x) => {
                 let refuse = || {
@@ -527,6 +522,9 @@ impl Memory {
                         &x.request,
                     )
                 };
+                if s.stopped {
+                    return Err(refuse());
+                }
                 let index = s.head(&self.attempts).ok_or_else(refuse)?;
                 let item = &mut s.items[index];
                 let a = approval(&item.prompt, index as u64 + 1);

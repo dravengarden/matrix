@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Share compiled SQLite and TLS objects across disposable builds. A private
+# socket avoids changing or stopping the user's Rust compiler cache server.
+set -euo pipefail
+if ! command -v sccache >/dev/null || [[ ${CC:-cc} == *" "* ]]; then
+    exec "$@"
+fi
+tmp=$(mktemp -d)
+unset SCCACHE_SERVER_PORT
+export SCCACHE_SERVER_UDS="$tmp/c.sock"
+export SCCACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/next-c"
+export SCCACHE_CACHE_SIZE=250M
+export CC="sccache ${CC:-cc}"
+sccache --start-server
+cleanup() {
+    sccache --stop-server | grep -E '^Cache (hits|misses) +' || true
+    rm -rf "$tmp"
+}
+trap cleanup EXIT
+"$@"

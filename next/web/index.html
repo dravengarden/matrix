@@ -1,0 +1,122 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width,initial-scale=1,viewport-fit=cover,interactive-widget=resizes-content"
+    />
+    <title>Matrix · Sessions</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <aside id="rail" aria-label="Sessions">
+      <div class="brand">
+        <svg
+          viewBox="0 0 32 32"
+          width="30"
+          height="30"
+          fill="none"
+          aria-hidden="true"
+        >
+          <rect width="32" height="32" rx="8" fill="#3ccf8a" />
+          <path
+            d="m8 10 6 6-6 6m9 0h7"
+            stroke="#0f1316"
+            stroke-width="2.7"
+            stroke-linejoin="round"
+          /></svg
+        >Matrix<button id="close" class="phone" aria-label="Close sessions">
+          ×
+        </button>
+      </div>
+      <button id="new"><span aria-hidden="true">＋</span> New session</button>
+      <h2>Sessions <span id="total"></span></h2>
+      <nav id="list"></nav>
+      <footer>Matrix · Sessions</footer>
+    </aside>
+    <button id="shade" aria-label="Dismiss session list" tabindex="-1"></button>
+    <main>
+      <header>
+        <button id="toggle" aria-label="Toggle sessions" aria-controls="rail">
+          <svg
+            width="20"
+            height="20"
+            viewBox="0 0 20 20"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="1.5"
+            aria-hidden="true"
+          >
+            <rect x="2" y="3" width="16" height="14" rx="2" />
+            <path d="M8 3v14" />
+          </svg>
+        </button>
+        <strong id="title">Sessions</strong><span id="provider"></span
+        ><span id="live" role="status">Connecting</span>
+      </header>
+      <div id="notice" role="alert" hidden></div>
+      <div id="uncertain" role="status" hidden></div>
+      <section id="welcome" hidden>
+        <form id="create">
+          <div class="kicker">Matrix / Sessions</div>
+          <h1>New session</h1>
+          <label
+            >Session ID<input
+              id="name"
+              placeholder="project-review"
+              maxlength="128"
+              required
+              autocomplete="off"
+              spellcheck="false"
+          /></label>
+          <label
+            >Provider<input
+              id="source"
+              placeholder="Provider ID"
+              maxlength="128"
+              required
+              autocomplete="off"
+              spellcheck="false"
+          /></label>
+          <label
+            >First prompt <span>Optional</span
+            ><textarea
+              id="first"
+              rows="4"
+              placeholder="What would you like to work on?"
+            ></textarea>
+          </label>
+          <p>
+            Choose a unique session ID and an available provider.
+          </p>
+          <button class="primary" id="createButton">Create session</button>
+        </form>
+      </section>
+      <section id="room" hidden>
+        <div class="tabs">
+          <button id="history" aria-pressed="true">History</button
+          ><button id="queue" aria-pressed="false">Queue</button
+          ><button id="reasons" aria-pressed="false">Reasons</button>
+        </div>
+        <div id="scroll" tabindex="0" aria-label="Conversation">
+          <div id="thread"></div>
+        </div>
+        <button hidden id="latest">↓ Latest</button>
+        <form id="compose">
+          <textarea
+            rows="2"
+            aria-label="Prompt"
+            id="text"
+            placeholder="Write a prompt…"
+          ></textarea>
+          <div>
+            <small id="hint">Ctrl / ⌘ + Enter to send</small
+            ><button id="send" class="primary">Send ↑</button>
+          </div>
+        </form>
+      </section>
+    </main>
+  </body>
+</html>

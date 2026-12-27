@@ -39,7 +39,22 @@ impl Lab {
         } = self;
         drop(service);
         drop(db);
-        let db = Journal::open(&root.path().join("db"), &root.path().join("stamp")).unwrap();
+        // The idle timer can briefly upgrade its weak link while we drop it.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+        let db = loop {
+            match Journal::open(&root.path().join("db"), &root.path().join("stamp")) {
+                Ok(db) => break db,
+                Err(e)
+                    if matches!(
+                        e.downcast_ref::<std::fs::TryLockError>(),
+                        Some(std::fs::TryLockError::WouldBlock)
+                    ) && std::time::Instant::now() < deadline =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(1))
+                }
+                Err(e) => panic!("cannot reopen journal: {e}"),
+            }
+        };
         let service = fixture_service(db.clone(), cat.clone(), "fixture".into());
         Self {
             root,
@@ -380,7 +395,7 @@ fn u2_u3_replay_before_rebinding_even_after_restart() {
             let lab = lab.reopen();
             let link = lab.line();
             assert!(link.bind(next_epoch()).is_err());
-            let c = open(&link, &peer, "reopen", vec![worker(2)]);
+            let c = open(&link, &peer, "reopen", vec![worker(1)]);
             (lab, link, c)
         } else {
             (lab, link, c)
@@ -935,6 +950,9 @@ async fn bb_person_ends_one_unknown_worker() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "obsolete.rs"]
+mod obsolete;
 
 #[path = "controls.rs"]
 mod controls;

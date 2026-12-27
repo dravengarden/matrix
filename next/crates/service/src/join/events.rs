@@ -16,6 +16,7 @@ impl Joined {
         db.write_with(|tx|{
             transcript::install(tx)?;
             machine::install(tx)?;
+            obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS service_runs (
                 session TEXT PRIMARY KEY, revision INTEGER NOT NULL, epoch INTEGER NOT NULL, worker TEXT,
@@ -183,7 +184,16 @@ impl Joined {
                     ),
                     "unsupported worker event"
                 );
-                self.db.write_with(|tx| Ok(stream.advance(tx, &event)?))?;
+                self.db.write_with(|tx|{
+                    if tag=="permission_resolved" && let Some(turn)=&active {
+                        let request=body["request_id"].as_str().context("missing permission")?;
+                        tx.execute("INSERT INTO service_closed_questions SELECT session,attempt,?,?
+                          FROM service_begin WHERE session=? AND worker=? AND attempt=?
+                          ON CONFLICT(session,turn,request) DO UPDATE SET through=max(through,excluded.through)",
+                          (request,seq,session,worker,turn))?;
+                    }
+                    Ok(stream.advance(tx,&event)?)
+                })?;
                 continue;
             }
             let id = active.context("no running attempt")?;

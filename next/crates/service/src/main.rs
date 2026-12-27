@@ -36,13 +36,13 @@ async fn run() -> Result<()> {
             service::host::initialize(&cfg).await
         }
         #[cfg(feature = "test-fixture")]
-        "--fake" => fixture(file).await,
+        "--fake" | "--fake-person" => fixture(file, mode == "--fake-person").await,
         _ => bail!("expected --config or --init"),
     }
 }
 
 #[cfg(feature = "test-fixture")]
-async fn fixture(provider: &str) -> Result<()> {
+async fn fixture(provider: &str, person: bool) -> Result<()> {
     use service::{
         fake::{Fake, Fixture},
         http::{Caller, router},
@@ -50,11 +50,17 @@ async fn fixture(provider: &str) -> Result<()> {
     let socket = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
     eprintln!("In-memory fixture only. All data expires on exit.");
     println!("{}", socket.local_addr()?);
-    let app = router(Fake::new(provider.to_owned(), Fixture::Normal)).layer(axum::Extension(
+    let caller = if person {
+        Caller::Person {
+            subject: "fixture-person".into(),
+        }
+    } else {
         Caller::AgentSession {
             session: "fixture-client".into(),
-        },
-    ));
+        }
+    };
+    let app =
+        router(Fake::new(provider.to_owned(), Fixture::Normal)).layer(axum::Extension(caller));
     axum::serve(socket, app).await?;
     Ok(())
 }

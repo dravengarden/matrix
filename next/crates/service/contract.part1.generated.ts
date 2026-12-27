@@ -137,7 +137,7 @@ export function decodePendingTag(raw: unknown): T_PendingTag | Refusal {
   return raw === "waiting" ? raw : refusal;
 }
 
-export type T_Pending = { readonly tag: T_PendingTag; readonly reason: T_Detail };
+export type T_Pending = { readonly tag: T_PendingTag; readonly reason: T_HeldReason };
 
 export function decodePending(raw: unknown): T_Pending | Refusal {
   if (!record(raw)) return refusal;
@@ -147,7 +147,7 @@ export function decodePending(raw: unknown): T_Pending | Refusal {
   const v_tag = decodePendingTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
   if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeDetail(raw["reason"]);
+  const v_reason = decodeHeldReason(raw["reason"]);
   if (v_reason instanceof Refusal) return v_reason.at("reason");
   return { tag: v_tag, reason: v_reason };
 }
@@ -158,11 +158,11 @@ export function decodeStartingTag(raw: unknown): T_StartingTag | Refusal {
   return raw === "starting" ? raw : refusal;
 }
 
-export type T_Starting = { readonly tag: T_StartingTag; readonly attempt_id: T_Id };
+export type T_Starting = { readonly tag: T_StartingTag; readonly attempt_id: T_Id; readonly reason: T_HeldReason };
 
 export function decodeStarting(raw: unknown): T_Starting | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt_id"];
+  const keys: readonly string[] = ["tag", "attempt_id", "reason"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStartingTag(raw["tag"]);
@@ -170,7 +170,10 @@ export function decodeStarting(raw: unknown): T_Starting | Refusal {
   if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
   const v_attempt_id = decodeId(raw["attempt_id"]);
   if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
-  return { tag: v_tag, attempt_id: v_attempt_id };
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeHeldReason(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { tag: v_tag, attempt_id: v_attempt_id, reason: v_reason };
 }
 
 export type T_RefusedTag = "refused";
@@ -179,7 +182,7 @@ export function decodeRefusedTag(raw: unknown): T_RefusedTag | Refusal {
   return raw === "refused" ? raw : refusal;
 }
 
-export type T_Refused = { readonly tag: T_RefusedTag; readonly reason: T_Detail };
+export type T_Refused = { readonly tag: T_RefusedTag; readonly reason: T_HeldReason };
 
 export function decodeRefused(raw: unknown): T_Refused | Refusal {
   if (!record(raw)) return refusal;
@@ -189,7 +192,7 @@ export function decodeRefused(raw: unknown): T_Refused | Refusal {
   const v_tag = decodeRefusedTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
   if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
-  const v_reason = decodeDetail(raw["reason"]);
+  const v_reason = decodeHeldReason(raw["reason"]);
   if (v_reason instanceof Refusal) return v_reason.at("reason");
   return { tag: v_tag, reason: v_reason };
 }

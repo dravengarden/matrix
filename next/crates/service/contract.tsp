@@ -44,9 +44,9 @@ alias StartingTag = "starting";
 alias RefusedTag = "refused";
 alias HeldReason = NonBlankText<512>;
 model Held { tag: HeldTag; reason: HeldReason; }
-model Pending { tag: PendingTag; reason: Detail; }
-model Starting { tag: StartingTag; attempt_id: Id; }
-model Refused { tag: RefusedTag; reason: Detail; }
+model Pending { tag: PendingTag; reason: HeldReason; }
+model Starting { tag: StartingTag; attempt_id: Id; reason: HeldReason; }
+model Refused { tag: RefusedTag; reason: HeldReason; }
 union Start { Ready, Unknown, Held, Pending, Starting, Refused }
 enum IssueState { waiting, held }
 model InputIssue { input_id: Detail; state: IssueState; reason: HeldReason; }
@@ -72,7 +72,7 @@ alias RunningTag = "running";
 alias EndedTag = "ended";
 model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
-model Ended { tag: EndedTag; reason: Detail; }
+model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
 model Entry { prompt: Id; text: Body; state: Visible; }
 alias Entries = List<Entry, 32>;
@@ -86,6 +86,6 @@ model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
 model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
-model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; }
+model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 union Response { ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

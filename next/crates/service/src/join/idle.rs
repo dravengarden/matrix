@@ -124,6 +124,10 @@ impl Joined {
                     .optional()?;
                 match old {
                     Some((prior, Some(worker), true, auto)) if explicit || auto => {
+                        tx.execute(
+                            "INSERT OR IGNORE INTO service_exits VALUES(?,?)",
+                            (session, prior),
+                        )?;
                         let pos = Stream::new(session, &worker)?.position(tx)?;
                         ensure!(
                             prior + 1 == epoch
