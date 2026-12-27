@@ -2,6 +2,7 @@
 //! Adapted from actor_ledger at 68e580ad7ad79c634f211474a3e522253b27a265.
 mod attached;
 mod attempts;
+mod backup;
 mod database;
 mod pages;
 pub use pages::{Cause, Entry, Pending, Unresolved};
