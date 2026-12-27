@@ -1,209 +1,291 @@
 use super::*;
-use crate::oidc::{Fetch, https, unix_now};
+use crate::issuer::https;
 use axum::{Extension, body::Body, routing::any};
-use openidconnect::{
-    AsyncHttpClient, Audience, ClientId, EmptyAdditionalClaims, HttpRequest, HttpResponse,
-    IssuerUrl, JsonWebKeyId, Nonce, PkceCodeChallenge, PkceCodeVerifier, PrivateSigningKey,
-    StandardClaims, SubjectIdentifier,
-    core::{
-        CoreHmacKey, CoreIdToken, CoreIdTokenClaims, CoreJsonWebKeySet, CoreJwsSigningAlgorithm,
-        CoreRsaPrivateSigningKey,
-    },
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use cardea_core::kernel_v4::{
+    assertion_v5::SignedRequest,
+    grants::{CapabilityV5, GrantV5},
+    hybrid::{KeyAlg, PublicJwk, PublicKey, SEED_LEN, SigningKey, SigningSet, sign_jws},
+    principal::{Bindings, PrincipalKind, PrincipalStatus},
+    principal_v5::PrincipalV5,
 };
-use rsa::pkcs1::{EncodeRsaPrivateKey, LineEnding};
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     fs,
     io::{self, Read, Write},
     os::unix::fs::PermissionsExt,
     sync::{
-        LazyLock, Mutex,
+        Mutex,
         atomic::{AtomicU64, Ordering},
     },
 };
 use tower::ServiceExt;
 
-const ISSUER: &str = "https://issuer.test/oidc";
+/// The library signs for the real issuer's name only. Nothing here can reach
+/// it: every request ends in `Fake::answer`.
+const ISSUER: &str = cardea_oidc_client::v4::V4_ISSUER;
 const ORIGIN: &str = "https://service.test";
 const OWNER: &str = "owner-1";
-const SECRET: &str = "client secret/1";
+const CLIENT: &str = "AQEBAQEBAQEBAQEBAQEBAQ";
 const DAY: u64 = 24 * 3600;
+/// After this the service may start sign-ins again.
+const WINDOW: u64 = 320;
 
-// Small keys, made for each run: they only have to be different.
-static PEMS: LazyLock<[String; 2]> = LazyLock::new(|| {
-    [(); 2].map(|()| {
-        rsa::RsaPrivateKey::new(&mut rsa::rand_core::OsRng, 1024)
-            .unwrap()
-            .to_pkcs1_pem(LineEnding::LF)
-            .unwrap()
-            .to_string()
-    })
-});
-
-fn key(n: usize) -> CoreRsaPrivateSigningKey {
-    CoreRsaPrivateSigningKey::from_pem(&PEMS[n], Some(JsonWebKeyId::new("k".into()))).unwrap()
+/// An exported key of nobody, for tests here and in the host program.
+fn exported() -> serde_json::Value {
+    let mut file: serde_json::Value =
+        serde_json::from_str(include_str!("../testdata/client.json")).unwrap();
+    file["issuer"] = ISSUER.into();
+    file
 }
 
-/// What the issuer will put into the next ID token.
+fn key(n: u8) -> SigningKey {
+    let mut seed = [n; SEED_LEN];
+    seed[0] ^= 0x80;
+    SigningKey::from_seed(&seed)
+}
+
+fn public(key: &SigningKey) -> PublicKey {
+    PublicKey::from_bytes(KeyAlg::Ed25519MlDsa65, key.public_key()).unwrap()
+}
+
+/// What the issuer will put into the next ID token. `None` is the right value.
 #[derive(Clone)]
 struct Token {
-    issuer: &'static str,
-    audience: Vec<&'static str>,
-    party: Option<&'static str>,
+    issuer: Option<&'static str>,
+    audience: Option<&'static str>,
     subject: &'static str,
-    nonce: Option<String>,
+    nonce: Option<&'static str>,
+    request: Option<String>,
     issued: i64,
     expires: i64,
-    key: usize,
-    symmetric: bool,
+    approved: i64,
+    key: u8,
+    kind: &'static str,
+    algorithm: Option<&'static str>,
     absent: bool,
 }
 
 impl Default for Token {
     fn default() -> Self {
         Self {
-            issuer: ISSUER,
-            audience: vec!["client"],
-            party: None,
+            issuer: None,
+            audience: None,
             subject: OWNER,
             nonce: None,
+            request: None,
             issued: 0,
             expires: 300,
-            key: 0,
-            symmetric: false,
+            approved: 0,
+            key: 10,
+            kind: SigningSet::Id.typ(),
+            algorithm: None,
             absent: false,
         }
     }
 }
 
-struct Issuer {
+type Form = HashMap<String, String>;
+
+struct Fake {
     now: AtomicU64,
     down: Mutex<bool>,
-    name: Mutex<&'static str>,
-    authorize: Mutex<&'static str>,
-    published: Mutex<usize>,
-    /// Code to PKCE challenge, nonce and token.
-    codes: Mutex<HashMap<String, (String, String, Token)>>,
+    published: Mutex<u8>,
+    status: Mutex<u16>,
+    principal: Mutex<PrincipalV5>,
+    /// By request ID: the pushed form and the time.
+    pushed: Mutex<HashMap<String, (Form, u64)>>,
+    codes: Mutex<HashMap<String, (String, Token)>>,
     seen: Mutex<Vec<String>>,
+    proofs: Mutex<HashSet<String>>,
 }
 
-impl Issuer {
+impl Fake {
     fn now(&self) -> u64 {
         self.now.load(Ordering::SeqCst)
     }
 
-    fn answer(&self, request: &HttpRequest) -> io::Result<HttpResponse> {
+    fn signed_now(&self) -> i64 {
+        i64::try_from(self.now()).unwrap()
+    }
+
+    fn answer(
+        &self,
+        request: &axum::http::Request<Vec<u8>>,
+    ) -> io::Result<axum::http::Response<Vec<u8>>> {
         let uri = request.uri().to_string();
         self.seen.lock().unwrap().push(uri.clone());
         if *self.down.lock().unwrap() {
             return Err(io::Error::other("down"));
         }
         let body = match uri.strip_prefix(ISSUER).unwrap() {
-            "/.well-known/openid-configuration" => serde_json::json!({
-                "issuer": *self.name.lock().unwrap(),
-                "authorization_endpoint": *self.authorize.lock().unwrap(),
-                "token_endpoint": format!("{ISSUER}/token"),
-                "jwks_uri": format!("{ISSUER}/jwks"),
-                "response_types_supported": ["code"],
-                "subject_types_supported": ["public"],
-                "id_token_signing_alg_values_supported": ["RS256"],
-            })
-            .to_string(),
+            "/par" => self.push(self.form(request, "/oauth2/v4/par", 10)),
+            "/token" => self.token(&self.form(request, "/oauth2/v4/token", 7)),
             "/jwks" => {
-                let key = key(*self.published.lock().unwrap());
-                serde_json::to_string(&CoreJsonWebKeySet::new(vec![key.as_verification_key()]))
-                    .unwrap()
+                let key = public(&key(*self.published.lock().unwrap()));
+                Some(serde_json::json!({"keys": [PublicJwk::new(&key)]}))
             }
-            "/token" => match self.token(request) {
-                Some(body) => body,
-                None => {
-                    let mut refused = HttpResponse::new(br#"{"error":"invalid_grant"}"#.to_vec());
-                    *refused.status_mut() = StatusCode::BAD_REQUEST;
-                    return Ok(refused);
-                }
-            },
             other => panic!("unexpected {other}"),
         };
-        let mut response = HttpResponse::new(body.into_bytes());
-        let json = HeaderValue::from_static("application/json");
-        response.headers_mut().insert(header::CONTENT_TYPE, json);
-        Ok(response)
+        let good = *self.status.lock().unwrap();
+        let status = if body.is_some() { good } else { 400 };
+        Ok(axum::http::Response::builder()
+            .status(status)
+            .body(body.unwrap_or_default().to_string().into_bytes())
+            .unwrap())
     }
 
-    fn token(&self, request: &HttpRequest) -> Option<String> {
-        // "client:client+secret%2F1", form-encoded before Basic.
-        let basic = "Basic Y2xpZW50OmNsaWVudCtzZWNyZXQlMkYx";
-        assert_eq!(request.headers()[header::AUTHORIZATION], basic);
-        let form: HashMap<_, _> = url::form_urlencoded::parse(request.body())
+    /// Judged by the issuer's own code: form, signature, app and counters.
+    fn form(&self, request: &axum::http::Request<Vec<u8>>, path: &str, fields: usize) -> Form {
+        let uri = request.uri().to_string();
+        let kind = request.headers()[header::CONTENT_TYPE].to_str().unwrap();
+        let signed = SignedRequest::form(path, &uri, kind, request.body()).unwrap();
+        let principal = self.principal.lock().unwrap();
+        let app = principal.authenticate(true).unwrap();
+        let proof = signed.principal(&app, 5, self.signed_now()).unwrap();
+        assert!(self.proofs.lock().unwrap().insert(proof.jti));
+        let form: Form = url::form_urlencoded::parse(request.body())
             .into_owned()
             .collect();
-        assert_eq!(form["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
-        let (challenge, nonce, token) = self.codes.lock().unwrap().remove(&form["code"])?;
-        let verifier = PkceCodeVerifier::new(form["code_verifier"].clone());
-        assert_eq!(
-            PkceCodeChallenge::from_code_verifier_sha256(&verifier).as_str(),
-            challenge
-        );
-        let mut body = serde_json::json!({"access_token": "unused", "token_type": "Bearer"});
-        if !token.absent {
-            body["id_token"] = serde_json::to_value(self.sign(token, nonce)).unwrap();
-        }
-        Some(body.to_string())
+        assert_eq!(form.len(), fields);
+        assert_eq!(form["client_id"], CLIENT);
+        assert_eq!(form["redirect_uri"], principal.callbacks[0]);
+        form
     }
 
-    fn sign(&self, token: Token, nonce: String) -> CoreIdToken {
-        let at = |delta: i64| {
-            chrono::DateTime::from_timestamp(i64::try_from(self.now()).unwrap() + delta, 0).unwrap()
-        };
-        let claims = CoreIdTokenClaims::new(
-            IssuerUrl::new(token.issuer.into()).unwrap(),
-            token
-                .audience
-                .iter()
-                .map(|a| Audience::new((*a).into()))
-                .collect(),
-            at(token.expires),
-            at(token.issued),
-            StandardClaims::new(SubjectIdentifier::new(token.subject.into())),
-            EmptyAdditionalClaims {},
-        )
-        .set_nonce(Some(Nonce::new(token.nonce.unwrap_or(nonce))))
-        .set_authorized_party(token.party.map(|p| ClientId::new(p.into())));
-        if token.symmetric {
-            let key = CoreHmacKey::new(SECRET.as_bytes());
-            let alg = CoreJwsSigningAlgorithm::HmacSha256;
-            CoreIdToken::new(claims, &key, alg, None, None).unwrap()
-        } else {
-            let alg = CoreJwsSigningAlgorithm::RsaSsaPkcs1V15Sha256;
-            CoreIdToken::new(claims, &key(token.key), alg, None, None).unwrap()
+    fn push(&self, form: Form) -> Option<serde_json::Value> {
+        assert_eq!(form["response_type"], "code");
+        assert_eq!(form["scope"], "openid");
+        assert_eq!(form["code_challenge_method"], "S256");
+        assert!(form["state"].len() == 43 && form["nonce"].len() == 43);
+        assert_ne!(form["state"], form["nonce"]);
+        let mut pushed = self.pushed.lock().unwrap();
+        let now = self.now();
+        let waiting = pushed.values().filter(|(_, at)| at + 300 > now).count();
+        assert!(waiting < 5, "the issuer would lock the service out");
+        let id = store::random().unwrap();
+        pushed.insert(id.clone(), (form, now));
+        let uri = format!("urn:ietf:params:oauth:request_uri:{id}");
+        Some(serde_json::json!({"request_uri": uri, "expires_in": 300}))
+    }
+
+    fn token(&self, form: &Form) -> Option<serde_json::Value> {
+        assert_eq!(form["grant_type"], "authorization_code");
+        let (id, token) = self.codes.lock().unwrap().remove(&form["code"])?;
+        let pushed = self.pushed.lock().unwrap()[&id].0.clone();
+        let challenge = cardea_oidc_client::pkce_challenge(&form["code_verifier"]);
+        assert_eq!(challenge.as_ref(), Some(&pushed["code_challenge"]));
+        let mut body = serde_json::json!({
+            "access_token": "unused", "token_type": "PoP", "expires_in": 300,
+        });
+        if !token.absent {
+            body["id_token"] = self.sign(token, id, &pushed["nonce"]).into();
         }
+        Some(body)
+    }
+
+    fn sign(&self, token: Token, id: String, nonce: &str) -> String {
+        let now = self.signed_now();
+        let claims = serde_json::json!({
+            "iss": token.issuer.unwrap_or(ISSUER),
+            "sub": token.subject,
+            "aud": token.audience.unwrap_or(CLIENT),
+            "iat": now + token.issued,
+            "exp": now + token.expires,
+            "nonce": token.nonce.unwrap_or(nonce),
+            "auth_time": now + token.approved,
+            "receipt_jti": CLIENT,
+            "request_id": token.request.unwrap_or(id),
+        });
+        let claims = claims.to_string();
+        let jws = sign_jws(&key(token.key), token.kind, claims.as_bytes(), &[0; 32]);
+        let Some(algorithm) = token.algorithm else {
+            return jws;
+        };
+        let (_, rest) = jws.split_once('.').unwrap();
+        let kid = key(token.key).key_id();
+        let head = serde_json::json!({"alg": algorithm, "kid": kid, "typ": token.kind});
+        format!("{}.{rest}", URL_SAFE_NO_PAD.encode(head.to_string()))
     }
 }
 
 struct World {
-    issuer: Arc<Issuer>,
+    issuer: Arc<Fake>,
     dir: tempfile::TempDir,
     signin: SignIn,
 }
 
-fn open(issuer: &Arc<Issuer>, config: Config) -> Result<SignIn, Error> {
+fn open(issuer: &Arc<Fake>, config: Config) -> Result<SignIn, Error> {
     let (network, clock) = (issuer.clone(), issuer.clone());
-    let fetch = Fetch(Box::new(move |request| {
+    let fetch: issuer::Fetch = Box::new(move |request| {
         let answer = network.answer(&request);
         Box::pin(async move { answer })
-    }));
+    });
     SignIn::with(config, fetch, Arc::new(move || clock.now()))
 }
 
 fn config(dir: &tempfile::TempDir) -> Config {
     Config {
         issuer: ISSUER.into(),
-        client_id: "client".into(),
+        client_id: CLIENT.into(),
+        account_epoch: 5,
+        key_generation: 3,
+        capability_generation: 2,
         client_secret_file: dir.path().join("secret"),
         public_origin: ORIGIN.into(),
         owner: OWNER.into(),
         session_seconds: DAY,
         state_dir: dir.path().join("state"),
+    }
+}
+
+/// The registration that this service needs, and nothing more.
+fn principal() -> PrincipalV5 {
+    let file = exported();
+    let seed: Vec<u8> = file["private_key_hex"]
+        .as_str()
+        .unwrap()
+        .as_bytes()
+        .chunks(2)
+        .map(|b| u8::from_str_radix(std::str::from_utf8(b).unwrap(), 16).unwrap())
+        .collect();
+    let key = SigningKey::from_seed(&seed.try_into().unwrap());
+    let grant = |capability, scope: Option<&str>| GrantV5 {
+        capability,
+        audience: ORIGIN.into(),
+        scope: scope.map(Into::into),
+        limits: None,
+    };
+    PrincipalV5 {
+        id: CLIENT.into(),
+        key_alg: KeyAlg::Ed25519MlDsa65.as_str().into(),
+        public_key: URL_SAFE_NO_PAD.encode(key.public_key()),
+        key_id: key.key_id(),
+        kind: PrincipalKind::App,
+        status: PrincipalStatus::Active,
+        key_generation: 3,
+        capability_generation: 2,
+        label: "Service".into(),
+        group_name: None,
+        tags: vec![],
+        logo_digest: None,
+        launch_url: None,
+        callbacks: vec![format!("{ORIGIN}{CALLBACK}")],
+        capabilities: vec![
+            grant(CapabilityV5::OidcLogin, None),
+            grant(CapabilityV5::TokenMint, Some("openid")),
+        ],
+        bindings: Bindings {
+            audience: None,
+            paired_brokers: vec![],
+            approved_intakes: vec![],
+            approved_deposits: vec![],
+        },
+        catalog_json: None,
+        catalog_digest: None,
+        revoked_at: None,
+        created_at: 1,
+        updated_at: 1,
     }
 }
 
@@ -260,22 +342,26 @@ fn cookie_of(response: &Response, name: &str) -> Option<String> {
 
 struct Started {
     cookie: String,
-    query: HashMap<String, String>,
+    /// The issuer's ID of the request, and its state.
+    request: String,
+    state: String,
 }
 
 impl World {
     fn new() -> Self {
         let dir = tempfile::tempdir().unwrap();
-        fs::write(dir.path().join("secret"), format!("{SECRET}\n")).unwrap();
+        fs::write(dir.path().join("secret"), format!("{}\n", exported())).unwrap();
         mode(&dir.path().join("secret"), 0o600);
-        let issuer = Arc::new(Issuer {
+        let issuer = Arc::new(Fake {
             now: AtomicU64::new(1_800_000_000),
             down: Mutex::new(false),
-            name: Mutex::new(ISSUER),
-            authorize: Mutex::new("https://issuer.test/oidc/authorize"),
-            published: Mutex::new(0),
+            published: Mutex::new(10),
+            status: Mutex::new(200),
+            principal: Mutex::new(principal()),
+            pushed: Mutex::default(),
             codes: Mutex::default(),
             seen: Mutex::default(),
+            proofs: Mutex::default(),
         });
         let signin = open(&issuer, config(&dir)).unwrap();
         Self {
@@ -299,19 +385,24 @@ impl World {
         let response = call(self.signin.routes(), Method::GET, SIGN_IN, Ask::default()).await;
         assert_eq!(response.status(), StatusCode::SEE_OTHER);
         let to = url::Url::parse(response.headers()[header::LOCATION].to_str().unwrap()).unwrap();
+        assert!(to.as_str().starts_with(&format!("{ISSUER}/authorize?")));
+        let query: Form = to.query_pairs().into_owned().collect();
+        assert_eq!((query.len(), query["client_id"].as_str()), (2, CLIENT));
+        let request = query["request_uri"].rsplit_once(':').unwrap().1.to_owned();
+        let state = self.issuer.pushed.lock().unwrap()[&request].0["state"].clone();
         Started {
             cookie: cookie_of(&response, "__Host-sign-in").unwrap(),
-            query: to.query_pairs().into_owned().collect(),
+            request,
+            state,
         }
     }
 
     /// The owner approves; the browser is sent back with this address.
     fn approve(&self, started: &Started, token: Token) -> String {
-        let code = format!("code-{}", self.issuer.codes.lock().unwrap().len());
-        let q = &started.query;
-        let kept = (q["code_challenge"].clone(), q["nonce"].clone(), token);
+        let code = store::random().unwrap();
+        let kept = (started.request.clone(), token);
         self.issuer.codes.lock().unwrap().insert(code.clone(), kept);
-        callback(&[("code", &code), ("state", &q["state"]), ("iss", ISSUER)])
+        callback(&[("code", &code), ("state", &started.state)])
     }
 
     async fn come_back(&self, uri: &str, cookie: &str) -> Response {
@@ -365,14 +456,6 @@ fn agent(session: &str) -> Result<Who, Refusal> {
 async fn the_owner_signs_in_and_stays_signed_in_after_a_restart() {
     let mut w = World::new();
     let started = w.start().await;
-    let q = &started.query;
-    assert_eq!(q["response_type"], "code");
-    assert_eq!(q["client_id"], "client");
-    assert_eq!(q["scope"], "openid");
-    assert_eq!(q["redirect_uri"], format!("{ORIGIN}{CALLBACK}"));
-    assert_eq!(q["code_challenge_method"], "S256");
-    assert!(q["state"].len() >= 22 && q["nonce"].len() >= 22);
-
     let back = w.approve(&started, Token::default());
     let response = w.come_back(&back, &started.cookie).await;
     assert_eq!(response.headers()[header::LOCATION], "/");
@@ -395,40 +478,26 @@ async fn the_owner_signs_in_and_stays_signed_in_after_a_restart() {
 #[tokio::test]
 async fn a_callback_that_does_not_belong_to_the_started_sign_in_is_refused() {
     let w = World::new();
-    let other = w.start().await;
-    for case in 0..8 {
+    for case in 0..7 {
+        w.pass(WINDOW);
+        let other = w.start().await;
         let started = w.start().await;
         let good = w.approve(&started, Token::default());
-        let state = started.query["state"].as_str();
+        let state = started.state.as_str();
         let (uri, cookie) = match case {
             0 => (good, "unknown"),
             1 => (good, other.cookie.as_str()),
             2 => (
-                callback(&[("code", "code-0"), ("state", "x"), ("iss", ISSUER)]),
+                callback(&[("code", "code-0"), ("state", "x")]),
                 started.cookie.as_str(),
             ),
-            3 => (
-                callback(&[("code", "code-0"), ("iss", ISSUER)]),
-                started.cookie.as_str(),
-            ),
+            3 => (callback(&[("code", "code-0")]), started.cookie.as_str()),
             4 => (
-                callback(&[
-                    ("code", "code-0"),
-                    ("state", state),
-                    ("iss", "https://other.test"),
-                ]),
+                format!("{good}&iss=https%3A%2F%2Fother.test"),
                 started.cookie.as_str(),
             ),
             5 => (
-                callback(&[("code", "code-0"), ("state", state)]),
-                started.cookie.as_str(),
-            ),
-            6 => (
-                callback(&[
-                    ("error", "access_denied"),
-                    ("state", state),
-                    ("iss", ISSUER),
-                ]),
+                callback(&[("error", "access_denied"), ("state", state)]),
                 started.cookie.as_str(),
             ),
             _ => (format!("{good}&state={state}"), started.cookie.as_str()),
@@ -461,6 +530,7 @@ async fn a_sign_in_works_once_and_only_for_five_minutes() {
     assert_eq!(late.status(), StatusCode::UNAUTHORIZED);
 
     // A wrong answer uses up the sign-in too.
+    w.pass(WINDOW);
     let started = w.start().await;
     let back = w.approve(&started, Token::default());
     w.come_back(&callback(&[("state", "x")]), &started.cookie)
@@ -478,28 +548,14 @@ async fn only_a_correct_id_token_of_the_owner_counts() {
         (
             "issuer",
             Token {
-                issuer: "https://other.test",
+                issuer: Some("https://other.test/oauth2/v4"),
                 ..good()
             },
         ),
         (
             "audience",
             Token {
-                audience: vec!["other"],
-                ..good()
-            },
-        ),
-        (
-            "second audience",
-            Token {
-                audience: vec!["client", "other"],
-                ..good()
-            },
-        ),
-        (
-            "party",
-            Token {
-                party: Some("other"),
+                audience: Some("AgICAgICAgICAgICAgICAg"),
                 ..good()
             },
         ),
@@ -513,7 +569,28 @@ async fn only_a_correct_id_token_of_the_owner_counts() {
         (
             "nonce",
             Token {
-                nonce: Some("other".into()),
+                nonce: Some("other"),
+                ..good()
+            },
+        ),
+        (
+            "another request",
+            Token {
+                request: Some(URL_SAFE_NO_PAD.encode([7; 32])),
+                ..good()
+            },
+        ),
+        (
+            "approved before",
+            Token {
+                approved: -11,
+                ..good()
+            },
+        ),
+        (
+            "approved later",
+            Token {
+                approved: 1,
                 ..good()
             },
         ),
@@ -521,28 +598,44 @@ async fn only_a_correct_id_token_of_the_owner_counts() {
             "expired",
             Token {
                 expires: 0,
-                ..good()
-            },
-        ),
-        (
-            "old",
-            Token {
-                issued: -301,
+                issued: -300,
+                approved: -300,
                 ..good()
             },
         ),
         (
             "future",
             Token {
-                issued: 61,
+                issued: 11,
                 ..good()
             },
         ),
-        ("key", Token { key: 1, ..good() }),
+        (
+            "too long",
+            Token {
+                expires: 301,
+                ..good()
+            },
+        ),
+        ("key", Token { key: 11, ..good() }),
+        (
+            "another kind",
+            Token {
+                kind: SigningSet::Access.typ(),
+                ..good()
+            },
+        ),
+        (
+            "no algorithm",
+            Token {
+                algorithm: Some("none"),
+                ..good()
+            },
+        ),
         (
             "algorithm",
             Token {
-                symmetric: true,
+                algorithm: Some("EdDSA"),
                 ..good()
             },
         ),
@@ -554,72 +647,87 @@ async fn only_a_correct_id_token_of_the_owner_counts() {
             },
         ),
     ];
+    let count = bad.len();
     for (what, token) in bad {
+        w.pass(WINDOW);
         let started = w.start().await;
         let back = w.approve(&started, token);
         let response = w.come_back(&back, &started.cookie).await;
         assert_eq!(response.status(), StatusCode::UNAUTHORIZED, "{what}");
         assert_eq!(cookie_of(&response, SESSION_COOKIE), None);
     }
-    assert_eq!((w.sessions(), w.token_requests()), (0, 12));
-    w.sign_in().await;
+    assert_eq!((w.sessions(), w.token_requests()), (0, count));
+    w.pass(WINDOW);
+    let started = w.start().await;
+    let late = Token {
+        approved: -10,
+        issued: 10,
+        ..good()
+    };
+    let back = w.approve(&started, late);
+    let clocks_apart = w.come_back(&back, &started.cookie).await;
+    assert_eq!(clocks_apart.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
-async fn the_issuer_must_be_the_configured_one_with_its_present_keys() {
+async fn only_the_present_keys_of_the_issuer_count() {
     let w = World::new();
     w.sign_in().await;
-    // The start still uses the earlier discovery; the callback must not.
-    *w.issuer.published.lock().unwrap() = 1;
+    *w.issuer.published.lock().unwrap() = 11;
     let started = w.start().await;
     let back = w.approve(&started, Token::default());
     let old_key = w.come_back(&back, &started.cookie).await;
     assert_eq!(old_key.status(), StatusCode::UNAUTHORIZED);
     let started = w.start().await;
     let new = Token {
-        key: 1,
+        key: 11,
         ..Token::default()
     };
     let back = w.approve(&started, new);
     let new_key = w.come_back(&back, &started.cookie).await;
     assert_eq!(new_key.status(), StatusCode::SEE_OTHER);
 
-    w.pass(600);
-    *w.issuer.name.lock().unwrap() = "https://other.test";
-    let begin = || call(w.signin.routes(), Method::GET, SIGN_IN, Ask::default());
-    assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
-    w.pass(5);
-    *w.issuer.name.lock().unwrap() = ISSUER;
-    *w.issuer.authorize.lock().unwrap() = "http://issuer.test/oidc/authorize";
-    assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    // A right answer under a status that says otherwise.
+    let started = w.start().await;
+    let new = Token {
+        key: 11,
+        ..Token::default()
+    };
+    let back = w.approve(&started, new);
+    *w.issuer.status.lock().unwrap() = 500;
+    let failed = w.come_back(&back, &started.cookie).await;
+    assert_eq!(failed.status(), StatusCode::UNAUTHORIZED);
 }
 
 #[tokio::test]
-async fn strangers_cannot_flood_the_issuer_or_push_out_the_owner() {
+async fn a_flood_of_starts_never_reaches_the_limit_of_the_issuer() {
     let w = World::new();
+    let begin = || call(w.signin.routes(), Method::GET, SIGN_IN, Ask::default());
+    let seen = || w.issuer.seen.lock().unwrap().len();
+    // Failed attempts count too: the issuer may have counted them.
     *w.issuer.down.lock().unwrap() = true;
-    for _ in 0..20 {
-        let r = call(w.signin.routes(), Method::GET, SIGN_IN, Ask::default()).await;
-        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+    for _ in 0..50 {
+        assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
     }
-    assert_eq!(w.issuer.seen.lock().unwrap().len(), 1);
+    assert_eq!(seen(), 4);
     *w.issuer.down.lock().unwrap() = false;
-    w.pass(5);
+    w.pass(WINDOW - 1);
+    assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(seen(), 4);
+    w.pass(1);
 
     let first = w.start().await;
-    w.pass(1);
-    let mut last = w.start().await;
-    for _ in 0..10_000 {
-        last = w.start().await;
+    for _ in 0..3 {
+        w.start().await;
     }
-    // One failed discovery, then one good one with its keys.
-    assert_eq!(w.issuer.seen.lock().unwrap().len(), 3);
+    for _ in 0..50 {
+        assert_eq!(begin().await.status(), StatusCode::SERVICE_UNAVAILABLE);
+    }
+    assert_eq!(seen(), 8);
+    // Nobody pushes out a sign-in that is under way.
     let back = w.approve(&first, Token::default());
-    let oldest = w.come_back(&back, &first.cookie).await;
-    assert_eq!(oldest.status(), StatusCode::UNAUTHORIZED);
-    let back = w.approve(&last, Token::default());
-    let newest = w.come_back(&back, &last.cookie).await;
-    assert_eq!(newest.status(), StatusCode::SEE_OTHER);
+    let done = w.come_back(&back, &first.cookie).await;
+    assert_eq!(done.status(), StatusCode::SEE_OTHER);
 }
 
 #[tokio::test]
@@ -648,9 +756,8 @@ async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
     assert_eq!(w.sessions(), 0);
 
     let token = w.sign_in().await;
-    let changes: [fn(&mut Config); 3] = [
+    let changes: [fn(&mut Config); 2] = [
         |c| c.owner = "someone".into(),
-        |c| c.issuer = "https://other.test".into(),
         |c| c.session_seconds = DAY - 1,
     ];
     for change in changes {
@@ -659,6 +766,14 @@ async fn a_session_ends_by_time_by_sign_out_and_by_configuration() {
     }
     w.reopen(|_| {});
     assert_eq!(w.who(Ask::default().session(&token)), owner());
+    let elsewhere = "https://other.test/oauth2/v4";
+    let mut file = exported();
+    file["issuer"] = elsewhere.into();
+    fs::write(w.dir.path().join("secret"), file.to_string()).unwrap();
+    w.reopen(|c| c.issuer = elsewhere.into());
+    assert_eq!(w.who(Ask::default().session(&token)), refused);
+    fs::write(w.dir.path().join("secret"), exported().to_string()).unwrap();
+    w.reopen(|_| {});
 
     // Another browser's sign-in leaves this one alone; one in the same browser
     // ends its earlier session.
@@ -819,15 +934,12 @@ async fn a_store_that_cannot_be_read_signs_nobody_in() {
 #[test]
 fn a_doubtful_configuration_does_not_start() {
     let w = World::new();
-    let changes: [fn(&mut Config); 14] = [
-        |c| c.issuer = "http://issuer.test".into(),
-        |c| c.issuer = "https://issuer.test?a".into(),
-        |c| c.issuer = String::new(),
+    let changes: [fn(&mut Config); 11] = [
         |c| c.public_origin = "http://service.test".into(),
         |c| c.public_origin = "https://service.test/".into(),
         |c| c.public_origin = "https://service.test/a".into(),
         |c| c.public_origin = "https://Service.test".into(),
-        |c| c.client_id = " ".into(),
+        |c| c.client_id = "AgICAgICAgICAgICAgICAg".into(),
         |c| c.owner = " ".into(),
         |c| c.owner = "a".repeat(513),
         |c| c.session_seconds = 59,
@@ -846,13 +958,48 @@ fn a_doubtful_configuration_does_not_start() {
         assert_eq!(open(&w.issuer, config(&w.dir)).is_ok(), good, "{bits:o}");
     }
     mode(&secret, 0o600);
-    fs::write(&secret, "\n").unwrap();
-    assert!(open(&w.issuer, config(&w.dir)).is_err());
-    fs::write(&secret, SECRET).unwrap();
+    let hex = exported()["private_key_hex"].as_str().unwrap().to_owned();
+    for (field, value) in [
+        ("issuer", "https://other.test/oauth2/v4".to_owned()),
+        ("principal_id", "AgICAgICAgICAgICAgICAg".to_owned()),
+        ("key_alg", "ed25519".to_owned()),
+        ("key_id", CLIENT.to_owned()),
+        ("private_key_hex", hex[2..].to_owned()),
+        ("private_key_hex", format!("{hex}00")),
+        ("private_key_hex", format!("00{}", &hex[2..])),
+        ("private_key_hex", format!("zz{}", &hex[2..])),
+    ] {
+        let mut file = exported();
+        file[field] = value.into();
+        fs::write(&secret, file.to_string()).unwrap();
+        let error = open(&w.issuer, config(&w.dir)).err().unwrap().to_string();
+        assert!(error.starts_with("client_secret_file: "), "{field}");
+        assert!(!error.contains(&hex[2..10]));
+    }
+    // Consistent, but not what an issuer could mean.
+    for (field, value) in [
+        ("issuer", "http://issuer.test/oauth2/v4"),
+        ("issuer", "https://issuer.test"),
+        ("issuer", "https://issuer.test/oauth2/v4/"),
+        ("issuer", "https://issuer.test/a/oauth2/v4"),
+        ("principal_id", "client"),
+    ] {
+        let mut file = exported();
+        file[field] = value.into();
+        fs::write(&secret, file.to_string()).unwrap();
+        let mut config = config(&w.dir);
+        match field {
+            "issuer" => config.issuer = value.into(),
+            _ => config.client_id = value.into(),
+        }
+        assert!(open(&w.issuer, config).is_err(), "{value}");
+    }
+    fs::write(&secret, exported().to_string()).unwrap();
+    assert!(open(&w.issuer, config(&w.dir)).is_ok());
     mode(&w.dir.path().join("state"), 0o770);
     assert!(open(&w.issuer, config(&w.dir)).is_err());
 
-    let text = r#"{"issuer":"a","client_id":"b","client_secret_file":"c","public_origin":"d","owner":"e","session_seconds":60,"state_dir":"f"}"#;
+    let text = r#"{"issuer":"a","client_id":"b","account_epoch":1,"key_generation":1,"capability_generation":1,"client_secret_file":"c","public_origin":"d","owner":"e","session_seconds":60,"state_dir":"f"}"#;
     assert!(serde_json::from_str::<Config>(text).is_ok());
     assert!(serde_json::from_str::<Config>(&text.replace("}", ",\"x\":1}")).is_err());
     assert!(serde_json::from_str::<Config>(&text.replace("\"owner\":\"e\",", "")).is_err());
@@ -895,14 +1042,14 @@ async fn the_way_out_takes_no_redirect_no_large_answer_and_no_plain_text() {
             .unwrap()
     };
     let plain = https(false).unwrap();
-    let full = plain.call(get("/full")).await.unwrap();
+    let full = plain(get("/full")).await.unwrap();
     assert_eq!(full.body().len(), 64 * 1024);
-    assert!(plain.call(get("/large")).await.is_err());
+    assert!(plain(get("/large")).await.is_err());
     assert_eq!(hits.load(Ordering::SeqCst), 2);
-    let moved = plain.call(get("/moved")).await.unwrap();
+    let moved = plain(get("/moved")).await.unwrap();
     assert_eq!(moved.status(), StatusCode::FOUND);
     assert_eq!(hits.load(Ordering::SeqCst), 3);
-    assert!(https(true).unwrap().call(get("/full")).await.is_err());
+    assert!(https(true).unwrap()(get("/full")).await.is_err());
     assert_eq!(hits.load(Ordering::SeqCst), 3);
-    assert!(unix_now() > 1_700_000_000);
+    assert!(oidc::unix_now() > 1_700_000_000);
 }
