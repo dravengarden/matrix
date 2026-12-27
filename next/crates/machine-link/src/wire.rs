@@ -31,6 +31,7 @@ pub fn live(worker: &WorkerSnapshot) -> bool {
 }
 
 pub fn command(
+    ledger: &impl crate::Ledger,
     req: &Request,
     stream: &View,
     snapshot: Option<&WorkerSnapshot>,
@@ -74,7 +75,13 @@ pub fn command(
             && s.state == WorkerState::Running
             && s.current_turn_id.is_none()
             && s.pending_prompt_count == 0
-            && s.pending_permissions.is_empty();
+            // Cancel can end the turn without PermissionResolved. Even a
+            // fresh inventory can still list those requests. Only a prompt
+            // can use this proof; keep the Machine's actual Hibernate guard.
+            && (s.pending_permissions.is_empty()
+                || (matches!(req.action, Action::Prompt(_))
+                    && stream.permissions.is_empty()
+                    && ledger.questions_ended(stream, &s.pending_permissions)?));
         let acknowledged = if req.action == Action::Hibernate
             && let Some(effect) = &s.uncertain_effect
         {

@@ -144,3 +144,38 @@ impl Joined {
         Ok(())
     }
 }
+
+/// Use the same evidence on an uninterrupted line and after an upgrade.
+/// Only numbered events were accepted by the session. A dismissal or exit
+/// can also write service_end, so require the matching TurnEnded frame.
+pub(super) fn ended(tx: &Transaction<'_>, v: &View, requests: &[String]) -> Result<bool> {
+    let session = &v.binding.launch.session_id;
+    let Some(worker) = &v.binding.worker else {
+        return Ok(false);
+    };
+    if machine::view(tx, session)?.as_ref() != Some(v) {
+        return Ok(false);
+    }
+    let mut pending: std::collections::HashSet<_> = requests.iter().map(String::as_str).collect();
+    let mut stmt = tx.prepare(
+        "SELECT json_extract(q.frame,'$.frame.event.request_id')
+         FROM service_begin b JOIN service_end e USING(session,worker,attempt)
+         JOIN transcript_events t ON t.session=b.session AND t.epoch=b.worker AND t.seq=e.position
+         JOIN transcript_numbers n ON n.session=b.session AND n.epoch=b.worker
+            AND n.seq>b.position AND n.seq<e.position
+         JOIN transcript_events q ON q.session=n.session AND q.epoch=n.epoch AND q.seq=n.seq
+         WHERE b.session=? AND b.worker=? AND e.position<=?
+           AND json_extract(t.frame,'$.frame.event.event')='turn_ended'
+           AND json_extract(t.frame,'$.frame.event.turn_id')=b.attempt
+           AND json_extract(q.frame,'$.frame.event.event')='permission_request'
+         ORDER BY b.position DESC",
+    )?;
+    let mut rows = stmt.query((session, worker, v.cursor()))?;
+    while let Some(row) = rows.next()? {
+        pending.remove(row.get_ref(0)?.as_str()?);
+        if pending.is_empty() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
