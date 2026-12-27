@@ -233,6 +233,13 @@ pub enum CoreCommand {
         session_id: String,
         command_id: String,
     },
+    DrainCrashedWorker {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        #[serde(default)]
+        acknowledged_uncertain_sequence: u64,
+    },
     HibernateSession {
         session_id: String,
         command_id: String,
@@ -404,6 +411,12 @@ pub enum Frame {
         command_id: String,
         accepted: bool,
         reason: Option<String>,
+    },
+    CrashedWorkerDrained {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_no: Option<u32>,
+        session_id: String,
+        worker_epoch: String,
     },
     Snapshot {
         worker: Box<WorkerSnapshot>,

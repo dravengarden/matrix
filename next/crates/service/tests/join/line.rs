@@ -334,9 +334,9 @@ fn t3_t6_killed_worker_and_placeholder() {
         let peer = lab.peer();
         let c = open(&link, &peer, "first", vec![worker(0)]);
         let raw = if via_event {
-            event(1, json!({"event":"status","state":"crashed"}))
+            event(1, json!({"event":"status","state":"exited"}))
         } else {
-            snap("w", 1, "crashed")
+            snap("w", 1, "exited")
         };
         peer.deliver(&link, c, &raw, 3).unwrap();
         if !via_event {
@@ -412,7 +412,7 @@ fn u2_u3_replay_before_rebinding_even_after_restart() {
         let c = open(&link, &peer, "first", vec![worker(0)]);
         let a = lab.effect("a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
-        peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 3, "exited"), 3).unwrap();
         link.confirm_gone(&session(SESSION, Some("w"))).unwrap();
         let (lab, link, c) = if restart {
             drop(link);
@@ -450,7 +450,7 @@ fn u4_u5_u6_review_before_or_after_rebinding_or_proven_turn() {
         peer.deliver(
             &link,
             c,
-            &snap("w", if mode == 6 { 2 } else { 1 }, "crashed"),
+            &snap("w", if mode == 6 { 2 } else { 1 }, "exited"),
             4,
         )
         .unwrap();

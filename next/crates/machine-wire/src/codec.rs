@@ -129,6 +129,7 @@ pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<
             | Frame::Reject { .. }
             | Frame::CommandAck { .. }
             | Frame::Snapshot { .. }
+            | Frame::CrashedWorkerDrained { .. }
             | Frame::WorkerEvent { .. } => FromPeer::Machine,
         },
         MachineFrame::Challenge { .. }
@@ -232,7 +233,12 @@ fn validate(frame: &MachineFrame) -> Result<(), Rule> {
                 return Err(Rule::Protocol);
             }
             Frame::Welcome { protocol, .. } if *protocol != RUNTIME => return Err(Rule::Protocol),
-            Frame::WorkerEvent {
+            Frame::CrashedWorkerDrained {
+                session_id,
+                worker_epoch,
+                ..
+            }
+            | Frame::WorkerEvent {
                 session_id,
                 worker_epoch,
                 ..
@@ -379,6 +385,7 @@ pub fn extension(text: &str, machine: &str) -> bool {
                         | "core_command"
                         | "worker_event"
                         | "command_ack"
+                        | "crashed_worker_drained"
                         | "snapshot"
                         | "ack"
                         | "replay"

@@ -1581,7 +1581,7 @@ mod recovery {
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
         let a = commit(&store, "a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
-        peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 1, "exited"), 3).unwrap();
         assert!(!store.view("n-a").unwrap().unwrap().exited);
         link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         let mut next = session("n-a", None);
@@ -1682,7 +1682,9 @@ mod recovery {
         let (store, link) = setup(Some("w"));
         let peer = Machine::new(&store, None);
         let c = open(&link, &peer, "x", vec![worker(0)]).unwrap();
-        peer.deliver(&link, c, &snap("w", 1, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 1, "crashed"), 2).unwrap();
+        assert!(link.confirm_gone(&session("n-a", Some("w"))).is_err());
+        peer.deliver(&link, c, &snap("w", 1, "exited"), 3).unwrap();
         assert!(!store.view("n-a").unwrap().unwrap().exited);
         link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         let mut next = session("n-a", None);
@@ -1728,7 +1730,7 @@ mod recovery {
         let c = open(&link, &peer, "first", vec![worker(0)]).unwrap();
         let a = commit(&store, "a", Action::Prompt("t".into()));
         unknown(run(link.write(&a, "t")));
-        peer.deliver(&link, c, &snap("w", 3, "crashed"), 3).unwrap();
+        peer.deliver(&link, c, &snap("w", 3, "exited"), 3).unwrap();
         assert!(!store.view("n-a").unwrap().unwrap().exited);
         link.confirm_gone(&session("n-a", Some("w"))).unwrap();
         link.disconnect(c).unwrap();
@@ -1806,7 +1808,7 @@ mod recovery {
         peer.deliver(
             &link,
             c,
-            &event(1, json!({"event":"status","state":"crashed"})),
+            &event(1, json!({"event":"status","state":"exited"})),
             3,
         )
         .unwrap();
@@ -1923,7 +1925,7 @@ fn a_worker_lost_before_ready_can_be_reviewed_after_binding_its_snapshot() {
             .as_deref(),
         Some("w")
     );
-    w["state"] = json!("crashed");
+    w["state"] = json!("exited");
     w["last_runtime_seq"] = json!(0);
     peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
         .unwrap();
@@ -1956,7 +1958,7 @@ fn a_dead_snapshot_cannot_bind_but_the_unknown_start_can_be_reviewed() {
     let a = commit(&store, "launch", Action::Start);
     unknown(run(link.start(&a)));
     let mut w = worker(0);
-    w["state"] = json!("crashed");
+    w["state"] = json!("exited");
     w["last_runtime_seq"] = json!(0);
     peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
         .unwrap();
