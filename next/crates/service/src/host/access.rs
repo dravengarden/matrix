@@ -7,9 +7,9 @@ use axum::{
     http::header,
     middleware::{self, Next},
 };
-use futures_util::{StreamExt, stream};
+use futures_util::StreamExt;
 use signin::{SignIn, Who};
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 fn caller(who: Who) -> Caller {
     match who {
@@ -18,46 +18,57 @@ fn caller(who: Who) -> Caller {
     }
 }
 
+// An upgraded socket outlives the HTTP response. Its handler must keep
+// this extension and race the socket against revoked(), just like a body.
+#[derive(Clone)]
+pub(super) struct Access(pub(super) Arc<dyn Fn() -> bool + Send + Sync>);
+impl Access {
+    pub(super) async fn revoked(self) {
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let check = self.0.clone();
+            if !matches!(tokio::task::spawn_blocking(move || check()).await, Ok(true)) {
+                return;
+            }
+        }
+    }
+}
+
 pub(super) fn protect(auth: SignIn, api: Router) -> Router {
     let guard = auth.clone();
-    let api = api.layer(middleware::from_fn(move |request: Request, next: Next| {
-        let auth = guard.clone();
-        async move {
-            let method = request.method().clone();
-            let headers = request.headers().clone();
-            let identity = request.extensions().get::<Caller>().cloned();
-            let mut response = next.run(request).await;
-            // Preserve the known size of ordinary JSON replies when wrapping the body.
-            if let Some(length) = response.body().size_hint().exact() {
-                response
-                    .headers_mut()
-                    .entry(header::CONTENT_LENGTH)
-                    .or_insert(length.into());
+    let api = api.layer(middleware::from_fn(
+        move |mut request: Request, next: Next| {
+            let auth = guard.clone();
+            async move {
+                let method = request.method().clone();
+                let headers = request.headers().clone();
+                let identity = request.extensions().get::<Caller>().cloned();
+                let access = Access(Arc::new(move || {
+                    auth.identify(&method, &headers)
+                        .is_ok_and(|who| Some(&caller(who)) == identity.as_ref())
+                }));
+                request.extensions_mut().insert(access.clone());
+                let mut response = next.run(request).await;
+                if response.status().is_informational() {
+                    return response;
+                }
+                if let Some(length) = response.body().size_hint().exact() {
+                    response
+                        .headers_mut()
+                        .entry(header::CONTENT_LENGTH)
+                        .or_insert(length.into());
+                }
+                response.map(move |body| {
+                    let idle = access.clone().revoked();
+                    Body::from_stream(
+                        body.into_data_stream()
+                            .take_while(move |_| std::future::ready((access.0)()))
+                            .take_until(idle),
+                    )
+                })
             }
-            let valid = move || {
-                auth.identify(&method, &headers)
-                    .is_ok_and(|who| Some(&caller(who)) == identity.as_ref())
-            };
-            response.map(move |body| {
-                Body::from_stream(stream::unfold(
-                    (body.into_data_stream(), valid),
-                    |(mut chunks, valid)| async move {
-                        // Check before each chunk and also when the producer is idle.
-                        loop {
-                            let chunk =
-                                tokio::time::timeout(Duration::from_secs(1), chunks.next()).await;
-                            if matches!(chunk, Ok(None)) || !valid() {
-                                return None;
-                            }
-                            if let Ok(Some(data)) = chunk {
-                                return Some((data, (chunks, valid)));
-                            }
-                        }
-                    },
-                ))
-            })
-        }
-    }));
+        },
+    ));
     auth.protect(api, caller).merge(auth.routes())
 }
 
@@ -85,13 +96,16 @@ pub async fn credential(config: signin::Config, issue: bool, kind: &str, name: &
 #[cfg(test)]
 mod tests {
     use super::*;
+    use axum::extract::ws::WebSocketUpgrade;
     use axum::{Extension, http::Request as HttpRequest, routing::get};
+    use futures_util::stream;
     use sha2::{Digest, Sha256};
     use std::{
         fs,
         os::unix::fs::PermissionsExt,
         time::{SystemTime, UNIX_EPOCH},
     };
+    use tokio_tungstenite::{connect_async, tungstenite::client::IntoClientRequest};
     use tower::ServiceExt;
 
     #[tokio::test]
@@ -114,19 +128,37 @@ mod tests {
         })?;
         let app = protect(
             auth.clone(),
-            Router::new().route(
-                "/events",
-                get(|Extension(id): Extension<Caller>| async move {
-                    let name = match id {
-                        Caller::Person { subject } => subject,
-                        Caller::AgentSession { session } => session,
-                    };
-                    Body::from_stream(
-                        stream::iter([Ok::<_, std::io::Error>(name)]).chain(stream::pending()),
-                    )
-                }),
-            ),
+            Router::new()
+                .route(
+                    "/socket",
+                    get(
+                        |Extension(access): Extension<Access>, ws: WebSocketUpgrade| {
+                            ws.on_upgrade(move |mut socket| async move {
+                                tokio::select! {
+                                    _=access.revoked()=>{},
+                                    _=socket.recv()=>{},
+                                }
+                            })
+                        },
+                    ),
+                )
+                .route(
+                    "/events",
+                    get(|Extension(id): Extension<Caller>| async move {
+                        let name = match id {
+                            Caller::Person { subject } => subject,
+                            Caller::AgentSession { session } => session,
+                        };
+                        Body::from_stream(
+                            stream::iter([Ok::<_, std::io::Error>(name)]).chain(stream::pending()),
+                        )
+                    }),
+                ),
         );
+        let listener = tokio::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0)).await?;
+        let addr = listener.local_addr()?;
+        let router = app.clone();
+        let server = tokio::spawn(async move { axum::serve(listener, router).await });
         let admin = auth.clone();
         let agent =
             tokio::task::spawn_blocking(move || admin.credentials().issue("agent")).await??;
@@ -146,6 +178,12 @@ mod tests {
                 format!("Bearer {}", agent.expose()),
             ),
         ] {
+            let mut socket_request = format!("ws://{addr}/socket").into_client_request()?;
+            socket_request.headers_mut().insert(header, value.parse()?);
+            socket_request
+                .headers_mut()
+                .insert("origin", origin.parse()?);
+            let (mut socket, _) = connect_async(socket_request).await?;
             let req = HttpRequest::get("/events")
                 .header(header, value)
                 .body(Body::empty())?;
@@ -169,12 +207,17 @@ mod tests {
                         .await??
                 );
             }
+            assert!(matches!(
+                tokio::time::timeout(Duration::from_secs(3), socket.next()).await?,
+                None | Some(Err(_)) | Some(Ok(tokio_tungstenite::tungstenite::Message::Close(_)))
+            ));
             assert!(
                 tokio::time::timeout(Duration::from_secs(3), stream.next())
                     .await?
                     .is_none()
             );
         }
+        server.abort();
         Ok(())
     }
 }

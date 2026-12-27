@@ -151,9 +151,9 @@ impl<L: Ledger + 'static> Machines<L> {
             .get(&hello.machine_id)
             .context("unknown Machine")?
             .clone();
-        let session = spawn_blocking(move || {
+        let (session, access) = spawn_blocking(move || {
             // An unproven challenger must never evict the live connection.
-            keys.check(&challenge, &hello)?;
+            let access = keys.check(&challenge, &hello)?;
             ensure!(
                 hello.connection_mode == machine_wire::ConnectionMode::OutboundTls,
                 "remote mode required"
@@ -183,13 +183,16 @@ impl<L: Ledger + 'static> Machines<L> {
                 .map_err(|_| anyhow::anyhow!("proof refused"))?;
             state.active = Some(id);
             drop(state);
-            Ok::<_, anyhow::Error>(Session { peer, id })
+            Ok::<_, anyhow::Error>((Session { peer, id }, access))
         })
         .await??;
+        let revoked = access.revoked();
+        tokio::pin!(revoked);
         let mut deadline = tokio::time::Instant::now() + SILENCE;
         loop {
             tokio::select! {
                 biased;
+                _=&mut revoked=>break,
                 _=tokio::time::sleep_until(deadline)=>break,
                 output=rx.recv()=>{
                     let Some(text)=output else { break };

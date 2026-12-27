@@ -53,8 +53,8 @@ the permitted issuer subject. The static page opens `/auth/sign-in`,
 the issuer returns to `/auth/callback` and the browser signs out with
 `POST /auth/sign-out` from the same origin.
 
-Commands and health require a signed-in browser or a bearer credential.
-Give monitoring its own host credential. Run these local commands as
+Health is public. Commands require a signed-in browser or a bearer
+credential. Only a person may resume or approve. Run these local commands as
 the service user. Capture issue output directly into a private file.
 Issuing again replaces the previous credential.
 
@@ -67,7 +67,10 @@ service credentials FILE revoke session NAME
 
 Host identities have the reserved prefix `host:`. Session names cannot
 start with it. Both map to agent callers. Data streams check access
-before each chunk and every second while idle.
+before each chunk and every second while idle. User WebSocket handlers
+must keep the request's Access extension through the upgrade and close
+on revocation. Machine connections independently recheck their enrolled
+identity every second.
 
 Machine transport accepts control and observation frames. Dispatch stays
 closed until the join supplies native account and session bindings.

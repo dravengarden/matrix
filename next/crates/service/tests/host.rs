@@ -139,7 +139,6 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 }
 
 struct Process {
-    monitoring: String,
     child: tokio::process::Child,
     addr: SocketAddr,
 }
@@ -160,19 +159,10 @@ impl Process {
         .await??
         .context("no listener")?
         .parse()?;
-        Ok(Self {
-            child,
-            addr,
-            monitoring: admin(config, "issue", "host", "monitor").await?,
-        })
+        Ok(Self { child, addr })
     }
     async fn http(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
-        let headers = if path == "/healthz" {
-            format!("Authorization: Bearer {}\r\n", self.monitoring)
-        } else {
-            String::new()
-        };
-        self.request(path, body, &headers).await
+        self.request(path, body, "").await
     }
     async fn request(
         &self,
@@ -394,8 +384,15 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     assert!(second.health().await?["machine_away_since_ms"]["fixture"].is_null());
     let mut b = online(&second, &key, &encryption).await?;
     closed(&mut a).await?;
-    second.stop().await?;
+    let registry = root.join("witness.machines");
+    let saved = fs::read(&registry)?;
+    fs::remove_file(&registry)?;
     closed(&mut b).await?;
+    assert!(second.health().await?["machine_away_since_ms"]["fixture"].is_number());
+    fs::write(&registry, saved)?;
+    let mut live = online(&second, &key, &encryption).await?;
+    second.stop().await?;
+    closed(&mut live).await?;
     Ok(())
 }
 
@@ -496,18 +493,32 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
             .success()
     );
     let host = Process::start(&cfg).await?;
-    assert_eq!(host.request("/healthz", None, "").await?.0, 401);
+    for path in ["/healthz", "/", "/app.js", "/app.css"] {
+        assert_eq!(host.http(path, None).await?.0, 200, "{path}");
+    }
+    for path in [
+        "/v1/commands",
+        "/v1/commands/",
+        "/v1/other",
+        "/auth/other",
+        "/unknown",
+    ] {
+        assert_eq!(host.http(path, Some("{}")).await?.0, 401, "{path}");
+    }
     let headers = |token: String| format!("Authorization: Bearer {token}\r\n");
-    let cli = headers(admin(&cfg, "issue", "host", "same").await?);
-    let session = headers(admin(&cfg, "issue", "session", "same").await?);
-    assert!(admin(&cfg, "issue", "session", "host:same").await.is_err());
+    let cli = headers(admin(&cfg, "issue", "host", "n-same").await?);
+    let session = headers(admin(&cfg, "issue", "session", "n-same").await?);
+    assert!(
+        admin(&cfg, "issue", "session", "host:n-same")
+            .await
+            .is_err()
+    );
     for auth in [&cli, &session] {
-        assert_eq!(host.request("/healthz", None, auth).await?.0, 200);
         assert_eq!(host.request("/v1/commands", Some("{}"), auth).await?.0, 422);
         assert_eq!(
             host.request(
-                "/healthz",
-                None,
+                "/v1/commands",
+                Some("{}"),
                 &format!("{auth}Origin: https://wrong.invalid\r\n")
             )
             .await?
@@ -515,13 +526,57 @@ async fn only_verified_callers_read_data_and_admin_names_are_separate() -> Resul
             403
         );
     }
-    admin(&cfg, "revoke", "host", "same").await?;
-    assert_eq!(host.request("/healthz", None, &cli).await?.0, 401);
-    assert_eq!(host.request("/healthz", None, &session).await?.0, 200);
-    admin(&cfg, "revoke", "session", "same").await?;
+    admin(&cfg, "revoke", "host", "n-same").await?;
+    assert_eq!(host.request("/v1/commands", Some("{}"), &cli).await?.0, 401);
+    assert_eq!(
+        host.request("/v1/commands", Some("{}"), &session).await?.0,
+        422
+    );
+    admin(&cfg, "revoke", "session", "n-same").await?;
     assert_eq!(
         host.request("/v1/commands", Some("{}"), &session).await?.0,
         401
     );
+    host.stop().await
+}
+
+#[tokio::test]
+async fn even_the_owning_agent_cannot_resume_or_approve() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let cfg = setup(temp.path())?;
+    let settings = Config::read(&cfg)?;
+    service::host::initialize(&settings).await?;
+    let db = Journal::open(&settings.ledger, &settings.witness)?;
+    service::join::Joined::install_events(&db)?;
+    let digest = Directory::read(&temp.path().join("provider"))?
+        .digest()
+        .to_owned();
+    // Both principals own a session. An unknown-session refusal would prove nothing.
+    db.write_with(|tx|{
+        for (session,owner) in [("n-cli","host:n-same"),("n-agent","n-same")] {
+            let registration=json!({"owner":{"Agent":owner},"provider":"fixture","digest":digest,"creation":"setup"});
+            tx.execute("INSERT INTO service_sessions VALUES(?1,?2)", (session,serde_json::to_vec(&registration)?))?;
+        }
+        Ok(())
+    })?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    for (kind, session) in [("host", "n-cli"), ("session", "n-agent")] {
+        let token = admin(&cfg, "issue", kind, "n-same").await?;
+        let header = format!("Authorization: Bearer {token}\r\n");
+        for command in [
+            json!({"tag":"resume","operation":"resume","session":session}),
+            json!({"tag":"approve","operation":"approve","session":session,"epoch":1,"sequence":1,"request":"req","option":"yes"}),
+        ] {
+            let (status, body) = host
+                .request("/v1/commands", Some(&command.to_string()), &header)
+                .await?;
+            assert_eq!(status, 409);
+            assert_eq!(
+                serde_json::from_str::<Value>(&body)?["rule"],
+                "not accepted: person required"
+            );
+        }
+    }
     host.stop().await
 }

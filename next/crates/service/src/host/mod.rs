@@ -68,8 +68,11 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         });
         (status, Json(body))
     };
-    let api = http::router(service).route("/healthz", get(health));
-    let mut router = access::protect(auth, api).merge(routes);
+    // Put the fallback behind the same guard as commands, including unknown paths.
+    let api = http::router(service).fallback(|| async { StatusCode::NOT_FOUND });
+    let mut router = access::protect(auth, api)
+        .merge(routes)
+        .route("/healthz", get(health));
     for (route, file, mime) in [
         ("/", "index.html", "text/html; charset=utf-8"),
         ("/app.js", "app.js", "text/javascript"),

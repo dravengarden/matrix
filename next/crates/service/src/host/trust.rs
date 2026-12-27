@@ -1,6 +1,6 @@
 //! OpenSSH signature and fingerprint format from components/wire/src/machine_auth.rs
 //! at 38ca607887ced36f5b2d875107a5973736addc23. Only public identities live here.
-use super::{Config, proof::challenge_proof_v3};
+use super::{Config, access::Access, proof::challenge_proof_v3};
 use anyhow::{Context, Result, ensure};
 use base64::{
     Engine,
@@ -20,7 +20,7 @@ use std::{
 };
 use tempfile::NamedTempFile;
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize, PartialEq)]
 struct Identity {
     token_hash: String,
     public_key: String,
@@ -144,7 +144,7 @@ impl Keys {
         })
     }
 
-    pub fn check(&self, c: &Challenge, h: &MachineHello) -> Result<()> {
+    pub fn check(&self, c: &Challenge, h: &MachineHello) -> Result<Access> {
         let entries = self.read()?;
         let id = entries.get(&h.machine_id).context("not enrolled")?;
         ensure!(
@@ -196,7 +196,13 @@ impl Keys {
             child.wait()?.success() && written.is_ok(),
             "invalid Machine proof"
         );
-        Ok(())
+        let keys = self.clone();
+        let machine = h.machine_id.clone();
+        let enrolled = id.clone();
+        Ok(Access(Arc::new(move || {
+            keys.read()
+                .is_ok_and(|records| records.get(&machine) == Some(&enrolled))
+        })))
     }
 }
 
