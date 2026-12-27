@@ -1,5 +1,5 @@
 # Supply the pinned Rust platform from the build environment.
-{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, esbuild }:
+{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook }:
 let
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
   workerd = stdenv.mkDerivation rec {
@@ -23,7 +23,7 @@ rustPlatform.buildRustPackage {
     filter = path: _: !(builtins.elem (baseNameOf path) [ "target" "node_modules" ]);
   };
   passthru = { inherit workerd; };
-  nativeCheckInputs = [ workerd esbuild ];
+  nativeCheckInputs = [ workerd ];
   cargoLock.lockFile = ./Cargo.lock;
   postInstall = ''
     install -Dm644 contract/descriptor.json "$out/share/actor-contract/descriptor.json"
