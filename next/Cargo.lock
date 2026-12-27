@@ -1820,6 +1820,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "provider-signals"
+version = "0.1.0"
+dependencies = [
+ "machine-wire",
+ "serde_json",
+]
+
+[[package]]
 name = "quinn"
 version = "0.11.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
