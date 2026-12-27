@@ -1,0 +1,228 @@
+// A saved operation has exactly one destination. A lost answer permits
+// receipt reads only, even if the provider policy changes before restart.
+import {
+  array,
+  decodeId,
+  decodeRequest,
+  record,
+  Refusal,
+} from "../crates/service/contract.generated.ts";
+import { strictJson } from "../contract/strict-json.ts";
+import { choose, choices } from "./chooser.ts";
+import { Service, type Call } from "./service.ts";
+import type { Side } from "./both.ts";
+import type { Json } from "./wire.ts";
+
+interface Ports {
+  read(key: string): string | null;
+  write(key: string, value: string): void;
+  side(provider: string): Side;
+  old(req: Request): Promise<Response>;
+  call: Call;
+}
+
+export const destination = (provider: string): Side => (provider === "codex" ? "new" : "old");
+export const refuse = (reason: string): Response =>
+  new Response(reason, { status: 409, headers: { "matrix-creation-final": "1" } });
+const pending = (): Response =>
+  new Response("Creation unconfirmed. Check the same request.", { status: 503 });
+
+async function digest(text: string): Promise<string> {
+  const bytes = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return Array.from(new Uint8Array(bytes), (b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+async function providerOf(body: Json, req: Request, ports: Ports): Promise<string | undefined> {
+  const provider = body["provider"];
+  if (typeof provider === "string" && provider !== "")
+    return body["agent_id"] === undefined ? provider : undefined;
+  if (typeof body["agent_id"] !== "string") return undefined;
+  const response = await ports.call("/api/agents", {
+    cache: "no-store",
+    redirect: "error",
+    signal: req.signal,
+  });
+  if (!response.ok) return undefined;
+  const raw: unknown = await response.json();
+  if (!record(raw) || !array(raw["agents"])) return undefined;
+  const agent = raw["agents"].filter(record).find((a) => a["id"] === body["agent_id"]);
+  if (
+    agent === undefined ||
+    typeof agent["runtime"] !== "string" ||
+    (body["agent_revision"] !== undefined && body["agent_revision"] !== agent["revision"])
+  )
+    return undefined;
+  return agent["backend"] === "codex.deepseek" ? "codex-deepseek" : agent["runtime"];
+}
+
+export class Creation {
+  readonly #ports: Ports;
+  constructor(ports: Ports) {
+    this.#ports = ports;
+  }
+
+  async handle(req: Request): Promise<Response> {
+    try {
+      return await this.#handle(req);
+    } catch {
+      return pending();
+    }
+  }
+
+  async #handle(req: Request): Promise<Response> {
+    const operation = req.headers.get("idempotency-key");
+    if (operation === null || decodeId(operation) instanceof Refusal)
+      return refuse("Missing creation key.");
+    const read = req.headers.get("matrix-receipt-only") === "1";
+    const key = "create:" + operation;
+    const saved = this.#ports.read(key);
+    const text = await req.clone().text();
+    const hash = await digest(
+      JSON.stringify([new URL(req.url).pathname, req.headers.get("matrix-provider"), text]),
+    );
+    if (saved !== null) {
+      const entry: unknown = JSON.parse(saved);
+      if (!record(entry) || entry["operation"] !== operation) return pending();
+      if (!read && hash !== entry["hash"])
+        return refuse("This operation already belongs to another request.");
+      if (entry["side"] === "old") {
+        const headers = new Headers(req.headers);
+        headers.delete("matrix-provider");
+        headers.set("matrix-creation-receipt", "1");
+        headers.set("matrix-receipt-only", "1");
+        return this.#ports.old(
+          new Request(req.url, { method: "POST", headers, body: "", signal: req.signal }),
+        );
+      }
+      if (entry["side"] === "new" && entry["prepared"] === true) {
+        if (read) return refuse("No session was created. Check the project and submit again.");
+        const body = strictJson(text, 8_388_608, 64);
+        const provider = entry["provider"];
+        if (!record(body) || typeof provider !== "string") return pending();
+        return this.#place(req, body, provider, key, operation, hash);
+      }
+      const session = entry["session"];
+      if (entry["side"] !== "new" || typeof session !== "string" || !session.startsWith("n-"))
+        return pending();
+      if (entry["done"] === true) return Response.json({ session_id: session });
+      if (typeof entry["refusal"] === "string") return refuse(entry["refusal"]);
+      return this.#send(key, entry, session, operation, true);
+    }
+    // A receipt from before the adapter was installed can only be
+    // checked on the old side, never reconstituted from a payload.
+    if (read)
+      return text === "" && req.headers.get("matrix-creation-receipt") === "1"
+        ? this.#ports.old(req)
+        : pending();
+    const body = strictJson(text, 8_388_608, 64);
+    if (!record(body)) return refuse("Invalid session request.");
+    const provider = await providerOf(body, req, this.#ports).catch(() => undefined);
+    if (provider === undefined) return refuse("Cannot verify this agent. Check the selection.");
+    const side = this.#ports.side(provider);
+    if (side === "old") {
+      try {
+        this.#ports.write(key, JSON.stringify({ operation, hash, side }));
+      } catch {
+        return refuse("Cannot save the operation. Nothing was sent.");
+      }
+      const headers = new Headers(req.headers);
+      headers.delete("matrix-provider");
+      return this.#ports.old(new Request(req, { headers }));
+    }
+    const sources = body["context_sources"];
+    if (sources !== undefined && (!array(sources) || sources.length > 0))
+      return refuse(
+        "Context sources are unavailable for a new Codex session. Remove them before creating it.",
+      );
+    // A navigation to sign in may interrupt even the placement read.
+    // This phase proves no Create was attempted. A receipt read cannot advance it.
+    try {
+      this.#ports.write(
+        key,
+        JSON.stringify({
+          operation,
+          hash,
+          side,
+          provider,
+          prepared: true,
+          first: body["initial_prompt"],
+        }),
+      );
+    } catch {
+      return refuse("Cannot save the operation. Nothing was sent.");
+    }
+    return this.#place(req, body, provider, key, operation, hash);
+  }
+
+  async #place(
+    req: Request,
+    body: Json,
+    provider: string,
+    key: string,
+    operation: string,
+    hash: string,
+  ): Promise<Response> {
+    const projects = await this.#ports
+      .call("/v1/projects", { cache: "no-store", redirect: "error", signal: req.signal })
+      .catch(() => undefined);
+    if (projects?.ok !== true)
+      return refuse("Cannot load projects. Check your sign-in and connection.");
+    const list = choices(await projects.json(), provider);
+    if (list.length === 0) return refuse("No project and account are available for this provider.");
+    const placement = await choose(list, body, req.signal);
+    if (placement === undefined) return refuse("Creation cancelled or placement unavailable.");
+    const session = "n-" + crypto.randomUUID();
+    const request = decodeRequest({
+      tag: "create",
+      session,
+      operation,
+      provider,
+      project: placement.project,
+      ...(body["initial_prompt"] === undefined ? {} : { first: body["initial_prompt"] }),
+    });
+    if (request instanceof Refusal || req.signal.aborted)
+      return refuse("Check the first prompt and project.");
+    const entry = { operation, hash, side: "new", session, account: placement.account, request };
+    try {
+      this.#ports.write(key, JSON.stringify(entry));
+    } catch {
+      return refuse("Cannot save the project. Nothing was sent.");
+    }
+    return this.#send(key, entry, session, operation, false);
+  }
+
+  async #send(
+    key: string,
+    entry: Json,
+    session: string,
+    operation: string,
+    read: boolean,
+  ): Promise<Response> {
+    const account = entry["account"];
+    if (typeof account !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(account)) return pending();
+    const service = new Service((path, init) =>
+      this.#ports.call(read ? path : "/accounts/" + account + path, init),
+    );
+    const answer = await service.command(
+      read ? { tag: "lookup", session, operation } : entry["request"],
+    );
+    if (!read && (answer.tag === "refused" || answer.tag === "signed_out")) {
+      const refusal =
+        answer.tag === "refused" ? answer.reason : "Sign in again. The session was not created.";
+      this.#ports.write(key, JSON.stringify({ ...entry, refusal }));
+      return refuse(refusal);
+    }
+    if (answer.tag !== "ok") return pending();
+    const reply = answer.response;
+    if (
+      !(read
+        ? reply.tag === "lookup_result" &&
+          reply.record.summary.session === session &&
+          reply.operation === operation
+        : reply.tag === "accepted" && reply.session === session && reply.operation === operation)
+    )
+      return pending();
+    this.#ports.write(key, JSON.stringify({ ...entry, request: undefined, done: true }));
+    return Response.json({ session_id: session });
+  }
+}
