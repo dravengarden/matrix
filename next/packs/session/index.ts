@@ -6,49 +6,31 @@ import { create, command, worker, settle, type Result } from "./session.ts";
 
 // A rejected turn must not look like a committed proposal. The host keeps the
 // input alongside this bounded diagnostic. Never echo prompt text into it.
-class Rejected {
-  readonly field: string;
-  readonly rule: string;
-  constructor(field: string, rule: string) {
-    this.field = field;
-    this.rule = rule;
-  }
-  refusal(): A.Refusal {
-    return Object.assign(new A.Refusal(), {
-      field: this.field,
-      rule: this.rule,
-    });
-  }
-}
 function read(data: string): unknown {
   return strictJson(data, 1048576, 24);
 }
-function reduce(
-  ctx: Context,
-  state: string,
-  input: A.T_Input,
-): Result | Rejected {
+function reduce(ctx: Context, state: string, input: A.T_Input): Result {
   if (state === "") {
     if (input.tag !== "message")
-      return new Rejected("input.tag", "Create the session first.");
+      return new S.Refusal("input.tag", "Create the session first.");
     const c = S.decodeCommand(read(input.payload));
     if (c instanceof S.Refusal || c.tag !== "create")
-      return new Rejected(
+      return new S.Refusal(
         "input.payload",
         "Expected a valid creation request.",
       );
     if (!c.provider.enabled || c.provider.digest.length !== 64)
-      return new Rejected(
+      return new S.Refusal(
         "provider",
         "An enabled provider with a pinned digest is required.",
       );
     if (c.first?.text.trim() === "")
-      return new Rejected("first.text", "A prompt needs text.");
+      return new S.Refusal("first.text", "A prompt needs text.");
     return create(ctx, c);
   }
   const s = S.decodeState(read(state));
   if (s instanceof S.Refusal)
-    return new Rejected(
+    return new S.Refusal(
       "state",
       "Session state is unreadable. Keep the prior record.",
     );
@@ -57,7 +39,7 @@ function reduce(
     case "message": {
       const c = S.decodeCommand(read(input.payload));
       return c instanceof S.Refusal
-        ? new Rejected(
+        ? new S.Refusal(
             "input.payload",
             "Unsupported or malformed session command.",
           )
@@ -83,17 +65,16 @@ function reduce(
 export function propose(raw: unknown, core: Core): A.T_Proposal | A.Refusal {
   try {
     const a = A.decodeActorInput(raw);
-    if (a instanceof A.Refusal) return a;
+    if (a instanceof A.Refusal) return new A.Refusal(a.field, a.rule);
     const result = reduce({ core, input: a.input_id }, a.state, a.input);
-    if (result instanceof Rejected) return result.refusal();
     if (result instanceof S.Refusal)
-      return new Rejected(
-        "turn",
-        "Invalid event, core reply or session limit.",
-      ).refusal();
+      return new A.Refusal(
+        result.field === "" ? "turn" : result.field,
+        result.rule,
+      );
     const state = JSON.stringify(result.state);
     if (new TextEncoder().encode(state).length > 1048576)
-      return new Rejected("state", "Session storage limit reached.").refusal();
+      return new A.Refusal("state", "Session storage limit reached.");
     const timers = result.effects.map((e) => ({
       due_ms: a.now_ms + 30000,
       timer: { tag: "timer", timer_id: e.effect_id, payload: e.kind },

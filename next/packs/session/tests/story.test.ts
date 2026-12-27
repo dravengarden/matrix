@@ -1,4 +1,7 @@
 // Story adapted from matrix/delivery-born-story at b47100cef542a3f6701dbfb97eb3c30a9b9db2e1.
+import manifest from "../manifest.json";
+import providers from "../providers.json";
+import { decodeManifest } from "../../../contract/contract.generated.ts";
 import { expect, test } from "bun:test";
 import {
   Refusal,
@@ -484,4 +487,20 @@ test("unsupported entry is refused before acceptance with a fixed reason", () =>
     "Unsupported or malformed session command.",
   );
   expect<unknown>(JSON.stringify(denied)).not.toContain("private words");
+});
+
+test("the manifest decodes and each configured provider runs the same story in isolation", () => {
+  expect<unknown>(decodeManifest(manifest)).toEqual(manifest);
+  expect<unknown>(providers.map((p) => p.enabled)).toEqual([true, false]);
+  for (const p of providers) {
+    const s = new Story();
+    const fixture = { ...provider, id: p.id };
+    const created = s.command({ ...create, provider: fixture });
+    expect<unknown>(created.effects[0]?.kind).toBe("start_worker");
+    s.result(s.data.cursor.attempt_id);
+    s.result(s.data.cursor.attempt_id);
+    s.event(finish, 1);
+    expect<unknown>(s.data.provider).toEqual(fixture);
+    expect<unknown>(s.data.prompts[0]?.reply).toBe("completed");
+  }
 });
