@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 pub(crate) struct Database {
     pub(crate) db: Connection,
     pub(crate) access: crate::attached::Access,
+    pub(crate) copying: Arc<Mutex<()>>,
     _dir: Held,
     witness: Witness,
     owners: crate::snapshots::Owners,
@@ -136,6 +137,7 @@ impl Journal {
             owners: owners.clone(),
             access: crate::attached::Access::install(&mut db)?,
             db,
+            copying: Arc::default(),
             _dir: dir,
             witness,
             blocked,

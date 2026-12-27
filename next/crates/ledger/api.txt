@@ -4,6 +4,8 @@ pub enum Cause { NotEvaluated, Failed, AnswerRefused, }
 pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held(String), Possible(Attempt), Recorded(Attempt, Outcome), }
 pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool>
 pub fn attempt(&self, key: &str) -> Result<Option<(String, Attempt, Option<Outcome>)>>
+pub fn backup(&self, directory: &Path) -> Result<PathBuf>
+pub fn blocked_message(&self) -> Option<&'static str>
 pub fn claim( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, ) -> Result<(Attempt, Effect)>
 pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_for( &mut self, turn: Turn, bindings: &[(&str, &str)], apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
@@ -12,6 +14,7 @@ pub fn create(path: &Path, witness: &Path) -> Result<Self>
 pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
 pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
+pub fn last_backup_ms(&self) -> Result<Option<u64>>
 pub fn needs_review(&self) -> bool
 pub fn next(&self, actor: &str, now_ms: u64) -> Result<Option<(String, Input)>>
 pub fn older(&self, account: &str) -> Result<Option<u64>>
