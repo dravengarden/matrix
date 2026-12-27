@@ -128,10 +128,19 @@ impl Pinned {
     }
 
     pub async fn turn(&self, actor: &str, input: &[u8]) -> Result<Proposal> {
+        Ok(self.evaluate(actor, input).await?.1)
+    }
+
+    pub(crate) fn check_actor(&self, actor: &str) -> Result<()> {
         ensure!(
             self.0.manifest.actors.iter().any(|a| a == actor),
             "undeclared actor"
         );
+        Ok(())
+    }
+
+    pub(crate) async fn evaluate(&self, actor: &str, input: &[u8]) -> Result<(String, Proposal)> {
+        self.check_actor(actor)?;
         let host = self.0.host.as_ref().context("no Pack")?;
         let mut host = host.try_lock().context("Pack busy")?;
         host.turn(input).await
@@ -145,7 +154,10 @@ impl Pinned {
 }
 
 #[derive(Default)]
-pub struct Catalog(RwLock<BTreeMap<String, Arc<Slot>>>);
+pub struct Catalog {
+    slots: RwLock<BTreeMap<String, Arc<Slot>>>,
+    pub(crate) lanes: crate::lanes::Lanes,
+}
 
 impl Catalog {
     /// Runtime grants must come from native policy for the approved digest.
@@ -194,7 +206,7 @@ impl Catalog {
 
     pub fn pin(&self, id: &str) -> Result<Pinned> {
         let slots = self
-            .0
+            .slots
             .read()
             .map_err(|_| anyhow::anyhow!("catalog unavailable"))?;
         Ok(Pinned(slots.get(id).context("plugin unavailable")?.clone()))
@@ -206,7 +218,7 @@ impl Catalog {
 
     fn change(&self, id: &str, current: Option<&str>, next: Option<Arc<Slot>>) -> Result<()> {
         let mut slots = self
-            .0
+            .slots
             .write()
             .map_err(|_| anyhow::anyhow!("catalog unavailable"))?;
         let old = slots.get(id);

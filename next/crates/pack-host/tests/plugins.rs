@@ -246,3 +246,191 @@ async fn external_program_uses_only_its_directory() -> Result<()> {
     );
     Ok(())
 }
+
+mod ordering {
+    use super::*;
+    use actor_contract::{Commit, Ledger, Turn};
+    use pack_host::{Priority, Snapshot, TurnHost};
+    use std::sync::{Arc, Mutex, mpsc};
+    use tokio::sync::oneshot;
+
+    #[derive(Default)]
+    struct Rows {
+        reads: usize,
+        commits: usize,
+        effects: usize,
+        publications: usize,
+    }
+
+    struct Pause {
+        entered: oneshot::Sender<()>,
+        resume: mpsc::Receiver<()>,
+    }
+
+    impl Pause {
+        fn wait(self) {
+            self.entered.send(()).unwrap();
+            self.resume.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+    }
+
+    struct Fake {
+        rows: Arc<Mutex<Rows>>,
+        result: Commit,
+        during_commit: Option<Pause>,
+        during_publication: Option<Pause>,
+    }
+
+    impl Fake {
+        fn new(rows: &Arc<Mutex<Rows>>, result: Commit) -> Self {
+            Self {
+                rows: rows.clone(),
+                result,
+                during_commit: None,
+                during_publication: None,
+            }
+        }
+    }
+
+    impl TurnHost for Fake {
+        fn prepare(&mut self, key: &str, digest: &str) -> Result<Option<Snapshot>> {
+            assert_eq!(key, "item");
+            assert_eq!(digest.len(), 64);
+            let mut rows = self.rows.lock().unwrap();
+            rows.reads += 1;
+            Ok((rows.effects == 0).then(|| Snapshot {
+                input: input("request"),
+                source_pos: 11,
+                expected_rev: 7,
+            }))
+        }
+
+        fn after_commit(&mut self) {
+            if let Some(pause) = self.during_publication.take() {
+                pause.wait();
+            }
+            self.rows.lock().unwrap().publications += 1;
+        }
+    }
+
+    impl Ledger for Fake {
+        type Error = anyhow::Error;
+
+        fn commit(&mut self, turn: Turn) -> Result<Commit> {
+            assert_eq!(
+                (turn.actor.as_str(), turn.input_id.as_str()),
+                ("item", "request")
+            );
+            assert_eq!((turn.source_pos, turn.expected_rev), (11, 7));
+            assert_eq!(turn.proposal.effects.len(), 1);
+            if let Some(pause) = self.during_commit.take() {
+                pause.wait();
+            }
+            let mut rows = self.rows.lock().unwrap();
+            rows.commits += 1;
+            if self.result == Commit::Committed {
+                rows.effects += turn.proposal.effects.len();
+            }
+            Ok(self.result.clone())
+        }
+    }
+
+    async fn installed() -> Result<(Arc<Catalog>, String)> {
+        let catalog = Arc::new(Catalog::default());
+        let dir = tempfile::tempdir()?;
+        directory(dir.path(), "p", "one", "1", &["publish"])?;
+        let digest = install(&catalog, Directory::read(dir.path())?, None).await?;
+        Ok((catalog, digest))
+    }
+
+    #[tokio::test]
+    async fn only_fresh_commits_publish_and_replay_skips_evaluation() -> Result<()> {
+        let (catalog, _) = installed().await?;
+        let rows = Arc::new(Mutex::new(Rows::default()));
+        for result in [Commit::Stale, Commit::AlreadyApplied, Commit::Committed] {
+            assert_eq!(
+                catalog
+                    .run(
+                        "p",
+                        "demo",
+                        "item",
+                        Priority::Foreground,
+                        Fake::new(&rows, result.clone())
+                    )
+                    .await?,
+                result
+            );
+        }
+        assert_eq!(
+            catalog
+                .run(
+                    "p",
+                    "demo",
+                    "item",
+                    Priority::Foreground,
+                    Fake::new(&rows, Commit::Committed)
+                )
+                .await?,
+            Commit::AlreadyApplied
+        );
+        let r = rows.lock().unwrap();
+        assert_eq!(
+            (r.reads, r.commits, r.effects, r.publications),
+            (4, 3, 1, 1)
+        );
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn cancellation_holds_lane_and_version_through_publication() -> Result<()> {
+        let (catalog, digest) = installed().await?;
+        let rows = Arc::new(Mutex::new(Rows::default()));
+        let mut first = Fake::new(&rows, Commit::Committed);
+        let (enter, committing) = oneshot::channel();
+        let (resume, recv) = mpsc::channel();
+        first.during_commit = Some(Pause {
+            entered: enter,
+            resume: recv,
+        });
+        let (enter, mut publishing) = oneshot::channel();
+        let (finish, recv) = mpsc::channel();
+        first.during_publication = Some(Pause {
+            entered: enter,
+            resume: recv,
+        });
+        let c = catalog.clone();
+        let task = tokio::spawn(async move {
+            c.run("p", "demo", "item", Priority::Background, first)
+                .await
+        });
+        committing.await?;
+        task.abort();
+        assert!(task.await.unwrap_err().is_cancelled());
+        let mut second = Box::pin(catalog.run(
+            "p",
+            "demo",
+            "item",
+            Priority::Foreground,
+            Fake::new(&rows, Commit::Committed),
+        ));
+        for stage in ["commit", "publication"] {
+            assert!(catalog.remove("p", &digest).is_err(), "{stage}");
+            assert!(
+                tokio::time::timeout(Duration::from_millis(40), &mut second)
+                    .await
+                    .is_err(),
+                "{stage}"
+            );
+            assert_eq!(rows.lock().unwrap().reads, 1);
+            if stage == "commit" {
+                resume.send(())?;
+                (&mut publishing).await?;
+            }
+        }
+        finish.send(())?;
+        assert_eq!(second.await?, Commit::AlreadyApplied);
+        assert_eq!(rows.lock().unwrap().publications, 1);
+        catalog.remove("p", &digest)?;
+        Ok(())
+    }
+}

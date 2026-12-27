@@ -9,6 +9,10 @@
 //! An exclusive input boundary for one Pack. The caller owns commits and effects.
 //! A stopped isolate never causes an input to be tried automatically.
 mod contract;
+mod lanes;
+mod turn;
+pub use lanes::Priority;
+pub use turn::{Snapshot, TurnHost};
 mod plugins;
 pub use plugins::{Catalog, Directory, Pinned};
 mod runtime;
@@ -111,8 +115,8 @@ impl Host {
         Ok(())
     }
 
-    async fn turn(&mut self, input: &[u8]) -> Result<Proposal> {
-        check_input(input, self.limits)?;
+    async fn turn(&mut self, input: &[u8]) -> Result<(String, Proposal)> {
+        let id = check_input(input, self.limits)?;
         // Own the child across await. Cancellation or timeout drops and kills it.
         let mut isolate = self.isolate.take().context("Pack stopped")?;
         let bytes = timeout(
@@ -122,11 +126,11 @@ impl Host {
         .await
         .context("Pack timeout")??;
         self.isolate = Some(isolate);
-        self.runtime.answer(bytes)
+        Ok((id, self.runtime.answer(bytes)?))
     }
 }
 
-fn check_input(input: &[u8], limits: Limits) -> Result<()> {
+fn check_input(input: &[u8], limits: Limits) -> Result<String> {
     ensure!(input.len() <= limits.bytes, "oversized Pack input");
     contract::input(input)
 }
