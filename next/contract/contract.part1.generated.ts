@@ -543,6 +543,27 @@ export function decodeEvents(raw: unknown): T_Events | Refusal {
   return values;
 }
 
+export type T_HeldTag = "held";
+
+export function decodeHeldTag(raw: unknown): T_HeldTag | Refusal {
+  return raw === "held" ? raw : refusal;
+}
+
+export type T_Held = { readonly tag: T_HeldTag; readonly reason: T_Reason };
+
+export function decodeHeld(raw: unknown): T_Held | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "reason"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeHeldTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeReason(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { tag: v_tag, reason: v_reason };
+}
+
 export type T_LogText = string & { readonly [brand]: "Actor.LogText" };
 
 export function isLogText(raw: unknown): raw is T_LogText {
@@ -660,6 +681,12 @@ export function decodePage(raw: unknown): T_Page | Refusal {
   return { cursor: v_cursor, events: v_events };
 }
 
+export type T_PlainPromptState = "waiting" | "being_sent" | "running" | "answered" | "ended_without_reply" | "not_sent" | "unknown";
+
+export function decodePlainPromptState(raw: unknown): T_PlainPromptState | Refusal {
+  return raw === "waiting" || raw === "being_sent" || raw === "running" || raw === "answered" || raw === "ended_without_reply" || raw === "not_sent" || raw === "unknown" ? raw : new Refusal("", "waiting | being_sent | running | answered | ended_without_reply | not_sent | unknown", raw);
+}
+
 export type T_PromptRef = { readonly prompt: T_Id; readonly text_id: T_Id };
 
 export function decodePromptRef(raw: unknown): T_PromptRef | Refusal {
@@ -675,10 +702,15 @@ export function decodePromptRef(raw: unknown): T_PromptRef | Refusal {
   return { prompt: v_prompt, text_id: v_text_id };
 }
 
-export type T_PromptState = "waiting" | "being_sent" | "running" | "answered" | "ended_without_reply" | "not_sent" | "unknown";
+export type T_PromptState = T_PlainPromptState | T_Held;
 
 export function decodePromptState(raw: unknown): T_PromptState | Refusal {
-  return raw === "waiting" || raw === "being_sent" || raw === "running" || raw === "answered" || raw === "ended_without_reply" || raw === "not_sent" || raw === "unknown" ? raw : new Refusal("", "waiting | being_sent | running | answered | ended_without_reply | not_sent | unknown", raw);
+  if (typeof raw === "string") return decodePlainPromptState(raw);
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "held": return decodeHeld(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
 }
 
 export type T_Schedule = { readonly due_ms: T_Number; readonly timer: T_Timer };
@@ -755,28 +787,4 @@ export type T_ResumeTag = "resume";
 
 export function decodeResumeTag(raw: unknown): T_ResumeTag | Refusal {
   return raw === "resume" ? raw : refusal;
-}
-
-export type T_Resume = { readonly tag: T_ResumeTag; readonly operation: T_Id; readonly session: T_Id };
-
-export function decodeResume(raw: unknown): T_Resume | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeResumeTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  return { tag: v_tag, operation: v_operation, session: v_session };
-}
-
-export type T_StartState = "held" | "waiting" | "starting" | "ready" | "refused" | "unknown";
-
-export function decodeStartState(raw: unknown): T_StartState | Refusal {
-  return raw === "held" || raw === "waiting" || raw === "starting" || raw === "ready" || raw === "refused" || raw === "unknown" ? raw : new Refusal("", "held | waiting | starting | ready | refused | unknown", raw);
 }
