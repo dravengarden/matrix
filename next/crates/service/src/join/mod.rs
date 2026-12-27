@@ -259,10 +259,15 @@ impl Joined {
         };
         self.wake_dispatch();
         let drain = async {
+            let mut head = None;
             loop {
                 let next = done.notified();
-                if self.db.next(actor, (self.now)())?.is_none() {
+                let Some((id, _)) = self.db.next(actor, (self.now)())? else {
                     return Ok::<_, anyhow::Error>(());
+                };
+                // One pass takes one input. Another can fall due during it.
+                if head.replace(id.clone()).is_some_and(|last| last != id) {
+                    self.wake_dispatch();
                 }
                 next.await;
             }
@@ -711,6 +716,41 @@ impl Joined {
             problem("operation", &rule.chars().take(256).collect::<String>(), "")
         })
     }
+}
+
+#[tokio::test]
+async fn a_command_waits_for_every_due_input() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let input = serde_json::to_vec(&json!({"tag":"timer","timer_id":"t","payload":"start"}))?;
+    let raw = rusqlite::Connection::open(dir.path().join("db/ledger.sqlite"))?;
+    for id in ["first", "second"] {
+        raw.execute(
+            "INSERT INTO deliveries(recipient,input_id,due_at_ms,payload) VALUES('session/n-a',?,0,?)",
+            (id, &input),
+        )?;
+    }
+    let service = Arc::new(Joined::new(db, Arc::default(), "one".into()).hosted("one"));
+    // Like the dispatcher: a pass takes one input, then only a wake starts the next.
+    let dispatcher = tokio::spawn({
+        let service = service.clone();
+        async move {
+            loop {
+                service.dispatch.notified().await;
+                raw.execute(
+                    "UPDATE deliveries SET parked=1 WHERE id=(SELECT MIN(id) FROM deliveries WHERE parked=0)",
+                    [],
+                )?;
+                service.recovered();
+            }
+            #[allow(unreachable_code)]
+            Ok::<_, anyhow::Error>(())
+        }
+    });
+    let waited = service.wait_for_input("session/n-a").await;
+    dispatcher.abort();
+    waited
 }
 
 #[tokio::test]
