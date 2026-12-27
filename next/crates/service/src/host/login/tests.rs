@@ -662,3 +662,53 @@ fn google_challenge_is_local_to_one_machine_and_account() -> Result<()> {
     assert_eq!(n.get(), 1);
     Ok(())
 }
+
+#[test]
+fn placed_checks_the_registered_vendor_and_shares_the_relay() -> Result<()> {
+    use crate::join::ProviderKind;
+    use machine_link::Ledger;
+    let root = tempfile::tempdir()?;
+    let (mut route, db) = fixture(root.path())?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx|{
+ for (session,digest) in [("n-a","google"),("n-b","codex")] {
+ let reg=json!({"scope":"scope","owner":{"Agent":"creator"},"provider":"codex","digest":digest,"creation":"setup"});
+ tx.execute("INSERT INTO service_sessions VALUES(?,?)",(session,serde_json::to_vec(&reg)?))?;
+ }
+ Ok(())
+ })?;
+    route.service = route
+        .service
+        .with_provider_kinds([
+            ("google".into(), ProviderKind::Antigravity),
+            ("codex".into(), ProviderKind::Codex),
+        ])
+        .with_execution(crate::execution::Target {
+            service: "service".into(),
+            worker: "node".into(),
+            code: "code".into(),
+            workspace: "project".into(),
+            source_path: "/project".into(),
+            executor_digest: format!("sha256:{}", "a".repeat(64)),
+        })?;
+    let adapter = super::super::Adapter {
+        machine: "node".into(),
+        db,
+        auth: route.authority.clone(),
+        execution: route.service.execution.clone(),
+        routes: [("scope".into(), route)].into(),
+    };
+    assert_eq!(
+        adapter.plugin_vendor("n-a").unwrap(),
+        Some(machine_link::Vendor::Google)
+    );
+    assert!(adapter.execution().unwrap().code_only("code"));
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-b".into(),
+        provider: "codex".into(),
+        ..Default::default()
+    };
+    // Offline code Machine must not fall back to an unbound local launch.
+    assert!(adapter.place("node", &mut launch).is_err());
+    Ok(())
+}

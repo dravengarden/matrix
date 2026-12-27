@@ -315,7 +315,7 @@ async fn refused_answer_pauses_only_its_queue_across_restart() -> Result<()> {
     );
     let f = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
     for _ in 0..2 {
-        assert!(adapter.refusal("node", &f).unwrap().is_none());
+        assert!(adapter.refusals("node", &f).unwrap().is_empty());
     }
     adapter.bind(&old, Some(&v), None).unwrap();
     drop(adapter);

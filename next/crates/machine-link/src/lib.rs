@@ -83,21 +83,12 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
-    fn execution(&self) -> Option<Arc<dyn Execution>> {
-        None
-    }
-    fn place(&self, _machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
-        if launch.execution_binding.is_some() {
-            return Err(Error::Untrusted);
-        }
-        Ok(())
-    }
+    fn execution(&self) -> Option<Arc<dyn Execution>>;
+    fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error>;
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
-    fn plugin_vendor(&self, _session: &str) -> Result<Option<Vendor>, Error> {
-        Ok(None)
-    }
+    fn plugin_vendor(&self, session: &str) -> Result<Option<Vendor>, Error>;
     fn register_check(&self, _check: CheckGone) {}
     fn late(&self, _session: &str, _epoch: &str, _text: &str) -> Result<bool, Error> {
         Ok(false)
@@ -127,11 +118,11 @@ pub trait Ledger: Send {
     fn admission(&self, request: &Request) -> Result<Admission, Error>;
     /// Classify against the pinned program rules. Check the source and
     /// placement, never interpret an arbitrary error string as authority.
-    fn refusal(
+    fn refusals(
         &self,
         machine: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, Signal)>, Error>;
+    ) -> Result<Vec<(String, Signal)>, Error>;
     fn pending_report(&self) -> Result<Option<PendingReport>, Error>;
     fn reported(&mut self, report: &PendingReport) -> Result<(), Error>;
     fn bind(

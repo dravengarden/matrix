@@ -587,11 +587,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         .map_err(|_| Error::Account)?;
         Ok(())
     }
-    fn refusal(
+    fn refusals(
         &self,
         machine: &str,
         frame: &machine_wire::MachineFrame,
-    ) -> Result<Option<(String, ac::Signal)>, Error> {
+    ) -> Result<Vec<(String, ac::Signal)>, Error> {
         let scope = &self.service.scope;
         let Some(report) = super::account::classify(
             self,
@@ -630,12 +630,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             },
         )?
         else {
-            return Ok(None);
+            return Ok(Vec::new());
         };
         if report.stop_workers {
             self.route.stop_workers(scope);
         }
-        Ok(Some((scope.clone(), report.signal)))
+        Ok(vec![(scope.clone(), report.signal)])
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         let scope = &self.service.scope;

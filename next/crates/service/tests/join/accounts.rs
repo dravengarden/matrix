@@ -377,3 +377,84 @@ async fn other_google_account_needs_its_machine_floor() -> Result<()> {
     assert_eq!(command["session"]["session_id"], "n-a");
     host.stop().await
 }
+
+const REFUSAL: &str = r#"Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#;
+
+fn crashed(start: &Value) -> Value {
+    let mut w = snapshot(start);
+    w["worker_epoch"] = json!(format!("broker-{}", w["session_id"].as_str().unwrap()));
+    w["state"] = json!("crashed");
+    w["last_runtime_seq"] = json!(0);
+    w["exit_detail"] = json!(REFUSAL);
+    w
+}
+
+async fn single_refusal(ack: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), false)?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut ws, false).await?;
+    let a = start(&host, &mut ws, "n-a", true, UUID).await?;
+    let refusal = if ack {
+        json!({"type":"command_ack","session_id":"n-a","command_id":"ensure:n-a","accepted":false,"reason":REFUSAL})
+    } else {
+        json!({"type":"snapshot","worker":crashed(&a)})
+    };
+    send(&mut ws, refusal).await?;
+    wait_holds(&host).await?;
+    assert_eq!(
+        other(&host, json!({"tag":"status"})).await?["holds"],
+        json!([])
+    );
+    start(&host, &mut ws, "n-b", true, SECOND).await?;
+    host.stop().await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn refused_ack_holds_only_its_account() -> Result<()> {
+    single_refusal(true).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn refused_snapshot_holds_only_its_account() -> Result<()> {
+    single_refusal(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn refused_welcome_holds_both_accounts() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = pair(root.path(), false)?;
+    let host = Process::start(&path).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    other(&host, json!({"tag":"open","number":1,"approval":"allowed"})).await?;
+    adopt(&host, &mut ws, false).await?;
+    let a = start(&host, &mut ws, "n-a", true, UUID).await?;
+    let b = start(&host, &mut ws, "n-b", true, SECOND).await?;
+    drop(ws);
+    timeout(Duration::from_secs(3), async {
+        while host.health().await.unwrap()["machine_away_since_ms"]["fixture"].is_null() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    let mut ws = prove_on(&host, &key, &enc, false, "fixture").await?;
+    let hello = read(&mut ws).await?;
+    read(&mut ws).await?;
+    let mut inv = frame("runtime");
+    inv["frame"]["controller_epoch"] = hello["controller_epoch"].clone();
+    inv["frame"]["workers"] = json!([crashed(&b), crashed(&a)]);
+    ws.send(Message::Text(inv.to_string().into())).await?;
+    wait_holds(&host).await?;
+    assert!(
+        !other(&host, json!({"tag":"status"})).await?["holds"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    host.stop().await
+}

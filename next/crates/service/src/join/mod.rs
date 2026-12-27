@@ -65,7 +65,7 @@ pub struct Joined {
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
-    execution: Option<Arc<crate::execution::Network>>,
+    pub(crate) execution: Option<Arc<crate::execution::Network>>,
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq)]

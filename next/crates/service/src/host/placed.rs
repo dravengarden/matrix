@@ -7,6 +7,7 @@ use machine_wire::{Frame, MachineFrame, WorkerSnapshot};
 use std::collections::BTreeMap;
 pub(in crate::host) struct Placed {
     pub machine: String,
+    pub execution: Option<Arc<crate::execution::Network>>,
     pub routes: BTreeMap<String, Route>,
     pub db: Journal,
     pub auth: Arc<Authority>,
@@ -82,15 +83,62 @@ impl Ledger for Placed {
     fn preflight(&self, k: &str, a: &ac::Attempt) -> Result<(), Error> {
         self.lane(k)?.preflight(k, a)
     }
-    fn refusal(&self, m: &str, f: &MachineFrame) -> Result<Option<(String, ac::Signal)>, Error> {
-        if let MachineFrame::Runtime {
-            frame: Frame::WorkerEvent { session_id, .. },
-        } = f
-            && let Some(l) = self.lookup(session_id)?
-        {
-            return l.refusal(m, f);
+    fn plugin_vendor(&self, session: &str) -> Result<Option<machine_link::Vendor>, Error> {
+        match self.lookup(session)? {
+            Some(l) => l.plugin_vendor(session),
+            None => Ok(None),
         }
-        Ok(None)
+    }
+    fn execution(&self) -> Option<Arc<dyn machine_link::Execution>> {
+        self.execution
+            .clone()
+            .map(|n| n as Arc<dyn machine_link::Execution>)
+    }
+    fn place(&self, machine: &str, launch: &mut StartSession) -> Result<(), Error> {
+        if machine != self.machine {
+            return Err(Error::Untrusted);
+        }
+        self.session(&launch.session_id)?.place(machine, launch)
+    }
+    fn refusals(&self, m: &str, f: &MachineFrame) -> Result<Vec<(String, ac::Signal)>, Error> {
+        if m != self.machine {
+            return Err(Error::Untrusted);
+        }
+        let MachineFrame::Runtime { frame } = f else {
+            return Ok(Vec::new());
+        };
+        let id = match frame {
+            Frame::WorkerEvent { session_id, .. } => session_id,
+            // The lane verifies the exact ensure id and the persisted start.
+            Frame::CommandAck {
+                session_id,
+                command_id,
+                accepted: false,
+                ..
+            } if command_id == &format!("ensure:{session_id}") => session_id,
+            Frame::Snapshot { worker } => &worker.session_id,
+            Frame::Welcome { workers, .. } => {
+                let mut reports = Vec::new();
+                for w in workers {
+                    if w.state == machine_wire::WorkerState::Crashed
+                        && let Some(l) = self.lookup(&w.session_id)?
+                    {
+                        let snapshot = MachineFrame::Runtime {
+                            frame: Frame::Snapshot {
+                                worker: Box::new(w.clone()),
+                            },
+                        };
+                        reports.extend(l.refusals(m, &snapshot)?);
+                    }
+                }
+                return Ok(reports);
+            }
+            _ => return Ok(Vec::new()),
+        };
+        match self.lookup(id)? {
+            Some(l) => l.refusals(m, f),
+            None => Ok(Vec::new()),
+        }
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         for r in self.routes.values() {

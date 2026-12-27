@@ -495,8 +495,10 @@ fn refusal_scope() -> Result<()> {
         let raw = event(0, data);
         let frame = machine_wire::decode_from(machine_wire::FromPeer::Machine, &raw).unwrap();
         adapter
-            .refusal("node", &frame)
+            .refusals("node", &frame)
             .unwrap()
+            .into_iter()
+            .next()
             .map(|(account, signal)| (account, signal.name))
     };
     let end = |name: &str| {

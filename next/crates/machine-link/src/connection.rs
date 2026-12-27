@@ -531,13 +531,13 @@ impl<L: Ledger> Inner<L> {
         }
         // Even a sealed epoch can report a refusal. Fence the account before
         // consuming the event as late evidence or advancing its stream.
-        if let Ok(ref decoded) = frame
-            && let Some((account, signal)) = self.ledger.refusal(&self.machine, decoded)?
-        {
-            self.ledger
-                .authority()
-                .signal(&account, signal)
-                .map_err(|_| Error::Account)?;
+        if let Ok(ref decoded) = frame {
+            for (account, signal) in self.ledger.refusals(&self.machine, decoded)? {
+                self.ledger
+                    .authority()
+                    .signal(&account, signal)
+                    .map_err(|_| Error::Account)?;
+            }
         }
         if let Ok(MachineFrame::Runtime {
             frame:

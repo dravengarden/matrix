@@ -282,6 +282,9 @@ pub(super) fn connect(
     let authority = Arc::new(Authority::new(store, time.clone()));
     let mut routes = std::collections::BTreeMap::new();
     let mut members = std::collections::BTreeMap::new();
+    // Worker and code connections must share one router, including on a
+    // Machine with no local account routes.
+    let mut execution = None;
     for (scope, a) in configured {
         let provider = a.provider.clone();
         let machine = a.place.machine.clone();
@@ -335,10 +338,17 @@ pub(super) fn connect(
                 StartGate::Open
             });
 
-        let service = match &cfg.execution {
-            Some(target) if !db.needs_review() => service.with_execution(target.clone())?,
-            _ => service,
-        };
+        let mut service = service;
+        if let Some(target) = &cfg.execution
+            && !db.needs_review()
+        {
+            if execution.is_none() {
+                service = service.with_execution(target.clone())?;
+                execution = service.execution.clone();
+            } else {
+                service.execution = execution.clone();
+            }
+        }
         members.insert(scope.clone(), (provider, service.clone()));
         routes.insert(
             scope.clone(),
@@ -358,6 +368,7 @@ pub(super) fn connect(
         .with_clock(now)
         .directory(members);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
+        execution: execution.clone(),
         machine: id.into(),
         db: db.clone(),
         auth: authority.clone(),
