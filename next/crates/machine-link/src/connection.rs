@@ -45,6 +45,13 @@ struct Candidate {
     created: Instant,
 }
 
+// A broker placeholder may replace a crashed worker in the inventory.
+// Evidence that this launch could have run must outlive that snapshot.
+struct SentStart {
+    attempt: String,
+    saw_worker: bool,
+}
+
 pub(super) struct Inner<L> {
     pub ledger: L,
     machine: String,
@@ -59,7 +66,7 @@ pub(super) struct Inner<L> {
     evidence: absence::Evidence,
     phase: Phase,
     tested_build: bool,
-    starts: BTreeMap<String, String>,
+    starts: BTreeMap<String, SentStart>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
     controls: std::collections::VecDeque<delivery::Control>,
@@ -396,6 +403,9 @@ impl<L: Ledger> Inner<L> {
         if old.previous_worker.as_ref() == Some(&worker.worker_epoch) {
             return Ok(());
         }
+        if let Some(start) = self.starts.get_mut(&id) {
+            start.saw_worker = true;
+        }
         self.invalidate(&id);
         if worker.worker_epoch.is_empty()
             || self.workers.get(&id).is_some_and(|prior| {
@@ -609,6 +619,9 @@ impl<L: Ledger> Inner<L> {
         event: Option<&machine_wire::RuntimeEvent>,
         text: &str,
     ) -> Result<(), Error> {
+        if let Some(start) = self.starts.get_mut(&session_id) {
+            start.saw_worker = true;
+        }
         let Some(worker) = self.workers.get_mut(&session_id) else {
             return self.ledger.keep(text);
         };
