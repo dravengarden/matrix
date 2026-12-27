@@ -10,9 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type PageOffer = "rename" | "trash";
 type Offer = RowOffer | PageOffer;
@@ -39,7 +39,7 @@ export const SERVICE_RULES = {
   },
   // The delivery menu targets a turn the old way. The new Matrix has a button.
   "delivery.steer": { scope: "session", reason: "Use the Steer button beside the message" },
-  "composer.slash": session,
+  "composer.slash": { scope: "session", offer: "commands" },
   "composer.mention": { scope: "session", offer: "files" },
   "composer.sendFirst": session,
   "composer.checkpoint": session,
@@ -126,6 +126,7 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   steer: (row) => Boolean(row.next_steer_prompt?.trim()),
   queue: (row) => row.next_queue !== undefined,
   files: (row) => row.next_files === true,
+  commands: (row) => Array.isArray(row.next_commands),
 };
 
 /** Why the function is held, or undefined when it works. */
@@ -140,6 +141,9 @@ export function heldReason(
   if (rule.offer === "rename" || rule.offer === "trash") {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
+  // The service offers them, only this session has none yet.
+  if (rule.offer === "commands" && typeof offers?.next_commands === "string")
+    return offers.next_commands;
   return rule.reason ?? SERVICE_LATER;
 }
 

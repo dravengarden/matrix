@@ -50,7 +50,9 @@ pub(super) fn index(
     tx.execute("INSERT INTO service_frames
         SELECT ?1,(SELECT coalesce(max(position),0)+1 FROM service_frames WHERE session=?1),?2,?3,?4,
         CASE WHEN json_valid(frame) THEN CASE json_extract(frame,'$.frame.event.event')
-          WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options' END END
+          WHEN 'context_usage' THEN 'context_usage' WHEN 'config_options' THEN 'config_options'
+          WHEN 'update' THEN CASE json_extract(frame,'$.frame.event.update.sessionUpdate')
+            WHEN 'available_commands_update' THEN 'available_commands' END END END
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
     Ok(())

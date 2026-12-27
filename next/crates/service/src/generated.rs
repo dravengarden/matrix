@@ -4166,6 +4166,8 @@ pub struct Summary {
     pub trashed_ms: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub files: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commands: Option<Count>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -4207,6 +4209,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trashed_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             files: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            commands: Option<Count>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -4287,6 +4291,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             }
         }
 
+        for value in wire.commands.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.commands: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.title.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Summary.title: expected length <= 512, got {:?}",
@@ -4382,6 +4394,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             mode: wire.mode,
             trashed_ms: wire.trashed_ms,
             files: wire.files,
+            commands: wire.commands,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,

@@ -87,7 +87,12 @@ export function slashCompletionSource(
       from: match.from,
       to: match.to,
       filter: false,
-      options: cmds.map((c) => ({
+      options: cmds.map((c) => c.held ? {
+        label: c.name ? `/${c.name}` : c.held,
+        ...(c.name && { detail: c.held }),
+        type: HELD,
+        apply: closeCompletion,
+      } : ({
         label: `/${c.name}`,
         detail: c.description,
         apply: (

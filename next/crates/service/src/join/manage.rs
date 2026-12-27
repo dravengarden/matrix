@@ -8,6 +8,8 @@ use rusqlite::{OptionalExtension, Transaction};
 pub(crate) struct Offers {
     pub rename: bool,
     pub trash: bool,
+    /// The commands a worker names.
+    pub commands: bool,
     /// Machines which can search file names.
     pub files: std::collections::BTreeSet<String>,
 }

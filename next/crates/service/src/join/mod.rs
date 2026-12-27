@@ -10,6 +10,7 @@ mod actor;
 mod answers;
 mod anyway;
 mod body;
+mod commands;
 mod dismiss;
 mod dispatch;
 mod machine;
@@ -429,6 +430,7 @@ impl Joined {
             );
             self.check_provider(reg)?;
         }
+        self.check_command(reg, request)?;
         let by = caller.sender();
         let more = self.prepare_more(&caller, request)?;
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;

@@ -149,6 +149,7 @@ impl Joined {
             ensure!(same,"operation conflict");return Ok(receipt)
         }
         let reg = self.registration(s)?;
+        self.check_text(&reg, &q.text)?;
         ensure!(
             !q.text.trim_start().starts_with('/')
                 && self

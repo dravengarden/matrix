@@ -241,6 +241,21 @@ silent or refusing Machine gives a reason after at most four seconds, and a
 search never waits before a prompt. Nothing is stored, so an earlier release
 only needs a configuration without the list.
 
+## Commands of the worker
+
+The optional top-level `slash_commands` flag defaults to false. With it the
+summary of a Codex session has `commands`, the transcript position of the
+newest command list its worker has named, and zero before the first one. Like
+`files` it is given only to a caller which names it in `matrix-reads`. The page
+reads that one frame and offers the commands. A chosen one is an ordinary
+prompt.
+
+A prompt, first text, replacement or addition that starts with `/logout` or
+`/mcp` is refused for a Codex session, also without the flag and also from an
+agent, since the worker would sign out or could start a sign-in. An earlier
+release ignores the mark of these frames, and a later start marks those which
+it has written.
+
 ## Account placement
 
 The required top-level `service_id` fixes the enrollment identity independently

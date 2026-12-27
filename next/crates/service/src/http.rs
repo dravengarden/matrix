@@ -151,5 +151,8 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("files") {
             row.files = None;
         }
+        if !reads("commands") {
+            row.commands = None;
+        }
     }
 }

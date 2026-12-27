@@ -30,7 +30,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files";
+const READS = "files,commands";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -118,7 +118,7 @@ export class Service {
   /** Newest frames without a range, older ones before a position, new ones after it. */
   async transcript(
     session: string,
-    range: { readonly after?: number; readonly before?: number },
+    range: { readonly after?: number; readonly before?: number; readonly limit?: number },
   ): Promise<Page> {
     const ask = decodeTranscriptAsk({ session, limit: 128, ...range });
     if (

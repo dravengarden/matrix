@@ -38,6 +38,8 @@ pub struct Config {
     pub(super) trash: bool,
     #[serde(default)]
     pub(super) steer: bool,
+    #[serde(default)]
+    pub(super) slash_commands: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
@@ -98,6 +100,7 @@ impl Config {
         crate::join::manage::Offers {
             rename: self.rename,
             trash: self.trash,
+            commands: self.slash_commands,
             files: self.file_search.clone(),
         }
     }

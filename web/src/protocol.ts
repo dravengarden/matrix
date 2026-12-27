@@ -428,6 +428,8 @@ export interface PlanEntry {
 export interface AvailableCommand {
   name: string;
   description: string;
+  /** Why it is listed but cannot be chosen. */
+  held?: string;
 }
 
 export interface PermissionOption {

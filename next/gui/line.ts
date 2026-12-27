@@ -1,4 +1,5 @@
 import { Actions, type Outcome } from "./actions.ts";
+import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
@@ -125,6 +126,7 @@ export class Matrix {
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
   readonly #actions: Actions;
+  readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
@@ -138,6 +140,11 @@ export class Matrix {
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
+    this.#commands = new Commands(service, (session) => {
+      const summary = this.#sessions.get(session)?.record?.summary;
+      if (summary !== undefined)
+        this.#send?.({ type: "session_updated", session: this.#meta(summary) });
+    });
   }
 
   #known(session: string): Known {
@@ -236,6 +243,7 @@ export class Matrix {
     return {
       ...this.#actions.show(summary),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
+      ...this.#commands.show(summary, this.#opened.has(summary.session)),
       id: summary.session,
       provider: summary.provider,
       machine_id: "local",

@@ -105,7 +105,12 @@ export function slashOptions(commands: AvailableCommand[], query: string): Picke
   const q = query.toLowerCase();
   return commands
     .filter((c) => c.name.toLowerCase().includes(q))
-    .map((c) => ({
+    .map((c) => c.held ? {
+      apply: `/${c.name} `,
+      primary: c.name ? `/${c.name}` : c.held,
+      ...(c.name && { secondary: c.held }),
+      held: true,
+    } : ({
       apply: `/${c.name} `,
       primary: `/${c.name}`,
       secondary: c.description,

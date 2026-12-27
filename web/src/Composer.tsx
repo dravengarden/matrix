@@ -1,3 +1,5 @@
+import { joinedSession } from "./joinedSession";
+import { sessionCommands, useSessionMeta } from "./service/sessionOffers";
 import { isBtwCommand } from "./btw/btwActions";
 import { btwCommands } from "./composerCompletions";
 import { useBtwCaps } from "./btw/useBtwSession";
@@ -395,7 +397,9 @@ export function ComposerWorkspace({
   // agent-advertised `/` commands through a thunk; `@` files come from the
   // daemon's `/api/sessions/{id}/files` search.
   const btwSupported = useBtwCaps(sessionId)?.supported;
-  const availableCommands = btwCommands(mergeMatrixSkillCommands(timelineState.availableCommands), btwSupported);
+  const advertised = btwCommands(mergeMatrixSkillCommands(timelineState.availableCommands), btwSupported);
+  const row = useSessionMeta(sessionId);
+  const availableCommands = joinedSession(sessionId) ? sessionCommands(sessionId, row) : advertised;
 
   // Session-lifecycle one-tap actions (Compact / Clear). Resolved per agent from
   // the agent's advertised command list + a provider default (see
@@ -417,7 +421,7 @@ export function ComposerWorkspace({
     sessionId,
     status,
     touchInput,
-    availableCommands,
+    availableCommands: advertised,
     sessionState,
     timelineState,
     surfaces,

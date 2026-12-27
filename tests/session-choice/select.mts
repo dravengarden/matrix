@@ -45,6 +45,8 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
+/** Sessions whose worker has named its commands. */
+const named = new Set<string>();
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
 let machine: "here" | "away" | "silent" = "here";
@@ -61,8 +63,9 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    last: 1 + 3 * prompts.length,
+    last: 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
+    ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
     approvals: 0,
@@ -74,7 +77,7 @@ function summary(id: string): Json {
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
   };
 }
-function transcript(id: string, after = 0): Json {
+function transcript(id: string, after = 0, limit = 128): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
     const position = events.length + 1;
@@ -96,13 +99,21 @@ function transcript(id: string, after = 0): Json {
     update: { sessionUpdate, content: { type: "text", text } },
   });
   put(say("agent_message_chunk", history(id)));
+  if (named.has(id))
+    put({
+      event: "update",
+      update: {
+        sessionUpdate: "available_commands_update",
+        availableCommands: ["logout", "status", "$mine"].map((name) => ({ name, description: "About " + name })),
+      },
+    });
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
     put(say("user_message_chunk", text), operation);
     put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn" });
   }
-  return { events: events.slice(after, after + 128), first: 1, last: events.length };
+  return { events: events.slice(after, after + limit), first: 1, last: events.length };
 }
 function page(id: string): Json {
   const items: Json[] = (sessions.get(id) ?? []).map(({ operation, text }) => ({
@@ -212,7 +223,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
-  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0)));
+  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128)));
   if (path === "/v1/files") {
     searches.push(asked);
     if (machine === "away") return json({ reason: "The Machine is away" }, 503);
@@ -453,6 +464,35 @@ const cases: Readonly<
     await until("silent search", () => searches.length > count);
     await said(page, phone, "@silent", 3000);
   },
+  // The commands the worker names, and why some or all of them are held.
+  async slash(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const button = () => page.getByRole("button", { name: "Slash command / skill" }).getAttribute("aria-disabled");
+    if (!phone) assert.equal(await button(), "true");
+    page = await opened(context, url, phone, ["commands"]);
+    const id = await open(page);
+    commands = [];
+    await fresh(page, phone, "/");
+    await row(page, "The agent has not reported its commands yet").waitFor();
+    if (!phone) assert.equal(await button(), "true");
+    named.add(id);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    if (!phone) await until("button", async () => (await button()) === null);
+    await pause(500);
+    await fresh(page, phone, "/");
+    const logout = row(page, "/logout");
+    await logout.waitFor();
+    assert.match(String(await logout.textContent()), /sign the account out/);
+    assert.match(String(await row(page, "/$mine").textContent()), /About \$mine/);
+    await logout.click({ force: true });
+    assert.equal(await read(page, phone), "/");
+    await fresh(page, phone, "/st");
+    await row(page, "/status").click();
+    await said(page, phone, "/status");
+    // Typed by hand it stays text, as in the present page.
+    await fresh(page, phone, "/logout");
+    await said(page, phone, "\u2060/logout");
+  },
   // To Trash and back. Deleting for good stays disabled, also in Trash.
   async trash(context, url, phone) {
     let page = await opened(context, url, phone);
@@ -618,7 +658,7 @@ async function said(page: Page, phone: boolean, text: string, within = 12_000): 
   const start = Date.now();
   await send(page, phone, 5000);
   await until("prompt " + text, () => prompts().length > count);
-  await until("empty editor", async () => (await read(page, phone))?.trimEnd() !== text);
+  await until("empty editor", async () => (await read(page, phone))?.trimEnd() !== text.replace("\u2060", ""));
   await pause(300);
   assert(Date.now() - start < within, "waited to send");
   assert.equal(String(prompts().at(-1)?.["text"]).trimEnd(), text);
@@ -640,6 +680,7 @@ async function opened(
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  named.clear();
   searches = [];
   machine = "here";
   running = undefined;
