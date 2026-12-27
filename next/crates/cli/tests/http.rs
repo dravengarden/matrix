@@ -372,7 +372,7 @@ async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
         PackFailure::Limit,
         PackFailure::Unreadable,
     ] {
-        fake.set_pack_failure(Some(failure));
+        fake.set_pack_failure("fixture", Some(failure));
         s.accept(FIRST).await;
         s.refuse(&["prompt", "new", "s", "refuse"], "operation")
             .await;
@@ -386,7 +386,7 @@ async fn native_reads_survive_pack_failure_without_losing_an_accepted_item() {
         assert_eq!(rows[2]["text"], "later");
         assert_eq!(s.page("reasons").await, rows[1..]);
     }
-    fake.set_pack_failure(None);
+    fake.set_pack_failure("fixture", None);
     assert_eq!(
         s.page("history").await[2]["state"]["reason"]["tag"],
         "approval"
@@ -415,4 +415,49 @@ async fn lookup_only_settles_the_matching_write() {
     assert_eq!(result, s.call(&["lookup", "s", "a"]).await);
     s.accept(APPROVE).await;
     assert_eq!(s.page("history").await.len(), 2);
+}
+
+#[tokio::test]
+async fn replacement_waits_for_the_next_turn_including_queued_text() {
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let s = Server::serve(router(fake.clone())).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    s.accept(SECOND).await;
+    fake.install("fixture", Fixture::LostWrite);
+    s.accept(APPROVE).await;
+    s.accept(&["approve", "b", "s", "q", "allow", "1", "2"])
+        .await;
+    let rows = s.page("history").await;
+    assert_eq!(rows[0]["state"]["tag"], "delivered");
+    assert_eq!(rows[1]["state"]["reason"]["tag"], "unknown");
+    fake.install("fixture", Fixture::LostWriteFound);
+    s.call(&["lookup", "s", "b"]).await;
+    assert_eq!(s.page("history").await, rows);
+}
+
+#[tokio::test]
+async fn failure_and_removal_are_local_and_never_substitute_another_version() {
+    use service::fake::PackFailure;
+    let fake = Fake::new("fixture".into(), Fixture::Normal);
+    let s = Server::serve(router(fake.clone())).await;
+    s.accept(CREATE).await;
+    s.accept(FIRST).await;
+    fake.install("other", Fixture::Normal);
+    fake.set_pack_failure("fixture", Some(PackFailure::Failed));
+    s.accept(&["create", "d", "t", "other", "hello"]).await;
+    s.refuse(APPROVE, "operation").await;
+    fake.remove("fixture");
+    s.accept(&["approve", "ok", "t", "d", "allow", "1", "1"])
+        .await;
+    s.refuse(&["create", "e", "u", "fixture"], "provider").await;
+    s.accept(FIRST).await;
+    let rows = s.page("history").await;
+    assert_eq!(rows[0]["text"], FIRST[3]);
+    assert_eq!(rows[0]["state"]["reason"]["tag"], "unavailable");
+    fake.install("fixture", Fixture::LostWrite);
+    s.refuse(APPROVE, "operation").await;
+    fake.install("fixture", Fixture::Normal);
+    s.accept(APPROVE).await;
+    assert_eq!(s.page("history").await[0]["state"]["tag"], "delivered");
 }

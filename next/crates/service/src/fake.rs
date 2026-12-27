@@ -5,11 +5,12 @@ mod attempts;
 use crate::{generated::*, http::Backend, problem};
 use attempts::{Attempts, Outcome};
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     sync::{Arc, Mutex},
 };
 
-#[derive(Clone, Copy, Default)]
+/// Immutable stand-in for a digest-resolved artifact admitted by the host.
+#[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Fixture {
     #[default]
     Normal,
@@ -41,8 +42,6 @@ impl PackFailure {
 
 #[derive(Clone)]
 pub struct Fake {
-    provider: String,
-    fixture: Fixture,
     state: Arc<Mutex<Memory>>,
 }
 
@@ -52,6 +51,12 @@ struct Memory {
     attempts: Attempts,
     // At most one create and two accepted operations per prompt per session.
     receipts: BTreeMap<Id, Request>,
+    plugins: BTreeMap<Id, Plugin>,
+}
+
+struct Plugin {
+    current: Fixture,
+    retained: BTreeSet<Fixture>,
     failure: Option<PackFailure>,
 }
 
@@ -59,6 +64,8 @@ struct Session {
     id: Id,
     provider: Id,
     start_id: Id,
+    start_plugin: Fixture,
+    turn: Option<(usize, Fixture)>,
     items: Vec<Item>,
 }
 
@@ -76,16 +83,44 @@ enum Stage {
 
 impl Fake {
     pub fn new(provider: String, fixture: Fixture) -> Self {
-        Self {
-            provider,
-            fixture,
+        let fake = Self {
             state: Arc::default(),
-        }
+        };
+        fake.install(&provider, fixture);
+        fake
     }
 
-    /// Fixture control only. This has no HTTP route.
-    pub fn set_pack_failure(&self, failure: Option<PackFailure>) {
-        self.state.lock().expect("fixture lock").failure = failure;
+    /// Host controls for tests only. No HTTP command can install or select a version.
+    pub fn install(&self, provider: &str, version: Fixture) {
+        let mut memory = self.state.lock().expect("fixture lock");
+        let plugin = memory
+            .plugins
+            .entry(provider.into())
+            .or_insert_with(|| Plugin {
+                current: version,
+                retained: BTreeSet::new(),
+                failure: None,
+            });
+        plugin.retained.insert(version);
+        plugin.current = version;
+    }
+
+    pub fn remove(&self, provider: &str) {
+        self.state
+            .lock()
+            .expect("fixture lock")
+            .plugins
+            .remove(provider);
+    }
+
+    pub fn set_pack_failure(&self, provider: &str, failure: Option<PackFailure>) {
+        self.state
+            .lock()
+            .expect("fixture lock")
+            .plugins
+            .get_mut(provider)
+            .expect("installed fixture")
+            .failure = failure;
     }
 }
 
@@ -97,7 +132,7 @@ impl Backend for Fake {
             .lock()
             .map_err(|_| problem("state", "unavailable", "unknown"))?;
         let Some((operation, session)) = request.key() else {
-            return memory.read(&request, self.fixture);
+            return memory.read(&request);
         };
         let creating = matches!(request, Request::Create(_));
         let mut receipt = Accepted {
@@ -115,10 +150,33 @@ impl Backend for Fake {
                 ));
             }
         } else {
-            if let Some(failure) = memory.failure {
-                return Err(problem("operation", failure.reason(), operation));
+            let provider = match &request {
+                Request::Create(x) => &x.provider,
+                _ => {
+                    &memory
+                        .sessions
+                        .get(session)
+                        .ok_or_else(|| missing(session))?
+                        .provider
+                }
+            };
+            let plugin = memory.plugins.get(provider).ok_or_else(|| {
+                problem(
+                    if creating { "provider" } else { "operation" },
+                    "plugin removed or unavailable",
+                    provider,
+                )
+            })?;
+            let current = plugin.current;
+            let pinned = memory
+                .sessions
+                .get(session)
+                .and_then(|s| s.pin(&memory.attempts));
+            if let Some(reason) = plugin.unavailable(pinned) {
+                return Err(problem("operation", reason, operation));
             }
-            memory.apply(&request, &self.provider, self.fixture)?;
+            memory.apply(&request, pinned.unwrap_or(current))?;
+            memory.advance(session, current);
             memory.receipts.insert(receipt.operation.clone(), request);
         }
         if creating {
@@ -158,7 +216,31 @@ fn approval(request: &str, sequence: u64) -> Approval {
     }
 }
 
+impl Plugin {
+    fn unavailable(&self, pinned: Option<Fixture>) -> Option<&'static str> {
+        if pinned.is_some_and(|version| !self.retained.contains(&version)) {
+            return Some("pinned plugin removed");
+        }
+        self.failure.map(PackFailure::reason)
+    }
+}
+
 impl Session {
+    fn pin(&self, attempts: &Attempts) -> Option<Fixture> {
+        if attempts.outcome(&self.start_id) == Outcome::Unknown {
+            Some(self.start_plugin)
+        } else {
+            self.turn.map(|(_, version)| version)
+        }
+    }
+
+    fn unavailable(&self, memory: &Memory) -> Option<&'static str> {
+        match memory.plugins.get(&self.provider) {
+            Some(plugin) => plugin.unavailable(self.pin(&memory.attempts)),
+            None => Some("plugin removed"),
+        }
+    }
+
     fn start(&self, attempts: &Attempts) -> Start {
         match attempts.outcome(&self.start_id) {
             Outcome::Unknown => Start::Unknown(unknown(&self.id, &self.start_id)),
@@ -202,11 +284,11 @@ impl Session {
                         reply: "fixture reply".into(),
                     }),
                 },
-                Stage::Pending => match (&summary.start, memory.failure) {
+                Stage::Pending => match (&summary.start, self.unavailable(memory)) {
                     (Start::Unknown(u), _) => waiting(Wait::Unknown(u.clone())),
                     (_, Some(f)) => waiting(Wait::Unavailable(Unavailable {
                         tag: UnavailableTag::Unavailable,
-                        reason: f.reason().into(),
+                        reason: f.into(),
                     })),
                     _ if head == Some(index) => {
                         waiting(Wait::Approval(approval(&item.prompt, index as u64 + 1)))
@@ -231,7 +313,16 @@ impl Session {
 }
 
 impl Memory {
-    fn read(&mut self, request: &Request, fixture: Fixture) -> Result<Response, Problem> {
+    // Queued items acquire a version only when they become the head.
+    fn advance(&mut self, id: &str, current: Fixture) {
+        let session = self.sessions.get_mut(id).expect("accepted session");
+        let head = session.head(&self.attempts);
+        if head != session.turn.map(|(index, _)| index) {
+            session.turn = head.map(|index| (index, current));
+        }
+    }
+
+    fn read(&mut self, request: &Request) -> Result<Response, Problem> {
         let session = match request {
             Request::ListSessions(_) => {
                 return Ok(Response::Listing(Listing {
@@ -260,7 +351,15 @@ impl Memory {
                         &x.operation,
                     ));
                 }
-                self.attempts.lookup(&x.operation, fixture);
+                if self.attempts.outcome(&x.operation) == Outcome::Unknown
+                    && session.unavailable(self).is_none()
+                    && let Some(version) = session.pin(&self.attempts)
+                {
+                    let current = self.plugins[&session.provider].current;
+                    self.attempts.lookup(&x.operation, version);
+                    self.advance(&x.session, current);
+                }
+                let session = &self.sessions[&x.session];
                 return Ok(Response::LookupResult(LookupResult {
                     tag: LookupResultTag::LookupResult,
                     operation: x.operation.clone(),
@@ -277,14 +376,7 @@ impl Memory {
         ))
     }
 
-    fn create(&mut self, x: &Create, provider: &str, fixture: Fixture) -> Result<(), Problem> {
-        if x.provider != provider {
-            return Err(problem(
-                "provider",
-                "expected the enabled fixture provider",
-                &x.provider,
-            ));
-        }
+    fn create(&mut self, x: &Create, fixture: Fixture) -> Result<(), Problem> {
         if self.sessions.contains_key(&x.session) || self.sessions.len() >= 64 {
             return Err(problem(
                 "session",
@@ -308,20 +400,17 @@ impl Memory {
                 id: x.session.clone(),
                 provider: x.provider.clone(),
                 start_id: x.operation.clone(),
+                start_plugin: fixture,
+                turn: None,
                 items,
             },
         );
         Ok(())
     }
 
-    fn apply(
-        &mut self,
-        request: &Request,
-        provider: &str,
-        fixture: Fixture,
-    ) -> Result<(), Problem> {
+    fn apply(&mut self, request: &Request, fixture: Fixture) -> Result<(), Problem> {
         if let Request::Create(x) = request {
-            return self.create(x, provider, fixture);
+            return self.create(x, fixture);
         }
         let (_, session) = request.key().expect("mutation");
         let s = self

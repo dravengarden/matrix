@@ -61,3 +61,18 @@ data on exit. Use synthetic data only. There is no authentication or real
 execution. Integration replaces `fake::Fake` behind `http::Backend`. The
 service must then bind callers and rights, resolve provider configuration,
 and project committed attempts independently of plugin availability.
+
+## Plugin boundary
+
+Create names a provider. Only the host chooses a version. The CLI and HTTP
+API accept no plugin path, version or rights. The initial fixture and
+replacements use the same registry. Tests use immutable `Fixture` values
+in place of handles to admitted, digest-named directories. Loading, contract
+checks and rights grants belong to the Pack host.
+
+A turn starts when its prompt becomes first in line. It keeps that version
+through approval and uncertain write lookup. Queued text takes the current
+version when its turn begins. A lost start also keeps its original version.
+Removing a plugin leaves history readable and blocks its pending actions.
+A different version cannot resume the pinned turn. Restoring the original
+version allows the person to continue. Other providers remain available.
