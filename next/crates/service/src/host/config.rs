@@ -1,0 +1,129 @@
+use actor_contract::EffectClass;
+use anyhow::{Context, Result, ensure};
+use pack_host::{Catalog, Directory, Limits, Runtime, Sample};
+use serde::Deserialize;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs,
+    net::SocketAddr,
+    path::{Path, PathBuf},
+};
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Config {
+    pub listen: SocketAddr,
+    pub ledger: PathBuf,
+    pub witness: PathBuf,
+    pub public_name: String,
+    pub page: PathBuf,
+    pub scope: String,
+    pub machines: BTreeMap<String, String>,
+    plugins: Vec<Plugin>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plugin {
+    directory: PathBuf,
+    digest: String,
+    #[serde(default)]
+    effects: BTreeMap<String, EffectClass>,
+    #[serde(default)]
+    targets: BTreeSet<String>,
+    replay: Option<PathBuf>,
+}
+
+fn digest(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl Config {
+    pub fn read(path: &Path) -> Result<Self> {
+        let cfg: Self = serde_json::from_slice(&fs::read(path)?)
+            .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        let name = cfg.public_name.parse::<axum::http::uri::Authority>()?;
+        ensure!(
+            !name.host().is_empty()
+                && !cfg.public_name.contains('@')
+                && !cfg.scope.trim().is_empty(),
+            "invalid public name or scope"
+        );
+        ensure!(
+            cfg.ledger.is_absolute() && cfg.witness.is_absolute() && cfg.page.is_absolute(),
+            "absolute paths required"
+        );
+        ensure!(
+            !cfg.plugins.is_empty() && !cfg.machines.is_empty(),
+            "missing plugins or Machines"
+        );
+        let mut used = BTreeSet::new();
+        for (id, token) in &cfg.machines {
+            ensure!(
+                crate::id("machine", id).is_ok() && digest(token) && used.insert(token),
+                "invalid Machine or repeated token digest"
+            );
+        }
+        for name in ["index.html", "app.js", "app.css"] {
+            let file = cfg.page.join(name);
+            ensure!(
+                file.is_file() && !fs::read(file)?.is_empty(),
+                "missing page file {name}"
+            );
+        }
+        Ok(cfg)
+    }
+
+    pub async fn catalog(&self) -> Result<Catalog> {
+        let catalog = Catalog::default();
+        let mut provider = false;
+        for plugin in &self.plugins {
+            ensure!(
+                plugin.directory.is_absolute() && digest(&plugin.digest),
+                "invalid plugin location or digest"
+            );
+            let directory = Directory::read(&plugin.directory)?;
+            let manifest = directory.manifest();
+            if manifest.id == "session" {
+                ensure!(!manifest.actors.is_empty(), "missing session actor");
+            }
+            provider |= manifest.machine_program.is_some();
+            let mut samples = Vec::new();
+            if let Some(path) = &plugin.replay {
+                ensure!(path.is_absolute(), "absolute replay path required");
+                let data = fs::read_to_string(path)?;
+                let mut lines = data.lines();
+                while let Some(input) = lines.next() {
+                    samples.push(Sample {
+                        input: input.as_bytes().to_vec(),
+                        answer: lines
+                            .next()
+                            .context("unpaired replay input")?
+                            .as_bytes()
+                            .to_vec(),
+                    });
+                }
+            }
+            let runtime = Runtime::pinned()
+                .await?
+                .with_rights(plugin.effects.clone())
+                .with_targets(plugin.targets.clone());
+            catalog
+                .install(
+                    directory,
+                    &plugin.digest,
+                    None,
+                    runtime,
+                    Limits::default(),
+                    &samples,
+                )
+                .await?;
+        }
+        catalog.pin("session")?;
+        ensure!(provider, "no Machine program");
+        Ok(catalog)
+    }
+}

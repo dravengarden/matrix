@@ -7,6 +7,8 @@ pub mod fake;
 #[cfg(feature = "server")]
 pub mod http;
 #[cfg(feature = "server")]
+pub mod host;
+#[cfg(feature = "server")]
 pub mod join;
 
 pub const PATH: &str = "/v1/commands";

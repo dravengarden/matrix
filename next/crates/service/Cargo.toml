@@ -8,6 +8,11 @@ publish.workspace = true
 workspace = true
 
 [dependencies]
+machine-wire = { path = "../machine-wire", optional = true }
+base64 = { version = "0.22", optional = true }
+sha2 = { version = "0.10", optional = true }
+tempfile = { version = "3", optional = true }
+getrandom = { version = "0.4", optional = true }
 actor-contract = { workspace = true, optional = true }
 ledger = { path = "../ledger", optional = true }
 rusqlite = { version = "0.42", features = ["bundled","fallible_uint"], optional = true }
@@ -18,18 +23,20 @@ account-authority = { path = "../account-authority", optional = true }
 machine-link = { path = "../machine-link", optional = true }
 serde.workspace = true
 serde_json.workspace = true
-axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json"], optional = true }
-tokio = { version = "1", features = ["rt", "macros", "net"], optional = true }
+axum = { version = "0.8", default-features = false, features = ["http1", "tokio", "json", "ws"], optional = true }
+tokio = { version = "1", features = ["rt", "macros", "net", "signal", "time", "sync"], optional = true }
 
 [features]
 default = ["server"]
-server = ["dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
+server = ["dep:machine-wire", "dep:base64", "dep:sha2", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]
 name = "service"
 required-features = ["server"]
 
 [dev-dependencies]
+tokio-tungstenite = "0.29"
+futures-util = {version="0.3",features=["sink"]}
 tower = { version = "0.5", features = ["util"] }
 machine-fake = { path = "../machine-fake" }
 machine-wire = { path = "../machine-wire" }
