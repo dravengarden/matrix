@@ -52,6 +52,13 @@ impl Joined {
                 return Ok(Some(InputIssue{input_id:format!("thread:{}",v.binding.epoch),state:IssueState::Held,
                     reason:"The previous provider conversation cannot be resumed. No new worker was started.".into()}));
             }
+            if let Some((input_id, detail)) = v.start_failure {
+                return Ok(Some(InputIssue {
+                    input_id,
+                    state: IssueState::Held,
+                    reason: format!("Machine start failed. {detail}"),
+                }));
+            }
             if v.worker_fault {
                 return Ok(Some(InputIssue {
                 input_id: format!("worker:{}", v.binding.epoch),
@@ -90,6 +97,14 @@ impl Joined {
     }
 
     pub(super) fn private_issue(owner: &Principal, summary: &mut Summary) {
+        if matches!(owner, Principal::Person(_))
+            && let Start::Refused(r) = &mut summary.start
+            && let Some(issue) = &summary.issue
+            && issue.input_id == r.reason
+            && let Some(detail) = issue.reason.strip_prefix("Machine start failed. ")
+        {
+            r.reason = detail.into();
+        }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue
         {

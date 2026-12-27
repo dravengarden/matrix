@@ -136,7 +136,7 @@ fn hello(id: &str) -> Value {
         "connection_mode":"outbound_tls","min_protocol":1,"max_protocol":81,
         "components":[],"plugins":[],"workspace_identities":[],"workspaces":[],
         "capacity":{"max_sessions":2,"draining":false},
-        "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"test",
+        "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"0.1.0",
         "challenge_id":id,"challenge_signature":format!("fake-{id}"),"encryption_public_key":"box"
     }})
 }

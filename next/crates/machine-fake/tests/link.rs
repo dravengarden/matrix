@@ -1205,7 +1205,8 @@ fn refused_ensure_matches_only_the_open_start() {
     unknown(run(link.lookup("launch")));
     let proof = ack("ensure:n-a", false);
     peer.deliver(&link, c, &proof, 4).unwrap();
-    assert!(matches!(run(link.lookup("launch")), Outcome::NotWritten(_)));
+    unknown(run(link.lookup("launch")));
+    link.confirm_review(&a).unwrap();
     assert!(store.kept().contains(&proof));
     let b = commit(&store, "launch-again", Action::Start);
     unknown(run(link.start(&b)));
@@ -2007,4 +2008,87 @@ fn optional_frames_and_private_replies_do_not_break_a_proven_line() {
             .is_err()
     );
     assert!(link.login(c, request()).is_err());
+}
+
+#[test]
+fn pre_spawn_refusal_requires_the_exact_launch_and_line() {
+    for case in [
+        "codex",
+        "antigravity",
+        "suffix",
+        "other",
+        "late",
+        "release",
+        "default",
+        "login",
+        "worker",
+        "generation",
+        "prefix",
+    ] {
+        let store = Store::default();
+        let link = store.link();
+        link.enroll(enrollment()).unwrap();
+        let mut binding = session("n-a", None);
+        let mut w = worker(0);
+        let launch = &mut binding.launch;
+        launch.provider = if case == "antigravity" {
+            "antigravity"
+        } else {
+            "codex"
+        }
+        .into();
+        launch.generation = if case == "generation" {
+            "other"
+        } else {
+            "fixture"
+        }
+        .into();
+        if case != "default" {
+            launch.provider_account_id = "00000000-0000-0000-0000-000000000001"
+                .to_string()
+                .try_into()
+                .unwrap();
+        }
+        launch.provider_auth_generation = (case != "login").then_some(1);
+        store.route(launch);
+        w["generation"] = json!(launch.generation);
+        w["launch"] = json!(launch);
+        link.bind(binding).unwrap();
+        let peer = Machine::new(&store, None);
+        let connect = |id: &str| {
+            let c = link.connect(peer.clone(), challenge(id), 0).unwrap();
+            let mut h = hello(id);
+            if case != "release" {
+                h["hello"]["host_build"] = json!("0.1.0");
+            }
+            peer.deliver(&link, c, &h.to_string(), 1).unwrap();
+            peer.deliver(&link, c, &inventory(vec![]), 2).unwrap();
+            c
+        };
+        let mut c = connect("start");
+        let reason = match case {
+            "prefix" => "unhanded: refused",
+            "suffix" => "session Provider auth replica is missing ",
+            "other" => "exited before readiness",
+            "antigravity" => "machine_floor_missing_policy",
+            _ => "session Provider auth replica is missing",
+        };
+        peer.refuse_start(reason, false);
+        let a = commit(&store, "launch", Action::Start);
+        unknown(run(link.start(&a)));
+        let reply = peer.replies().pop().unwrap();
+        if case == "late" {
+            c = connect("replacement");
+        }
+        if case == "worker" {
+            peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 3)
+                .unwrap();
+        }
+        peer.deliver(&link, c, &reply, 4).unwrap();
+        assert_eq!(
+            matches!(run(link.lookup("launch")), Outcome::NotWritten(_)),
+            matches!(case, "codex" | "antigravity"),
+            "{case}"
+        );
+    }
 }
