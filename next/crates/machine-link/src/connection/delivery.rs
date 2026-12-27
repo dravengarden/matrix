@@ -241,6 +241,17 @@ impl<L: Ledger> Inner<L> {
         let guard = match self.ledger.claim(req, &stream) {
             Ok(guard) => guard,
             Err(Error::Busy) => return Ok(Err(not_written("waiting-attempt"))),
+            Err(Error::Untrusted) => return Ok(Err(not_written("invalid-request"))),
+            Err(Error::Unclaimed) => return Ok(Err(not_written("waiting-storage"))),
+            Err(Error::ClaimedUnsent) => {
+                let outcome = not_written(id);
+                self.ledger.settle(
+                    &req.attempt,
+                    &outcome,
+                    "claim committed without a send guard",
+                )?;
+                return Ok(Err(outcome));
+            }
             Err(Error::Storage) => {
                 self.close()?;
                 return Err(Error::Storage);

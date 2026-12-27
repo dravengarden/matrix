@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 #[derive(Default)]
 struct Durable {
     records: records::Records,
+    page_barrier: Option<Arc<std::sync::Barrier>>,
     transcript: BTreeMap<String, Vec<(u64, Accepted)>>,
 
     lost: Vec<String>,

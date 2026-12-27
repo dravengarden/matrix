@@ -228,13 +228,18 @@ fn attempts_require_exact_committed_content_and_durable_consumption() {
         } else {
             "changed"
         };
-        unknown(run(link.write(&a, text)));
+        let outcome = run(link.write(&a, text));
+        match fail {
+            None => waiting(outcome, "invalid-request"),
+            Some(Edge::Before) => waiting(outcome, "waiting-storage"),
+            Some(Edge::After) => waiting(outcome, "a"),
+        }
         assert!(peer.commands().is_empty());
         assert!(!store.leased());
         if fail == Some(Edge::After) {
             let restarted = store.link();
             open(&restarted, &peer, "b", vec![worker(0)]).unwrap();
-            unknown(run(restarted.write(&a, text)));
+            waiting(run(restarted.write(&a, text)), "a");
             assert!(peer.commands().is_empty());
         }
     }
@@ -1332,4 +1337,46 @@ fn outcome_inbox_and_transcript_are_one_commit() {
         assert_eq!(store.inbox().iter().filter(|(id, _)| id == "a").count(), 1);
         written(run(next.lookup("a")));
     }
+}
+
+#[test]
+fn a_reader_wakes_the_waiting_lease_without_an_interrupted_write() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::{Context, Poll, Wake, Waker};
+    struct Flag(AtomicBool);
+    impl Wake for Flag {
+        fn wake(self: Arc<Self>) {
+            self.0.store(true, Ordering::SeqCst);
+        }
+    }
+    let (store, link) = setup(Some("w"));
+    let peer = Machine::new(&store, None);
+    open(&link, &peer, "read", vec![worker(0)]).unwrap();
+    let a = commit(&store, "a", Action::Prompt("text".into()));
+    peer.stall_after(0);
+    run(async {
+        let mut pending = std::pin::pin!(link.write(&a, "text"));
+        std::future::poll_fn(|cx| {
+            assert!(pending.as_mut().poll(cx).is_pending());
+            Poll::Ready(())
+        })
+        .await;
+        peer.resume();
+        let barrier = store.hold_one_page();
+        let flag = Arc::new(Flag(AtomicBool::new(false)));
+        let waker = Waker::from(flag.clone());
+        std::thread::scope(|scope| {
+            scope.spawn(|| run(link.follow("n-a", "")).unwrap());
+            barrier.wait();
+            let result = pending.as_mut().poll(&mut Context::from_waker(&waker));
+            barrier.wait();
+            assert!(result.is_pending());
+        });
+        assert!(flag.0.load(Ordering::SeqCst));
+        unknown(pending.await);
+    });
+    assert_eq!(peer.commands().len(), 1);
 }

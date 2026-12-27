@@ -1,5 +1,5 @@
 //! One authenticated text channel per machine. The socket owner feeds frames
-//! in order and drops the channel on error. No command queue or automatic retry.
+//! in order and drops the channel on error. Only controls wait behind an active write.
 //! The ledger adapter owns durability and account admission. Successful socket
 //! submission alone says nothing about the outcome of a turn.
 mod connection;
@@ -101,6 +101,11 @@ pub enum Error {
     Stale,
     Conflict,
     Busy,
+    /// The adapter proved the claim did not commit.
+    Unclaimed,
+    /// This call exclusively acquired the claim but returned no send guard.
+    /// Never use this for an ambiguous commit or a previously claimed ID.
+    ClaimedUnsent,
     Limit,
     Storage,
     Account,

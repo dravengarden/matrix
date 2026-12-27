@@ -66,6 +66,12 @@ impl Records {
     }
 }
 impl Store {
+    /// The test rendezvous twice while a reader holds the link.
+    pub fn hold_one_page(&self) -> Arc<std::sync::Barrier> {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        self.0.lock().unwrap().page_barrier = Some(barrier.clone());
+        barrier
+    }
     pub fn proof(&self, id: &str) -> Option<String> {
         self.0
             .lock()
@@ -179,15 +185,19 @@ impl Ledger for Store {
             .map(Row::receipt))
     }
     fn claim(&mut self, req: &Request, view: &View) -> Result<Guard, Error> {
-        self.transaction(|d| {
+        let mut fresh = false;
+        let result = self.transaction(|d| {
             let a = &req.attempt;
             let rows = &mut d.records;
             if d.leased || rows.views.get(&a.session) != Some(view) {
                 return Err(Error::Stale);
             }
             let row = rows.attempts.get(&a.attempt_id).ok_or(Error::Untrusted)?;
-            if row.claimed || row.request != *req {
+            if row.claimed {
                 return Err(Error::Conflict);
+            }
+            if row.request != *req {
+                return Err(Error::Untrusted);
             }
             for r in rows.attempts.values().filter(|r| r.claimed) {
                 let prior = &r.request;
@@ -226,8 +236,16 @@ impl Ledger for Store {
             row.claimed = true;
             row.worker = view.binding.worker.clone();
             d.leased = true;
+            fresh = true;
             Ok(Guard(self.clone()))
-        })
+        });
+        // The simulated store knows which side of the commit was cut. A real
+        // adapter without that evidence must keep returning Storage.
+        match result {
+            Err(Error::Storage) if fresh => Err(Error::ClaimedUnsent),
+            Err(Error::Storage) => Err(Error::Unclaimed),
+            other => other,
+        }
     }
     fn settle(&mut self, a: &Attempt, outcome: &Outcome, proof: &str) -> Result<(), Error> {
         self.transaction(|d| d.records.record(a, outcome, Some(proof)))
@@ -319,6 +337,11 @@ impl Ledger for Store {
         })
     }
     fn page(&self, session: &str, cursor: &str) -> Result<Page, Error> {
+        let barrier = self.0.lock().unwrap().page_barrier.take();
+        if let Some(barrier) = barrier {
+            barrier.wait();
+            barrier.wait();
+        }
         let d = self.0.lock().unwrap();
         let view = d.records.views.get(session).ok_or(Error::Stale)?;
         let epoch = view.binding.worker.clone().unwrap_or_default();
