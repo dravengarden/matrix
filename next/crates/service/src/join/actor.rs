@@ -235,6 +235,11 @@ impl Ledger for Host {
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             summary::record(tx, session, self.now, self.intake.as_ref())?;
+            if let Some(i) = &self.intake
+                && let Some(record) = &i.call
+            {
+                record.save(tx, &self.service.scope, session, self.now, i.create)?;
+            }
             if let Some((ref id, ref attempt)) = link {
                 ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
             }
