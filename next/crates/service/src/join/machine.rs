@@ -407,7 +407,41 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)?
             .is_some_and(|reg| self.service.google(&reg)))
     }
+    fn execution(&self) -> Option<Arc<dyn machine_link::Execution>> {
+        self.service
+            .execution
+            .clone()
+            .map(|r| r as Arc<dyn machine_link::Execution>)
+    }
+    fn place(&self, machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
+        if launch.execution_binding.is_some() {
+            return Err(Error::Untrusted);
+        }
+        let Some(router) = &self.service.execution else {
+            if crate::execution::reserved(self.db(), &launch.session_id).map_err(storage)? {
+                return Err(Error::Untrusted);
+            }
+            return Ok(());
+        };
+        let reg = self
+            .service
+            .find_registration(&launch.session_id)
+            .map_err(storage)?
+            .ok_or(Error::Untrusted)?;
+        if !Joined::permits_launch(&reg.provider, &launch.provider)
+            || self.service.provider_kinds.get(&reg.digest) != Some(&super::ProviderKind::Codex)
+        {
+            return Err(Error::Untrusted);
+        }
+        router.place(machine, launch)
+    }
     fn register_check(&self, check: machine_link::CheckGone) {
+        if self
+            .execution()
+            .is_some_and(|r| r.code_only(self.route.machine()))
+        {
+            return;
+        }
         if let Ok(mut slot) = self.service.absence.lock() {
             *slot = Some(check);
         }
@@ -429,6 +463,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
+        if self
+            .execution()
+            .is_some_and(|r| r.code_only(self.route.machine()))
+        {
+            return Ok(());
+        }
         self.service.missing(workers).map_err(storage)
     }
     fn authority(&self) -> Arc<ac::Authority<Journal, R::Time>> {

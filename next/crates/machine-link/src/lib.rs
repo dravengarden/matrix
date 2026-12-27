@@ -10,6 +10,7 @@ use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownT
 pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
 pub use connection::google;
 pub type FloorCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+pub use connection::execution::{Execution, Line};
 pub use connection::{Challenge, Connection, Link, Trust};
 pub use view::{Action, Receipt, Request, Session, View, question_key};
 
@@ -81,6 +82,15 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn execution(&self) -> Option<Arc<dyn Execution>> {
+        None
+    }
+    fn place(&self, _machine: &str, launch: &mut machine_wire::StartSession) -> Result<(), Error> {
+        if launch.execution_binding.is_some() {
+            return Err(Error::Untrusted);
+        }
+        Ok(())
+    }
     type Guard: Gate;
     type Accounts: Store;
     type Time: Clock;
@@ -204,6 +214,8 @@ impl<L: Ledger> Link<L> {
             {
                 return Err(Error::Untrusted);
             }
+            let mut session = session;
+            inner.ledger.place(&inner.machine, &mut session.launch)?;
             inner.bind(session)
         })
     }

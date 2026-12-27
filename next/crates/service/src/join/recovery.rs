@@ -32,6 +32,35 @@ impl Joined {
     }
 
     pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
+        use crate::execution::{Reason, State};
+        let state = if let Some(router) = &self.execution {
+            router.state(session)?
+        } else if crate::execution::reserved(&self.db, session)? {
+            Some(State::Held(Reason::Interrupted))
+        } else {
+            None
+        };
+        if let Some(State::Held(reason)) = state {
+            let detail = match reason {
+                Reason::CodeOffline => {
+                    "Code Machine offline. An open tool call may have run. Nothing will run locally."
+                }
+                Reason::WorkerOffline => "Worker Machine offline. Execution paused.",
+                Reason::InvalidBinding => {
+                    "Code workspace preparation was refused or did not match."
+                }
+                Reason::UnconfirmedClose => "Code Machine closure is unconfirmed.",
+                Reason::Storage => "Execution storage unavailable or full.",
+                _ => {
+                    "Execution interrupted. A tool result may be unknown. Review before continuing."
+                }
+            };
+            return Ok(Some(InputIssue {
+                input_id: format!("execution:{session}"),
+                state: IssueState::Held,
+                reason: detail.into(),
+            }));
+        }
         if let Some(v) = self.db.read_with(|tx| machine::view(tx, session))? {
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {
                 return Ok(Some(InputIssue {
@@ -362,4 +391,50 @@ impl Joined {
         }
         Ok(())
     }
+}
+
+#[test]
+fn execution_offline_is_visible() -> Result<()> {
+    use machine_link::{Execution, Line};
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("ledger"), &dir.path().join("witness"))?;
+    let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into()).with_execution(
+        crate::execution::Target {
+            service: "service".into(),
+            worker: "worker".into(),
+            code: "code".into(),
+            workspace: "project".into(),
+            source_path: "/project".into(),
+            executor_digest: format!("sha256:{}", "a".repeat(64)),
+        },
+    )?;
+    let network = joined.execution.as_ref().unwrap();
+    let (tx, _rx) = std::sync::mpsc::sync_channel(1);
+    network
+        .online(
+            Line {
+                machine: "worker".into(),
+                generation: 1,
+            },
+            tx,
+        )
+        .unwrap();
+    let mut launch = machine_wire::StartSession {
+        session_id: "n-test".into(),
+        ..Default::default()
+    };
+    assert!(network.place("worker", &mut launch).is_err());
+    let reg = Registration {
+        owner: Principal::Person("owner".into()),
+        provider: "fixture".into(),
+        digest: "digest".into(),
+        creation: "first".into(),
+        idle_restart: false,
+    };
+    let issue = joined
+        .issue("n-test", &reg)?
+        .context("missing execution hold")?;
+    assert!(matches!(issue.state, IssueState::Held));
+    assert!(issue.reason.contains("Code Machine offline"));
+    Ok(())
 }

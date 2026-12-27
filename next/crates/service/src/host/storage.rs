@@ -69,7 +69,11 @@ impl Account {
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
         ensure!(
-            cfg.machines.len() == 1
+            cfg.machines.len() == 1 + usize::from(cfg.execution.is_some())
+                && cfg
+                    .execution
+                    .as_ref()
+                    .is_none_or(|t| t.worker == self.place.machine)
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
@@ -316,11 +320,15 @@ pub(super) fn connect(
             }
             StartGate::Open
         });
+    let service = match &cfg.execution {
+        Some(target) if !db.needs_review() => service.with_execution(target.clone())?,
+        _ => service,
+    };
     let route = |id: &str| Route {
         machine: id.into(),
         service: service.clone(),
         scope: scope.clone(),
-        account: account.clone(),
+        account: account.clone().filter(|a| a.place.machine == id),
         time: time.clone(),
         guard: guard.clone(),
         authority: authority.clone(),

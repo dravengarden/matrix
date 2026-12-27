@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 
 mod codec;
 mod connection;
+pub mod execution;
 mod plugin;
 mod runtime;
 mod usage;

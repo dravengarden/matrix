@@ -65,11 +65,33 @@ impl<L: Ledger> Stream for Writer<'_, L> {
         if disconnected {
             return Poll::Ready(Err(io::ErrorKind::NotConnected.into()));
         }
-        let result = i
-            .socket
-            .as_mut()
-            .ok_or(io::ErrorKind::NotConnected)?
-            .poll_write(cx, bytes);
+        let result = if !self.started
+            && let Some(router) = i.ledger.execution()
+        {
+            let session = i
+                .pending
+                .as_ref()
+                .ok_or(io::ErrorKind::NotConnected)?
+                .clone();
+            let socket = i.socket.as_mut().ok_or(io::ErrorKind::NotConnected)?;
+            let mut poll = Poll::Pending;
+            if let Err(error) = router.first_byte(&session, self.start.is_some(), &mut || {
+                poll = socket.poll_write(cx, bytes)
+            }) {
+                if error != Error::Busy {
+                    i.changed = true;
+                }
+                drop(waiter);
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
+            poll
+        } else {
+            i.socket
+                .as_mut()
+                .ok_or(io::ErrorKind::NotConnected)?
+                .poll_write(cx, bytes)
+        };
         if result.is_pending() {
             // A disconnect must wake us even if the socket never wakes again.
             *waiter = Some(cx.waker().clone());
@@ -201,6 +223,7 @@ impl<L: Ledger> Link<L> {
                 }
             }?;
             i.flush()?;
+            i.flush_execution()?;
             Ok(outcome)
         });
         writer.finished = result.is_ok();
@@ -258,6 +281,14 @@ impl<L: Ledger> Inner<L> {
         }
     }
 
+    fn execution_allowed(&self, session: &str, start: bool, view: &crate::View) -> bool {
+        match self.ledger.execution() {
+            Some(router) => {
+                view.binding.launch.execution_binding.is_some() && router.allowed(session, start)
+            }
+            None => view.binding.launch.execution_binding.is_none(),
+        }
+    }
     fn prepare(&mut self, req: &Request) -> Result<Result<Box<Write<L>>, Outcome>, Error> {
         let id = &req.attempt.attempt_id;
         if let Some(r) = self.ledger.receipt(id)? {
@@ -279,6 +310,11 @@ impl<L: Ledger> Inner<L> {
         }
         if stream.unreachable && req.action != Action::Hibernate {
             return Ok(Err(not_written("waiting-worker")));
+        }
+        if !matches!(req.action, Action::Cancel | Action::Hibernate)
+            && !self.execution_allowed(session, req.action == Action::Start, &stream)
+        {
+            return Ok(Err(not_written("waiting-execution")));
         }
         let account = stream.binding.account.clone();
         let kind = match req.action {

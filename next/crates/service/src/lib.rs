@@ -1,5 +1,7 @@
 //! Public HTTP contract shared by the transport and its clients.
 mod account_client;
+#[cfg(feature = "server")]
+pub mod execution;
 pub mod generated;
 pub use account_client::account;
 pub use account_client::generated as account_contract;

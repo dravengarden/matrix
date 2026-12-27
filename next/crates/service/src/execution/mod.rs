@@ -1,0 +1,468 @@
+//! One owner per session. Drive this from the authenticated line dispatcher,
+//! including disconnects and a periodic tick. Never route by a payload address.
+use crate::join::ProviderKind;
+use anyhow::{Result, ensure};
+use ledger::Journal;
+use machine_wire::execution::{
+    protocol::{self as p, Command, RuntimeReply, RuntimeRequest, Scope},
+    *,
+};
+use serde::{Deserialize, Serialize};
+use std::{
+    collections::HashMap,
+    time::{Duration, Instant},
+};
+
+mod storage;
+#[cfg(test)]
+mod tests;
+
+mod network;
+pub use machine_link::Line;
+pub(crate) use network::Network;
+pub use network::Target;
+
+/// Serialize generation changes with dispatch. A send is a bounded, immediate
+/// admission to this exact line. Never move queued bytes to a successor.
+pub trait Lines {
+    fn current(&self, machine: &str) -> Option<Line>;
+    fn send(&mut self, to: &Line, frame: Frame) -> bool;
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum State {
+    Preparing,
+    Prepared,
+    Running,
+    Closing,
+    Closed,
+    Held(Reason),
+}
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Reason {
+    CodeOffline,
+    WorkerOffline,
+    InvalidBinding,
+    UnconfirmedClose,
+    UnknownCall,
+    Interrupted,
+    Storage,
+}
+
+const LIMIT: usize = 24;
+const DEADLINE: Duration = Duration::from_secs(60);
+// Workspace adapter budget plus 30 seconds for the response.
+const PREPARE_DEADLINE: Duration = Duration::from_secs(360);
+
+struct Pending {
+    since: Instant,
+    kind: Kind,
+    operation: Option<String>,
+}
+enum Kind {
+    Prepare,
+    Close,
+    Call(Box<RuntimeReply>, Expected),
+}
+#[derive(Clone, Copy)]
+enum Expected {
+    Ready,
+    Operation,
+    Events,
+}
+
+pub struct Relay {
+    db: Journal,
+    service: String,
+    session: String,
+    intent: PreparationV1,
+    code: Option<Line>,
+    worker: Option<(Line, String)>,
+    binding: Option<BindingV1>,
+    state: State,
+    pending: HashMap<String, Pending>,
+}
+
+impl Relay {
+    /// Use trusted launch metadata. A second owner cannot recreate this session.
+    pub fn prepare(
+        db: Journal,
+        service: String,
+        session: String,
+        provider: ProviderKind,
+        intent: PreparationV1,
+        lines: &mut impl Lines,
+    ) -> Result<Self> {
+        ensure!(
+            provider == ProviderKind::Codex,
+            "unsupported execution provider"
+        );
+        ensure!(
+            session.starts_with("n-") && session.len() > 2 && p::valid_operation_id(&session),
+            "invalid session"
+        );
+        ensure!(
+            intent.validate().is_ok() && !service.is_empty(),
+            "invalid preparation"
+        );
+        let mut relay = Self {
+            db,
+            service,
+            session,
+            intent,
+            code: None,
+            worker: None,
+            binding: None,
+            state: State::Preparing,
+            pending: HashMap::new(),
+        };
+        relay.reserve()?;
+        relay.code = lines
+            .current(&relay.intent.machine_id)
+            .filter(|l| l.machine == relay.intent.machine_id);
+        let action = Action::Prepare {
+            session_id: relay.session.clone(),
+            workspace_id: relay.intent.workspace_id.clone(),
+            runtime: relay.intent.runtime.clone(),
+        };
+        relay.dispatch(lines, action, Kind::Prepare)?;
+        Ok(relay)
+    }
+
+    pub fn state(&self) -> State {
+        self.state
+    }
+
+    /// Only a committed, matching preparation can authorize session start.
+    pub fn for_start(&self) -> Option<&BindingV1> {
+        self.binding
+            .as_ref()
+            .filter(|_| self.state == State::Prepared)
+    }
+
+    /// Called once with the authenticated start receipt, never a worker request.
+    pub fn activate(&mut self, lines: &impl Lines, line: Line, epoch: String) -> Result<()> {
+        ensure!(
+            self.for_start().is_some()
+                && line.machine == self.intent.runtime.machine_id
+                && !epoch.is_empty()
+                && epoch.len() <= 256
+                && current(lines, &line)
+                && self.online(lines),
+            "unconfirmed execution owner"
+        );
+        self.worker = Some((line, epoch));
+        self.record(State::Running)
+    }
+
+    fn online(&self, lines: &impl Lines) -> bool {
+        self.code.as_ref().is_some_and(|l| current(lines, l))
+    }
+
+    fn dispatch(&mut self, lines: &mut impl Lines, action: Action, kind: Kind) -> Result<()> {
+        let id = self.db.read_with(|tx| {
+            Ok(tx.query_row("SELECT lower(hex(randomblob(16)))", [], |r| {
+                r.get::<_, String>(0)
+            })?)
+        });
+        let request_id = match id {
+            Ok(id) if !self.pending.contains_key(&id) => id,
+            _ => {
+                if let (Kind::Call(mut reply, expected), Some((line, _))) = (kind, &self.worker) {
+                    reply.response = unknown(expected);
+                    answer(lines, line, reply);
+                }
+                return self.hold(lines, Reason::Storage);
+            }
+        };
+        let operation = match &action {
+            Action::Call {
+                command: Command::Invoke { invocation, .. },
+                ..
+            } => Some(invocation.operation_id.clone()),
+            Action::Call {
+                command: Command::Observe { operation_id, .. },
+                ..
+            } => Some(operation_id.clone()),
+            _ => None,
+        };
+        // A worker repeats the same transport request at 30 seconds. Retire
+        // the old correlation only after the journal has admitted the lookup.
+        if let Kind::Call(reply, _) = &kind {
+            self.pending.retain(|_, slot| {
+                !(slot.operation == operation
+                    && matches!(&slot.kind,Kind::Call(old,_) if old.request_id==reply.request_id))
+            });
+        }
+        let frame = Frame::Command {
+            command: Control::Execution {
+                request_id: request_id.clone(),
+                request: Box::new(Request {
+                    service_id: self.service.clone(),
+                    machine_id: self.intent.machine_id.clone(),
+                    action,
+                }),
+            },
+        };
+        self.pending.insert(
+            request_id,
+            Pending {
+                operation,
+                since: Instant::now(),
+                kind,
+            },
+        );
+        if !self.online(lines) || !self.code.as_ref().is_some_and(|l| lines.send(l, frame)) {
+            self.hold(lines, Reason::CodeOffline)?;
+        }
+        Ok(())
+    }
+
+    pub fn request(
+        &mut self,
+        lines: &mut impl Lines,
+        from: &Line,
+        request: RuntimeRequest,
+    ) -> Result<()> {
+        let RuntimeRequest {
+            session_id,
+            worker_epoch,
+            request_id,
+            binding,
+            command,
+        } = request;
+        let mut reply = Box::new(RuntimeReply {
+            session_id,
+            worker_epoch,
+            request_id,
+            scope: Scope::from_binding(&binding),
+            response: Response::Refused {
+                reason: Refusal::IdentityMismatch,
+            },
+        });
+        if !current(lines, from) {
+            return Ok(());
+        }
+        if reply.session_id != self.session || self.binding.as_ref() != Some(&binding) {
+            answer(lines, from, reply);
+            return Ok(());
+        }
+        // Describe can precede the first worker observation. Only the
+        // authenticated start path may establish its epoch.
+        if self.state == State::Prepared
+            && from.machine == self.intent.runtime.machine_id
+            && self.worker.as_ref().is_none_or(|(line, _)| line == from)
+        {
+            reply.response = Response::Refused {
+                reason: Refusal::Unavailable,
+            };
+            answer(lines, from, reply);
+            return Ok(());
+        }
+        if !self
+            .worker
+            .as_ref()
+            .is_some_and(|(l, e)| l == from && *e == reply.worker_epoch)
+        {
+            answer(lines, from, reply);
+            return Ok(());
+        }
+        let refusal = if self.state != State::Running || !self.online(lines) {
+            if self.state == State::Running {
+                self.hold(lines, Reason::CodeOffline)?;
+            }
+            Refusal::Unavailable
+        } else if self.pending.len() >= LIMIT {
+            Refusal::Capacity
+        } else if !p::valid_operation_id(&reply.request_id) {
+            Refusal::InvalidRequest
+        } else {
+            match self.admit(command) {
+                Ok(Some((command, expected))) => {
+                    let action = Action::Call {
+                        session_id: self.session.clone(),
+                        binding: Box::new(binding),
+                        command,
+                    };
+                    return self.dispatch(lines, action, Kind::Call(reply, expected));
+                }
+                Ok(None) => Refusal::InvalidRequest,
+                Err(err) => {
+                    reply.response = Response::Refused {
+                        reason: Refusal::Unavailable,
+                    };
+                    answer(lines, from, reply);
+                    self.hold(lines, Reason::Storage)?;
+                    return Err(err);
+                }
+            }
+        };
+        reply.response = Response::Refused { reason: refusal };
+        answer(lines, from, reply);
+        Ok(())
+    }
+
+    /// Returns false for unrelated and stale replies. They cannot consume a slot.
+    pub fn response(&mut self, lines: &mut impl Lines, from: &Line, event: Event) -> Result<bool> {
+        let Event::ExecutionResponse {
+            request_id,
+            response,
+        } = event;
+        if self.code.as_ref() != Some(from) || !current(lines, from) {
+            return Ok(false);
+        }
+        let Some(pending) = self.pending.remove(&request_id) else {
+            return Ok(false);
+        };
+        match (pending.kind, *response) {
+            (Kind::Prepare, Response::Prepared { binding })
+                if self.intent.accepts(&binding)
+                    && binding.revision == 1
+                    && binding.workspace.worktree_id == self.session =>
+            {
+                self.binding = Some(*binding);
+                self.record(State::Prepared)?;
+            }
+            (Kind::Prepare, _) => self.hold(lines, Reason::InvalidBinding)?,
+            (Kind::Close, Response::Closed) => self.record(State::Closed)?,
+            (Kind::Close, _) => self.hold(lines, Reason::UnconfirmedClose)?,
+            (Kind::Call(mut reply, expected), response) => {
+                let valid = expected.accepts(&response, &reply.scope);
+                reply.response = if valid { response } else { unknown(expected) };
+                if let Some((line, _)) = &self.worker {
+                    answer(lines, line, reply);
+                }
+                if !valid {
+                    self.hold(lines, Reason::UnknownCall)?;
+                }
+            }
+        }
+        Ok(true)
+    }
+
+    pub fn close(&mut self, lines: &mut impl Lines) -> Result<()> {
+        ensure!(
+            matches!(self.state, State::Prepared | State::Running) && self.pending.is_empty(),
+            "execution still pending or held"
+        );
+        let binding = self
+            .binding
+            .clone()
+            .ok_or_else(|| anyhow::anyhow!("no binding"))?;
+        self.record(State::Closing)?;
+        self.dispatch(
+            lines,
+            Action::Close {
+                session_id: self.session.clone(),
+                binding: Box::new(binding),
+            },
+            Kind::Close,
+        )
+    }
+
+    pub fn tick(&mut self, lines: &mut impl Lines, now: Instant) -> Result<()> {
+        if matches!(self.state, State::Closed | State::Held(_)) {
+            return Ok(());
+        }
+        if !self.online(lines) {
+            return self.hold(lines, Reason::CodeOffline);
+        }
+        if self
+            .worker
+            .as_ref()
+            .is_some_and(|(l, _)| !current(lines, l))
+        {
+            return self.hold(lines, Reason::WorkerOffline);
+        }
+        if self.pending.values().any(|p| {
+            let limit = if matches!(p.kind, Kind::Prepare) {
+                PREPARE_DEADLINE
+            } else {
+                DEADLINE
+            };
+            now.saturating_duration_since(p.since) >= limit
+        }) {
+            self.hold(
+                lines,
+                match self.state {
+                    State::Closing => Reason::UnconfirmedClose,
+                    State::Preparing => Reason::Interrupted,
+                    _ => Reason::UnknownCall,
+                },
+            )?;
+        }
+        Ok(())
+    }
+
+    fn hold(&mut self, lines: &mut impl Lines, reason: Reason) -> Result<()> {
+        let result = self.record(State::Held(reason));
+        for (_, pending) in self.pending.drain() {
+            if let (Kind::Call(mut reply, expected), Some((line, _))) = (pending.kind, &self.worker)
+            {
+                reply.response = unknown(expected);
+                answer(lines, line, reply);
+            }
+        }
+        result
+    }
+}
+
+fn current(lines: &impl Lines, line: &Line) -> bool {
+    lines.current(&line.machine).as_ref() == Some(line)
+}
+fn answer(lines: &mut impl Lines, line: &Line, reply: Box<RuntimeReply>) {
+    if current(lines, line) {
+        lines.send(
+            line,
+            Frame::Runtime {
+                frame: Runtime::ExecutionReply { reply },
+            },
+        );
+    }
+}
+fn unknown(expected: Expected) -> Response {
+    match expected {
+        Expected::Operation => Response::Call {
+            response: p::Response::Operation {
+                outcome: p::Outcome::Unknown,
+            },
+        },
+        _ => Response::Refused {
+            reason: Refusal::Unavailable,
+        },
+    }
+}
+impl Expected {
+    fn accepts(self, response: &Response, scope: &Scope) -> bool {
+        match response {
+            Response::Refused { .. } => true,
+            Response::Call { response } => match response {
+                p::Response::Ready { scope: actual, .. } => {
+                    matches!(self, Self::Ready) && actual == scope
+                }
+                p::Response::Events { .. } => matches!(self, Self::Events),
+                p::Response::Operation { outcome } => {
+                    matches!(self, Self::Operation)
+                        && !matches!(outcome, p::Outcome::Missing | p::Outcome::Unknown)
+                }
+                p::Response::Refused { .. } => true,
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+pub(crate) fn reserved(db: &Journal, s: &str) -> Result<bool> {
+    db.read_with(|tx| {
+        if !tx
+            .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
+            .exists([])?
+        {
+            return Ok(false);
+        }
+        Ok(tx
+            .prepare("SELECT 1 FROM execution_routes WHERE session=?")?
+            .exists([s])?)
+    })
+}

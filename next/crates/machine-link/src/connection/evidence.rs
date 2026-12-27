@@ -146,6 +146,9 @@ impl<L: Ledger> Inner<L> {
                 .exit(&mut next)?
                 .map(|(a, what)| Self::report(v, &a, what));
             self.ledger.bind(&next, Some(v), report)?;
+            if let Some(router) = self.ledger.execution() {
+                router.worker(&self.line(), &next)?;
+            }
         }
         self.retry_reports()
     }
@@ -427,6 +430,12 @@ impl<L: Ledger> Inner<L> {
         let pending = report.as_ref().map(|(a, what)| Self::report(v, a, *what));
         self.ledger
             .commit_with(source, v, &next, written, pending)?;
+        if next.exited
+            && !v.exited
+            && let Some(router) = self.ledger.execution()
+        {
+            router.worker(&self.line(), &next)?;
+        }
         self.retry_reports()
     }
 }
