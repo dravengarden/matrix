@@ -25,4 +25,4 @@ const path = process.env["SESSION_TEST_MODULE"];
 if (path === undefined) throw new Error("missing module");
 export const fake = wasm(new WebAssembly.Module(await Bun.file(path).arrayBuffer()));
 TS
-SESSION_TEST_MODULE="$PWD/$wasm" bun test "./$tmp/packs/session/tests/story.test.ts"
+SESSION_TEST_MODULE="$PWD/$wasm" bun test "./$tmp/packs/session/tests/"*.test.ts
