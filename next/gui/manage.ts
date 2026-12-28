@@ -77,9 +77,9 @@ export async function change(service: Service, session: string, wish: Change): P
   const operation = "c-" + crypto.randomUUID();
   const { kind, ...rest } = wish;
   const request = { tag: kind, operation, session, ...rest };
-  let answer = await service.command(request);
-  // The first answer was lost. This asks for the same receipt again.
-  if (answer.tag === "unknown") answer = await service.command(request);
+  const answer = await service.command(request);
+  if (answer.tag === "unknown" && await service.confirmed(session, operation))
+    return { state: "done" };
   if (answer.tag === "refused") return { state: "refused", reason: answer.reason };
   if (answer.tag === "signed_out")
     return { state: "refused", reason: "Sign in again. Nothing was changed." };

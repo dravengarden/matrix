@@ -64,15 +64,18 @@ function service(rows: readonly Json[], replies: ((asked: Json) => Response)[] =
   return { it, asked, ranges };
 }
 
-test("a fork is asked for again under its own name and never twice", async () => {
-  const { it, asked } = service([], [cut, accepted]);
+test("a lost fork reply is checked by operation and session without replay", async () => {
+  const { it, asked } = service([], [cut, (q) => Response.json({
+    tag: "lookup_result", operation: q["operation"],
+    record: { tag: "record", summary: row(String(q["session"])), items: [] },
+  })]);
   const session = await copyId("n-a", "duplicate-1");
   expect(session).toMatch(/^n-[\da-f]{32}$/);
   const body = { operation: "duplicate-1", message_id: "m-1", config: {} };
   expect(await fork(it, "n-a", body)).toEqual({ state: "done", session });
   expect(asked).toEqual([
     { tag: "fork", operation: "duplicate-1", session, source: "n-a", message: "m-1" },
-    { tag: "fork", operation: "duplicate-1", session, source: "n-a", message: "m-1" },
+    { tag: "lookup", operation: "duplicate-1", session },
   ]);
   const silent = service([], [cut, cut, accepted]);
   expect((await fork(silent.it, "n-a", body)).state).toBe("unclear");

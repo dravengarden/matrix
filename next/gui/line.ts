@@ -21,6 +21,7 @@ import type {
   T_Approval,
   T_Draft,
   T_Entry,
+  T_Response,
   T_RecordPage,
   T_PageCursor,
   T_Summary,
@@ -1141,6 +1142,8 @@ export class Matrix {
     if (!sent() && pending() !== undefined && !hasParts)
       return reject("Missing attachments. Nothing sent.");
     const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
+    if (parts === undefined && sent())
+      return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
     if (parts === undefined)
       return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
     const refs = parts.map((p) => p.part);
@@ -1197,32 +1200,28 @@ export class Matrix {
     }
     if (!already && answer.tag === "refused") return reject(answer.reason);
     const response = answer.tag === "ok" ? answer.response : undefined;
-    const confirmed = already
-      ? response?.tag === "lookup_result" &&
-        response.operation === operation &&
-        response.record.summary.session === session &&
-        response.record.items.some(
-          (item) =>
-            item.prompt === operation &&
-            item.text === message["text"] &&
-            JSON.stringify(item.content ?? []) === JSON.stringify(refs),
-        )
-      : response?.tag === "accepted" &&
-        response.operation === operation &&
-        response.session === session;
+    const matches = (receipt: T_Response | undefined): boolean =>
+      receipt?.tag === "lookup_result" && receipt.operation === operation &&
+      receipt.record.summary.session === session &&
+      receipt.record.items.some(item => item.prompt === operation &&
+        item.text === message["text"] &&
+        JSON.stringify(item.content ?? []) === JSON.stringify(refs));
+    const confirmPrompt = () => this.#serial(session, async () => {
+      const history = await this.#history(session);
+      this.#send?.(await this.#queue(history, [operation]));
+    });
+    const confirmed = already ? matches(response) :
+      response?.tag === "accepted" && response.operation === operation && response.session === session;
     if (!confirmed) {
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
       const back = (reason: string): void => {
         release();
         reject(reason);
       };
-      this.#settle(session, operation, key, back, message).catch(() => undefined);
+      this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
       return;
     }
-    await this.#serial(session, async () => {
-      const history = await this.#history(session);
-      this.#send?.(await this.#queue(history, [operation]));
-    });
+    await confirmPrompt();
   }
 
   /** A prompt that never reached the service goes back to its person. Only the
@@ -1233,7 +1232,8 @@ export class Matrix {
     operation: string,
     key: string,
     reject: (reason: string) => void,
-    message: Json,
+    matches: (response: T_Response) => boolean,
+    confirmPrompt: () => Promise<void>,
   ): Promise<void> {
     if (this.#settling.has(key)) return;
     this.#settling.add(key);
@@ -1244,12 +1244,13 @@ export class Matrix {
         if (generation !== this.#generation) return;
         const answer = await this.#service.command({ tag: "lookup", operation, session });
         if (generation !== this.#generation) return;
-        if (answer.tag === "ok") break;
+        if (answer.tag === "ok") {
+          if (matches(answer.response)) await confirmPrompt();
+          return;
+        }
         never = answer.tag === "refused" && answer.reason === "never accepted" ? never + 1 : 0;
         if (never === 2) return reject("Your message did not arrive. Nothing was sent.");
       }
-      // It is there: the ordinary way compares and confirms it.
-      await this.#submit(session, message);
     } finally {
       this.#settling.delete(key);
     }
