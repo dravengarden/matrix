@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agents;
 mod dashboard;
 #[path = "login.rs"]
 pub(crate) mod login;
@@ -358,6 +359,7 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    let agent_settings = agents::settings(cfg, routes);
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
@@ -479,6 +481,14 @@ fn choices(
                             row["models"] = models.clone().unwrap_or_default();
                         }
                     }
+                }
+                if let Some(settings) = agent_settings
+                    && let crate::http::Caller::Person { subject } = caller
+                {
+                    list["settings_agents"] = json!(true);
+                    list["agent_catalog"] = settings
+                        .catalog(&db, &subject)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
             },
@@ -687,6 +697,7 @@ pub(super) fn connect(
         service = service.with_uploads();
     }
     service.notices = notices;
+    service.settings_agents = cfg.settings_agents;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),
@@ -703,6 +714,7 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, db.clone(), &routes);
+    controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

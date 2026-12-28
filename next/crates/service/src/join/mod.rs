@@ -2,6 +2,7 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
 mod activity;
+pub(crate) mod agent_defaults;
 pub mod calls;
 mod calls_notice;
 mod direct;
@@ -95,6 +96,7 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    pub(crate) settings_agents: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
@@ -216,6 +218,7 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            settings_agents: false,
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),

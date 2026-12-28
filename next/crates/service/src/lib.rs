@@ -5,6 +5,9 @@ mod client_form;
 #[cfg(feature = "server")]
 pub mod execution;
 pub mod generated;
+#[path = "../preferences/src/generated.rs"]
+#[allow(dead_code)]
+mod preferences;
 pub use account_client::account;
 pub use account_client::generated as account_contract;
 use generated::*;

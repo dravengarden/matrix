@@ -1,3 +1,4 @@
+import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -96,6 +97,7 @@ function publish(next: Access, finishReply = false): void {
   if (!migrating && next !== "away" && descriptor !== undefined)
     globalThis.dispatchEvent(new CustomEvent("cowboy:product-auth-session", { detail: person() }));
   if (next === "signed-out") {
+    offerRead(undefined);
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -250,6 +252,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  const before = choice;
+  const answer = await agentRequest(req, path, before, call, (next) => {
+    if (choice === before && state === "ready") offerRead(next);
+  });
+  if (answer) return answer;
   return form(req, path);
 }
 
