@@ -74,6 +74,9 @@ test("only the phone offers to send again below a prompt that never arrived", ()
     </SurfaceContext.Provider>).includes("Retry send");
   const missing = "Your message did not arrive. Nothing was sent.";
   expect(shown("mobile", missing)).toBe(true);
+  const upload = "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.";
+  expect(shown("mobile", upload)).toBe(true);
+  expect(shown("desktop", upload)).toBe(false);
   expect(shown("desktop", missing)).toBe(false);
   expect(shown("mobile", "Delivery unconfirmed. Check the conversation first.")).toBe(false);
 });

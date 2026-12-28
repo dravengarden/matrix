@@ -172,3 +172,52 @@ test("busy refusal under the scoped offer never resubmits the prompt", async () 
   await line.receive({type:"submit", session_id:"n-one", cmid:"once",text:"hello"});
   expect(posts).toBe(1);
 });
+
+const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+if (!file) throw new Error();
+test("right cached bytes stay closed on 401/403/404/429", async () => {
+  for (const status of [401, 403, 404, 429, 500]) {
+    const cache = new Attachments(); cache.remember("n-a", file);
+    const s = new Service(async () => new Response(null, { status, headers: { "content-type": file.media } }), cache);
+    s.configure({ link_v2: table });
+    await expect(s.attachment("n-a", file.part)).rejects.toThrow();
+  }
+});
+const summary = { session: "n-a", title: "t", provider: "codex", created_ms: 1, changed_ms: 2, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } };
+for (const state of [{ tag: "kept", reason: "stopped" }, { tag: "waiting", reason: {tag: "unavailable", reason: "offline"} }])
+for (const status of [200, 403, 404, 429]) test(state.tag + " picture GET " + status, async () => {
+  const s = new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/")) return new Response(status === 200 ? file.bytes : null, { status, headers: { "content-type": file.media } });
+    if (path === "/v1/transcript") return Response.json({ first: 0, last: 0, events: [] });
+    const tag = JSON.parse(String(init.body)).tag;
+    if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    return Response.json({ tag: "record", summary, items: [{ prompt: "p", text: "look", content: [file.part], state }] });
+  });
+  const m = new Matrix(s, undefined, 10, 0); await m.connect(() => {}, { link_v2: table, uploads: true });
+  const page = JSON.stringify(await m.bootstrap("n-a"));
+  expect(page).toContain('"text":"look"');
+  expect(page.includes("AQID")).toBe(status === 200);
+  expect(page.includes("Attachment unavailable")).toBe(status !== 200);
+});
+
+for (const failures of [1, 3]) test("only hash PUT repeats after " + failures + " cuts", async () => {
+  const puts: string[] = [];
+  let prompts = 0;
+  const m = new Matrix(new Service(async (path, init) => {
+    if (init.method === "PUT") {
+      puts.push(path);
+      expect(init.body).toEqual(file.bytes);
+      if (puts.length <= failures) throw new Error("cut");
+      return Response.json({digest:file.part.digest, bytes:3, media:file.media});
+    }
+    const tag = JSON.parse(String(init.body)).tag;
+    if (tag === "list") return Response.json({tag:"listing",sessions:[]});
+    if (tag === "prompt") prompts++;
+    throw new Error("lost answer");
+  }), undefined, 10, 0);
+  await m.connect(() => {}, {link_v2:table, uploads:true});
+  await m.receive({type:"submit", session_id:"n-a", cmid:"once", text:"look",
+    content:[{type:"image",mimeType:"image/png",data:"AQID"}]});
+  expect(puts).toEqual(Array(Math.min(3, failures + 1)).fill("/v1/uploads/" + file.part.digest));
+  expect(prompts).toBe(failures === 1 ? 1 : 0);
+});

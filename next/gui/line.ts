@@ -11,7 +11,7 @@ import { agentId, inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
-import { prepare } from "./uploads.ts";
+import { prepare, UnavailablePicture } from "./uploads.ts";
 import type {
   T_Approval,
   T_Draft,
@@ -105,19 +105,36 @@ const unclear = (item: T_Entry): boolean =>
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
-const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => ({
-  id: item.prompt,
-  text: item.text,
-  content: await Promise.all((item.content ?? []).map((part) => service.attachment(session, part))),
-  ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
-  ...(item.state.tag === "held" ? { wait_reason: item.state.reason } : {}),
-  ...(item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
-    ? { wait_reason: item.state.reason.reason }
-    : {}),
-  ...(item.origin === undefined
-    ? { cmid: item.prompt }
-    : { origin: { kind: "cowboy", source: "call" } }),
-});
+const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => {
+  const kept = item.state.tag === "kept";
+  const reason = item.state.tag === "kept" || item.state.tag === "held"
+    ? item.state.reason
+    : item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
+      ? item.state.reason.reason
+      : undefined;
+  // Only the preview is optional. Keep the service record (including all
+  // attachment references) intact for queue operations.
+  let unavailable = false;
+  const parts = await Promise.all((item.content ?? []).map(async (part) => {
+    try {
+      return await service.attachment(session, part);
+    } catch (error) {
+      if (!(error instanceof UnavailablePicture)) throw error;
+      unavailable = true;
+      return undefined;
+    }
+  }));
+  const detail = unavailable ? [reason, "Attachment unavailable"].filter(Boolean).join(" · ") : reason;
+  return {
+    id: item.prompt,
+    text: item.text,
+    content: parts.filter((part) => part !== undefined),
+    ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
+    ...(item.origin === undefined
+      ? { cmid: item.prompt }
+      : { origin: { kind: "cowboy", source: "call" } }),
+  };
+};
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.

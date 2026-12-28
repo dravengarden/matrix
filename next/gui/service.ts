@@ -69,7 +69,7 @@ export class Service {
   upload(session: string, item: Parameters<typeof put>[1]): ReturnType<typeof put> {
     if (!this.#link) return put(this.#call, item);
     return this.#cache.run(async () => {
-      const accepted = await put(this.#call, item, session);
+      const accepted = await put(this.#call, item, session, this.#cache);
       if (accepted) this.#cache.remember(session, item);
       return accepted;
     });

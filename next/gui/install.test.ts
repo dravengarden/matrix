@@ -1,6 +1,8 @@
-import { expect, test } from "bun:test";
+import { expect, spyOn, test } from "bun:test";
+import { Attachments } from "./uploads.ts";
 
 test("old line stays usable after sign-out, no automatic create or draft replay on return", async () => {
+  const closed = spyOn(Attachments.prototype, "close");
   const originals = new Map<string, PropertyDescriptor | undefined>();
   const store = new Map<string, string>([["matrix:composer-draft:n-x", "typed"]]);
   let signed = false;
@@ -84,6 +86,7 @@ test("old line stays usable after sign-out, no automatic create or draft replay 
       );
       await new Promise((resolve) => setTimeout(resolve, 10));
       expect(calls).toContain("/v1/me");
+      expect(closed).toHaveBeenCalled();
       expect(seen.join("")).toContain("sess-x");
       const text = JSON.stringify({ type: "submit", session_id: "sess-x", text: "n-not-an-id" });
       ws.send(text);
@@ -126,6 +129,7 @@ test("old line stays usable after sign-out, no automatic create or draft replay 
       again.close();
     }
   } finally {
+    closed.mockRestore();
     for (const [k, v] of originals)
       if (v === undefined) Reflect.deleteProperty(globalThis, k);
       else Object.defineProperty(globalThis, k, v);

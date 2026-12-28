@@ -203,6 +203,25 @@ async fn old_uploads_require_an_actual_reference_in_the_same_session() -> Result
         Ok(())
     })?;
     assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 200);
+    // A historical reference does not grant access in an agent-owned session.
+    s.db.write_with(|tx| {
+        let raw: Vec<u8> = tx.query_row(
+            "SELECT registration FROM service_sessions WHERE session='n-0'",
+            [],
+            |r| r.get(0),
+        )?;
+        let mut v: Value = serde_json::from_slice(&raw)?;
+        v["owner"] = json!({"Agent":"n-parent"});
+        tx.execute(
+            "UPDATE service_sessions SET registration=? WHERE session='n-0'",
+            [serde_json::to_vec(&v)?],
+        )?;
+        Ok(())
+    })?;
+    let tag = format!("\"{}\"", digest());
+    for header in [PLAIN, ("if-none-match", tag.as_str())] {
+        assert_eq!(ask(&s, "reader", "n-0", None, header).await?.status(), 404);
+    }
     assert_eq!(ask(&s, "reader", "n-1", None, PLAIN).await?.status(), 404);
     Ok(())
 }

@@ -22,6 +22,7 @@ export const delivery = {
 
 /** The words of `next/gui/line.ts` for a prompt the service says it never got.
  * Only then does a retry send, once and under the same ID. */
+const UPLOAD_FAILED = "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.";
 const NOT_ARRIVED = "Your message did not arrive. Nothing was sent.";
 
 export function promptReason(reason: string | undefined, text: string): string {
@@ -72,7 +73,7 @@ export function UnsentPrompt({ message, retry }: {
     <Stack direction="row" spacing={0.5} alignItems="center">
       <Typography variant="caption" color="error">{promptReason(message.failure, message.text)}</Typography>
       <CopyPrompt text={message.text} />
-      {!desktop && message.failure === NOT_ARRIVED && (
+      {!desktop && (message.failure === NOT_ARRIVED || message.failure === UPLOAD_FAILED) && (
         <Button size="small" onClick={retry}>Retry send</Button>
       )}
     </Stack>
@@ -116,7 +117,7 @@ export function JoinedQueue({ session, items: rows, retained = false }: {
             <Typography variant="caption" color={!retained && item.failure ? "error" : "text.secondary"}>
               {retained
                 ? promptReason(item.retainedReason, item.text)
-                : item.failure || (item.status ? delivery[item.status] : "Queued")}
+                : item.failure || item.waitReason || (item.status ? delivery[item.status] : "Queued")}
             </Typography>
             {retained && <CopyPrompt text={item.text} />}
           </Box>
