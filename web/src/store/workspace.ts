@@ -53,10 +53,6 @@ function commitMobileReview(sessionId: string): void {
 function localReview(sessionId: string): boolean {
   return sessionId.startsWith("workspace::") || joinedSession(sessionId);
 }
-export function reviewStateReady(state: Pick<State, "mobileReviewReady">, sessionId: string): boolean {
-  return joinedSession(sessionId) || state.mobileReviewReady.has(sessionId);
-}
-
 export function useMobileReviewState(sessionId: string | undefined): MobileReviewState {
   useEffect(() => {
     if (sessionId && !localReview(sessionId) && !rt.productSessionAbandoned) mobileReviewClient(sessionId);
@@ -108,10 +104,22 @@ export function commitSessions(): void {
   const folders = foldersSync.view();
   const { live, trashed } = splitTrashedSessions(deriveSessions(rt.rawSessions, titles, syncedKeyList(orderSync.view())));
   const sessions = reuseUnchangedSessions(rt.state.sessions, live);
+  // There is no server patch to wait for on a page-local Review. Publish
+  // readiness with the session, before either layout can request its files.
+  let localReady: Set<string> | undefined;
+  const sessionsById = new Map<string, (typeof sessions)[number]>();
+  for (const session of sessions) {
+    sessionsById.set(session.id, session);
+    if (joinedSession(session.id) && !rt.state.mobileReviewReady.has(session.id)) {
+      localReady ??= new Set(rt.state.mobileReviewReady);
+      localReady.add(session.id);
+    }
+  }
   setState({
     ...rt.state,
     sessions,
-    sessionsById: new Map(sessions.map((s) => [s.id, s])),
+    sessionsById,
+    mobileReviewReady: localReady ?? rt.state.mobileReviewReady,
     trashedSessions: trashed.length === 0 && rt.state.trashedSessions.length === 0
       ? rt.state.trashedSessions
       : reuseUnchangedSessions(rt.state.trashedSessions, trashed),
