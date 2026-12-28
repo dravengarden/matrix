@@ -36,6 +36,7 @@ in runCommand "matrix-next-install" {
   cp ${uploadUnits}/lib/systemd/system/matrix-next-upload.{service,timer} "$units/"
   ln -s ${uploadUnits}/upload "$share/upload"
   substituteAll ${./init.conf} "$share/init.conf"
+  echo project-ledger-v1 > "$share/project-reader"
   substitute ${./service.example.json} "$share/service.example.json" --replace-fail '@out@' "$out"
   cp ${./Caddyfile} "$share/Caddyfile"
   cp ${./README.md} "$share/README.md"
