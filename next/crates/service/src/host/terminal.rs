@@ -193,6 +193,7 @@ impl Stream {
         let b = self.browser.clone();
         let bound = self.binding.clone();
         let sequence = self.sequence;
+        let lease = self.lease.clone();
         let expires = now().saturating_add(5000);
         let answer = tokio::task::spawn_blocking(move || {
             let _guard = if end {
@@ -210,7 +211,7 @@ impl Stream {
                 expires.min(deadline.saturating_mul(1000))
             };
             let payload = AdapterPayload::Terminal {
-                lease: self.lease.clone(),
+                lease,
                 sequence,
                 input,
                 end,
