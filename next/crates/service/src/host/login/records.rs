@@ -16,7 +16,7 @@ pub(crate) struct Binding {
     pub fingerprint: String,
 }
 impl Binding {
-    pub fn new(a: &Account) -> Self {
+    pub(super) fn new(a: &Account) -> Self {
         Self {
             machine: a.place.machine.clone(),
             provider: a.provider.clone(),

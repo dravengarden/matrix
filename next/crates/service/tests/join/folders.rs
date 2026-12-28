@@ -179,3 +179,69 @@ async fn folders_are_kept_once() -> Result<()> {
     assert_eq!(older(l.root())?, "");
     l.host.stop().await
 }
+
+/// Exercise the installed predecessor on the stopped host's own output.
+/// Pick up new boolean offers automatically. Closed provider gates stay closed.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn return_with_all_offers() -> Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    ended(&l.host, 0).await?;
+    l.host.child.kill().await?;
+    let key = l.root().join("push-key");
+    fs::write(&key, [9; 32])?;
+    fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    for field in include_str!("../../src/host/config.rs")
+        .split("pub struct Config {")
+        .nth(1)
+        .unwrap()
+        .lines()
+        .take_while(|line| *line != "}")
+    {
+        if let Some(name) = field
+            .trim()
+            .strip_prefix("pub(super) ")
+            .and_then(|v| v.strip_suffix(": bool,"))
+            && name != "pi_anthropic"
+        {
+            cfg[name] = json!(true);
+        }
+    }
+    for name in ["file_search", "file_view", "change_view", "settings_logout"] {
+        cfg[name] = json!(["fixture"]);
+    }
+    cfg["agent_calls"] = json!({"mode":"reviews"});
+    cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+    fs::write(&l.cfg, cfg.to_string())?;
+    let alive = vec![worker(&l.start, 4)];
+    again(&mut l, true, alive).await?;
+    stored(
+        &l.host,
+        "folder",
+        json!({"tag":"create","id":"f1","name":"First"}),
+    )
+    .await?;
+    for request in [
+        json!({"tag":"mute","session":"n-a","operation":"mute","muted":true}),
+        json!({"tag":"save_draft","session":"n-a","operation":"draft","text":"keep"}),
+        json!({"tag":"rename","session":"n-a","operation":"rename","title":"changed"}),
+    ] {
+        let answer = api(&l.host, &request).await?;
+        assert_eq!(answer, api(&l.host, &request).await?);
+    }
+    l.host.child.kill().await?;
+    fs::copy(l.root().join("witness"), l.root().join("generation"))?;
+    let result = std::process::Command::new(BIN)
+        .arg("--check-return")
+        .arg(l.root())
+        .output()?;
+    ensure!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stderr)
+    );
+    Ok(())
+}
