@@ -675,11 +675,11 @@ export function decodeSubmitLoginCode(raw: unknown): T_SubmitLoginCode | Refusal
   return { tag: v_tag, request_id: v_request_id, code: v_code };
 }
 
-export type T_TurnReading = { readonly read_ms: T_Count; readonly total: T_Count; readonly input: T_Count; readonly output: T_Count; readonly cached?: T_Count; readonly reasoning?: T_Count };
+export type T_TurnReading = { readonly read_ms: T_Count; readonly total: T_Count; readonly context_size?: T_Count; readonly input?: T_Count; readonly output?: T_Count; readonly cached?: T_Count; readonly reasoning?: T_Count };
 
 export function decodeTurnReading(raw: unknown): T_TurnReading | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["read_ms", "total", "input", "output", "cached", "reasoning"];
+  const keys: readonly string[] = ["read_ms", "total", "context_size", "input", "output", "cached", "reasoning"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "read_ms")) return new Refusal("read_ms", "required");
   const v_read_ms = decodeCount(raw["read_ms"]);
@@ -687,15 +687,15 @@ export function decodeTurnReading(raw: unknown): T_TurnReading | Refusal {
   if (!Object.hasOwn(raw, "total")) return new Refusal("total", "required");
   const v_total = decodeCount(raw["total"]);
   if (v_total instanceof Refusal) return v_total.at("total");
-  if (!Object.hasOwn(raw, "input")) return new Refusal("input", "required");
-  const v_input = decodeCount(raw["input"]);
+  const v_context_size = Object.hasOwn(raw, "context_size") ? decodeCount(raw["context_size"]) : undefined;
+  if (v_context_size instanceof Refusal) return v_context_size.at("context_size");
+  const v_input = Object.hasOwn(raw, "input") ? decodeCount(raw["input"]) : undefined;
   if (v_input instanceof Refusal) return v_input.at("input");
-  if (!Object.hasOwn(raw, "output")) return new Refusal("output", "required");
-  const v_output = decodeCount(raw["output"]);
+  const v_output = Object.hasOwn(raw, "output") ? decodeCount(raw["output"]) : undefined;
   if (v_output instanceof Refusal) return v_output.at("output");
   const v_cached = Object.hasOwn(raw, "cached") ? decodeCount(raw["cached"]) : undefined;
   if (v_cached instanceof Refusal) return v_cached.at("cached");
   const v_reasoning = Object.hasOwn(raw, "reasoning") ? decodeCount(raw["reasoning"]) : undefined;
   if (v_reasoning instanceof Refusal) return v_reasoning.at("reasoning");
-  return { read_ms: v_read_ms, total: v_total, input: v_input, output: v_output, ...(v_cached === undefined ? {} : { cached: v_cached }), ...(v_reasoning === undefined ? {} : { reasoning: v_reasoning }) };
+  return { read_ms: v_read_ms, total: v_total, ...(v_context_size === undefined ? {} : { context_size: v_context_size }), ...(v_input === undefined ? {} : { input: v_input }), ...(v_output === undefined ? {} : { output: v_output }), ...(v_cached === undefined ? {} : { cached: v_cached }), ...(v_reasoning === undefined ? {} : { reasoning: v_reasoning }) };
 }

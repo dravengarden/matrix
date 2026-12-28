@@ -212,7 +212,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
-      usage: [{ label, turn: { read_ms: at, total: 125, input: 105, output: 20 } }],
+      usage: [{ label, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
       about: "4.5.6",
     };
     const name = path.slice("/v1/settings/".length);
@@ -337,6 +337,7 @@ const cases: Readonly<
       await page.locator('[data-mobile-settings-route="usage"]').click();
     } else await visit("info");
     await check(/125 tokens · 105 input/, "usage");
+    await visible(/91 of 500 context tokens/).waitFor();
     assert(!requests.some(path => path.startsWith("/v1/account")));
   },
   async create(context, url, phone) {

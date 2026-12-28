@@ -1268,8 +1268,12 @@ impl<'de> serde::Deserialize<'de> for SubmitLoginCode {
 pub struct TurnReading {
     pub read_ms: Count,
     pub total: Count,
-    pub input: Count,
-    pub output: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub context_size: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub output: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cached: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1282,8 +1286,12 @@ impl<'de> serde::Deserialize<'de> for TurnReading {
         struct Wire {
             read_ms: Count,
             total: Count,
-            input: Count,
-            output: Count,
+            #[serde(default, deserialize_with = "present")]
+            context_size: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            input: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            output: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             cached: Option<Count>,
             #[serde(default, deserialize_with = "present")]
@@ -1302,17 +1310,29 @@ impl<'de> serde::Deserialize<'de> for TurnReading {
                 wire.total
             )));
         }
-        if !(0..=9007199254740991).contains(&wire.input) {
-            return Err(serde::de::Error::custom(format!(
-                "TurnReading.input: expected 0..=9007199254740991, got {:?}",
-                wire.input
-            )));
+        for value in wire.context_size.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "TurnReading.context_size: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
         }
-        if !(0..=9007199254740991).contains(&wire.output) {
-            return Err(serde::de::Error::custom(format!(
-                "TurnReading.output: expected 0..=9007199254740991, got {:?}",
-                wire.output
-            )));
+        for value in wire.input.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "TurnReading.input: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.output.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "TurnReading.output: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
         }
         for value in wire.cached.as_slice() {
             if !(0..=9007199254740991).contains(value) {
@@ -1333,6 +1353,7 @@ impl<'de> serde::Deserialize<'de> for TurnReading {
         Ok(Self {
             read_ms: wire.read_ms,
             total: wire.total,
+            context_size: wire.context_size,
             input: wire.input,
             output: wire.output,
             cached: wire.cached,

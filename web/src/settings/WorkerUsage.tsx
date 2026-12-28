@@ -11,7 +11,7 @@ export function WorkerUsage() {
         shortcut="R"
         initiallyOpen
         title="Codex"
-        description="Last reported turn per account"
+        description="Latest worker reading per account"
       >
         <Stack spacing={1.5}>
           {!rows?.length && (
@@ -25,18 +25,28 @@ export function WorkerUsage() {
               {turn ? (
                 <>
                   <Text role="body">
-                    {turn.total.toLocaleString()} tokens · {turn.input.toLocaleString()} input ·{" "}
-                    {turn.output.toLocaleString()} output
-                    {turn.cached !== undefined && ` · ${turn.cached.toLocaleString()} cached`}
-                    {turn.reasoning !== undefined &&
-                      ` · ${turn.reasoning.toLocaleString()} reasoning`}
+                    {turn.context_size !== undefined ? (
+                      <>
+                        {turn.total.toLocaleString()} of {turn.context_size.toLocaleString()}{" "}
+                        context tokens
+                      </>
+                    ) : (
+                      <>
+                        {turn.total.toLocaleString()} tokens
+                        {turn.input !== undefined && ` · ${turn.input.toLocaleString()} input`}
+                        {turn.output !== undefined && ` · ${turn.output.toLocaleString()} output`}
+                        {turn.cached !== undefined && ` · ${turn.cached.toLocaleString()} cached`}
+                        {turn.reasoning !== undefined &&
+                          ` · ${turn.reasoning.toLocaleString()} reasoning`}
+                      </>
+                    )}
                   </Text>
                   <Text role="micro" tone="muted">
                     Read {new Date(turn.read_ms).toLocaleString()}
                   </Text>
                 </>
               ) : (
-                <Text role="body">No turn reported yet</Text>
+                <Text role="body">No usage reported yet</Text>
               )}
             </Stack>
           ))}

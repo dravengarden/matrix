@@ -16,9 +16,6 @@ pub(super) fn record(
     view: &View,
     now: u64,
 ) -> Result<()> {
-    let Some(RuntimeEvent::TurnEnded { usage: Some(u), .. }) = source.event else {
-        return Ok(());
-    };
     let binding = &view.binding;
     let Some(generation) = binding.launch.provider_auth_generation else {
         return Ok(());
@@ -26,13 +23,36 @@ pub(super) fn record(
     if binding.launch.provider != "codex" || binding.worker.as_deref() != Some(source.epoch) {
         return Ok(());
     }
-    let reading = TurnReading {
-        read_ms: now,
-        total: u.total_tokens,
-        input: u.input_tokens,
-        output: u.output_tokens,
-        cached: u.cached_input_tokens,
-        reasoning: u.reasoning_tokens,
+    let reading = match source.event {
+        Some(RuntimeEvent::TurnEnded { usage: Some(u), .. }) => TurnReading {
+            read_ms: now,
+            total: u.total_tokens,
+            context_size: None,
+            input: Some(u.input_tokens),
+            output: Some(u.output_tokens),
+            cached: u.cached_input_tokens,
+            reasoning: u.reasoning_tokens,
+        },
+        // The released Codex worker can report only a context window and
+        // finish the turn without a usage field. Never retain raw metadata.
+        Some(RuntimeEvent::ContextUsage {
+            used,
+            size,
+            observed_at_ms,
+            ..
+        }) => TurnReading {
+            read_ms: u64::try_from(*observed_at_ms)
+                .ok()
+                .filter(|t| *t > 0)
+                .unwrap_or(now),
+            total: *used,
+            context_size: Some(*size),
+            input: None,
+            output: None,
+            cached: None,
+            reasoning: None,
+        },
+        _ => return Ok(()),
     };
     let text = serde_json::to_string(&reading)?;
     if serde_json::from_str::<TurnReading>(&text).is_ok() {

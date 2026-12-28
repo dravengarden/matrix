@@ -4,8 +4,9 @@ import { heldReason, newServiceOnly } from "./serviceFunctions";
 interface Turn {
   read_ms: number;
   total: number;
-  input: number;
-  output: number;
+  context_size?: number;
+  input?: number;
+  output?: number;
   cached?: number;
   reasoning?: number;
 }
@@ -74,8 +75,11 @@ export function useWorkerUsage() {
           {
             id: label,
             accountName: label,
-            tooltipName: `Codex · ${label} · Last turn at ${new Date(turn.read_ms).toLocaleString()}`,
-            balance: `${turn.total.toLocaleString()} tokens`,
+            tooltipName: `Codex · ${label} · ${turn.context_size === undefined ? "Last turn" : "Context"} at ${new Date(turn.read_ms).toLocaleString()}`,
+            balance:
+              turn.context_size === undefined
+                ? `${turn.total.toLocaleString()} tokens`
+                : `${turn.total.toLocaleString()} / ${turn.context_size.toLocaleString()} context`,
           },
         ]
       : [],
