@@ -205,6 +205,7 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
 
     let store = Store::default();
+    store.route(&binding(None).launch);
     let account = account::adapter(db.clone(), service.clone(), store.clone());
     let link = machine_link::Link::new("node".into(), account, store.clone());
     let peer = Machine::new(&store, None);
