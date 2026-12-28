@@ -32,12 +32,18 @@ pub(super) fn keep(tx: &Transaction<'_>, session: &str, id: &str, body: &More) -
     Ok(())
 }
 
-fn change(
+pub(super) fn change(
     tx: &Transaction<'_>,
     session: &str,
     mark: &DraftMark,
     body: Option<&More>,
 ) -> Result<()> {
+    if body.is_some() {
+        tx.execute(
+            "UPDATE draft_timers SET revision=revision+1 WHERE session=? AND id=? AND revision=?",
+            (session, &mark.id, mark.revision),
+        )?;
+    }
     let body = body.map(serde_json::to_vec).transpose()?;
     ensure!(
         tx.execute(
@@ -47,6 +53,10 @@ fn change(
         )? == 1,
         STALE
     );
+    tx.execute(
+        "DELETE FROM draft_timers WHERE session=? AND id=? AND revision=?",
+        (session, &mark.id, mark.revision),
+    )?;
     Ok(())
 }
 
@@ -141,8 +151,8 @@ impl Joined {
         let after = q.after.as_ref().map_or(0, |c| c.position);
         let rows = self.db.read_with(|tx| {
             let mut stmt = tx.prepare(
-                "SELECT rowid,id,revision,body FROM service_drafts
- WHERE session=? AND rowid>? AND body IS NOT NULL ORDER BY rowid LIMIT 33",
+                "SELECT d.rowid,id,revision,body,t.schedule FROM service_drafts d LEFT JOIN draft_timers t USING(session,id,revision)
+ WHERE session=? AND d.rowid>? AND body IS NOT NULL ORDER BY d.rowid LIMIT 33",
             )?;
             Ok(stmt
                 .query_map((&q.session, after), |r| {
@@ -151,13 +161,14 @@ impl Joined {
                         r.get::<_, String>(1)?,
                         r.get::<_, u64>(2)?,
                         r.get::<_, Vec<u8>>(3)?,
+                        r.get::<_, Option<Vec<u8>>>(4)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let mut budget = crate::MAX_RESPONSE / 2;
         let (mut items, mut next, mut last) = (Vec::new(), None, after);
-        for (position, id, revision, body) in rows {
+        for (position, id, revision, body, schedule) in rows {
             if items.len() == 32 || (body.len() > budget && !items.is_empty()) {
                 next = Some(PageCursor { position: last });
                 break;
@@ -166,6 +177,7 @@ impl Joined {
             last = position;
             let More { text, content } = serde_json::from_slice(&body)?;
             items.push(Draft {
+                schedule: schedule.map(|v| serde_json::from_slice(&v)).transpose()?,
                 id,
                 revision,
                 text,

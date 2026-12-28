@@ -269,11 +269,32 @@ export function decodeSessionInfo(raw: unknown): T_SessionInfo | Refusal {
   return { tag: v_tag, session: v_session, ...(v_machine === undefined ? {} : { machine: v_machine }), account: v_account, ...(v_source === undefined ? {} : { source: v_source }), ...(v_directory === undefined ? {} : { directory: v_directory }) };
 }
 
-export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments };
+export type T_DraftDelivery = "back" | "front";
+
+export function decodeDraftDelivery(raw: unknown): T_DraftDelivery | Refusal {
+  return raw === "back" || raw === "front" ? raw : new Refusal("", "back | front", raw);
+}
+
+export type T_DraftSchedule = { readonly fire_at_ms: T_Count; readonly delivery: T_DraftDelivery };
+
+export function decodeDraftSchedule(raw: unknown): T_DraftSchedule | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["fire_at_ms", "delivery"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "fire_at_ms")) return new Refusal("fire_at_ms", "required");
+  const v_fire_at_ms = decodeCount(raw["fire_at_ms"]);
+  if (v_fire_at_ms instanceof Refusal) return v_fire_at_ms.at("fire_at_ms");
+  if (!Object.hasOwn(raw, "delivery")) return new Refusal("delivery", "required");
+  const v_delivery = decodeDraftDelivery(raw["delivery"]);
+  if (v_delivery instanceof Refusal) return v_delivery.at("delivery");
+  return { fire_at_ms: v_fire_at_ms, delivery: v_delivery };
+}
+
+export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
 
 export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "revision", "text", "content"];
+  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
@@ -286,7 +307,9 @@ export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (v_text instanceof Refusal) return v_text.at("text");
   const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
   if (v_content instanceof Refusal) return v_content.at("content");
-  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }) };
+  const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
+  if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
+  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
 }
 
 export type T_DraftRows = readonly T_Draft[];
@@ -766,25 +789,4 @@ export type T_SendingTag = "sending";
 
 export function decodeSendingTag(raw: unknown): T_SendingTag | Refusal {
   return raw === "sending" ? raw : refusal;
-}
-
-export type T_Sending = { readonly tag: T_SendingTag; readonly attempt_id: T_Id };
-
-export function decodeSending(raw: unknown): T_Sending | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "attempt_id"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeSendingTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
-  const v_attempt_id = decodeId(raw["attempt_id"]);
-  if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
-  return { tag: v_tag, attempt_id: v_attempt_id };
-}
-
-export type T_RunningTag = "running";
-
-export function decodeRunningTag(raw: unknown): T_RunningTag | Refusal {
-  return raw === "running" ? raw : refusal;
 }

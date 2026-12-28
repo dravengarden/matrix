@@ -405,7 +405,8 @@ export class Matrix {
         after = next;
       } while (after !== undefined);
       const rows = await Promise.all(
-        items.map(async ({ id, revision, text, content }) => ({
+        items.map(async ({ id, revision, text, content, schedule }) => ({
+          ...(schedule === undefined ? {} : { schedule }),
           id,
           cmid: id,
           revision,
@@ -616,7 +617,7 @@ export class Matrix {
       agent_id: agentId(history.summary.provider, account),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
-      drafts_count: history.items.filter(kept).length,
+      drafts_count: history.items.filter(kept).length + (await this.#drafts(history.summary)).length,
       next_info: {
         account,
         ...(machine === undefined ? {} : { machine_id: machine }),
@@ -795,6 +796,24 @@ export class Matrix {
     switch (message["type"]) {
       case "submit":
         return this.#submit(session, message);
+      case "schedule_draft":
+      case "unschedule_draft":
+        if (!this.#actions.scheduleDraft) return this.#error(session, LATER);
+        return this.#timeDraft(session, message);
+      case "move_draft": {
+        const to = message["to_session"];
+        if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
+          return this.#error(session, LATER);
+        const item = this.#known(session).drafts.items.find((d) => d.id === message["id"]);
+        if (!item) return this.#error(session, "Check the original draft before moving it.");
+        const draft = { id: item.id, revision: item.revision };
+        const moved = await this.#service.moveDraft({
+          session, to_session: to, draft, operation: "c-" + crypto.randomUUID(),
+        }).catch(() => false);
+        await Promise.all([this.changed(session), this.changed(to)]);
+        if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
+        return;
+      }
       case "add_draft":
         // The page keeps a text of unknown delivery with its reason. It is no draft.
         if (this.#actions.drafts && message["kept_reason"] === undefined)
@@ -928,6 +947,38 @@ export class Matrix {
       answer.response.session !== session
     )
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
+    await this.#serial(session, async () => {
+      this.#send?.(await this.#queue(await this.#history(session), [operation]));
+    });
+  }
+
+  async #timeDraft(session: string, message: Json): Promise<void> {
+    const item = this.#known(session).drafts.items.find((d) => d.id === message["id"]);
+    const cancel = message["type"] === "unschedule_draft";
+    if ((cancel || message["id"] !== undefined) && item === undefined)
+      return this.#error(session, "Check the draft before changing its schedule.");
+    const operation = message["cmid"] ?? (item && "c-" + crypto.randomUUID());
+    if (typeof operation !== "string") return this.#error(session, "Missing draft operation.");
+    const text = message["text"];
+    const parts = cancel ? [] : await prepare(message["content"] ?? [], text);
+    for (const part of parts)
+      if (!(await this.#service.upload(part))) return this.#error(session, "Upload unconfirmed.");
+    const answer = await this.#service.timeDraft({
+      operation,
+      session,
+      ...(item ? { draft: { id: item.id, revision: item.revision } } : {}),
+      ...(cancel ? {} : {
+        text,
+        ...(parts.length ? { content: parts.map((p) => p.part) } : {}),
+        schedule: { fire_at_ms: message["fire_at_ms"], delivery: message["delivery"] ?? "back" },
+      }),
+    });
+    if (answer.tag === "refused") {
+      if (!item) this.#send?.({ type: "command_result", session_id: session, cmid: operation,
+        outcome: "rejected", message: answer.reason });
+      return this.#error(session, answer.reason);
+    }
+    if (answer.tag !== "ok") return this.#error(session, "Schedule unconfirmed. Check the draft.");
     await this.#serial(session, async () => {
       this.#send?.(await this.#queue(await this.#history(session), [operation]));
     });
