@@ -2,6 +2,7 @@
 //! The caller authenticates the worker, provider and account. Never use display
 //! text as a signal name. No input strings escape the classifier.
 pub mod claude;
+mod pi;
 use machine_wire::RuntimeEvent;
 use serde_json::Value;
 
@@ -130,6 +131,9 @@ pub fn failure(provider: &str, detail: Option<&str>) -> Option<Decision> {
     if matches!(provider, "codex-deepseek" | "deepseek-harness") {
         return Some(UNKNOWN);
     }
+    if pi::matches(provider) {
+        return Some(UNKNOWN);
+    }
     if claude::matches(provider) {
         return Some(claude::failure(detail));
     }
@@ -150,6 +154,9 @@ fn diagnostic(provider: &str, raw: &str) -> Option<Decision> {
 /// review even for an unknown bare error.
 /// An unrecognized error ending, in contrast, must reach a person.
 pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
+    if pi::matches(provider) {
+        return pi::event(event);
+    }
     if claude::matches(provider) {
         return claude::event(event);
     }

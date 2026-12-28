@@ -85,6 +85,7 @@ export function choices(raw: unknown, provider: string): Choice[] {
     )
       return [];
     scopes.add(account);
+    if (provider === "matrix-pi-openai" && a["ready"] !== true) continue;
     if (a["ready"] === false) continue;
     const offered = modes(a["access_modes"]);
     const listed = models(a["models"]);
@@ -225,6 +226,7 @@ export async function choose(
   form.method = "dialog";
   const heading = document.createElement("h2");
   heading.textContent =
+    provider === "matrix-pi-openai" ? "New Matrix Pi · OpenAI session" :
     provider === "antigravity" ? "New Antigravity session" : "New Codex session";
   form.append(heading);
   function select(label: string) {

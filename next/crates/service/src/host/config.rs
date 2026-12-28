@@ -15,6 +15,8 @@ use std::{
 pub struct Config {
     #[serde(default)]
     pub(super) uploads: bool,
+    #[serde(default)]
+    pub(super) pi_openai: bool,
     pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
     pub listen: SocketAddr,
@@ -72,6 +74,8 @@ pub(super) struct FloorPolicy {
 #[derive(Deserialize)]
 #[serde(rename_all = "lowercase")]
 enum ConfiguredKind {
+    #[serde(rename = "matrix-pi-openai")]
+    PiOpenAi,
     Codex,
     DeepSeek,
     Antigravity,
@@ -242,14 +246,18 @@ impl Config {
     }
 
     pub(super) fn provider_kinds(&self) -> impl Iterator<Item = (String, ProviderKind)> {
-        self.provider_kinds.iter().map(|(digest, kind)| {
-            let kind = match kind {
-                ConfiguredKind::Codex => ProviderKind::Codex,
-                ConfiguredKind::DeepSeek => ProviderKind::DeepSeek,
-                ConfiguredKind::Antigravity => ProviderKind::Antigravity,
-            };
-            (digest.clone(), kind)
-        })
+        self.provider_kinds
+            .iter()
+            .filter(|(_, kind)| self.pi_openai || !matches!(kind, ConfiguredKind::PiOpenAi))
+            .map(|(digest, kind)| {
+                let kind = match kind {
+                    ConfiguredKind::PiOpenAi => ProviderKind::PiOpenAi,
+                    ConfiguredKind::DeepSeek => ProviderKind::DeepSeek,
+                    ConfiguredKind::Codex => ProviderKind::Codex,
+                    ConfiguredKind::Antigravity => ProviderKind::Antigravity,
+                };
+                (digest.clone(), kind)
+            })
     }
 
     pub async fn catalog(&self) -> Result<Catalog> {

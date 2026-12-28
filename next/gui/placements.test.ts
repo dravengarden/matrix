@@ -84,3 +84,12 @@ test("unconfirmed accounts remain available only to account settings", () => {
   expect(placements({ projects, accounts: [{ ...item, ready: false }] })).toEqual([]);
   expect(placements({ projects, accounts: [{ ...item, ready: true }] })).toHaveLength(1);
 });
+
+test("Pi requires a named placement on the selected Machine", () => {
+  const provider = "matrix-pi-openai";
+  expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two", ready: true }] })).toEqual([
+    { provider, machine: "two", account: "paid", project: "beta" },
+  ]);
+  expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two" }] })).toEqual([]);
+  expect(placements({ projects, accounts: [{ provider, scope: "", machine: "two" }] })).toEqual([]);
+});

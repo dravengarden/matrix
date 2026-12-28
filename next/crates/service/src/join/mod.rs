@@ -3,6 +3,7 @@
 mod account;
 pub mod calls;
 mod calls_notice;
+mod paid_models;
 mod placement;
 pub(crate) mod project;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -570,6 +571,17 @@ impl Joined {
         };
         if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
+            if reg.provider == "matrix-pi-openai"
+                && matches!(
+                    request,
+                    Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
+                )
+            {
+                ensure!(
+                    matches!((self.gate)(session), StartGate::Open),
+                    "paid account unavailable"
+                );
+            }
             if !create {
                 ensure!(
                     self.db

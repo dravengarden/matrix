@@ -43,6 +43,8 @@ in runCommand "matrix-next-install" {
   ${python3}/bin/python3 ${./check-pages.py} "${page}"
   cp -R "${page}/." "$share/page/"
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
+  mkdir -p "$share/provider-matrix-pi-openai"
+  cp ${../plugins/matrix-pi-openai/manifest.json} "$share/provider-matrix-pi-openai/manifest.json"
   cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
   mkdir "$share/provider-codex-deepseek"
   cp ${../plugins/codex-deepseek/manifest.json} "$share/provider-codex-deepseek/manifest.json"

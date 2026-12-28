@@ -4,6 +4,7 @@ use super::*;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
+    PiOpenAi,
     Codex,
     DeepSeek,
     Antigravity,
@@ -32,6 +33,8 @@ impl Joined {
     // can identify Claude even when the plugin uses a different name.
     pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
         matches!(provider, "codex-deepseek" | "deepseek-harness")
+            || provider == "matrix-pi-openai"
+            || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::PiOpenAi))
             || protected(provider)
             || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
     }
@@ -57,7 +60,9 @@ impl Joined {
         Self::check_name(&reg.provider)?;
         let kind = self.provider_kinds.get(&reg.digest);
         ensure!(
-            kind.is_some() && (!BEFORE_CUTOVER || kind != Some(&ProviderKind::Claude)),
+            (reg.provider == "matrix-pi-openai") == (kind == Some(&ProviderKind::PiOpenAi))
+                && kind.is_some()
+                && (!BEFORE_CUTOVER || kind != Some(&ProviderKind::Claude)),
             "not accepted: provider not admitted"
         );
         Ok(())

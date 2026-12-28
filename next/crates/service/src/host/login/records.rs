@@ -22,7 +22,10 @@ impl Binding {
             provider: a.provider.clone(),
             account_id: a.provider_account_id.clone(),
             adopted: false,
-            method: if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
+            method: if matches!(
+                a.provider.as_str(),
+                "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+            ) {
                 "api-key"
             } else if a.provider == "antigravity" {
                 "google-subscription"

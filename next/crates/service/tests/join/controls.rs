@@ -208,6 +208,7 @@ async fn cd_person_only_claude() -> Result<()> {
     use tower::ServiceExt;
     for (id, kind) in [
         ("claude-code", ProviderKind::Claude),
+        ("matrix-pi-openai", ProviderKind::PiOpenAi),
         ("fixture", ProviderKind::Claude),
         ("matrix-pi.anthropic", ProviderKind::Codex),
     ] {

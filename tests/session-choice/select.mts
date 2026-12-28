@@ -61,7 +61,7 @@ function summary(id: string): Json {
   return {
     session: id,
     title: titles.get(id) ?? "Title " + id,
-    provider: "codex",
+    provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -115,7 +115,9 @@ function transcript(id: string, after = 0, limit = 128): Json {
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
     put(say("user_message_chunk", text), operation);
-    put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn" });
+    put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn",
+      ...(offers.has("pi") ? { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 } } : {}),
+    });
   }
   return { events: events.slice(after, after + limit), first: 1, last: events.length };
 }
@@ -296,6 +298,18 @@ async function until(what: string, check: () => boolean | Promise<boolean>): Pro
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async piUsage(context, url, phone) {
+    const page = await opened(context, url, phone, ["pi"]);
+    commands = [];
+    await type(page, phone, "fixture");
+    await send(page, phone, 5000);
+    const reading = page.getByText(/Last turn tokens · 14 total · 12 in · 2 out.*Cost not reported/);
+    await reading.waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "pi-phone.png" : "pi-desktop.png") });
+    await page.reload();
+    await reading.waitFor();
+    assert.equal(prompts().length, 1);
+  },
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);

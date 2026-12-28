@@ -590,6 +590,9 @@
         ./plugins/codex/provider.json
         ./plugins/claude-code/provider.json
         ./plugins/antigravity/provider.json
+        ./plugins/deepseek-harness/provider.json
+        ./plugins/codex-deepseek/provider.json
+        ./plugins/matrix-pi-openai/provider.json
         ./tests/fixtures/plugin-lifecycle-history.json
         ./contracts/code-buffer-client.fixture.json
         ./contracts/code-buffer-destination.fixture.json

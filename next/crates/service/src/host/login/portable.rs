@@ -113,7 +113,12 @@ impl Login {
         self.pending(row, live)?;
         live.challenge = Some((
             row.id.clone(),
-            "https://platform.deepseek.com/api_keys".into(),
+            match self.binding.provider.as_str() {
+                "matrix-pi-openai" => "https://platform.openai.com/api-keys",
+                "codex-deepseek" | "deepseek-harness" => "https://platform.deepseek.com/api_keys",
+                _ => anyhow::bail!("unsupported key provider"),
+            }
+            .into(),
             None,
             row.created.saturating_add(900000),
         ));
@@ -136,7 +141,12 @@ impl Login {
             provider_version: b.provider_version.clone(),
             generation_digest: b.generation_digest.clone(),
             auth_contract_fingerprint: b.fingerprint.clone(),
-            portable_schema: "deepseek-api-key-v1".into(),
+            portable_schema: match b.provider.as_str() {
+                "matrix-pi-openai" => "openai-api-key-v1",
+                "codex-deepseek" | "deepseek-harness" => "deepseek-api-key-v1",
+                _ => anyhow::bail!("unsupported key provider"),
+            }
+            .into(),
             native_identity: None,
             account_label: None,
             bundle: [("api_key".into(), STANDARD.encode(key))].into(),

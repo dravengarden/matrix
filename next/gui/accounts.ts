@@ -15,7 +15,7 @@ import type { Call } from "./service.ts";
 
 export interface Account {
   readonly scope: string;
-  readonly provider: "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity";
+  readonly provider: "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity";
   readonly machine: string;
 }
 export type Outcome =
@@ -23,6 +23,7 @@ export type Outcome =
   | { readonly tag: "refused" | "signed_out" | "unknown" };
 
 const NAMES = {
+  "matrix-pi-openai": "Matrix Pi · OpenAI",
   "codex-deepseek": "Codex · DeepSeek",
   "deepseek-harness": "DeepSeek Harness",
   codex: "Codex",
@@ -37,7 +38,8 @@ export function accounts(raw: unknown): Account[] {
     const { scope, provider, machine } = a;
     return typeof scope === "string" &&
       /^[A-Za-z0-9_-]{1,48}$/.test(scope) &&
-      (provider === "codex-deepseek" ||
+      (provider === "matrix-pi-openai" ||
+        provider === "codex-deepseek" ||
         provider === "deepseek-harness" ||
         provider === "codex" ||
         provider === "antigravity") &&
@@ -81,6 +83,7 @@ export interface Challenge {
 }
 /** The same addresses that the service lets through. */
 const ADDRESS = {
+  "matrix-pi-openai": /^https:\/\/platform\.openai\.com\/api-keys$/,
   "codex-deepseek": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   "deepseek-harness": /^https:\/\/platform\.deepseek\.com\/api_keys$/,
   codex: /^https:\/\/auth\.openai\.com\/(codex\/)?device$/,
@@ -195,7 +198,7 @@ function invitation(open: Challenge, scope: string, submit: (code: string) => vo
   form.style.cssText = "display:grid;gap:8px;justify-items:start;width:100%";
   const label = document.createElement("label");
   label.style.cssText = "width:100%";
-  const secret = open.url === "https://platform.deepseek.com/api_keys";
+  const secret = open.url === "https://platform.openai.com/api-keys" || open.url === "https://platform.deepseek.com/api_keys";
   label.textContent = secret ? "API key" : "Code from the sign-in page";
   const input = document.createElement("input");
   if (secret) input.type = "password";

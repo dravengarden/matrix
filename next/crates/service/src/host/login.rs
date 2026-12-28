@@ -63,7 +63,11 @@ impl Login {
         ensure!(
             matches!(
                 r.plugin_id.as_str(),
-                "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity"
+                "matrix-pi-openai"
+                    | "codex-deepseek"
+                    | "deepseek-harness"
+                    | "codex"
+                    | "antigravity"
             ) && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
@@ -107,6 +111,9 @@ impl Login {
     }
     pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
         Records::store(db, logins.map(|l| &l.records))
+    }
+    pub fn installed(&self) -> bool {
+        self.live.try_lock().is_ok_and(|live| live.installed)
     }
     pub fn current(&self) -> Option<u64> {
         let n = self.generation.load(Ordering::Acquire);
