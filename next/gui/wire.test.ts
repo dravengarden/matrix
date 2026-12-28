@@ -906,3 +906,22 @@ test("a partial window asks the page to reconcile only with child observation of
     } : undefined);
   }
 });
+
+test("a long conversation opens at the followed reader tail and pages back without a gap", async () => {
+  const question = { ...update, update: { ...update.update, sessionUpdate: "user_message_chunk" } };
+  const turn = [{ event: "turn_started" }, question, update, { event: "turn_ended", stop_reason: "EndTurn" }];
+  const line = client((body) => {
+    if (body["tag"] === "history") return history;
+    const end = Number(body["before"] ?? 481) - 1;
+    return page(Array.from({ length: 128 }, (_, i) => frame(end - 127 + i, turn[i % 4] ?? update)), 480);
+  });
+  const messages = (await line.bootstrap(session))?.["messages"];
+  if (!Array.isArray(messages)) throw new Error("missing snapshot");
+  const events = object(messages[0])["events"];
+  if (!Array.isArray(events)) throw new Error("missing events");
+  expect(events).toHaveLength(120);
+  expect(events[0]).toMatchObject({ seq: 361 });
+  const previous = (await line.older(session, 361))["events"];
+  if (!Array.isArray(previous)) throw new Error("missing older events");
+  expect(previous.at(-1)).toMatchObject({ seq: 360 });
+});
