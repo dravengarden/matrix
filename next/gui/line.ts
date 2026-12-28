@@ -13,6 +13,7 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
+import { pageEdit, queueFrame } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
@@ -857,6 +858,7 @@ export class Matrix {
   }
 
   async #receive(session: string, message: Json): Promise<void> {
+    if (queueFrame(message["type"])) return this.#pageQueue(session, message);
     switch (message["type"]) {
       case "cancel_subagent":
         return this.children.stop(session, message["subagent_session_id"]);
@@ -1037,6 +1039,40 @@ export class Matrix {
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
     await this.#serial(session, async () => {
       this.#send?.(await this.#queue(await this.#history(session), [operation]));
+    });
+  }
+
+  async #pageQueue(session: string, message: Json): Promise<void> {
+    // No edit lease exists on this service. Leave the page's hold unconfirmed.
+    if (message["type"] === "set_queue_editing") return;
+    const cmid = message["cmid"];
+    const reject = (reason: string): void => {
+      if (typeof cmid === "string")
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "rejected", message: reason });
+      else this.#error(session, reason);
+    };
+    const oneShot = message["type"] === "clear_queue" || message["type"] === "reorder_queue" ||
+      message["type"] === "queued_to_draft";
+    if (!oneShot && (typeof cmid !== "string" || !cmid)) return reject("Missing operation ID.");
+    const operation = typeof cmid === "string" ? cmid : "c-" + crypto.randomUUID();
+    const key = "matrix.queue." + JSON.stringify([session, operation]);
+    const storage = this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
+    const { record, drafts } = this.#known(session);
+    await this.#serial(session, async () => {
+      const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      const edit = posted ? { kind: "check" as const, operation } :
+        await pageEdit(message, record, drafts.items, this.#actions);
+      if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
+      const result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
+        if (typeof cmid === "string") {
+          storage?.setItem(key, "1");
+          this.#posted.add(key);
+        }
+      });
+      if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
+      if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+      const confirmed = result.state === "done" && typeof cmid === "string" ? [cmid] : [];
+      this.#send?.(await this.#queue(await this.#history(session), confirmed));
     });
   }
 
