@@ -104,7 +104,7 @@ function verifiedBundle(origin, hashes, types) {
     const block = /<script type="application\/json" id="bundle-hashes">([^<]+)<\/script>/.exec(html);
     if (!block) {
       // Never interpret an incomplete verified page as a switch back.
-      if (html.includes("matrix-bundle") || html.includes("bundle-hashes") ||
+      if (html.includes("matrix-bundle") || html.includes('id="bundle-hashes"') ||
           !html.includes('data-old="off"') || !html.includes("</html>")) {
         throw new TypeError("Incomplete service index");
       }
