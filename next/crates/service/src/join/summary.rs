@@ -82,7 +82,10 @@ impl Joined {
             let (files, tree) = (&self.offers.files, &self.offers.tree);
             let changes = &self.offers.changes;
             row.files = Self::place_in(tx, &row.session, files)?.map(|_| true);
-            row.tree = Self::place_in(tx, &row.session, tree)?.map(|_| true);
+            if let Some(place) = Self::place_in(tx, &row.session, tree)? {
+                row.tree = Some(true);
+                row.folder = place.folder(&row.session);
+            }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)

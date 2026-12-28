@@ -33,6 +33,7 @@ export class Actions {
       ...this.#mode(row),
       ...(row.files === true ? { next_files: true } : {}),
       ...(row.tree === true ? { next_tree: true } : {}),
+      ...(row.folder === undefined ? {} : { next_folder: row.folder }),
       ...(row.changes === true ? { next_changes: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),

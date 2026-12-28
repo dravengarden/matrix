@@ -3,6 +3,7 @@ import type { PinnedDocHost } from "../../pinnedDocs/hostContext";
 import { migrateAnnotationsToDocId, type ReadingMode } from "../docReview/annotations";
 import { knownPinnedDoc, pinDocument } from "../../pinnedDocs/library";
 import { documentNotice } from "../../documents/DocumentNotifications";
+import { followFileLink } from "../../service/fileLinks";
 import { desktopCompositionActive } from "../commands/keyIntent";
 import { setReviewContextChoice } from "../review/desktopReviewContextChoice";
 import type { WorkPaneTab } from "../stage/tilingStore";
@@ -115,6 +116,10 @@ export function usePinnedStageRoutes(sessionId: string): PinnedDocHost {
     },
     [sessionId],
   );
+  const openLink = useCallback(
+    (href: string) => followFileLink(sessionId, href, open, documentNotice),
+    [sessionId, open],
+  );
   const pinMessage = useCallback(
     async (messageId: string, legacyPath?: string) => {
       const rootKey = live.current.stage.rootKey;
@@ -130,5 +135,5 @@ export function usePinnedStageRoutes(sessionId: string): PinnedDocHost {
     },
     [sessionId, open],
   );
-  return { open, pinMessage };
+  return { open, openLink, pinMessage };
 }

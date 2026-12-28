@@ -115,7 +115,8 @@ export type ServiceFunction = keyof typeof SERVICE_RULES;
 
 /** The function behind one kind of tab beside the conversation. */
 export function tabFunction(surface: { readonly kind: string; readonly itemId?: string }): ServiceFunction {
-  if (surface.kind === "review") return "session.changes";
+  if (surface.kind === "review")
+    return surface.itemId?.startsWith("file:") ? "session.files" : "session.changes";
   if (surface.kind === "doc" && surface.itemId?.startsWith("message:")) return "message.document";
   return surface.kind === "artifact" || surface.kind === "doc" ? "session.files" : "session.otherTabs";
 }

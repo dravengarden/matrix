@@ -14,6 +14,8 @@ export interface ServiceRow {
   next_files?: boolean;
   /** Directories and files of its checkout can be read. */
   next_tree?: boolean;
+  /** The part of the repository its checkout is, when it is not all of it. */
+  next_folder?: string;
   /** What its checkout changed can be read. */
   next_changes?: boolean;
   /** The commands of its worker, or why there are none now. */

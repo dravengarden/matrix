@@ -153,6 +153,7 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         }
         if !reads("tree") {
             row.tree = None;
+            row.folder = None;
         }
         if !reads("changes") {
             row.changes = None;

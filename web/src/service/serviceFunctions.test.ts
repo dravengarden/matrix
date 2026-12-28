@@ -104,6 +104,7 @@ describe("in the page of the new service", () => {
       heldReason(tabFunction(itemId === undefined ? { kind } : { kind, itemId }), "n-1", tree);
     expect(held("artifact")).toBeUndefined();
     expect(held("doc", "README.md")).toBeUndefined();
+    expect(held("review", "file:src/main.rs")).toBeUndefined();
     for (const [kind, item] of [["doc", "message:1"], ["review"], ["plan"], ["tasks"], ["session"], ["draft"], ["pinned_doc"]] as const)
       expect(held(kind, item)).toBe(SERVICE_LATER);
     const changes = { next_changes: true };

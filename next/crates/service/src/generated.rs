@@ -4668,6 +4668,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub folder: Option<FileName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Count>,
@@ -4714,6 +4716,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             files: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             tree: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            folder: Option<FileName>,
             #[serde(default, deserialize_with = "present")]
             changes: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
@@ -4794,6 +4798,21 @@ impl<'de> serde::Deserialize<'de> for Summary {
                 return Err(serde::de::Error::custom(format!(
                     "Summary.trashed_ms: expected 0..=9007199254740991, got {:?}",
                     value
+                )));
+            }
+        }
+
+        for value in wire.folder.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.folder: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.folder: expected nonblank text, got {:?}",
+                    value.chars().count()
                 )));
             }
         }
@@ -4902,6 +4921,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trashed_ms: wire.trashed_ms,
             files: wire.files,
             tree: wire.tree,
+            folder: wire.folder,
             changes: wire.changes,
             commands: wire.commands,
             title: wire.title,

@@ -250,7 +250,9 @@ only needs a configuration without the list.
 ## Files of a checkout
 
 The optional top-level `file_view` list names the Machines whose program also
-shows files. The summary then has `tree` under the same rules as `files`.
+shows files. The summary then has `tree` under the same rules as `files`,
+and `folder` when the project is only a part of its repository. The page needs
+it to open a file an answer names by its place on the Machine.
 `POST /v1/tree` takes a session and a directory (empty for the first one) and
 answers with up to 500 names. `POST /v1/file` takes a file, and for a later
 piece the `offset` and `revision` of the last answer. It gives up to 256 KiB:

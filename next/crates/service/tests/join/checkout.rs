@@ -57,7 +57,9 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
     data["file_view"] = json!(["fixture"]);
     fs::write(&cfg, data.to_string())?;
     let host = Process::start(&cfg).await?;
-    assert_eq!(api(&host, &summary).await?["summary"]["tree"], true);
+    let shown = api(&host, &summary).await?;
+    assert_eq!(shown["summary"]["tree"], true);
+    assert!(shown["summary"]["folder"].is_null());
     let old = api_reading(&host, &summary, "files").await?;
     assert_eq!(old["summary"].get("tree"), None);
     let mut ws = online(&host, &key, &enc).await?;

@@ -74,7 +74,7 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    last: 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: 1 + (offers.has("links") ? 1 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
@@ -122,6 +122,8 @@ function transcript(id: string, after = 0, limit = 128): Json {
         availableCommands: ["logout", "status", "$mine"].map((name) => ({ name, description: "About " + name })),
       },
     });
+  if (offers.has("links"))
+    put(say("agent_message_chunk", `\n\nSee [the code](/srv/trees/${id}/src/main.rs:12), [the guide](README.md) and [the host](/etc/hosts).`));
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -553,6 +555,37 @@ const cases: Readonly<
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
     await fresh(page, phone, "still here");
     await said(page, phone, "still here");
+  },
+  // Files an answer names open beside it, others are only told about.
+  async links(context, url, phone) {
+    let page = await opened(context, url, phone, ["links"]);
+    const link = (name: string) => page.getByRole("link", { name }).filter({ visible: true }).first();
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await link("the code").click();
+    await shown("Not available in the new Matrix yet").waitFor();
+    assert.deepEqual(looks, []);
+    page = await opened(context, url, phone, ["links", "tree"]);
+    await until("offered", async () => {
+      const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+      return (await door.getAttribute("aria-disabled")) !== "true";
+    });
+    await link("the host").click();
+    await shown("not in the checkout of this session").waitFor();
+    // The notice covers the short conversation of a phone.
+    const close = page.getByRole("button", { name: /^(Close|Dismiss)/ }).filter({ visible: true }).first();
+    if (phone) await close.click();
+    assert(!looks.some(([path]) => path === "/v1/file"));
+    await link("the code").click();
+    await shown("fn main() {}").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `link-${phone ? "phone" : "desktop"}.png`) });
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    else await page.getByText("Main", { exact: true }).filter({ visible: true }).last().click();
+    await link("the guide").click();
+    await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
+    // And from there on to the next file.
+    await link("the code").click();
+    await shown("fn main() {}").waitFor();
+    assert.equal(context.pages().length, 1, "no other window");
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {

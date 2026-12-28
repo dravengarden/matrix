@@ -53,6 +53,15 @@ pub(super) fn resting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(trashed(tx, session)?.is_some() || machine::pending_review(tx, session)?.is_some())
 }
 
+impl Place {
+    /// The directory of the repository this checkout is, if not all of it.
+    /// The Machine makes a checkout under the name of its session.
+    pub(super) fn folder(&self, session: &str) -> Option<String> {
+        let (_, below) = self.root.split_once(&format!("/{session}/"))?;
+        (!below.is_empty()).then(|| below.to_owned())
+    }
+}
+
 impl Joined {
     pub(crate) fn with_offers(mut self, offers: Offers) -> Self {
         self.offers = offers;
@@ -270,5 +279,25 @@ impl Joined {
             Ok(q.query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Place;
+
+    #[test]
+    fn names_the_part_of_the_repository_a_checkout_is() {
+        let folder = |root: &str| {
+            let place = Place {
+                machine: "one".into(),
+                root: root.into(),
+            };
+            place.folder("n-a")
+        };
+        assert_eq!(folder("/trees/n-a/part/deep").as_deref(), Some("part/deep"));
+        for root in ["/trees/n-a", "/trees/n-ab/part", "/source/part"] {
+            assert_eq!(folder(root), None, "{root}");
+        }
     }
 }
