@@ -1,0 +1,109 @@
+"""Publish only immutable application files, then verify the public deployment."""
+import argparse
+import hashlib
+import json
+import re
+import subprocess
+import tempfile
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+HERE = Path(__file__).parent
+LIMIT = 25 * 1024 * 1024
+COUNT = 20_000
+TYPES = {
+    ".js": ("application/javascript", "text/javascript"),
+    ".css": ("text/css",),
+    ".woff": ("font/woff",),
+    ".woff2": ("font/woff2",),
+    ".ttf": ("font/ttf",),
+}
+
+
+def origin(value):
+    if not re.fullmatch(r"https://[a-z0-9]+(?:[.-][a-z0-9]+)*(?::[0-9]{1,5})?", value):
+        raise ValueError("expected one HTTPS origin")
+    return value
+
+
+def files(page):
+    folder = page / "assets"
+    if folder.is_symlink():
+        raise ValueError("unexpected assets link")
+    for file in sorted(folder.iterdir()):
+        if (file.is_symlink() or not file.is_file() or file.suffix not in TYPES
+                or not re.fullmatch(r"[A-Za-z0-9_@.-]+-[A-Za-z0-9_-]{8,}\.[a-z0-9]+", file.name)
+                or not 0 < file.stat().st_size <= LIMIT):
+            raise ValueError(f"unexpected asset or size: {file}")
+        yield file
+
+
+def stage(root, pages, remote, site):
+    config = json.loads((HERE / "wrangler.jsonc").read_text())
+    config["routes"] = [{"pattern": remote.removeprefix("https://"), "custom_domain": True}]
+    (root / "wrangler.jsonc").write_text(json.dumps(config))
+    public = root / "public"
+    (public / "assets").mkdir(parents=True)
+    headers = (HERE / "_headers").read_text().replace("PAGE_ORIGIN", site)
+    (public / "_headers").write_text(headers)
+    hashes = {}
+    for page in pages[:31]:
+        for file in files(page):
+            path = "assets/" + file.name
+            data = file.read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            if hashes.setdefault(path, digest) != digest:
+                raise ValueError(f"two contents for {path}")
+            if len(hashes) > COUNT:
+                raise ValueError("too many assets")
+            (public / path).write_bytes(data)
+    if not hashes:
+        raise ValueError("empty release")
+    return hashes
+
+
+class NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def verify(remote, site, hashes):
+    def check(path):
+        request = Request(f"{remote}/{path}", headers={"Origin": site, "Cache-Control": "no-cache"})
+        with build_opener(NoRedirect).open(request, timeout=20) as response:
+            headers = response.headers
+            if (response.status != 200 or headers.get_content_type() not in TYPES[Path(path).suffix]
+                    or headers.get("Access-Control-Allow-Origin") != site
+                    or headers.get("Cross-Origin-Resource-Policy") != "cross-origin"
+                    or headers.get("X-Content-Type-Options") != "nosniff"
+                    or "immutable" not in headers.get("Cache-Control", "")
+                    or hashlib.sha256(response.read(LIMIT + 1)).hexdigest() != hashes[path]):
+                raise ValueError(f"public verification failed for {path}")
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(check, hashes))
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--verify-only", action="store_true")
+    parser.add_argument("remote", type=origin)
+    parser.add_argument("site", type=origin)
+    parser.add_argument("pages", type=Path, nargs="+", help="newest first")
+    args = parser.parse_args()
+    if args.remote == args.site or ":" in args.remote[8:]:
+        parser.error("expected a separate custom domain without a port")
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        hashes = stage(root, args.pages, args.remote, args.site)
+        Path("SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())))
+        if not args.verify_only:
+            subprocess.run(["wrangler", "deploy", "--config", "wrangler.jsonc"],
+                           cwd=root, check=True, stdin=subprocess.DEVNULL)
+        verify(args.remote, args.site, hashes)
+        print(f"Verified {len(hashes)} public files")
+
+
+if __name__ == "__main__":
+    main()
