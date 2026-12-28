@@ -1,5 +1,5 @@
 import { createRequire } from "node:module";
-import { mkdirSync } from "node:fs";
+import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.MATRIX_VISUAL_PLAYWRIGHT + "/playwright",
@@ -66,12 +66,36 @@ async function capture(browser, phone, theme, i, screen) {
     await wait(450);
     await page.evaluate(() => document.fonts.ready);
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
-    await page.screenshot({
-      path: base.replace("-" + screen + "-", "-" + name + "-") + ".png",
+    const path = base.replace("-" + screen + "-", "-" + name + "-");
+    const options = {
       animations: "disabled",
       caret: "hide",
       style: "*{cursor:none!important}",
+    };
+    await page.screenshot({ ...options, path: path + ".png" });
+    if (!i) return;
+    // Undo only ServiceHint's opacity filter, never hide or crop controls.
+    const selector = [
+      "[data-service-later]:not([data-service-region])",
+      "[data-service-region][data-service-later] :is(button,a,input,select,textarea,[role=button],[role=tab])",
+    ].join(",");
+    const count = await page.locator(selector).evaluateAll((nodes) => {
+      const held = nodes.filter((node) => /^opacity\(0?\.\d+\)$/.test(getComputedStyle(node).filter));
+      for (const node of held) node.setAttribute("data-parity-opacity", "");
+      return held.length;
     });
+    if (!count) return copyFileSync(path + ".png", path + "-undimmed.png");
+    try {
+      await page.screenshot({
+        ...options,
+        path: path + "-undimmed.png",
+        style: options.style + "[data-parity-opacity]{filter:none!important}",
+      });
+    } finally {
+      await page.locator("[data-parity-opacity]").evaluateAll((nodes) => {
+        for (const node of nodes) node.removeAttribute("data-parity-opacity");
+      });
+    }
   };
   try {
     page.on("pageerror", (e) => console.warn(prefix, i, e.message.slice(0, 130)));
