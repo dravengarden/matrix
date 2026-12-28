@@ -553,7 +553,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
   if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
     const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
-    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req);
+    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req,choice);
   }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);

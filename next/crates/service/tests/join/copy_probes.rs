@@ -642,6 +642,7 @@ fn creation_and_limit_inventory() {
                 target,
             } = f;
             if let Some(service::generated::ForkTarget {
+                agent: _,
                 before: _,
                 provider: _,
                 account: _,

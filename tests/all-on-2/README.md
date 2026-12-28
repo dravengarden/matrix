@@ -40,3 +40,9 @@ nix develop -c bun tests/all-on-2/reload.mjs "$OLD_DIST" "$ASSEMBLED_PAGE"
 This reuses the parity recordings. It taps the phone composer and reloads
 the page in light and dark WebKit contexts. It records the inherited audio
 and viewport messages and fails on the bundle-probe access-control error.
+
+For the Replace regression stage replace.cjs in the same kit. The fake
+Codex peer delays the reply to slow-source for 15 seconds. The test requires
+a named profile and checks the running state both before and after the click.
+After the peer finishes it enters two ordinary prompts through the composer
+without reopening the session. Only the new session may receive them.

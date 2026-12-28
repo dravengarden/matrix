@@ -497,12 +497,18 @@ async fn agent_change_commits_the_first_prompt_and_destination_together() -> Res
     let stage = json!({"action":"stage","session":"n-a","revision":0,"sources":["n-a"],"target":{"provider":"codex","account":"fixture","linked":true,"project":"demo"},"machine":"fixture"});
     assert_eq!(handoff_call(&host, stage.clone()).await?.0, 409);
     answer(&mut ws, &mut seq, turn, "m").await?;
-    ends(&mut ws, &mut seq, turn).await?;
     until(&host, "n-a", |s| s["last"] == seq).await?;
     let mut bad = stage.clone();
     bad["machine"] = json!("wrong");
     assert_eq!(handoff_call(&host, bad).await?.0, 409);
+    // A confirmed running turn can finish normally after the person selects Replace.
+    // A send before that point must not create a destination or consume the stage.
     assert_eq!(handoff_call(&host, stage.clone()).await?.0, 200);
+    let early =
+        json!({"action":"send","session":"n-a","revision":1,"operation":"early","text":"too soon"});
+    assert_eq!(handoff_call(&host, early).await?.0, 409);
+    ends(&mut ws, &mut seq, turn).await?;
+    until(&host, "n-a", |s| s["last"] == seq).await?;
     assert_eq!(handoff_call(&host, stage.clone()).await?.0, 409);
     let cancel = json!({"action":"stage","session":"n-a","revision":1,"sources":[]});
     assert_eq!(handoff_call(&host, cancel.clone()).await?.0, 200);
