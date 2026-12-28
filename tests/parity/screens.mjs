@@ -48,7 +48,7 @@ async function capture(browser, phone, theme, i, screen) {
   const base = join(out, prefix + (i ? "-new" : "-old"));
   const viewport = phone ? { width: 402, height: 874 } : { width: 1440, height: 900 };
   const context = await browser.newContext({
-    serviceWorkers: ["offline", "update"].includes(screen) ? "allow" : "block",
+    serviceWorkers: "allow",
     viewport,
     isMobile: phone,
     hasTouch: phone,
@@ -124,7 +124,7 @@ async function capture(browser, phone, theme, i, screen) {
       await wait(450);
     };
     await ready();
-    if (screen === "markdown") await page.getByRole("table").first().waitFor();
+    if (screen === "markdown") await page.getByRole("table").first().waitFor({ timeout: 30000 });
     if (screen === "question") await page.getByText("SQLite", { exact: true }).first().waitFor();
     if (screen === "error") await page.getByText("Build failed").first().waitFor();
     if (screen === "notices") await page.getByText("Workspace changed").first().waitFor();
