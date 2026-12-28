@@ -47,15 +47,17 @@ async fn search(
     let ask: FilesAsk = serde_json::from_slice(body)
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "invalid file search"))?;
     let session = ask.session.clone();
-    let place = tokio::task::spawn_blocking(move || service.files_place(caller, &session))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or(forbidden)?
-        .ok_or((
-            StatusCode::CONFLICT,
-            "File search is not available for this session",
-        ))?;
+    let place = tokio::task::spawn_blocking(move || {
+        service.place(caller, &session, |offers| &offers.files)
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or(forbidden)?
+    .ok_or((
+        StatusCode::CONFLICT,
+        "File search is not available for this session",
+    ))?;
     machines
         .search(place.machine, ask.session, place.root, ask.query)
         .await
@@ -64,7 +66,7 @@ async fn search(
             Refusal::Away => (StatusCode::SERVICE_UNAVAILABLE, "The Machine is away"),
             Refusal::Full => (StatusCode::TOO_MANY_REQUESTS, "Too many file searches"),
             Refusal::Slow => (StatusCode::GATEWAY_TIMEOUT, "The Machine did not answer"),
-            Refusal::Unavailable => (
+            Refusal::Unavailable | Refusal::Said(_) => (
                 StatusCode::BAD_GATEWAY,
                 "The Machine cannot search files now",
             ),

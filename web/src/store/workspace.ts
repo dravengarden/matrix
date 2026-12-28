@@ -49,9 +49,17 @@ function commitMobileReview(sessionId: string): void {
   });
 }
 
+/** A session of the new Matrix keeps its tabs and marks on this page only. */
+function localReview(sessionId: string): boolean {
+  return sessionId.startsWith("workspace::") || joinedSession(sessionId);
+}
+export function reviewStateReady(state: Pick<State, "mobileReviewReady">, sessionId: string): boolean {
+  return joinedSession(sessionId) || state.mobileReviewReady.has(sessionId);
+}
+
 export function useMobileReviewState(sessionId: string | undefined): MobileReviewState {
   useEffect(() => {
-    if (sessionId && !sessionId.startsWith("workspace::") && !rt.productSessionAbandoned) mobileReviewClient(sessionId);
+    if (sessionId && !localReview(sessionId) && !rt.productSessionAbandoned) mobileReviewClient(sessionId);
   }, [sessionId]);
   return useStoreSelector((snapshot) =>
     sessionId
@@ -69,7 +77,7 @@ export function mutateMobileReview<K extends MobileReviewMutation>(
   // sessions. Their tabs and navigation remain local to the mounted Review
   // surface; sending them through the session sync channel produces an
   // `unknown mobile review session` warning and can never persist server-side.
-  if (sessionId.startsWith("workspace::")) {
+  if (localReview(sessionId)) {
     const current = rt.state.mobileReviewStates[sessionId] ?? EMPTY_MOBILE_REVIEW_STATE;
     // `name` and `args` are linked by K at this public boundary. TypeScript
     // widens an indexed generic function to the intersection of every argument

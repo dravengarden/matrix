@@ -15,6 +15,7 @@ import {
   SERVICE_RULES,
   type ServiceFunction,
   serviceMark,
+  tabFunction,
 } from "./serviceFunctions";
 
 const all = Object.keys(SERVICE_RULES) as ServiceFunction[];
@@ -107,6 +108,35 @@ describe("in the page of the new service", () => {
     expect(heldReason("session.context", "n-1")).toBe(SERVICE_LATER);
     offer({ context: true });
     expect(heldReason("session.context", "n-1")).toBeUndefined();
+  });
+
+  test("tabs beside the conversation follow what each shows", () => {
+    alone(true);
+    const tree = { next_tree: true };
+    expect(heldReason("session.workTabs", "n-1", {})).toBe(SERVICE_LATER);
+    expect(heldReason("session.workTabs", "n-1", tree)).toBeUndefined();
+    const held = (kind: string, itemId?: string) =>
+      heldReason(tabFunction(itemId === undefined ? { kind } : { kind, itemId }), "n-1", tree);
+    expect(held("artifact")).toBeUndefined();
+    expect(held("doc", "README.md")).toBeUndefined();
+    expect(held("review", "file:src/main.rs")).toBeUndefined();
+    for (const [kind, item] of [["doc", "message:1"], ["review"], ["plan"], ["tasks"], ["call"], ["session"], ["draft"], ["pinned_doc"]] as const)
+      expect(held(kind, item)).toBe(SERVICE_LATER);
+    const changes = { next_changes: true };
+    expect(heldReason("session.workTabs", "n-1", changes)).toBeUndefined();
+    expect(heldReason("session.changes", "n-1", changes)).toBeUndefined();
+    expect(heldReason("session.files", "n-1", changes)).toBe(SERVICE_LATER);
+    expect(commandHeld("review.refresh", "n-1", changes)).toBeUndefined();
+    expect(commandHeld("review.refresh", "n-1", tree)).toBe(SERVICE_LATER);
+    const calls = { next_calls: true };
+    expect(heldReason("session.workTabs", "n-1", calls)).toBeUndefined();
+    for (const kind of ["tasks", "call", "session"])
+      expect(heldReason(tabFunction({ kind }), "n-1", calls)).toBeUndefined();
+    expect(commandHeld("prompt.focusCalls", "n-1", calls)).toBeUndefined();
+    for (const id of ["tasks.stop", "conversation.stopSubagent"])
+      expect(commandHeld(id, "n-1", calls)).toBe(SERVICE_LATER);
+    for (const id of ["review.delegate", "review.history", "review.pulls"])
+      expect(commandHeld(id, "n-1", changes)).toBe(SERVICE_LATER);
   });
 
   test("an offer for every session needs no row", () => {

@@ -1,3 +1,4 @@
+import { resolveReviewLink } from "../../mobile/review/reviewLinkTarget";
 import { useMemo } from "react";
 import { Box, Stack } from "@mui/material";
 import { Markdown } from "../../Markdown";
@@ -104,9 +105,12 @@ function DocBlock({
 
 export function BilingualDocRows({
   c,
+  path,
   openPath,
 }: {
   c: Controller;
+  /** The file in the workspace, which its relative links start from. */
+  path?: string;
   openPath?: (path: string) => void;
 }) {
   const tokens = useUiTokens();
@@ -122,11 +126,14 @@ export function BilingualDocRows({
           c.viewport.rowRefs.current[Number(footnote[1])]?.scrollIntoView({ block: "nearest" });
           return true;
         }
-        return false;
+        const target = path && openPath ? resolveReviewLink(path, href) : undefined;
+        if (target?.kind !== "file") return false;
+        openPath?.(target.path);
+        return true;
       },
       ...(openPath ? { openPath } : {}),
     }),
-    [definitions, openPath, paused, c.viewport.rowRefs],
+    [definitions, openPath, path, paused, c.viewport.rowRefs],
   );
   const mode = c.translation.englishOnly ? "en" : c.reading.mode;
   if (!c.parsed?.document)

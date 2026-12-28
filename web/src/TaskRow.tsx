@@ -21,6 +21,7 @@ import {
   StopCircleOutlined,
   WarningAmberRounded,
 } from "@mui/icons-material";
+import { ServiceGate } from "./service/ServiceGate";
 import type { TaskSummary } from "./backgroundTasks";
 import { openBackgroundTask } from "./backgroundTaskInspectorState";
 import { desktopRowFocusSx } from "./desktop/DesktopEmbeddedControl";
@@ -340,6 +341,7 @@ export const TaskRow = memo(function TaskRow({
         </Typography>
       )}
       {task.canStop && (
+        <ServiceGate fn="call.stop" session={sessionId}>
         <IconButton
           size="small"
           color="error"
@@ -353,6 +355,7 @@ export const TaskRow = memo(function TaskRow({
           <StopCircleOutlined fontSize="small" />
           {desktop && focused && <Kbd keys={SUBAGENT_STOP_KEY} variant="context" />}
         </IconButton>
+        </ServiceGate>
       )}
       <SubagentStopConfirm
         open={stopGuard.open}

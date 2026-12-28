@@ -6,7 +6,7 @@ import {
   reviewStateKey,
 } from "../../reviewDirectoryDefault";
 import { sessionExecution } from "../../sessionExecution";
-import { useMobileReviewState, useStoreSelector } from "../../store";
+import { reviewStateReady, useMobileReviewState, useStoreSelector } from "../../store";
 import type { MobileReviewState } from "../../mobileReviewState";
 import { useReviewContextChoice } from "./desktopReviewContextChoice";
 
@@ -54,7 +54,7 @@ export function useDesktopReviewContext(sourceSessionId?: string): DesktopReview
   const choice = useReviewContextChoice(session?.id);
   const ready = useStoreSelector((snapshot) =>
     snapshot.sessionFoldersReady &&
-    (!session || snapshot.mobileReviewReady.has(session.id))
+    (!session || reviewStateReady(snapshot, session.id))
   );
   const resolved = useMemo((): { target: DesktopReviewTarget | null; error?: string } => {
     if (!session || !binding) return { target: null };

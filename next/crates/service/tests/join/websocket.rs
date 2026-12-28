@@ -163,7 +163,7 @@ fn initialize_account(
     Ok(path)
 }
 async fn api(host: &Process, command: &Value) -> Result<Value> {
-    api_reading(host, command, "files,commands,muted,paused,drafts,clear").await
+    api_reading(host, command, "files,commands,muted,paused,drafts,clear,tree,changes,calls").await
 }
 /// The page says which newer fields of a row it can read.
 async fn api_reading(host: &Process, command: &Value, fields: &str) -> Result<Value> {
@@ -894,6 +894,8 @@ async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
 #[path = "projects.rs"]
 mod projects;
 
+#[path = "checkout.rs"]
+mod checkout;
 #[path = "files.rs"]
 mod files;
 

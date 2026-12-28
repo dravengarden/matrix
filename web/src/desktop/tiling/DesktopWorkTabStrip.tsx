@@ -1,5 +1,5 @@
 import { ServiceGate } from "../../service/ServiceGate";
-import { heldReason } from "../../service/serviceFunctions";
+import { heldReason, tabFunction } from "../../service/serviceFunctions";
 import { knownPinnedDoc, useSessionPinnedDocs, useSessionPinnedDocLists } from "../../pinnedDocs/library";
 import { showSessionReview } from "./usePinnedStageRoutes";
 import { pinnedReviewTab } from "./stageModel";
@@ -135,6 +135,7 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
     id: tab.id,
     title: tab.id === MAIN_TAB ? "Main" : labelForTab(tab, stage, agents, messageTitles, fleet),
     icon: tabIcon(tab.surface.kind),
+    held: tab.id === MAIN_TAB ? undefined : heldReason(tabFunction(tab.surface), root.id, root),
   }));
   return (
     <ChoiceMenu
@@ -383,8 +384,8 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
       </Stack>
       {!root.system && (
         <>
-          {!heldReason("session.workTabs", root.id) && <OpenWorkTabs pane={pane} tabs={unique} />}
-          <ServiceGate fn="session.subagents" session={root.id}>
+          {!heldReason("session.workTabs", root.id, root) && <OpenWorkTabs pane={pane} tabs={unique} />}
+          <ServiceGate fn="session.subagents" session={root.id} offers={root}>
           <DesktopAgentsGroup
             paneId={pane.id}
             compact={compact}
@@ -403,7 +404,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
       >
         {!root.system && (
           <>
-            <ServiceGate fn="session.workTabs" session={root.id}><WorkTabPicker pane={pane} /></ServiceGate>
+            <ServiceGate fn="session.workTabs" session={root.id} offers={root}><WorkTabPicker pane={pane} /></ServiceGate>
             <PaneHeaderChrome pane={pane} fold={fold} />
           </>
         )}

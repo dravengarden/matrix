@@ -12,8 +12,8 @@ use nucleo_matcher::{
 };
 
 const SCANNED: usize = 20_000;
-const WALK: Duration = Duration::from_secs(2);
-const NAME_BYTES: usize = 1024;
+pub const WALK: Duration = Duration::from_secs(2);
+pub const NAME_BYTES: usize = 1024;
 
 struct Entry {
     path: String,

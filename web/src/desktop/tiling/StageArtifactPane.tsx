@@ -1,3 +1,4 @@
+import { joinedSession } from "../../joinedSession";
 import { Box, Stack } from "@mui/material";
 import { Action, Notice, Text, uiSize } from "../../ui";
 import { DesktopArtifactBrowser } from "../artifacts";
@@ -154,10 +155,10 @@ function StageDocumentFile({
       sessionId={sessionId}
       path={path}
       focused={focused}
-      onPin={() => pin({
+      {...(joinedSession(sessionId) ? {} : { onPin: () => pin({
         source_kind: /^specs\/changes\/[^/]+\/spec\.md$/.test(path) ? "vasco_spec" : "workspace_file",
         path,
-      })}
+      }) })}
       copy={(text) => {
         void clipboard.copyText(text);
       }}

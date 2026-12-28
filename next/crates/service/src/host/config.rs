@@ -76,9 +76,18 @@ pub struct Config {
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
     pub(super) settings_usage: bool,
+    /// The calls of a session are shown beside it.
+    #[serde(default)]
+    pub(super) call_view: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
+    /// Machines whose program also shows directories and files.
+    #[serde(default)]
+    pub(super) file_view: BTreeSet<String>,
+    /// Machines whose program also shows changes. It needs Git there.
+    #[serde(default)]
+    pub(super) change_view: BTreeSet<String>,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
@@ -145,7 +154,10 @@ impl Config {
             clear: self.clear_conversation,
             commands: self.slash_commands,
             usage: self.settings_usage,
+            calls: self.call_view,
             files: self.file_search.clone(),
+            tree: self.file_view.clone(),
+            changes: self.change_view.clone(),
         }
     }
 
@@ -228,8 +240,9 @@ impl Config {
             );
         }
         ensure!(
-            cfg.file_search
-                .iter()
+            (cfg.file_search.iter())
+                .chain(&cfg.file_view)
+                .chain(&cfg.change_view)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
         );

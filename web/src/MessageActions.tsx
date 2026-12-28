@@ -619,7 +619,7 @@ export function MessageWithActions({
   const reply = !readOnly && !streaming && item.role === "assistant" && copyable !== null;
   const heldPin = reply ? heldReason("message.pin", sessionId) : undefined;
   const heldFork = reply && desktop ? heldReason("message.fork", sessionId) : undefined;
-  const heldDocument = desktop && !readOnly ? heldReason("session.workTabs", sessionId) : undefined;
+  const heldDocument = desktop && !readOnly ? heldReason("message.document", sessionId) : undefined;
   const pin = usePinMessageAction(host, item, streaming || readOnly || heldPin !== undefined, sessionId);
 
   const mobileActive = useSyncExternalStore(

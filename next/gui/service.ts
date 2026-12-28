@@ -25,13 +25,16 @@ export type Answer =
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
   | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
 
+export type Read<T> =
+  | { readonly tag: "ok"; readonly value: T }
+  | { readonly tag: "refused"; readonly status: number; readonly reason: string };
 export interface Found {
   readonly files: readonly string[];
   readonly notice?: string;
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,calls";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -114,6 +117,25 @@ export class Service {
       /* The answer was lost or is none. */
     }
     return { files: [], notice: "File search did not answer" };
+  }
+
+  /** One answer about a checkout, or the status and the reason of the service. */
+  async read<T extends object>(
+    path: string,
+    ask: object,
+    decode: (raw: unknown) => T | Refusal,
+  ): Promise<Read<T>> {
+    try {
+      const reply = await this.#call(path, post(ask, 12_000));
+      const raw = strictJson(await reply.text(), 16_777_216, 6);
+      const value = reply.ok ? fromService(() => decode(raw)) : undefined;
+      if (value !== undefined && !(value instanceof Refusal)) return { tag: "ok", value };
+      if (!reply.ok && record(raw) && typeof raw["reason"] === "string")
+        return { tag: "refused", status: reply.status, reason: raw["reason"] };
+    } catch {
+      /* The answer was lost or is none. */
+    }
+    return { tag: "refused", status: 503, reason: "The Machine did not answer" };
   }
 
   /** Newest frames without a range, older ones before a position, new ones after it. */

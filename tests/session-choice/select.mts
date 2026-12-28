@@ -63,9 +63,20 @@ let lost = false;
 let failedStart: { readonly id: string; readonly start: Json } | undefined;
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
+/** Sessions that are calls of the first one, and how each stands. */
+const called = new Map<string, string>();
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
+/** Every look at a checkout: [address, path]. */
+let looks: (readonly [string, string])[] = [];
 let machine: "here" | "away" | "silent" = "here";
+const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const checkout: Readonly<Record<string, Json>> = {
+  "README.md": { text: "# Read this\n\nSee [the code](src/main.rs).\n\n<script>document.title='ran'</script>\n" },
+  "page.html": { text: "<script>document.title='ran'</script>plain markup\n" },
+  "dot.png": { text: pixel, media: "image/png" },
+  "src/main.rs": { text: "fn main() {}\n".repeat(60) },
+};
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -79,8 +90,12 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    last: id === failedStart?.id ? 0 : 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id ? 0 : 1 + (offers.has("links") ? 1 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
+    ...(offers.has("tree") ? { tree: true } : {}),
+    ...(offers.has("changes") ? { changes: true } : {}),
+    ...(offers.has("calls") ? { calls: true } : {}),
+    ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
@@ -128,6 +143,8 @@ function transcript(id: string, after = 0, limit = 128): Json {
         availableCommands: ["logout", "status", "$mine"].map((name) => ({ name, description: "About " + name })),
       },
     });
+  if (offers.has("links"))
+    put(say("agent_message_chunk", `\n\nSee [the code](/srv/trees/${id}/src/main.rs:12), [the guide](README.md) and [the host](/etc/hosts).`));
   if (id === asking) asks.play(put);
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
@@ -142,6 +159,7 @@ function page(id: string): Json {
     text,
     state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
+  if (called.has(id)) items.push({ prompt: "p-" + id, text: "Look", state: { tag: "delivered", reply: "Reply of " + id } });
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
@@ -300,6 +318,32 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return machine === "silent"
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
+  }
+  if (path === "/v1/changes" || path === "/v1/diff") {
+    looks.push([path, asked["base"] === true ? "base" : "head"]);
+    if (machine === "away") return json({ reason: "The Machine is away" }, 503);
+    const text = "diff --git a/src/main.rs b/src/main.rs\nindex 1111111..2222222 100644\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,2 +1,2 @@ fn main()\n fn main() {\n-    let answer = 41;\n+    let answer = 42;\n";
+    if (path === "/v1/diff") return json({ text, limited: false, mark: "m-1" });
+    const entries = [
+      { path: "fresh.txt", status: "untracked", mark: "m-2" },
+      { path: "src/main.rs", status: "modified", added: 1, removed: 1, mark: "m-1" },
+    ];
+    return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
+  }
+  if (path === "/v1/tree" || path === "/v1/file") {
+    const name = String(asked["path"]);
+    looks.push([path, name]);
+    if (machine === "away") return json({ reason: "The Machine is away" }, 503);
+    if (path === "/v1/file") {
+      const file = checkout[name];
+      return file === undefined
+        ? json({ reason: "This file is not available" }, 404)
+        : json({ ...file, size: String(file["text"]).length, revision: "a-1" });
+    }
+    const entries = name === "src"
+      ? [{ name: "main.rs", directory: false }]
+      : [{ name: "src", directory: true }, ...["LICENSE", "README.md", "dot.png", "page.html"].map((entry) => ({ name: entry, directory: false }))];
+    return json({ entries, truncated: false });
   }
   if (path.endsWith("/v1/commands")) {
     commands.push(asked);
@@ -682,6 +726,143 @@ const cases: Readonly<
     await fresh(page, phone, "@silent");
     await until("silent search", () => searches.length > count);
     await said(page, phone, "@silent", 3000);
+  },
+  // Files beside the conversation. Nothing in a file runs in the page.
+  async checkout(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+    const held = () => door().evaluate((el) => el.closest("[data-service-later]") !== null);
+    assert(await held(), "an older service");
+    page = await opened(context, url, phone, ["tree"]);
+    await until("offered", async () => !(await held()));
+    await door().click();
+    if (!phone) {
+      const plan = page.getByRole("option", { name: /^Plan/ }).or(page.getByRole("menuitem", { name: /^Plan/ })).first();
+      assert.equal(await plan.getAttribute("aria-disabled"), "true");
+      await page.getByText("Artifacts", { exact: true }).filter({ visible: true }).first().click();
+    }
+    const shown = (text: string) => page.getByText(text, { exact: false }).filter({ visible: true }).first();
+    const entry = async (name: string): Promise<void> => {
+      const closed = page.getByRole("button", { name: "Open file tree sidebar" });
+      if (phone) await pause(500);
+      if (phone && (await closed.isVisible())) await closed.click();
+      await page.getByText(name, { exact: true }).filter({ visible: true }).last().click();
+    };
+    await entry("README.md");
+    await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `files-${phone ? "phone" : "desktop"}.png`) });
+    // On the desktop the directory opens in place, on the phone the link does.
+    if (phone) await page.getByRole("link", { name: "the code" }).first().click();
+    else {
+      await entry("src");
+      await entry("main.rs");
+    }
+    await shown("fn main() {}").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `code-${phone ? "phone" : "desktop"}.png`) });
+    if (!phone) await page.getByRole("button", { name: /^Parent/ }).filter({ visible: true }).first().click();
+    await entry("dot.png");
+    await page.locator("img[src^='blob:'], img[src^='data:image/png']").filter({ visible: true }).first().waitFor();
+    await entry("page.html");
+    await shown("plain markup").waitFor();
+    assert.notEqual(await page.title(), "ran");
+    machine = "away";
+    await entry("LICENSE");
+    await shown(phone ? "Couldn’t load this file" : "The Machine is away").waitFor();
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    await fresh(page, phone, "still here");
+    await said(page, phone, "still here");
+  },
+  // Files an answer names open beside it, others are only told about.
+  async links(context, url, phone) {
+    let page = await opened(context, url, phone, ["links"]);
+    const link = (name: string) => page.getByRole("link", { name }).filter({ visible: true }).first();
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await link("the code").click();
+    await shown("Not available in the new Matrix yet").waitFor();
+    assert.equal(looks.length, 0);
+    page = await opened(context, url, phone, ["links", "tree"]);
+    await until("offered", async () => {
+      const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+      return (await door.getAttribute("aria-disabled")) !== "true";
+    });
+    await link("the host").click();
+    await shown("not in the checkout of this session").waitFor();
+    // The notice covers the short conversation of a phone.
+    const close = page.getByRole("button", { name: /^(Close|Dismiss)/ }).filter({ visible: true }).first();
+    if (phone) await close.click();
+    assert(!looks.some(([path]) => path === "/v1/file"));
+    await link("the code").click();
+    await shown("fn main() {}").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `link-${phone ? "phone" : "desktop"}.png`) });
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    else await page.getByText("Main", { exact: true }).filter({ visible: true }).last().click();
+    await link("the guide").click();
+    await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
+    // And from there on to the next file.
+    await link("the code").click();
+    await shown("fn main() {}").waitFor();
+    assert.equal(context.pages().length, 1, "no other window");
+  },
+  // The calls of the session. They open here, a person cannot stop or clear one.
+  async calls(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();
+    assert.equal(await page.locator("[data-inline-agent-tab],[data-background-line-chip]").count(), 0);
+    page = await opened(context, url, phone, ["calls"]);
+    const pick = async (name: string): Promise<void> => {
+      if (phone) await page.getByRole("dialog").getByText(name).filter({ visible: true }).first().click();
+      else await page.locator("[data-inline-agent-tab]").filter({ hasText: name }).click();
+    };
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    const held = async (control: Locator): Promise<void> => {
+      await control.waitFor();
+      assert.equal(await control.getAttribute("aria-disabled"), "true");
+    };
+    if (phone) await inside("[data-mobile-session-activity]").click();
+    if (phone) await pause(500);
+    const clear = () => page.getByRole("button", { name: /^Clear ended calls/ }).filter({ visible: true }).first();
+    if (phone) await held(clear());
+    await pick("Check n-open");
+    await shown("History of n-open").waitFor();
+    await held(inside("[data-task-detail-stop]"));
+    if (results !== undefined) await page.screenshot({ path: join(results, `call-${phone ? "phone" : "desktop"}.png`) });
+    if (phone) await inside("[data-mobile-tasks-all]").click();
+    if (phone) await pause(500);
+    await pick("Check n-done");
+    await shown("Reply of n-done").waitFor();
+    if (!phone) await held(clear());
+    assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
+  },
+  // What the session changed, against its start and its last commit.
+  async changes(context, url, phone) {
+    let page = await opened(context, url, phone, ["tree"]);
+    const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+    const kind = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    const row = (name: string) => page.locator("[role=option],[role^=menuitem]").filter({ hasText: name }).filter({ visible: true }).first();
+    await door().click();
+    assert.equal(await (phone ? kind("Git changes") : row("Code")).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["tree", "changes"]);
+    // The phone opens where it was left.
+    if (!phone) await until("offered", async () => (await door().getAttribute("aria-disabled")) !== "true");
+    if (phone) await kind("Git changes").click();
+    else {
+      await door().click();
+      await row("Code").click();
+      await kind("Show the Navigator").click();
+    }
+    const shown = (text: string | RegExp) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    await shown(/1 hidden file changed/).waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `changes-${phone ? "phone" : "desktop"}.png`) });
+    assert.equal(looks.filter(([path]) => path === "/v1/changes").at(-1)?.[1], "base");
+    await shown("main.rs").click();
+    await shown("let answer = 42;").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `diff-${phone ? "phone" : "desktop"}.png`) });
+    if (!phone) assert.equal(await kind(/^Explain/).getAttribute("aria-disabled"), "true");
+    machine = "away";
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    await fresh(page, phone, "still here");
+    await said(page, phone, "still here");
   },
   // The commands the worker names, and why some or all of them are held.
   async slash(context, url, phone) {
@@ -1068,6 +1249,7 @@ async function opened(
   muted.clear();
   named.clear();
   searches = [];
+  looks = [];
   machine = "here";
   running = undefined;
   failedStart = undefined;
@@ -1077,6 +1259,13 @@ async function opened(
   requests = [];
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
+  called.clear();
+  if (offers.has("calls"))
+    for (const [id, state] of [["n-open", "open"], ["n-done", "finished"]] as const) {
+      sessions.set(id, []);
+      called.set(id, state);
+      titles.set(id, "Check " + id);
+    }
   const page = context.pages()[0] ?? (await context.newPage());
   await page.goto(url);
   await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");

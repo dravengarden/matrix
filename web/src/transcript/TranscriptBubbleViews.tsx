@@ -1,3 +1,4 @@
+import { usePinnedDocHost } from "../pinnedDocs/hostContext";
 import { joinedSession } from "../joinedSession";
 import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { tokenVar } from "../ui/themes/variables";
@@ -233,6 +234,7 @@ export function ChunkView({
   previewLinks?: boolean;
   imagePreview?: ImagePreviewHandoff | undefined;
 }): React.JSX.Element {
+  const openLink = usePinnedDocHost()?.openLink;
   if (chunk.type === "image") {
     return <TranscriptImage src={chunk.src} alt={chunk.alt ?? ""} imagePreview={imagePreview} />;
   }
@@ -244,7 +246,7 @@ export function ChunkView({
   // scrolls sideways only when it really overflows (`hasHorizontalScroller`
   // then gives that pan to the block; prose still drives the drawer). The
   // live row window bounds how many such scrollers the peek carries.
-  return <TranscriptMarkdown text={chunk.text} shrink={shrink} invert={invert} streaming={streaming} previewLinks={previewLinks} />;
+  return <TranscriptMarkdown text={chunk.text} shrink={shrink} invert={invert} streaming={streaming} previewLinks={previewLinks} {...(openLink ? { onLinkClick: openLink } : {})} />;
 }
 
 // A user-message body that collapses when it's very tall — a pasted log / big

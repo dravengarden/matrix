@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useMobileReviewState, useStoreSelector } from "./store";
+import { reviewStateReady, useMobileReviewState, useStoreSelector } from "./store";
 
 /** Live navigation only: hydration and switching sessions never steal focus. */
 export function useReviewOpenRequest(
@@ -8,7 +8,7 @@ export function useReviewOpenRequest(
 ): void {
   const review = useMobileReviewState(sessionId);
   const ready = useStoreSelector((state) =>
-    !!sessionId && state.mobileReviewReady.has(sessionId)
+    !!sessionId && reviewStateReady(state, sessionId)
   );
   const seen = useRef<
     { sessionId: string | undefined; revision: number } | undefined

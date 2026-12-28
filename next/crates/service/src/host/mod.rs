@@ -1,6 +1,7 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod calls;
+mod checkout;
 mod config;
 mod files;
 pub use access::credential;
@@ -80,7 +81,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let hosts = auth.clone();
     let cfg_uploads = cfg.uploads;
     let routes = peers.clone().routes();
-    let files = files::routes(service.clone(), peers.clone());
+    let files = files::routes(service.clone(), peers.clone())
+        .merge(checkout::routes(service.clone(), peers.clone()));
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();

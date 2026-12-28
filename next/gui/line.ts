@@ -1,4 +1,6 @@
 import { Actions, status, type Outcome } from "./actions.ts";
+import { answerCalls } from "./called.ts";
+import { Checkout } from "./checkout.ts";
 import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
@@ -130,6 +132,7 @@ export class Matrix {
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
   readonly #actions: Actions;
+  readonly checkout: Checkout;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -146,6 +149,11 @@ export class Matrix {
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
+    this.checkout = new Checkout(
+      service,
+      (session) => this.#actions.checkout(session),
+      (session, query) => this.files(session, query),
+    );
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)
@@ -584,6 +592,12 @@ export class Matrix {
     const found = this.#service.files(session, query);
     this.#searching = found;
     return found;
+  }
+
+  calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
+    return answerCalls(asked, this.#actions.rows, (child) =>
+      this.#serial(child, () => this.#history(child)),
+    );
   }
 
   async older(session: string, before: number): Promise<Json> {

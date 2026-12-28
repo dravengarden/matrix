@@ -331,7 +331,7 @@ function ReviewDocument(props: DocReviewProps) {
               <DocDiff c={c} props={props} />
               <BilingualDocRows
                 c={c}
-                {...(props.onOpenPath ? { openPath: props.onOpenPath } : {})}
+                {...(props.onOpenPath ? { path: props.docPath, openPath: props.onOpenPath } : {})}
               />
             </Box>
           </Box>

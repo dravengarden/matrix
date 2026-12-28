@@ -3,7 +3,12 @@ use super::*;
 fn ask(session: &str, query: &str) -> String {
     json!({"session":session,"query":query}).to_string()
 }
-async fn answer(ws: &mut Socket, id: &Value, accepted: bool, value: Value) -> Result<()> {
+pub(super) async fn answer(
+    ws: &mut Socket,
+    id: &Value,
+    accepted: bool,
+    value: Value,
+) -> Result<()> {
     let mut event = json!({"event":"adapter_response","request_id":id,"accepted":accepted});
     event[if accepted { "payload" } else { "detail" }] = value;
     let frame = json!({"type":"event","event":event}).to_string();
@@ -11,6 +16,10 @@ async fn answer(ws: &mut Socket, id: &Value, accepted: bool, value: Value) -> Re
     Ok(())
 }
 async fn asked(ws: &mut Socket, query: &str) -> Result<Value> {
+    let payload = json!({"root":"/worktrees/n-a","type":"search","query":query,"limit":20});
+    asked_for(ws, payload).await
+}
+pub(super) async fn asked_for(ws: &mut Socket, payload: Value) -> Result<Value> {
     // The link may ask about the worker first.
     let mut frame = read(ws).await?;
     while frame["type"] != "command" {
@@ -19,10 +28,7 @@ async fn asked(ws: &mut Socket, query: &str) -> Result<Value> {
     let command = &frame["command"];
     assert_eq!(command["command"], "adapter_request", "{command}");
     assert_eq!(command["adapter"], "code");
-    assert_eq!(
-        command["payload"],
-        json!({"root":"/worktrees/n-a","type":"search","query":query,"limit":20})
-    );
+    assert_eq!(command["payload"], payload);
     Ok(command["request_id"].clone())
 }
 

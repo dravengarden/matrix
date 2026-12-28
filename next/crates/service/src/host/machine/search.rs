@@ -1,8 +1,9 @@
-//! File names from the checkout of one session. Nothing is kept, a lost
+//! Questions about the checkout of one session. Nothing is kept, a lost
 //! answer is only asked again by the person.
 use super::*;
-use machine_wire::{FileSearch, MachineEvent, SearchOperation};
+use machine_wire::{AdapterPayload, CheckoutView, FileSearch, MachineEvent, SearchOperation};
 use serde::Deserialize;
+use serde_json::Value;
 use std::{
     collections::VecDeque,
     path::{Component, Path},
@@ -13,8 +14,6 @@ pub(crate) const FILES: usize = 20;
 const NAME_BYTES: usize = 1024;
 const OPEN: usize = 4;
 const OPEN_FOR_SESSION: usize = 2;
-const PER_SECOND: usize = 10;
-const PATIENCE: Duration = Duration::from_secs(4);
 const RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Debug, PartialEq)]
@@ -23,23 +22,55 @@ pub(in crate::host) enum Refusal {
     Full,
     Slow,
     Unavailable,
+    /// One of the fixed reasons of the program, and its status here.
+    Said((u16, &'static str)),
 }
-type Answer = Result<Vec<String>, Refusal>;
+type Answer = Result<Value, Refusal>;
 
-#[derive(Default)]
+const SAID: [(u16, &str); 6] = [
+    (404, "no such file here"),
+    (404, "no repository here"),
+    (403, "a file named like a secret stays closed"),
+    (409, "the file has changed"),
+    (413, "the file is too large"),
+    (504, "too much to read"),
+];
+
+/// Names and contents count apart, so that neither holds up the other.
 pub(super) struct Searches {
+    prefix: &'static str,
+    per_second: usize,
+    patience: Duration,
     open: BTreeMap<String, (String, oneshot::Sender<Answer>)>,
     recent: VecDeque<Instant>,
 }
 
 impl Searches {
+    pub(super) fn names() -> Self {
+        Self::new("files-", 10, Duration::from_secs(4))
+    }
+
+    pub(super) fn views() -> Self {
+        Self::new("view-", 20, Duration::from_secs(9))
+    }
+
+    fn new(prefix: &'static str, per_second: usize, patience: Duration) -> Self {
+        Self {
+            prefix,
+            per_second,
+            patience,
+            open: BTreeMap::new(),
+            recent: VecDeque::new(),
+        }
+    }
+
     fn admits(&mut self, session: &str, now: Instant) -> bool {
         self.open.retain(|_, (_, waiting)| !waiting.is_closed());
         while (self.recent.front()).is_some_and(|at| now - *at >= Duration::from_secs(1)) {
             self.recent.pop_front();
         }
         let same = self.open.values().filter(|(s, _)| s == session).count();
-        self.open.len() < OPEN && same < OPEN_FOR_SESSION && self.recent.len() < PER_SECOND
+        self.open.len() < OPEN && same < OPEN_FOR_SESSION && self.recent.len() < self.per_second
     }
 
     pub(super) fn disconnected(&mut self) {
@@ -60,18 +91,19 @@ impl Searches {
         };
         if let Some((_, waiting)) = self.open.remove(request_id) {
             let answer = if *accepted {
-                names(payload.as_ref())
+                payload.clone().ok_or(Refusal::Unavailable)
             } else if detail
                 .as_deref()
                 .is_some_and(|text| text.contains("too many file searches"))
             {
                 Err(Refusal::Full)
             } else {
-                Err(Refusal::Unavailable)
+                let said = (SAID.into_iter()).find(|(_, text)| detail.as_deref() == Some(text));
+                Err(said.map_or(Refusal::Unavailable, Refusal::Said))
             };
             let _ = waiting.send(answer);
         }
-        request_id.starts_with("files-")
+        request_id.starts_with(self.prefix)
     }
 }
 
@@ -82,10 +114,8 @@ struct Found {
     value: Vec<String>,
 }
 
-fn names(payload: Option<&serde_json::Value>) -> Answer {
-    let Some(mut found) = payload.and_then(|value| Found::deserialize(value).ok()) else {
-        return Err(Refusal::Unavailable);
-    };
+fn names(payload: &Value) -> Result<Vec<String>, Refusal> {
+    let mut found = Found::deserialize(payload).map_err(|_| Refusal::Unavailable)?;
     found.value.retain(|name| {
         !name.trim().is_empty()
             && name.len() <= NAME_BYTES
@@ -105,17 +135,42 @@ impl Machines {
         session: String,
         root: String,
         query: String,
+    ) -> Result<Vec<String>, Refusal> {
+        let search = AdapterPayload::Files(FileSearch {
+            root,
+            operation: SearchOperation::Search,
+            query,
+            limit: FILES as u32,
+        });
+        let answer = self.look(machine, session, search).await?;
+        names(&answer)
+    }
+
+    pub(in crate::host) async fn view(
+        self: Arc<Self>,
+        machine: String,
+        session: String,
+        view: CheckoutView,
     ) -> Answer {
+        self.look(machine, session, AdapterPayload::View(view))
+            .await
+    }
+
+    async fn look(
+        self: Arc<Self>,
+        machine: String,
+        session: String,
+        payload: AdapterPayload,
+    ) -> Answer {
+        let patience = match payload {
+            AdapterPayload::View(_) => Searches::views().patience,
+            _ => Searches::names().patience,
+        };
         let work = async {
             loop {
-                let (peers, name, session) = (self.clone(), machine.clone(), session.clone());
-                let search = FileSearch {
-                    root: root.clone(),
-                    operation: SearchOperation::Search,
-                    query: query.clone(),
-                    limit: FILES as u32,
-                };
-                let sent = spawn_blocking(move || peers.ask(&name, session, search))
+                let (peers, name) = (self.clone(), machine.clone());
+                let (session, payload) = (session.clone(), payload.clone());
+                let sent = spawn_blocking(move || peers.ask(&name, session, payload))
                     .await
                     .map_err(|_| Refusal::Unavailable)?;
                 // A write to a worker goes first. It is short.
@@ -126,14 +181,14 @@ impl Machines {
                 return answer.await.unwrap_or(Err(Refusal::Away));
             }
         };
-        timeout(PATIENCE, work).await.unwrap_or(Err(Refusal::Slow))
+        timeout(patience, work).await.unwrap_or(Err(Refusal::Slow))
     }
 
     fn ask(
         &self,
         machine: &str,
         session: String,
-        search: FileSearch,
+        payload: AdapterPayload,
     ) -> Result<Option<oneshot::Receiver<Answer>>, Refusal> {
         let peer = self.peers.get(machine).ok_or(Refusal::Unavailable)?;
         let mut state = peer.presence.lock().unwrap();
@@ -142,20 +197,24 @@ impl Machines {
             .filter(|_| state.away.is_none() && !*self.stop.borrow())
             .ok_or(Refusal::Away)?;
         let now = Instant::now();
-        if !state.searches.admits(&session, now) {
+        let asked = match payload {
+            AdapterPayload::View(_) => &mut state.views,
+            _ => &mut state.searches,
+        };
+        if !asked.admits(&session, now) {
             return Err(Refusal::Full);
         }
         let mut bytes = [0; 16];
         getrandom::fill(&mut bytes).map_err(|_| Refusal::Unavailable)?;
-        let id = format!("files-{:032x}", u128::from_be_bytes(bytes));
-        match peer.link.search_files(conn, id.clone(), search) {
+        let id = format!("{}{:032x}", asked.prefix, u128::from_be_bytes(bytes));
+        match peer.link.search_files(conn, id.clone(), payload) {
             Ok(()) => {}
             Err(Error::Busy) => return Ok(None),
             Err(_) => return Err(Refusal::Away),
         }
         let (tx, rx) = oneshot::channel();
-        state.searches.recent.push_back(now);
-        state.searches.open.insert(id, (session, tx));
+        asked.recent.push_back(now);
+        asked.open.insert(id, (session, tx));
         Ok(Some(rx))
     }
 }
@@ -174,7 +233,7 @@ mod tests {
     #[test]
     fn limits_open_searches_and_their_rate() {
         let now = Instant::now();
-        let mut searches = Searches::default();
+        let mut searches = Searches::names();
         let first = open(&mut searches, "files-1", "a");
         assert!(searches.admits("a", now));
         let second = open(&mut searches, "files-2", "a");
@@ -189,14 +248,14 @@ mod tests {
         drop((first, second, others));
         assert!(searches.admits("a", now));
 
-        searches.recent.extend([now; PER_SECOND]);
+        searches.recent.extend([now; 10]);
         assert!(!searches.admits("a", now + Duration::from_millis(999)));
         assert!(searches.admits("a", now + Duration::from_secs(1)));
     }
 
     #[test]
     fn passes_only_names_inside_the_checkout() {
-        let found = |value| names(Some(&json!({"type":"search","value":value})));
+        let found = |value| names(&json!({"type":"search","value":value}));
         assert_eq!(
             found(json!([
                 "src/a b.rs",
@@ -210,8 +269,7 @@ mod tests {
         );
         assert_eq!(found(json!(vec!["x"; 30])).unwrap().len(), FILES);
         for wrong in [json!({"type":"file","value":[]}), json!({}), json!(["x"])] {
-            assert_eq!(names(Some(&wrong)), Err(Refusal::Unavailable));
+            assert_eq!(names(&wrong), Err(Refusal::Unavailable));
         }
-        assert_eq!(names(None), Err(Refusal::Unavailable));
     }
 }

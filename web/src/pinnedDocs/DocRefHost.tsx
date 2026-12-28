@@ -10,6 +10,6 @@ export function DesktopDocRefHost({
   children: ReactNode;
 }) {
   const routes = usePinnedStageRoutes(sessionId);
-  const host = useMemo(() => routes, [routes.open, routes.pinMessage]);
+  const host = useMemo(() => routes, [routes.open, routes.openLink, routes.pinMessage]);
   return <DocRefHost host={host}>{children}</DocRefHost>;
 }

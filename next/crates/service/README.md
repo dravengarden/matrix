@@ -320,6 +320,51 @@ silent or refusing Machine gives a reason after at most four seconds, and a
 search never waits before a prompt. Nothing is stored, so an earlier release
 only needs a configuration without the list.
 
+## Files of a checkout
+
+The optional top-level `file_view` list names the Machines whose program also
+shows files. The summary then has `tree` under the same rules as `files`,
+and `folder` when the project is only a part of its repository. The page needs
+it to open a file an answer names by its place on the Machine.
+`POST /v1/tree` takes a session and a directory (empty for the first one) and
+answers with up to 500 names. `POST /v1/file` takes a file, and for a later
+piece the `offset` and `revision` of the last answer. It gives up to 256 KiB:
+text, or base64 when `media` names a PNG, JPEG, GIF or WebP image. Text ends at
+2 MiB and an image at 4 MiB. Another content since the first piece is refused.
+
+The rules are those of the search. In addition no link is followed at any
+place of a path, a file with a second name is refused, and one named like a
+secret (keys, `.pem`, `credentials.json` and the like) stays closed. A Machine
+holds four such questions, two of one session and twenty in a second, apart
+from the searches, and has nine seconds. The answer is JSON for the page and
+never a document. Its content is neither stored nor logged.
+
+## Changes of a checkout
+
+The optional top-level `change_view` list names the Machines whose program also
+shows changes. The summary then has `changes`. `POST /v1/changes` lists up to
+500 changed files against the last commit, or against the start of the session
+with `base`. The start is the commit the Machine recorded when it made the
+checkout, `base` in the answer says whether there is one. `POST /v1/diff` gives
+the diff of one listed file, up to 256 KiB. The rules, limits and persons are
+those of the files above. Changed files which the search hides are only
+counted in `hidden`.
+
+The program needs `git` in its path. It runs under a private directory with an
+empty configuration, so hooks, filters, text conversion, external diffs,
+monitors and transports a repository names never start. It writes nothing, not
+even a refreshed index, reads only the repository that knows the checkout, and
+ends after six seconds. A checkout with a split index cannot be shown.
+
+## Calls beside a session
+
+The optional top-level `call_view` flag defaults to false. With it a summary
+has `calls`, and the page shows the calls of the session beside it. It reads
+them from the list: every call is a session with `parent` and `call`, so no
+other question is asked, and the last reply comes from the history of that
+session. Stopping one and clearing the list are not offered to a person.
+Subagents inside a worker are not reported to the service.
+
 ## Commands of the worker
 
 The optional top-level `slash_commands` flag defaults to false. With it the

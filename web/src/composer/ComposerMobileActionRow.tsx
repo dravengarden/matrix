@@ -357,6 +357,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
     submitFeedback,
     deliveryAnchor,
   } = props;
+  const row = useSessionMeta(sessionId);
   const beforeOpen = (): void => {
     if (!keyboardOpen) return;
     noteMobileKeyboardDismissed();
@@ -409,7 +410,7 @@ function ComposerMobileSendAndSecondary(props: ComposerMobileCardProps): React.J
         </Tooltip>
       )}
       {!desktop && (
-        <ServiceGate fn="composer.activity" session={sessionId}>
+        <ServiceGate fn="composer.activity" session={sessionId} offers={row}>
           <MobileSessionActivityButton sessionId={sessionId} showTasks onBeforeOpen={beforeOpen} />
         </ServiceGate>
       )}

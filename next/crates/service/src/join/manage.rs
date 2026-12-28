@@ -2,6 +2,7 @@
 //! receipt and the change are one write of this service.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
+use std::collections::BTreeSet;
 
 /// What the service offers a person for every session.
 #[derive(Clone, Default)]
@@ -22,8 +23,14 @@ pub(crate) struct Offers {
     /// The commands a worker names.
     pub commands: bool,
     pub usage: bool,
+    /// The calls a session made.
+    pub calls: bool,
     /// Machines which can search file names.
-    pub files: std::collections::BTreeSet<String>,
+    pub files: BTreeSet<String>,
+    /// Machines which can show directories and files.
+    pub tree: BTreeSet<String>,
+    /// Machines which can show what a checkout changed.
+    pub changes: BTreeSet<String>,
 }
 
 pub(crate) struct Place {
@@ -87,6 +94,15 @@ pub(super) fn resting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(trashed(tx, session)?.is_some() || machine::pending_review(tx, session)?.is_some())
 }
 
+impl Place {
+    /// The directory of the repository this checkout is, if not all of it.
+    /// The Machine makes a checkout under the name of its session.
+    pub(super) fn folder(&self, session: &str) -> Option<String> {
+        let (_, below) = self.root.split_once(&format!("/{session}/"))?;
+        (!below.is_empty()).then(|| below.to_owned())
+    }
+}
+
 impl Joined {
     pub(crate) fn with_offers(mut self, offers: Offers) -> Self {
         self.offers = offers;
@@ -148,17 +164,27 @@ impl Joined {
         Ok(())
     }
 
-    /// The Machine and checkout whose file names this person may search.
-    pub(crate) fn files_place(&self, who: Caller, session: &str) -> Result<Option<Place>> {
+    /// The Machine and checkout this person may look into.
+    pub(crate) fn place(
+        &self,
+        who: Caller,
+        session: &str,
+        offered: fn(&Offers) -> &BTreeSet<String>,
+    ) -> Result<Option<Place>> {
         let Caller::Person { subject } = who else {
             anyhow::bail!("person required")
         };
         self.check_person(&Principal::Person(subject), session)?;
-        self.db.read_with(|tx| self.files_in(tx, session))
+        self.db
+            .read_with(|tx| Self::place_in(tx, session, offered(&self.offers)))
     }
 
-    pub(super) fn files_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<Place>> {
-        if self.offers.files.is_empty() {
+    pub(super) fn place_in(
+        tx: &Transaction<'_>,
+        session: &str,
+        machines: &BTreeSet<String>,
+    ) -> Result<Option<Place>> {
+        if machines.is_empty() {
             return Ok(None);
         }
         let project::Checkout::Ready(root) = Self::checkout_in(tx, session)? else {
@@ -169,7 +195,7 @@ impl Joined {
             [session],
             |r| r.get(0),
         )?;
-        let offered = self.offers.files.contains(&machine);
+        let offered = machines.contains(&machine);
         Ok(offered.then_some(Place { machine, root }))
     }
 
@@ -388,5 +414,25 @@ impl Joined {
             Ok(q.query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Place;
+
+    #[test]
+    fn names_the_part_of_the_repository_a_checkout_is() {
+        let folder = |root: &str| {
+            let place = Place {
+                machine: "one".into(),
+                root: root.into(),
+            };
+            place.folder("n-a")
+        };
+        assert_eq!(folder("/trees/n-a/part/deep").as_deref(), Some("part/deep"));
+        for root in ["/trees/n-a", "/trees/n-ab/part", "/source/part"] {
+            assert_eq!(folder(root), None, "{root}");
+        }
     }
 }

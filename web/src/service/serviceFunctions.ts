@@ -10,10 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands"
-  | "next_compact" | "next_clear"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_clear" | "next_compact" | "next_tree" | "next_changes" | "next_calls" | "next_commands"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands" | "compact" | "clear";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
   | "settings_about"
@@ -55,7 +54,7 @@ export const SERVICE_RULES = {
   "composer.saveDraft": { scope: "session", offer: "drafts" },
   "composer.drafts": { scope: "session", offer: "drafts" },
   "composer.sideQuestion": session,
-  "composer.activity": session,
+  "composer.activity": { scope: "session", offer: "calls" },
   // Queue rows
   "queue.edit": { scope: "session", offer: "queue" },
   "queue.withdraw": { scope: "session", offer: "queue" },
@@ -73,13 +72,21 @@ export const SERVICE_RULES = {
   "session.fork": session,
   "session.signIn": session,
   "session.providerUpdate": session,
-  "session.subagents": session,
-  "session.workTabs": session,
+  // The calls of the session: each one opens, none can be stopped or cleared.
+  "session.subagents": { scope: "session", offer: "calls" },
+  "call.stop": session,
+  "call.clear": session,
+  // Beside the conversation: files and changes, the other kinds of tab are held.
+  "session.workTabs": { scope: "session", offer: "workTabs" },
+  "session.files": { scope: "session", offer: "tree" },
+  "session.changes": { scope: "session", offer: "changes" },
+  "session.otherTabs": session,
   "session.review": session,
   "session.extensions": session,
   // The conversation
   "message.fork": session,
   "message.pin": session,
+  "message.document": session,
   "conversation.branches": session,
   "conversation.pages": session,
   // One row of the session list
@@ -120,6 +127,15 @@ export const SERVICE_RULES = {
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
 
+/** The function behind one kind of tab beside the conversation. */
+export function tabFunction(surface: { readonly kind: string; readonly itemId?: string }): ServiceFunction {
+  if (surface.kind === "review")
+    return surface.itemId?.startsWith("file:") ? "session.files" : "session.changes";
+  if (surface.kind === "doc" && surface.itemId?.startsWith("message:")) return "message.document";
+  if (["tasks", "call", "session"].includes(surface.kind)) return "session.subagents";
+  return surface.kind === "artifact" || surface.kind === "doc" ? "session.files" : "session.otherTabs";
+}
+
 /** Set by the adapter when the page has no old server behind it. */
 export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
@@ -141,6 +157,10 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   steer: (row) => Boolean(row.next_steer_prompt?.trim()),
   queue: (row) => row.next_queue !== undefined,
   files: (row) => row.next_files === true,
+  tree: (row) => row.next_tree === true,
+  changes: (row) => row.next_changes === true,
+  calls: (row) => row.next_calls === true,
+  workTabs: (row) => row.next_tree === true || row.next_changes === true || row.next_calls === true,
   commands: (row) => Array.isArray(row.next_commands),
   compact: (row) => row.next_compact === true,
   clear: (row) => row.next_clear === true,
@@ -209,7 +229,8 @@ const COMMANDS: readonly (readonly [string, ServiceFunction, "row"?])[] = [
   ["topbar.providerUpdate", "session.providerUpdate"],
   ["topbar.reload", "session.reload"],
   ["conversation.toggleProjection", "conversation.pages"],
-  ["conversation.stopSubagent", "session.subagents"],
+  ["conversation.stopSubagent", "call.stop"],
+  ["tasks.stop", "call.stop"],
   ["conversation.reader.branches", "conversation.branches"],
   ["session.branches", "conversation.branches"],
   ["stage.wn", "session.workTabs"],
@@ -217,7 +238,14 @@ const COMMANDS: readonly (readonly [string, ServiceFunction, "row"?])[] = [
   ["workspace.btw", "composer.sideQuestion"],
   ["workspace.reviewSwitcher", "session.review"],
   ["workspace.extensions", "session.extensions"],
-  ["review.", "session.review"],
+  ["review.history", "session.review"],
+  ["review.worktrees", "session.review"],
+  ["review.pulls", "session.review"],
+  ["review.context", "session.review"],
+  ["review.explain", "session.review"],
+  ["review.delegate", "session.review"],
+  ["review.check", "session.review"],
+  ["review.", "session.changes"],
   ["item.rename", "session.rename", "row"],
   ["tabs.renameFocused", "session.rename", "row"],
   ["session.moveToFolder", "session.move", "row"],

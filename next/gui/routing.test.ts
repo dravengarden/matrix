@@ -11,6 +11,10 @@ const ask = (path: string, body?: BodyInit, type = "application/json") =>
 test("HTTP paths, queries and payloads must agree on a single destination", async () => {
   expect(await ask("sessions/n-a/bootstrap?since_seq=1")).toBe("new");
   expect(await ask("history/%6E-b?before_seq=33")).toBe("new");
+  expect(await ask("sessions/n-a/calls")).toBe("new");
+  expect(await ask("sessions/n-a/calls/c-1")).toBe("new");
+  expect(await ask("sessions/n-a/calls/dismiss", "{}")).toBe("refused");
+  expect(await ask("sessions/n-a/calls", "{}")).toBe("refused");
   expect(await ask("sessions/sess-b/hibernate")).toBe("old");
   expect(await ask("sessions/sess-b/info", JSON.stringify({ text: "n-a" }))).toBe("old");
   for (const path of [
@@ -20,6 +24,8 @@ test("HTTP paths, queries and payloads must agree on a single destination", asyn
     "unknown?session=sess-b&session=n-x",
     "sessions/n-a/files",
     "sessions/n-a/info?all=1",
+    "sessions/n-a/calls/approval",
+    "sessions/n-a/calls/c-1/cancel",
     "sessions/n-a/bootstrap?session=sess-a",
     "sessions/sess-b/info?target=n-x",
     "history/n-x%2Fy",
