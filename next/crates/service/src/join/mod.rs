@@ -345,7 +345,11 @@ impl Joined {
                 next.await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("not accepted: previous input still pending, command not sent")
+            })??;
         Ok(())
     }
     /// Opt in on a member before assembling the directory. Closing intake
@@ -843,7 +847,7 @@ impl Drop for Submission<'_> {
     fn drop(&mut self) {
         self.active
             .lock()
-            .expect("active operations")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
     }
 }
@@ -862,7 +866,10 @@ impl Joined {
             },
         };
         let key = (session.to_owned(), op.to_owned());
-        let mut active = self.active.lock().expect("active operations");
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(first) = active.get(&key) {
             if first == owner || matches!(owner, Principal::Person(_)) {
                 return Err(problem("operation", crate::http::IN_PROGRESS, ""));
@@ -954,6 +961,7 @@ impl Joined {
             self.read(&owner, &request)
         };
         result.map_err(|err| {
+            crate::http::note_failure(&err);
             let reason = err.to_string();
             let reason = reason
                 .strip_prefix("not accepted: ")

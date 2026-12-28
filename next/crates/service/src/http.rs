@@ -8,6 +8,7 @@ use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode},
+    response::IntoResponse,
     routing::post,
 };
 use std::sync::Arc;
@@ -54,9 +55,10 @@ async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
     slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
+    reserve: Option<Extension<ReceiptOnly>>,
     headers: HeaderMap,
     body: Result<Json<Request>, JsonRejection>,
-) -> (StatusCode, Json<Response>) {
+) -> axum::response::Response {
     let Some(Extension(caller)) = identity.filter(|c| c.valid()) else {
         return (
             StatusCode::UNAUTHORIZED,
@@ -65,7 +67,8 @@ async fn command<B: Backend>(
                 "sign-in required",
                 "unverified",
             ))),
-        );
+        )
+            .into_response();
     };
     let request = match body {
         Ok(Json(request)) => request,
@@ -77,40 +80,77 @@ async fn command<B: Backend>(
                     "expected a JSON Request matching contract.tsp",
                     &err.body_text(),
                 ))),
-            );
+            )
+                .into_response();
         }
     };
+    if reserve.is_some() && !matches!(request, Request::Lookup(_)) {
+        return StatusCode::TOO_MANY_REQUESTS.into_response();
+    }
     if let Err(error) = request.validate() {
         return (
             StatusCode::UNPROCESSABLE_ENTITY,
             Json(Response::Problem(error)),
-        );
+        )
+            .into_response();
     }
     // Once dispatched, the turn has its own lifetime. Losing the socket
     // cannot cancel it. A failed task gives no evidence of a refusal.
     let input = request.clone();
-    let outcome = if request.key().is_some() {
-        match tokio::spawn(async move {
-            let _slot = slot;
-            backend.execute(caller, input).await
-        })
-        .await
-        {
-            Ok(response) => response,
-            Err(_) => {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(Response::Problem(problem(
-                        "operation",
-                        "outcome unknown, inspect history before acting",
-                        "",
-                    ))),
-                );
-            }
-        }
-    } else {
-        backend.execute(caller, input).await
+    let kind = match request {
+        Request::Prompt(_) => "prompt",
+        Request::Create(_) => "create",
+        Request::Lookup(_) => "lookup",
+        _ if request.key().is_some() => "write",
+        _ => "read",
     };
+    let task = tokio::spawn(
+        REASON.scope(std::cell::Cell::new("backend_error"), async move {
+            let _slot = slot;
+            let outcome = backend.execute(caller, input).await;
+            let reply = reply(request, headers, outcome);
+            let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
+                REASON.with(std::cell::Cell::get)
+            } else {
+                "response_encoding"
+            };
+            (reply.into_response(), reason)
+        }),
+    );
+    let (response, reason) = match task.await {
+        Ok(pair) => pair,
+        Err(e) => (
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Response::Problem(problem(
+                    "operation",
+                    "outcome unknown, inspect history before acting",
+                    "",
+                ))),
+            )
+                .into_response(),
+            if e.is_panic() {
+                "task_panic"
+            } else {
+                "task_cancelled"
+            },
+        ),
+    };
+    if response.status() == StatusCode::INTERNAL_SERVER_ERROR {
+        use std::io::Write;
+        let _ = writeln!(
+            std::io::stderr().lock(),
+            "POST {PATH} status=500 kind={kind} reason={reason}"
+        );
+    }
+    response
+}
+
+fn reply(
+    request: Request,
+    headers: HeaderMap,
+    outcome: Result<Response, Problem>,
+) -> (StatusCode, Json<Response>) {
     let outcome = outcome.map(|mut response| {
         readable(&mut response, &headers);
         crate::presentation::bounded(response)
@@ -133,14 +173,17 @@ async fn command<B: Backend>(
             ))),
         ),
         Err(error) => (StatusCode::CONFLICT, Json(Response::Problem(error))),
-        Ok(_) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(Response::Problem(problem(
-                "response",
-                "outcome unknown, inspect history before acting",
-                "unmatched reply",
-            ))),
-        ),
+        Ok(_) => {
+            REASON.with(|r| r.set("unmatched_reply"));
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Response::Problem(problem(
+                    "response",
+                    "outcome unknown, inspect history before acting",
+                    "unmatched reply",
+                ))),
+            )
+        }
     }
 }
 
@@ -241,4 +284,77 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             row.forked = None;
         }
     }
+}
+
+// A saturated write pool must still allow a bounded receipt read.
+#[derive(Clone)]
+pub(crate) struct ReceiptOnly;
+
+// Keep the cause across the public Problem conversion, scoped to this
+// dispatch. Never log a request, identifier, dynamic error or panic payload.
+tokio::task_local! {
+    static REASON: std::cell::Cell<&'static str>;
+}
+pub(crate) fn note_failure(error: &anyhow::Error) {
+    let _ = REASON.try_with(|reason| reason.set(classify(error)));
+}
+fn classify(error: &anyhow::Error) -> &'static str {
+    if let Some(sql) = error.downcast_ref::<rusqlite::Error>() {
+        return match sql.sqlite_error_code() {
+            Some(rusqlite::ErrorCode::DatabaseBusy) => "database_busy",
+            Some(rusqlite::ErrorCode::DatabaseLocked) => "database_locked",
+            _ => "database_error",
+        };
+    }
+    if let Some(task) = error.downcast_ref::<tokio::task::JoinError>() {
+        return if task.is_panic() {
+            "inner_panic"
+        } else {
+            "inner_cancelled"
+        };
+    }
+    if error.is::<tokio::sync::oneshot::error::RecvError>()
+        || error.is::<std::sync::mpsc::RecvError>()
+    {
+        return "channel_closed";
+    }
+    match error.to_string().as_str() {
+        "Pack timeout" => "pack_timeout",
+        "Pack connect timeout" => "pack_connect_timeout",
+        "Pack busy" => "pack_busy",
+        "Pack queue full" => "pack_queue_full",
+        "Pack launcher stopped" => "pack_launcher_stopped",
+        "actor queue full" => "actor_queue_full",
+        "committed, receipt unavailable" => "committed_receipt_unavailable",
+        "journal unavailable" => "journal_unavailable",
+        "generation changed" => "journal_generation_changed",
+        "plugin unavailable" | "no Pack" => "plugin_unavailable",
+        "plugin changed" => "plugin_changed",
+        "Pack preparation timeout" => "pack_preparation_timeout",
+        "missing session" => "missing_session",
+        "missing prompt" => "missing_prompt",
+        "prompt already bound" => "prompt_already_bound",
+        "paid account unavailable" => "account_unavailable",
+        "stale turn" => "stale_turn",
+        _ if error.is::<serde_json::Error>() => "invalid_json",
+        "review required" => "review_required",
+        _ if error.is::<pack_host::Rejected>() => "pack_rejected",
+        _ if error.is::<tokio::time::error::Elapsed>() => "deadline",
+        _ if error.is::<std::io::Error>() => "io_error",
+        _ => "backend_error",
+    }
+}
+
+#[tokio::test]
+async fn diagnostic_codes_do_not_include_error_text() {
+    let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+    drop(tx);
+    assert_eq!(
+        classify(&anyhow::Error::new(rx.await.unwrap_err()).context("private")),
+        "channel_closed"
+    );
+    let task = tokio::spawn(std::future::pending::<()>());
+    task.abort();
+    assert_eq!(classify(&task.await.unwrap_err().into()), "inner_cancelled");
+    assert_eq!(classify(&anyhow::anyhow!("private")), "backend_error");
 }
