@@ -318,6 +318,19 @@ fn r7_preferences_are_person_only_and_use_the_pinned_kind() -> Result<()> {
     }
     assert!(!service.review_exists("n-0", "edit")?);
     service.store_option(&person, &q)?;
+    service.db.read_with(|tx| {
+        let mut options = json!([{"id":"thought_level","nextValue":"fake","currentValue":"low"}]);
+        service.describe_choices(tx, "n-0", &mut options)?;
+        assert_eq!(options[0]["nextValue"], "high");
+        assert_eq!(options[0]["currentValue"], "low");
+        options[0].as_object_mut().unwrap().remove("nextValue");
+        options[0]["name"] = json!("");
+        options[0]["name"] = json!("a".repeat(8192 - serde_json::to_vec(&options)?.len()));
+        service.describe_choices(tx, "n-0", &mut options)?;
+        assert_eq!(serde_json::to_vec(&options)?.len(), 8192);
+        assert!(options[0].get("nextValue").is_none());
+        Ok(())
+    })?;
     assert_eq!(
         json!(service.initial_options("n-0")?),
         json!({"thought_level":"high"})

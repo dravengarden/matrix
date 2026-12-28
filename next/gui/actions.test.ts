@@ -335,3 +335,29 @@ test("steering replay after reload checks only the original receipt even after t
   expect(await attempt("hint")).toEqual({ status: "unknown" });
   expect(writes.map(body => body["tag"])).toEqual(["steer", "lookup"]);
 });
+
+test("the original picker reads saved next-turn choices, never an unoffered value", async () => {
+  const options = [
+    { id: "model", currentValue: "a", nextValue: "b", options: [{ value: "a" }, { value: "b" }] },
+    { id: "reasoning_effort", currentValue: "medium", nextValue: "high", options: [{ value: "high" }] },
+    { id: "other", currentValue: "x", nextValue: "y", options: [{ value: "y" }] },
+    { id: "thought_level", currentValue: "low", nextValue: "missing", options: [{ value: "low" }] },
+  ];
+  const line = new Matrix(new Service(async (_, init) => {
+    const row = { ...summary, options };
+    return Response.json(parse(init.body)["tag"] === "list"
+      ? { tag: "listing", sessions: [row] }
+      : { ...history, summary: row });
+  }));
+  for (const enabled of [false, true]) {
+    const messages: Json[] = [];
+    await line.connect((m) => messages.push(m), { session_options: enabled });
+    await line.changed(session);
+    expect(messages.filter((m) => m["type"] === "config_options").at(-1)).toMatchObject({
+      options: [
+        { currentValue: enabled ? "b" : "a" }, { currentValue: enabled ? "high" : "medium" },
+        { currentValue: "x" }, { currentValue: "low" },
+      ],
+    });
+  }
+});

@@ -93,6 +93,9 @@ async fn options_and_turn(steer: bool) -> Result<()> {
     api(&host,&json!({"tag":"set_option","session":"n-a","option":"model","operation":"two","value":"large"})).await?;
     let history = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
     assert_eq!(history["summary"]["issue"]["input_id"], "options");
+    let reported = &history["summary"]["options"][0];
+    assert_eq!(reported["currentValue"], "small");
+    assert_eq!(reported["nextValue"], "large");
     // The previous command can still take effect. Reverting the selection
     // must not use the report from before that command as proof.
     api(&host,&json!({"tag":"set_option","session":"n-a","option":"model","operation":"three","value":"small"})).await?;
