@@ -507,7 +507,20 @@ export class Matrix {
     return this.#actions.told();
   }
 
+  readonly #taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // One invalidation per read. Only a mounted task reader requests another list.
+  expireTasks(session: string): void {
+    clearTimeout(this.#taskTimers.get(session));
+    this.#taskTimers.set(session, setTimeout(() => {
+      this.#taskTimers.delete(session);
+      this.#send?.({ type: "session_tasks_updated", session_id: session,
+        controller_boot_epoch: "refresh", controller_watermark_seq: ++this.#version });
+    }, 4000));
+  }
+
   close(): void {
+    for (const timer of this.#taskTimers.values()) clearTimeout(timer);
+    this.#taskTimers.clear();
     this.#generation++;
     this.#send = undefined;
   }

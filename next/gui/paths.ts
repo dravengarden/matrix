@@ -1,3 +1,4 @@
+import { taskMethod } from "./tasks.ts";
 import { dismissPath, dismissInput } from "./callVisibility.ts";
 import { stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -128,6 +129,8 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
       return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
     if (stopPath(path))
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
+    const task = taskMethod(path);
+    if (task) return req.method === task && !url.search ? "new" : "refused";
     const child = childPath(path);
     if (child !== undefined) return child === req.method ? "new" : "refused";
     if (checkoutRead(path) !== undefined || callRead(path) !== undefined)
