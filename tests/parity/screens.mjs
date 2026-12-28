@@ -203,7 +203,12 @@ async function capture(browser, phone, theme, i, screen) {
         }
         await page.getByRole("menu").first().waitFor();
       }
-      if (screen === "create") await btn(phone ? "Create" : /^New session/i).click();
+      if (screen === "create") {
+        await btn(phone ? "Create" : /^New session/i).click();
+        await btn(/^Start/).waitFor();
+        // The phone sheet slides in after the drawer has closed.
+        if (phone) await wait(900);
+      }
       if (screen.startsWith("settings")) {
         await (phone
           ? page.getByRole("button", { name: "Settings", exact: true }).last()
