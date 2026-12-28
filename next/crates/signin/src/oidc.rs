@@ -387,15 +387,7 @@ impl SignIn {
         };
         let scope = inner.scope(self.address(&headers).map_err(|_| denied)?);
         let key = browser_key(scope, token);
-        let now = (inner.clock)();
-        if !inner
-            .starts()
-            .approvals
-            .get(&key)
-            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
-        {
-            return Err(StatusCode::PRECONDITION_REQUIRED);
-        }
+        self.approval_deadline(&key)?;
         let others = inner
             .persons
             .remove_others(&key, &inner.config.issuer, &subject)
@@ -464,5 +456,57 @@ impl SignIn {
             .inventory(&current, &self.1, &self.0.config, (self.0.clock)())
             .map_err(|_| unavailable)?;
         Ok(private(axum::Json(data).into_response()))
+    }
+
+    pub fn recent_browser(&self, headers: &HeaderMap) -> Result<u64, StatusCode> {
+        let denied = StatusCode::FORBIDDEN;
+        if !matches!(
+            self.identify(&axum::http::Method::POST, headers),
+            Ok(crate::Who::Person { .. })
+        ) {
+            return Err(denied);
+        }
+        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
+        self.approval_deadline(&browser_key(scope, token))
+    }
+
+    fn approval_deadline(&self, key: &str) -> Result<u64, StatusCode> {
+        let now = (self.0.clock)();
+        self.0
+            .starts()
+            .approvals
+            .get(key)
+            .copied()
+            .filter(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+            .map(|at| at.saturating_add(300))
+            .ok_or(StatusCode::PRECONDITION_REQUIRED)
+    }
+
+    /// Check the same browser as all-browser sign-out. Keep revocation
+    /// serialized through the write and check the clock inside its transaction.
+    pub fn browser_edit<T>(
+        &self,
+        headers: &HeaderMap,
+        owner: &str,
+        write: impl FnOnce(&dyn Fn() -> bool) -> T,
+    ) -> Result<T, StatusCode> {
+        let _lock = self
+            .0
+            .persons
+            .exclusive()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let denied = StatusCode::FORBIDDEN;
+        let valid = || {
+            self.identify(&axum::http::Method::POST, headers)
+                .is_ok_and(|w| matches!(w, crate::Who::Person {subject} if subject == owner))
+        };
+        if !valid() {
+            return Err(denied);
+        }
+        Ok(write(&|| self.recent_browser(headers).is_ok()))
     }
 }

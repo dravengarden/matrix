@@ -21,6 +21,7 @@ impl Joined {
             project::install(tx)?;
             calls::install(tx)?;
             agent_defaults::install(tx)?;
+            profiles::install(tx)?;
             skills::install(tx)?;
             steer::install(tx)?;
             obsolete::install(tx)?;

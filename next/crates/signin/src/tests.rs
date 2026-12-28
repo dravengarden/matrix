@@ -1401,3 +1401,30 @@ async fn browser_inventory_is_private_scoped_and_expires() {
         1
     );
 }
+
+#[tokio::test]
+async fn only_the_recent_browser_can_widen_an_edit() {
+    let w = World::new();
+    let old = w.sign_in().await;
+    w.pass(300);
+    let current = w.sign_in().await;
+    let Who::Person { subject } = owner().unwrap() else {
+        panic!()
+    };
+    let headers = |token: &str| Ask::default().session(token).origin(ORIGIN).headers();
+    let check = |token: &str, name: &str| {
+        w.signin
+            .browser_edit(&headers(token), name, |recent| recent())
+    };
+    assert_eq!(check(&old, &subject), Ok(false));
+    assert_eq!(check(&current, &subject), Ok(true));
+    assert_eq!(check(&current, "other"), Err(StatusCode::FORBIDDEN));
+    w.signin
+        .browser_edit(&headers(&current), &subject, |recent| {
+            w.pass(299);
+            assert!(recent());
+            w.pass(1);
+            assert!(!recent());
+        })
+        .unwrap();
+}

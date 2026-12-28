@@ -160,7 +160,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(activity)
         .merge(side)
         .merge(folders)
-        .merge(account)
+        .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let router = access::protect(auth, api)
