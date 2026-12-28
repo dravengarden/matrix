@@ -22,7 +22,7 @@ type SettingsOffer =
   | "settings_usage"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
-type Offer = RowOffer | PageOffer | "repository" | "extensions" | "worktrees" | "pulls" | "explain";
+type Offer = RowOffer | PageOffer | "repository" | "extensions" | "worktrees" | "pulls" | "explain" | "selection";
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
   readonly scope: "session" | "page";
@@ -92,7 +92,7 @@ export const SERVICE_RULES = {
   "session.worktrees": { scope: "session", offer: "worktrees" },
   "session.pulls": { scope: "session", offer: "pulls" },
   "session.explain": { scope: "session", offer: "explain" },
-  "session.reviewFindings": session,
+  "session.reviewFindings": { scope: "session", offer: "selection" },
   "session.reviewChecks": session,
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": { scope: "session", offer: "extensions" },
@@ -196,7 +196,7 @@ export function heldReason(
     const read = (globalThis as { matrixExtensions?: (session: string) => boolean }).matrixExtensions;
     return id && read?.(id) ? undefined : SERVICE_LATER;
   }
-  if (rule.offer === "worktrees" || rule.offer === "pulls" || rule.offer === "explain") {
+  if (rule.offer === "worktrees" || rule.offer === "pulls" || rule.offer === "explain" || rule.offer === "selection") {
     const read = (globalThis as { matrixReviewOffer?: (session: string, name: string) => boolean }).matrixReviewOffer;
     return id && read?.(id, rule.offer) ? undefined : SERVICE_LATER;
   }

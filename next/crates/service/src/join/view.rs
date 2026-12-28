@@ -628,6 +628,9 @@ impl Joined {
                 let mut summary = service.summary(&session, &reg)?;
                 if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
                     summary.worktree = None;
+                    if let Some(call) = &mut summary.call {
+                        call.selection = None;
+                    }
                     summary.repository = None;
                     summary.extensions = None;
                     summary.pulls = None;
@@ -740,6 +743,9 @@ impl Joined {
         }
         if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
             page.summary.worktree = None;
+            if let Some(call) = &mut page.summary.call {
+                call.selection = None;
+            }
             page.summary.repository = None;
             page.summary.extensions = None;
             page.summary.pulls = None;

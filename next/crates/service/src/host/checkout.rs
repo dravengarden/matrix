@@ -227,6 +227,22 @@ impl Ask for crate::generated::PullAsk {
     }
 }
 
+impl Ask for crate::generated::FileBlobAsk {
+    type Shown = crate::generated::FileBlob;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::FileBlob {
+            root,
+            path: self.path,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.selection
+    }
+}
+
 impl Ask for crate::generated::LogAsk {
     type Shown = crate::generated::LogPage;
     fn siblings(&self) -> bool {
@@ -282,6 +298,10 @@ impl Ask for crate::generated::PatchAsk {
 
 pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
     Router::new()
+        .route(
+            "/v1/repository/file-blob",
+            route::<crate::generated::FileBlobAsk>(&service, &machines),
+        )
         .route(
             "/v1/pulls",
             route::<crate::generated::PullAsk>(&service, &machines),

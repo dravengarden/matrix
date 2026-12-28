@@ -1,7 +1,27 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, array, type T_SteerView, decodeSteerView, refusal, record, newer, type T_Detail, decodeDetail, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Body, decodeBody, type T_Id, decodeId, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand, type T_AnswerInput, decodeAnswerInput } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_Body, decodeBody, type T_SteerState, decodeSteerState, type T_Detail, decodeDetail, array, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand, type T_AnswerInput, decodeAnswerInput, type T_UploadDigest, decodeUploadDigest } from "./contract.part3.generated.ts";
 
+
+export type T_SteerView = { readonly operation: T_Id; readonly text: T_Body; readonly state: T_SteerState; readonly reason?: T_Detail };
+
+export function decodeSteerView(raw: unknown): T_SteerView | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation", "text", "state", "reason"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
+  const v_text = decodeBody(raw["text"]);
+  if (v_text instanceof Refusal) return v_text.at("text");
+  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
+  const v_state = decodeSteerState(raw["state"]);
+  if (v_state instanceof Refusal) return v_state.at("state");
+  const v_reason = Object.hasOwn(raw, "reason") ? decodeDetail(raw["reason"]) : undefined;
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { operation: v_operation, text: v_text, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }) };
+}
 
 export type T_Steers = readonly T_SteerView[];
 
@@ -621,6 +641,36 @@ export function decodeFileAsk(raw: unknown): T_FileAsk | Refusal {
   return { session: v_session, path: v_path, ...(v_offset === undefined ? {} : { offset: v_offset }), ...(v_revision === undefined ? {} : { revision: v_revision }) };
 }
 
+export type T_FileBlob = { readonly path: T_FileName; readonly oid: T_UploadDigest };
+
+export function decodeFileBlob(raw: unknown): T_FileBlob | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["path", "oid"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "path")) return new Refusal("path", "required");
+  const v_path = decodeFileName(raw["path"]);
+  if (v_path instanceof Refusal) return v_path.at("path");
+  if (!Object.hasOwn(raw, "oid")) return new Refusal("oid", "required");
+  const v_oid = decodeUploadDigest(raw["oid"]);
+  if (v_oid instanceof Refusal) return v_oid.at("oid");
+  return { path: v_path, oid: v_oid };
+}
+
+export type T_FileBlobAsk = { readonly session: T_Id; readonly path: T_FileName };
+
+export function decodeFileBlobAsk(raw: unknown): T_FileBlobAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "path"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "path")) return new Refusal("path", "required");
+  const v_path = decodeFileName(raw["path"]);
+  if (v_path instanceof Refusal) return v_path.at("path");
+  return { session: v_session, path: v_path };
+}
+
 export type T_FileText = string & { readonly [brand]: "Service.FileText" };
 
 export function isFileText(raw: unknown): raw is T_FileText {
@@ -730,55 +780,4 @@ export function decodeFilesAsk(raw: unknown): T_FilesAsk | Refusal {
   const v_query = decodeFileQuery(raw["query"]);
   if (v_query instanceof Refusal) return v_query.at("query");
   return { session: v_session, query: v_query };
-}
-
-export type T_FolderName = string & { readonly [brand]: "Service.FolderName" };
-
-export function isFolderName(raw: unknown): raw is T_FolderName {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 320;
-}
-export function makeFolderName(raw: unknown): T_FolderName | Refusal {
-  return isFolderName(raw) ? raw : new Refusal("", "FolderName", raw);
-}
-
-export function decodeFolderName(raw: unknown): T_FolderName | Refusal {
-  return makeFolderName(raw);
-}
-
-export type T_FolderProject = string & { readonly [brand]: "Service.FolderProject" };
-
-export function isFolderProject(raw: unknown): raw is T_FolderProject {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 255;
-}
-export function makeFolderProject(raw: unknown): T_FolderProject | Refusal {
-  return isFolderProject(raw) ? raw : new Refusal("", "FolderProject", raw);
-}
-
-export function decodeFolderProject(raw: unknown): T_FolderProject | Refusal {
-  return makeFolderProject(raw);
-}
-
-export type T_Folder = { readonly id: T_Id; readonly name: T_FolderName; readonly parent?: T_Id; readonly project?: T_FolderProject };
-
-export function decodeFolder(raw: unknown): T_Folder | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "name", "parent", "project"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  if (!Object.hasOwn(raw, "name")) return new Refusal("name", "required");
-  const v_name = decodeFolderName(raw["name"]);
-  if (v_name instanceof Refusal) return v_name.at("name");
-  const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
-  if (v_parent instanceof Refusal) return v_parent.at("parent");
-  const v_project = Object.hasOwn(raw, "project") ? decodeFolderProject(raw["project"]) : undefined;
-  if (v_project instanceof Refusal) return v_project.at("project");
-  return { id: v_id, name: v_name, ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_project === undefined ? {} : { project: v_project }) };
-}
-
-export type T_FolderCreateTag = "create";
-
-export function decodeFolderCreateTag(raw: unknown): T_FolderCreateTag | Refusal {
-  return raw === "create" ? raw : refusal;
 }
