@@ -185,6 +185,12 @@ test("a slow answer to each request still connects, a missing one does not", asy
       const took = (Date.now() - began) * FASTER;
       expect(took).toBeGreaterThan(14_000);
       expect(took).toBeLessThan(20_000);
+      // After the preceding connection timed out, WebKit can still assign
+      // parallel reads to dead sockets. Wait for a fresh watch greeting.
+      if (path === "/v1/watch") {
+        expect(asked).not.toContain("/v1/me");
+        expect(asked).not.toContain("/v1/projects");
+      }
       expect(has(opened, "bootstrap_complete")).toBe(false);
       expect(sent()).toBe(false);
     }

@@ -688,6 +688,9 @@ const ANSWER_MS = migrating ? 4000 : 15_000;
 /** The same right after the page comes back: what a phone cut hangs, it is not slow. */
 const BACK_MS = 6000;
 let cameBack = 0;
+// After a connection breaks, WebKit can still reuse dead connections for
+// parallel GETs. Let a new watch prove the line before starting those reads.
+let watchFirst = false;
 /** A sign-in confirmed for the page or for a failed attempt counts this long. */
 const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
@@ -796,6 +799,7 @@ class Line extends EventTarget {
   #connected(): void {
     clearInterval(this.#alive);
     if (!this.#both.up.has("new")) return;
+    watchFirst = false;
     confirmed = 0;
     globalThis.dispatchEvent(new Event(CONNECTED));
     // An open form then reads its choices anew.
@@ -878,8 +882,12 @@ class Line extends EventTarget {
 
   async #newSide(): Promise<void> {
     try {
-      // The sign-in and the watch do not depend on each other. Nothing of the
-      // new side is read or shown before both have answered.
+      const watch = this.#matrix.watch(this.#end.signal);
+      const first = watchFirst && state === "ready" && Date.now() < expires
+        ? await watch.next() : undefined;
+      if (first?.done || this.#end.signal.aborted) return this.#lost("new");
+      // Normally both checks run in parallel. In either order the list
+      // and the outbox still wait for both answers.
       const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
       if (kept) publish("ready");
       const open = !migrating && state === "ready" && Date.now() < expires;
@@ -908,9 +916,8 @@ class Line extends EventTarget {
           offerRead(list);
           return list;
         });
-      const watch = this.#matrix.watch(this.#end.signal);
       const [greeting, ready] = await Promise.all([
-        watch.next(),
+        first ?? watch.next(),
         signed.then((ok) => {
           if (migrating || !ok) return ok;
           if (this.#end.signal.aborted || state !== "ready") return false;
@@ -971,6 +978,7 @@ class Line extends EventTarget {
     clearTimeout(this.#silence);
     clearInterval(this.#alive);
     if (active === this) {
+      if (!migrating && !wasClean) watchFirst = true;
       active = undefined;
       targetScreen?.reset();
       clearTimeout(timer);
