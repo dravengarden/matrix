@@ -123,6 +123,7 @@ export function dashboardPath(path: string): boolean {
       "/api/usage",
       "/api/usage/executors",
       "/api/preferences/about",
+      "/api/preferences/context_rollover",
       "/api/preferences",
     ].includes(path) || /^\/api\/provider-accounts\/bound-[\w-]+\/(usage|controls)$/.test(path)
   );
@@ -166,15 +167,41 @@ export async function dashboard(
     }
     return answer(result);
   }
+  if (path === "/api/preferences/context_rollover") {
+    if (req.method !== "GET" || raw["settings_agents"] !== true) return undefined;
+    // No renewal engine or eligible providers. Keep the old editor's default
+    // token threshold inert and never acknowledge an edit as saved.
+    return answer({
+      dataset,
+      preferences: {
+        scope: "context_rollover",
+        revision: 0,
+        values: { enabled: false, min_context_tokens: 80_000, idle_minutes: {} },
+      },
+      providers: [],
+    });
+  }
   const layout = "/v1/settings/layout";
   if (path === "/api/preferences") {
-    if (req.method !== "PUT" || raw["settings_layout"] !== true || raw["settings_about"] !== true)
-      return undefined;
+    if (req.method !== "PUT") return undefined;
     const input: unknown = await req
       .clone()
       .json()
       .catch(() => undefined);
-    if (!record(input) || input["scope"] !== "about") return undefined;
+    if (!record(input)) return undefined;
+    if (input["scope"] === "context_rollover" && raw["settings_agents"] === true) {
+      const code =
+        req.headers.get("x-cowboy-dataset") === dataset["dataset_id"]
+          ? "This service does not renew prompt caches"
+          : "dataset_changed";
+      return Response.json({ error: { code } }, { status: 409 });
+    }
+    if (
+      input["scope"] !== "about" ||
+      raw["settings_layout"] !== true ||
+      raw["settings_about"] !== true
+    )
+      return undefined;
     if (req.headers.get("x-cowboy-dataset") !== dataset["dataset_id"]) return refusal();
     const { scope: _, ...edit } = input;
     return call(layout, {
