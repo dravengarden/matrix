@@ -41,6 +41,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...(on("message_document") ? { message_document: true } : {}),
     ...(on("conversation_pages") ? { conversation_pages: true } : {}),
     ...(on("conversation_branches") ? { conversation_branches: true } : {}),
+    ...(on("work_tabs") ? { work_tabs: true } : {}),
     fork: alone && on("fork"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),

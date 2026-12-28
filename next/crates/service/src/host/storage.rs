@@ -382,6 +382,9 @@ fn choices(
     if cfg.conversation_branches {
         list["conversation_branches"] = json!(true);
     }
+    if cfg.work_tabs {
+        list["work_tabs"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }

@@ -23,6 +23,7 @@ type SettingsOffer =
   | "message_document"
   | "conversation_pages"
   | "conversation_branches"
+  | "work_tabs"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -90,7 +91,8 @@ export const SERVICE_RULES = {
   "session.code": { scope: "session", offer: "code" },
   "session.files": { scope: "session", offer: "tree" },
   "session.changes": { scope: "session", offer: "changes" },
-  "session.otherTabs": session,
+  "session.otherTabs": { scope: "session", offer: "work_tabs" },
+  "session.terminal": session,
   "session.review": session,
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
@@ -142,6 +144,9 @@ export type ServiceFunction = keyof typeof SERVICE_RULES;
 
 /** The function behind one kind of tab beside the conversation. */
 export function tabFunction(surface: { readonly kind: string; readonly itemId?: string }): ServiceFunction {
+  if (surface.kind === "terminal") return "session.terminal";
+  if (surface.kind === "draft") return "composer.drafts";
+  if (surface.kind === "pinned_doc") return "page.documents";
   if (surface.kind === "review")
     return surface.itemId?.startsWith("file:") ? "session.files" : "session.changes";
   if (surface.kind === "doc" && surface.itemId?.startsWith("message:")) return "message.document";
@@ -155,7 +160,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key === "work_tabs" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -189,6 +194,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
+  if (fn === "session.otherTabs" && !offers?.next_tree) return SERVICE_LATER;
   if (fn === "composer.activity" && offers?.next_calls) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
     if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
