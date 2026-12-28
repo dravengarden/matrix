@@ -1,6 +1,7 @@
 // Which conversation is open and which one a prompt reaches. The page is the
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
+import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,6 +28,7 @@ const newest = process.env["PAGE"] ?? "";
 assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
 const before = process.env["PAGE_BEFORE"];
+const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
@@ -298,6 +300,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   }
 }
 const types: Readonly<Record<string, string>> = {
+  ...fonts,
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -453,12 +456,30 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json(answer, status);
   }
   const file = path === "/" ? "/index.html" : normalize(path);
+  if (bundle && file === "/assets/unlisted-12345678.js")
+    return void reply.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.unlisted = true;");
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
   if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
     cutAt.times--;
     pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
     if (cutAt.after === 0) return;
+  }
+  if (transition === "offline" && file === "/sw.js" && dist === before) {
+    // WebKit has no stop-worker protocol. Recreate the bundle closure from
+    // the installed worker source, losing exactly its volatile bindings.
+    const init = bytes.toString().match(/^self\.matrixBundle = verifiedBundle\(.*$/m)?.[0];
+    assert(init);
+    return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString() +
+      `\nself.addEventListener("message", e => {
+        if (e.data === "reset-installed-bundle") { ${init} e.ports[0].postMessage(true); }
+      });`);
+  }
+  if (bundle && file === "/sw.js" && dist === newest) {
+    const host = fault === "dns" ? missing : remote;
+    reply.setHeader("Content-Security-Policy", "connect-src 'self' " + host);
+    if (fault === "dns")
+      return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString().replaceAll(remote, missing));
   }
   if (rate !== undefined) return thin(file, bytes, reply);
   reply
@@ -477,7 +498,7 @@ const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 /** One line for all files at once, 200 ms long. */
 async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
-  await pause(200);
+  await pause(bundle ? 300 : 200);
   const packed = gzipSync(bytes);
   reply.writeHead(200, {
     "content-type": types[extname(file)] ?? "application/octet-stream",
@@ -488,7 +509,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise
   for (let at = 0; at < packed.length && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
-    await pause(free - Date.now());
+    await pause(Math.max(1, free - Date.now()));
     if (!reply.destroyed) reply.write(part);
   }
   if (!reply.destroyed) reply.end();
@@ -619,6 +640,99 @@ const cases: Readonly<
     await reading.waitFor();
     assert.equal(prompts().length, 1);
   },
+  ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
+    async (context: BrowserContext, url: string, phone: boolean) => {
+      start([]);
+      scenario(name);
+      if (name === "live") {
+        assert(before);
+        dist = before;
+      }
+      if (name === "fast" || name === "live") {
+        rate = 100_000;
+        slow = () => 300;
+        free = 0;
+      }
+      await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
+      const page = context.pages()[0] ?? await context.newPage();
+      if (results) {
+        page.on("response", (response) => {
+          if (response.status() >= 400) console.log(response.status(), new URL(response.url()).pathname);
+        });
+      }
+      page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
+      await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+      await editorOf(page, phone).waitFor({ timeout: name === "live" ? 90_000 : 25_000 });
+      await page.getByText(history("n-second")).first().waitFor({ timeout: 20_000 });
+      console.log(name, await page.evaluate(() => ({
+        paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
+        usable: Math.round(performance.now()),
+      })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
+      if (results && ["live", "fast"].includes(name))
+        await page.screenshot({ path: join(results, name + (phone ? "-phone.png" : "-desktop.png")) });
+      if (name === "live") return;
+      assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
+      if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
+      if (["normal", "fast", "lazy", "privacy", "unlisted"].includes(name)) {
+        assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
+        assert(!requests.some((p) => p.startsWith("/assets/main-")));
+      } else {
+        assert(requests.some((p) => p.startsWith("/assets/adapter-")));
+      }
+      if (name === "content") assert.equal(await page.evaluate(() => "corrupt" in globalThis), false);
+      if (name === "unlisted") {
+        const path = "/assets/unlisted-12345678.js";
+        const refused = await page.evaluate(async (path) => {
+          const script = document.createElement("script");
+          script.src = path;
+          const failed = new Promise<boolean>((done) => {
+            script.onload = () => done(false);
+            script.onerror = () => done(true);
+          });
+          document.head.append(script);
+          return (await failed) && !("unlisted" in globalThis) && !(await caches.match(path));
+        }, path);
+        assert(refused && !edgeRequests.includes(path) && !requests.includes(path));
+      }
+      if (name === "privacy") {
+        const path = await page.evaluate(async () => {
+          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
+          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
+          if (!path) throw new Error("Expected a lazy font");
+          const response = await fetch(path + "?session=n-second&token=fixture", {
+            credentials: "include", headers: { Authorization: "Bearer fixture", "X-Session-Token": "fixture" },
+          });
+          await response.arrayBuffer();
+          return path;
+        });
+        assert(edgeRequests.includes(path));
+      }
+      if (name === "normal" || name === "lazy") {
+        // Cover corrupted stored bytes and an independently corrupted lazy response.
+        const lazy = await page.evaluate(async (corruptCache) => {
+          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
+          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
+          if (!path) throw new Error("Expected a lazy font");
+          const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
+          const cache = await caches.open(version + "-assets");
+          if (corruptCache) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
+          const bytes = await (await fetch(path)).arrayBuffer();
+          const digest = await crypto.subtle.digest("SHA-256", bytes);
+          return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === hashes[path] };
+        }, name === "normal");
+        assert(lazy.valid && edgeRequests.includes(lazy.path));
+        if (name === "lazy") assert(requests.includes(lazy.path));
+      }
+      await until("verified adapter in cache", () => page.evaluate(async () => {
+        const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;
+        if (!path) return false;
+        const stored = await caches.match(path);
+        if (!stored) return false;
+        const digest = await crypto.subtle.digest("SHA-256", await stored.arrayBuffer());
+        return path.includes(Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join(""));
+      }));
+    },
+  ])),
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);
@@ -1524,6 +1638,45 @@ const cases: Readonly<
     assert.equal(await page.getByText(/\{"error"/).count(), 0);
   },
   // The service restarts with a newer page while the page is open and idle.
+  async updateInstalled(context, url, phone) {
+    assert(bundle && before);
+    const page = await old(context, url, phone);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    requests = [];
+    edgeRequests.length = 0;
+    renew();
+    await until("the replacement shell", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    await page.waitForFunction(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return r?.waiting?.state === "installed" && r.active === navigator.serviceWorker.controller;
+    });
+    if (transition === "off") {
+      const adapter = (await readFile(join(newest, "index.html"), "utf8")).match(/src="(\/assets\/adapter-[^"]+)"/)?.[1];
+      assert(adapter && requests.includes(adapter));
+      assert.deepEqual(edgeRequests, []);
+      return;
+    }
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    if (phone) {
+      await page.evaluate(() => new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        navigator.serviceWorker.controller?.postMessage("reset-installed-bundle", [channel.port2]);
+      }));
+    } else {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("ServiceWorker.enable");
+      await cdp.send("ServiceWorker.stopAllWorkers");
+      await pause(1000);
+    }
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    assert(await runs(page, newest));
+  },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
     let loads = 0;
@@ -2006,12 +2159,16 @@ await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
+const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable) : undefined;
 const chosen = process.argv.slice(2);
 let failed = 0;
 try {
   for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
+        if (bundle && phone !== (engine === "webkit")) continue;
+        if ((name === "updateInstalled") !== Boolean(transition)) continue;
+        scenario("");
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
@@ -2037,15 +2194,18 @@ try {
           const foreign: string[] = [];
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
+            if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer") foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);
+            assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
             console.log("ok", label, round);
           } catch (error) {
             failed++;
+            if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)
@@ -2058,6 +2218,7 @@ try {
 } finally {
   clearInterval(beats);
   for (const line of lines) line.destroy();
+  edge?.close();
   server.close();
   await rm(dir, { recursive: true, force: true });
 }

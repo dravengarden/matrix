@@ -49,6 +49,8 @@ Investigate repeated restarts and check health after recovery.
 
 ## Replace the public directory
 
+For optional verified delivery from a second origin, see the [static file release procedure](bundle/README.md).
+
 Build the production web directory once. Build the shared adapter once with
 `bash next/install/adapter.sh "$adapter_checkout/next/gui" adapter.js`
 from the target service checkout. The adapter must use that service's

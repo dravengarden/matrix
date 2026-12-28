@@ -1,9 +1,9 @@
 """Assemble one immutable GUI directory from production web and browser IIFE inputs."""
+import argparse
 import hashlib
 import json
 import re
 import shutil
-import sys
 from pathlib import Path
 
 
@@ -12,11 +12,14 @@ def keep_earlier(output, earlier):
     names hold a hash, so they never replace a file of this release."""
     for page in earlier:
         for file in (page / "assets").iterdir():
-            if file.is_file() and not (output / "assets" / file.name).exists():
-                shutil.copyfile(file, output / "assets" / file.name)
+            target = output / "assets" / file.name
+            if file.is_file() and not target.exists():
+                shutil.copyfile(file, target)
+            elif file.is_file() and target.read_bytes() != file.read_bytes():
+                raise ValueError(f"two contents for {file.name}")
 
 
-def assemble(base, adapter, output, generation, guard=None, earlier=()):
+def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=None):
     html = (base / "index.html").read_text()
     worker = (base / "sw.js").read_text()
     module, = re.findall(r'<script type="module"[^>]* src="/assets/main-[^"]+\.js"></script>', html)
@@ -86,10 +89,24 @@ def assemble(base, adapter, output, generation, guard=None, earlier=()):
         if file.exists():
             file.chmod(0o644)
         file.write_bytes(contents)
-    keep_earlier(output, earlier)
+    if bundle:
+        from bundle.history import retain
+        from bundle.release import bind_entry, enable
+        bind_entry(output, main)
+        retain(output, earlier)
+        enable(output, bundle)
+    else:
+        keep_earlier(output, earlier)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 5:
-        sys.exit("assemble.py WEB ADAPTER OUTPUT GENERATION [OFF_WORKER [EARLIER_PAGE...]]")
-    assemble(*map(Path, sys.argv[1:4]), int(sys.argv[4]), Path(sys.argv[5]) if len(sys.argv) > 5 else None, list(map(Path, sys.argv[6:])))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle", help="HTTPS origin for verified asset downloads")
+    parser.add_argument("web", type=Path)
+    parser.add_argument("adapter", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("generation", type=int)
+    parser.add_argument("guard", type=Path, nargs="?")
+    parser.add_argument("earlier", type=Path, nargs="*")
+    args = parser.parse_args()
+    assemble(args.web, args.adapter, args.output, args.generation, args.guard, args.earlier, args.bundle)
