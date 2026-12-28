@@ -7,8 +7,18 @@ import {
   type T_WorkList,
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
+import type { Json } from "./wire.ts";
 
-export function activity(call: Call) {
+interface Activity {
+  list(session: string, signal: AbortSignal): Promise<T_WorkList>;
+  stop(input: unknown): Promise<void>;
+  tasks(session: string, signal: AbortSignal): Promise<Json & {
+    complete: boolean;
+    items: readonly (Json & { task_id: string; stop_capability: string })[];
+  }>;
+}
+
+export function activity(call: Call): Activity {
   async function post(
     path: string,
     body: unknown,

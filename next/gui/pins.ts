@@ -10,8 +10,21 @@ import {
   fromService,
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
+import type { Json } from "./wire.ts";
 
-export function pins(call: Call) {
+type PageDocument = Json & { id: string; message_id: string; snapshot_sha: string };
+type PageDetail = Json & { doc: PageDocument; text: string };
+
+interface Pins {
+  list(session: string, signal?: AbortSignal): Promise<readonly T_PinMeta[]>;
+  save(session: string, first: number, last: number, signal?: AbortSignal): Promise<T_PinDetail>;
+  get(id: string, remove: boolean, signal?: AbortSignal): Promise<T_PinDetail>;
+  documents(session: string, signal?: AbortSignal): Promise<PageDocument[]>;
+  pin(session: string, first: number, last: number, signal?: AbortSignal): Promise<PageDetail>;
+  document(id: string, remove: boolean, signal?: AbortSignal): Promise<PageDetail>;
+}
+
+export function pins(call: Call): Pins {
   async function post(
     path: string,
     body: unknown,
