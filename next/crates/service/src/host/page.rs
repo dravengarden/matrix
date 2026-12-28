@@ -189,7 +189,7 @@ fn files(root: &Path) -> Result<Files> {
     Ok(files)
 }
 
-pub(super) fn mount(mut router: Router, cfg: &super::Config) -> Result<Router> {
+pub(super) fn mount(router: Router, cfg: &super::Config) -> Result<Router> {
     // Mount exactly the files validated at startup. Each read still verifies
     // the open file against its registered device and inode.
     let fresh;
@@ -200,6 +200,10 @@ pub(super) fn mount(mut router: Router, cfg: &super::Config) -> Result<Router> {
             &fresh
         }
     };
+    mount_index(router, index)
+}
+
+fn mount_index(mut router: Router, index: &Index) -> Result<Router> {
     for (name, &file) in &index.files {
         // The directory can include many icons and chunks. Load only the
         // requested file, using the registered path, never the request URI.
@@ -263,7 +267,7 @@ mod tests {
         ] {
             fs::write(root.join(name), text)?;
         }
-        let router = mount(Router::new(), root)?;
+        let router = mount_index(Router::new(), &index(root)?)?;
         let ask = async |path: &str| {
             let request = Request::get(path).body(Body::empty())?;
             anyhow::Ok(router.clone().oneshot(request).await?.headers().clone())

@@ -2,7 +2,7 @@
 //! release gate is opened. Never start a listener, Pack, provider or Machine.
 #[allow(dead_code)]
 mod generated;
-use super::{Joined, Registration};
+use super::{Joined, Principal, Registration};
 use actor_contract as a;
 use anyhow::{Context, Result, bail, ensure};
 use ledger::Journal;
@@ -290,19 +290,19 @@ fn contents(db: &Connection) -> Result<()> {
             |r| r.get(0),
         )?)
     };
-    if has("push_devices") {
+    if has("push_devices")? {
         decode!(
             "SELECT generation,keys FROM push_devices",
             session_push::Keys
         );
     }
-    if has("push_queue") {
+    if has("push_queue")? {
         decode!(
             "SELECT generation,body FROM push_queue",
             session_push::Notice
         );
     }
-    if has("execution_sessions") {
+    if has("execution_sessions")? {
         decode!(
             "SELECT session,state FROM execution_sessions",
             crate::execution::State
