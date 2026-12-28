@@ -10,7 +10,7 @@ import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
-import { Commands } from "./commands.ts";
+import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { explain } from "./explain.ts";
@@ -657,6 +657,12 @@ export class Matrix {
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope" && result.envelope.kind === "update" &&
+        result.envelope.update["sessionUpdate"] === "available_commands_update") {
+      const position = this.#known(session).record?.summary.commands;
+      const update = completionUpdate(result.envelope.update, position === event.position);
+      return { ...result, envelope: { ...result.envelope, update } };
+    }
     if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
