@@ -1535,7 +1535,7 @@ export class Matrix {
     });
   }
 
-  canSubmit?: (session: string) => boolean;
+  canSubmit?: (session: string, operation?: string) => boolean;
 
   // The page replays a durable outbox in a burst. Keep prompt order separate
   // from the snapshot cursor: confirmation itself needs that cursor, and a
@@ -1594,7 +1594,7 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
-    if (!sent() && this.canSubmit?.(session) === false)
+    if (!sent() && this.canSubmit?.(session, operation) === false)
       return reject(WRONG_TARGET);
     if (!sent() && this.#actions.row(session)?.holds?.length)
       return reject("Account on hold. Check the account before retrying.");
@@ -1646,7 +1646,7 @@ export class Matrix {
     if (!current()) return;
     const already = sent();
     // The conversation may have changed while preparing attachments.
-    if (!already && this.canSubmit?.(session) === false) return reject(WRONG_TARGET);
+    if (!already && this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
     if (!already) {
       storage?.setItem(key, "1");
       this.#posted.add(key);
@@ -1668,7 +1668,7 @@ export class Matrix {
     // A worker that just started reports for a moment.
     for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
-      if (!current() || this.canSubmit?.(session) === false) break;
+      if (!current() || this.canSubmit?.(session, operation) === false) break;
       answer = await this.#service.command(request);
     }
     // What the service never accepted may be sent under the same ID, by a person.

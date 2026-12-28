@@ -2,6 +2,7 @@
 // paints. Keep a link in this tab until the page has selected its own row.
 // Neither the link nor a storage entry is evidence for sending.
 import { array, record } from "../crates/service/contract.generated.ts";
+import { authored, capture, forgetTargets, watchOutbox } from "./outboxTarget.ts";
 import { guardSend, screen, watchPrompt } from "../install/prompt-guard.ts";
 import type { Json } from "./wire.ts";
 
@@ -23,6 +24,9 @@ export class PromptTarget {
   #frame = 0;
   #picks = 0;
 
+  readonly #dataset: () => unknown;
+  constructor(dataset: () => unknown) { this.#dataset = dataset; }
+
   start(): void {
     const url = new URL(location.href);
     const link = url.searchParams.get("session");
@@ -35,16 +39,24 @@ export class PromptTarget {
         history.replaceState(history.state, "", url);
       }
     }
+    watchOutbox();
     watchPrompt(() => this.#ready(), () => this.#schedule(), () => {
       // A person choosing a row supersedes the initial navigation.
       this.#opening = undefined;
       this.#schedule();
+    }, (id, text) => {
+      const dataset = this.#dataset();
+      if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
+        void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
     });
     this.#schedule();
   }
 
-  reset(): void {
-    this.#listed.clear();
+  reset(signedOut = false): void {
+    if (signedOut) {
+      this.#listed.clear();
+      forgetTargets();
+    }
     this.#received = false;
     this.#picks = 0;
     this.#schedule();
@@ -55,8 +67,11 @@ export class PromptTarget {
     return this.#opening === undefined && id !== undefined && id === this.#current && this.#listed.has(id) ? id : undefined;
   }
 
-  permits(id: string): boolean {
-    return this.#ready() === id;
+  permits(id: string, operation?: string): boolean {
+    if (!this.#received || !this.#listed.has(id)) return false;
+    if (this.#ready() === id) return true;
+    const dataset = this.#dataset();
+    return operation !== undefined && typeof dataset === "string" && authored(dataset, id, operation);
   }
 
   #schedule(): void {

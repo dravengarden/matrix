@@ -26,6 +26,7 @@ export function watchPrompt(
   ready: () => string | undefined,
   change: () => void,
   select: () => void,
+  author: (session: string, text: string) => void,
 ): void {
   const relevant = [reader, mobile, desktop, send, "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
   const touches = (node: Node) => node instanceof Element &&
@@ -41,10 +42,17 @@ export function watchPrompt(
   window.addEventListener("pageshow", change);
   const action = (event: Event) => event.target instanceof Element &&
     event.target.closest(send + ",[data-delivery-command]") !== null;
+  function capture(id: string): void {
+    const editor = visible("textarea[data-mobile-native-textarea]") ??
+      visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
+    const text = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent;
+    if (text) author(id, text);
+  }
   let pressed: string | null | undefined;
   window.addEventListener("pointerdown", event => {
     pressed = action(event) ? ready() ?? null : undefined;
     if (pressed === null) stop(event);
+    else if (pressed !== undefined) capture(pressed);
   }, true);
   // Mobile commits on pointerup, before a click is synthesized.
   window.addEventListener("pointerup", event => {
@@ -60,6 +68,10 @@ export function watchPrompt(
     if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) stop(event);
   }, true);
   window.addEventListener("keydown", event => {
+    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+      const id = ready();
+      if (id) capture(id);
+    }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" &&
       ready() === undefined && document.querySelector(send) !== null &&
       !(event.target instanceof Element && event.target.closest('[role="dialog"]') !== null)) stop(event);
