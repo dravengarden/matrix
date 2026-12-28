@@ -184,6 +184,7 @@ pub(crate) fn write(
     tx: &Transaction<'_>,
     owner: &str,
     q: SkillWrite,
+    recent: bool,
 ) -> Result<Option<&'static str>> {
     if q.dataset != dataset(tx, owner)? {
         return Ok(Some("dataset_changed"));
@@ -226,7 +227,7 @@ pub(crate) fn write(
         .delegation
         .default_max_parallel
         .min(c.delegation.default_max_parallel);
-    if permitted != c {
+    if !recent && permitted != c {
         return Ok(Some("step_up_required"));
     }
     tx.execute("INSERT INTO service_skill_config VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,configs=excluded.configs",(owner,rev+1,serde_json::to_vec(&c)?))?;
@@ -303,32 +304,48 @@ mod tests {
                 delegation: None,
             },
         };
-        assert_eq!(write(&tx, "other", q.clone())?, Some("dataset_changed"));
-        assert_eq!(write(&tx, "owner", q.clone())?, None);
-        assert_eq!(write(&tx, "owner", q.clone())?, None);
+        assert_eq!(
+            write(&tx, "other", q.clone(), false)?,
+            Some("dataset_changed")
+        );
+        assert_eq!(write(&tx, "owner", q.clone(), false)?, None);
+        assert_eq!(write(&tx, "owner", q.clone(), false)?, None);
         assert_eq!(snapshot(&tx, "owner")?.revision, 1);
         assert_eq!(snapshot(&tx, "other")?.configs.review.rounds.high_max, 3);
         q.changes.review.as_mut().unwrap().tiers.high[0].provider = "claude-code".into();
-        assert_eq!(write(&tx, "owner", q.clone())?, Some("operation_conflict"));
+        assert_eq!(
+            write(&tx, "owner", q.clone(), false)?,
+            Some("operation_conflict")
+        );
         q.operation = "next".into();
-        assert_eq!(write(&tx, "owner", q.clone())?, Some("revision_conflict"));
+        assert_eq!(
+            write(&tx, "owner", q.clone(), false)?,
+            Some("revision_conflict")
+        );
         q.expected_revision = 1;
         assert_eq!(
-            write(&tx, "owner", q.clone())?,
+            write(&tx, "owner", q.clone(), false)?,
             Some("invalid_skill_config")
         );
         q.changes.review = Some(snapshot(&tx, "owner")?.configs.review);
         q.changes.review.as_mut().unwrap().rounds.high_max = 3;
-        assert_eq!(write(&tx, "owner", q.clone())?, Some("step_up_required"));
+        assert_eq!(
+            write(&tx, "owner", q.clone(), false)?,
+            Some("step_up_required")
+        );
         q.changes.review = None;
         let mut d = snapshot(&tx, "owner")?.configs.delegation;
         d.default_max_parallel = 2;
         q.changes.delegation = Some(d);
-        assert_eq!(write(&tx, "owner", q.clone())?, None);
+        assert_eq!(write(&tx, "owner", q.clone(), false)?, None);
         q.operation = "increase".into();
         q.expected_revision = 2;
         q.changes.delegation.as_mut().unwrap().default_max_parallel = 3;
-        assert_eq!(write(&tx, "owner", q)?, Some("step_up_required"));
+        assert_eq!(
+            write(&tx, "owner", q.clone(), false)?,
+            Some("step_up_required")
+        );
+        assert_eq!(write(&tx, "owner", q, true)?, None);
         assert_eq!(snapshot(&tx, "owner")?.configs.review.rounds.high_max, 2);
         Ok(())
     }

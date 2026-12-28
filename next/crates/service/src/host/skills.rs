@@ -33,17 +33,21 @@ pub(super) fn routes(cfg: &Config, db: Journal) -> Router {
             Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
         })
         .put(
-            move |Extension(who): Extension<Caller>, Json(q): Json<SkillWrite>| async move {
+            move |Extension(who): Extension<Caller>,
+                  Extension(auth): Extension<signin::SignIn>,
+                  headers: axum::http::HeaderMap,
+                  Json(q): Json<SkillWrite>| async move {
                 let Caller::Person { subject } = who else {
                     return Err(Code::FORBIDDEN);
                 };
                 let result = tokio::task::spawn_blocking(move || {
-                    db.write_with(|tx| skills::write(tx, &subject, q))
+                    auth.browser_edit(&headers, &subject, |recent| {
+                        db.write_with(|tx| skills::write(tx, &subject, q, recent()))
+                    })
                 })
                 .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(Code::SERVICE_UNAVAILABLE)?;
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)??
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
                 Ok(match result {
                     None => (Code::OK, Json(json!({"ok":true}))),
                     Some(code) => (Code::CONFLICT, Json(json!({"error":{"code":code}}))),

@@ -57,6 +57,7 @@ pub(crate) fn change(
     mut row: AgentPolicy,
     open: u32,
     offered: &[&str],
+    recent: bool,
 ) -> Result<Option<AgentPolicy>> {
     ensure!(supported(&row.provider), "invalid provider");
     let before = read(tx, owner, &row.provider)?;
@@ -80,12 +81,13 @@ pub(crate) fn change(
     };
     let prior = before.settings.as_ref().unwrap_or(&default);
     let next = row.settings.as_ref().unwrap_or(&default);
-    if (next.enabled && !prior.enabled)
-        || next.preferred != prior.preferred
-        || next.targets != prior.targets
-        || next.concurrent > prior.concurrent
-        || next.per_turn > prior.per_turn
-        || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2)
+    if !recent
+        && ((next.enabled && !prior.enabled)
+            || next.preferred != prior.preferred
+            || next.targets != prior.targets
+            || next.concurrent > prior.concurrent
+            || next.per_turn > prior.per_turn
+            || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2))
     {
         return Ok(None);
     }
@@ -210,8 +212,8 @@ mod tests {
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"])?.is_some());
-        assert!(change(&tx, "owner", row, 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"], false)?.is_some());
+        assert!(change(&tx, "owner", row, 2, &["antigravity"], false)?.is_none());
         assert_eq!(blocked()?, ["provider codex"]);
         for name in ["owner", "other"] {
             tx.execute(
@@ -245,11 +247,13 @@ mod tests {
         ask("antigravity")?;
         let mut reset = read(&tx, "owner", "codex")?;
         reset.settings.as_mut().unwrap().per_turn = 8;
-        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
         reset.settings = None;
-        assert!(change(&tx, "owner", reset, 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
         assert_eq!(blocked()?, ["owner"]);
         assert!(ask("codex").is_err());
+        assert!(change(&tx, "owner", reset, 2, &["antigravity"], true)?.is_some());
+        assert!(blocked()?.is_empty());
         Ok(())
     }
 }

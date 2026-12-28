@@ -75,8 +75,23 @@ pub(super) fn routes(settings: Settings, db: Journal) -> Result<Router> {
                 read.page(person(c)?, None, None).await
             })
             .put(
-                move |Extension(c): Extension<Caller>, Json(q): Json<ReaderWrite>| async move {
-                    update.page(person(c)?, Some(q), None).await
+                move |Extension(c): Extension<Caller>,
+                      Extension(auth): Extension<signin::SignIn>,
+                      headers: axum::http::HeaderMap,
+                      Json(q): Json<ReaderWrite>| async move {
+                    let owner = person(c)?;
+                    let _guard = update.flight.try_lock().map_err(|_| Code::CONFLICT)?;
+                    let (code, v) = tokio::task::spawn_blocking(move || {
+                        auth.browser_edit(&headers, &owner, |recent| {
+                            update.db.write_with(|tx| {
+                                cache::edit(tx, &update.settings, &owner, Some(q), None, recent())
+                            })
+                        })
+                    })
+                    .await
+                    .map_err(|_| Code::SERVICE_UNAVAILABLE)??
+                    .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+                    answer(code, v)
                 },
             ),
         )
@@ -129,7 +144,7 @@ impl Local {
         let (status, page) = tokio::task::spawn_blocking(move || {
             if clear.is_some() || change.is_some() {
                 self.db
-                    .write_with(|tx| cache::edit(tx, &self.settings, &owner, change, clear))
+                    .write_with(|tx| cache::edit(tx, &self.settings, &owner, change, clear, false))
             } else {
                 self.db
                     .read_with(|tx| Ok((Code::OK, cache::view(tx, &self.settings, &owner)?)))
@@ -416,14 +431,13 @@ mod tests {
             .0,
             Code::CONFLICT
         );
-        // Isolated fixture for a pre-existing enabled owner document.
+        let mut fresh = edit;
+        fresh.operation = "enable".into();
+        fresh.expected_revision = 1;
         local.db.write_with(|tx| {
             assert_eq!(
-                tx.execute(
-                    "UPDATE reader_settings SET prefs=? WHERE owner=?",
-                    (serde_json::to_vec(&edit.values)?, &edit.dataset)
-                )?,
-                1
+                cache::edit(tx, &local.settings, "owner", Some(fresh), None, true)?.0,
+                Code::OK
             );
             Ok(())
         })?;
@@ -567,10 +581,10 @@ mod tests {
             assert!(cache::lookup(tx, "b", &v, &b)?.is_none());
             v.values.target_lang = "fr".into();
             assert!(cache::lookup(tx, "a", &v, &b)?.is_none());
-            let (_, v) = cache::edit(tx, &local.settings, "a", None, Some("other".into()))?;
+            let (_, v) = cache::edit(tx, &local.settings, "a", None, Some("other".into()), false)?;
             assert_eq!(v.deleted_rows, Some(0));
             assert_eq!(v.daily_tokens_used, 12);
-            let (_, now) = cache::edit(tx, &local.settings, "a", None, Some(v.route_hash))?;
+            let (_, now) = cache::edit(tx, &local.settings, "a", None, Some(v.route_hash), false)?;
             assert_eq!(now.deleted_rows, Some(1));
             Ok(())
         })

@@ -387,13 +387,7 @@ impl SignIn {
         };
         let scope = inner.scope(self.address(&headers).map_err(|_| denied)?);
         let key = browser_key(scope, token);
-        let now = (inner.clock)();
-        if !inner
-            .starts()
-            .approvals
-            .get(&key)
-            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
-        {
+        if !self.recent_browser(&key) {
             return Err(StatusCode::PRECONDITION_REQUIRED);
         }
         inner
@@ -413,5 +407,48 @@ impl SignIn {
             set_cookie(SESSION_COOKIE, "", 0).map_err(|_| unavailable)?,
         );
         Ok(response)
+    }
+}
+
+impl SignIn {
+    fn recent_browser(&self, key: &str) -> bool {
+        let now = (self.0.clock)();
+        self.0
+            .starts()
+            .approvals
+            .get(key)
+            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+    }
+
+    /// Check the same browser as all-browser sign-out. Keep revocation
+    /// serialized through the write and check the clock inside its transaction.
+    pub fn browser_edit<T>(
+        &self,
+        headers: &HeaderMap,
+        owner: &str,
+        write: impl FnOnce(&dyn Fn() -> bool) -> T,
+    ) -> Result<T, StatusCode> {
+        let _lock = self
+            .0
+            .persons
+            .exclusive()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let denied = StatusCode::FORBIDDEN;
+        let valid = || {
+            self.identify(&axum::http::Method::POST, headers)
+                .is_ok_and(|w| matches!(w, crate::Who::Person {subject} if subject == owner))
+        };
+        if !valid() {
+            return Err(denied);
+        }
+        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let key = browser_key(
+            self.0.scope(self.address(headers).map_err(|_| denied)?),
+            token,
+        );
+        Ok(write(&|| self.recent_browser(&key) && valid()))
     }
 }
