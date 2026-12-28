@@ -116,6 +116,16 @@ export async function agentRequest(
       return agent ? Response.json(agent) : new Response(null, { status: 404 });
     }
   }
+  if (
+    (req.method === "POST" || req.method === "PATCH") &&
+    (path === "/api/agents" || path.startsWith("/api/agents/service%3A"))
+  )
+    return Response.json(
+      {
+        error: { message: "This service uses fixed, account-backed Agents. No changes were made." },
+      },
+      { status: 409 },
+    );
   if (req.method !== "PUT" || !path.startsWith("/api/agent-tools/")) return undefined;
   const row = data.policies.find((p) => path === "/api/agent-tools/" + p.provider);
   if (!row || !data.enabled)

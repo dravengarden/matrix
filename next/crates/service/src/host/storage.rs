@@ -391,6 +391,12 @@ fn choices(
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
     }
+    if cfg.settings_translation.is_some() {
+        list["settings_translation"] = json!(true);
+    }
+    if super::skills::enabled(cfg) {
+        list["settings_integration"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
@@ -805,6 +811,7 @@ pub(super) fn connect(
     }
     service.notices = notices;
     service.settings_agents = cfg.settings_agents;
+    service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),
@@ -823,6 +830,10 @@ pub(super) fn connect(
     let mut controls = choices(cfg, db.clone(), &routes);
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(super::skills::routes(cfg, db.clone()));
+    if let Some(settings) = &cfg.settings_translation {
+        controls = controls.merge(super::translation::routes(settings.clone(), db.clone())?);
+    }
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

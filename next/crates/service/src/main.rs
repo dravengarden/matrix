@@ -232,7 +232,13 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         ORDER BY 1",
         &[],
     )?;
+    let defaults = if db.table_exists(None, "service_agent_defaults")? {
+        named(include_str!("join/agent_rollback.sql"), &[])?
+    } else {
+        vec![]
+    };
     let blocked: Vec<_> = [
+        ("Reset saved agent call restrictions before rollback",defaults),
         ("The older service cannot read side questions",side),
         (
             "Wait until the worker with a cleared conversation has ended before rollback",

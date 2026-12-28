@@ -135,6 +135,9 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_agents: bool,
     #[serde(default)]
+    pub(super) settings_integration: bool,
+    pub(super) settings_translation: Option<super::translation::Settings>,
+    #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
     pub(super) settings_machines: bool,
@@ -276,6 +279,9 @@ impl Config {
         if let Some(bounds) = &cfg.link {
             let policy = super::link::table(bounds);
             ensure!(policy.min <= policy.max, "invalid link bounds");
+        }
+        if let Some(settings) = &cfg.settings_translation {
+            settings.validate()?;
         }
         ensure!(
             !cfg.pi_anthropic,

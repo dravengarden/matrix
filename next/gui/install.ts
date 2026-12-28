@@ -7,6 +7,8 @@ import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
+import { translationRequest } from "./translation.ts";
+import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
@@ -265,6 +267,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
     if (login) return login;
   }
+  const translation = await translationRequest(req, path, choice, call, descriptor);
+  if (translation) return translation;
+  const skill = await skillRequest(req, path, choice, call);
+  if (skill) return skill;
   const before = choice;
   const answer = await agentRequest(req, path, before, call, (next) => {
     if (choice === before && state === "ready") offerRead(next);

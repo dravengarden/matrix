@@ -57,14 +57,36 @@ pub(crate) fn change(
     owner: &str,
     mut row: AgentPolicy,
     open: u32,
+    offered: &[&str],
 ) -> Result<Option<AgentPolicy>> {
     ensure!(supported(&row.provider), "invalid provider");
+    let before = read(tx, owner, &row.provider)?;
     if row
         .settings
         .as_ref()
         .is_some_and(|s| !valid(s) || s.concurrent > u64::from(open))
         || row.revision >= 9007199254740991
-        || read(tx, owner, &row.provider)?.revision != row.revision
+        || before.revision != row.revision
+    {
+        return Ok(None);
+    }
+    // Unconfirmed edits may only turn calls off or reduce a limit. Match
+    // the existing defaults document under the same CAS as the write.
+    let default = CallDefaults {
+        enabled: true,
+        targets: offered.iter().map(|s| (*s).to_owned()).collect(),
+        preferred: "auto".into(),
+        concurrent: open.into(),
+        per_turn: 8,
+    };
+    let prior = before.settings.as_ref().unwrap_or(&default);
+    let next = row.settings.as_ref().unwrap_or(&default);
+    if (next.enabled && !prior.enabled)
+        || next.preferred != prior.preferred
+        || next.targets != prior.targets
+        || next.concurrent > prior.concurrent
+        || next.per_turn > prior.per_turn
+        || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2)
     {
         return Ok(None);
     }
@@ -178,6 +200,13 @@ mod tests {
             CREATE TABLE service_begin(session,attempt);
             CREATE TABLE service_ops(session,attempt,principal,id);",
         )?;
+        tx.execute_batch("CREATE TABLE service_sessions(session, registration);")?;
+        let blocked = || -> Result<Vec<String>> {
+            Ok(tx
+                .prepare(include_str!("agent_rollback.sql"))?
+                .query_map([], |row| row.get(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        };
         let mut row = read(&tx, "owner", "codex")?;
         row.settings = Some(CallDefaults {
             enabled: true,
@@ -186,8 +215,19 @@ mod tests {
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(change(&tx, "owner", row.clone(), 2)?.is_some());
-        assert!(change(&tx, "owner", row, 2)?.is_none());
+        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"])?.is_some());
+        assert!(change(&tx, "owner", row, 2, &["antigravity"])?.is_none());
+        assert_eq!(blocked()?, ["provider codex"]);
+        for name in ["owner", "other"] {
+            tx.execute(
+                "INSERT INTO service_sessions VALUES(?,?)",
+                (
+                    name,
+                    serde_json::to_vec(&json!({"owner":{"Person":name},"provider":"codex"}))?,
+                ),
+            )?;
+        }
+        assert_eq!(blocked()?, ["owner"]);
         assert_eq!(read(&tx, "other", "codex")?.revision, 0);
         let ask = |target| admit(&tx, "owner", "codex", "s", target, 2);
         assert!(ask("codex").is_err());
@@ -212,9 +252,12 @@ mod tests {
         tx.execute("INSERT INTO service_begin VALUES('s','next')", [])?;
         ask("antigravity")?;
         let mut reset = read(&tx, "owner", "codex")?;
+        reset.settings.as_mut().unwrap().per_turn = 8;
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"])?.is_none());
         reset.settings = None;
-        assert_eq!(change(&tx, "owner", reset, 2)?.unwrap().revision, 2);
-        ask("codex")?;
+        assert!(change(&tx, "owner", reset, 2, &["antigravity"])?.is_none());
+        assert_eq!(blocked()?, ["owner"]);
+        assert!(ask("codex").is_err());
         Ok(())
     }
 }

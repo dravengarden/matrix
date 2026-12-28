@@ -193,6 +193,17 @@ async fn handle(
             language,
             timeout_ms,
         } => {
+            if root.settings_integration
+                && language.as_deref() == Some("js")
+                && timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
+                && let Caller::AgentSession { session } = &caller
+                && let Some(id) = crate::join::skills::requested(&code)
+            {
+                return match root.load_skill(session, id) {
+                    Ok(data) => ok(data),
+                    Err(_) => no("skill_unavailable"),
+                };
+            }
             return if help(&code)
                 && language.as_deref() == Some("js")
                 && timeout_ms.is_none_or(|n| (1..=60000).contains(&n))

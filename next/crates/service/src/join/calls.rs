@@ -466,8 +466,23 @@ pub async fn invoke(
         .map_or_else(|| root.clone(), |scope| root.selected(scope))
         .select_account(&request)?;
     ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
+    // Turning off the editor cannot withdraw limits a person already set.
+    // The disabled editor has no writer. When enabled, admission always
+    // rereads the current policy in the receipt transaction.
+    let saved_limits = if !root.settings_agents
+        && cancel.is_none()
+        && let Principal::Person(owner) = &reg.owner
+    {
+        root.db.read_with(|tx| {
+            Ok(agent_defaults::read(tx, owner, &reg.provider)?
+                .settings
+                .is_some())
+        })?
+    } else {
+        false
+    };
     let record = Record {
-        defaults: if root.settings_agents && cancel.is_none() {
+        defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
             let Principal::Person(owner) = &reg.owner else {
                 bail!("person required")
             };
