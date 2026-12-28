@@ -15,11 +15,6 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
-  | "settings_sign_out_all"
-  | "settings_upgrades"
-  | "settings_maintenance"
-  | "settings_observability"
-  | "settings_evals"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -27,7 +22,7 @@ type SettingsOffer =
   | "settings_usage"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
-type Offer = RowOffer | PageOffer | "repository";
+type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
   readonly scope: "session" | "page";
@@ -93,7 +88,7 @@ export const SERVICE_RULES = {
   "session.files": { scope: "session", offer: "tree" },
   "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
-  "session.review": { scope: "session", offer: "repository" },
+  "session.review": session,
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
@@ -123,20 +118,20 @@ export const SERVICE_RULES = {
   "page.documents": page,
   "page.drafts": page,
   "page.undo": page,
-  "page.evals": { scope: "page", offer: "settings_evals" },
+  "page.evals": page,
   "settings.agents": page,
   "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": { scope: "page", offer: "settings_machines" },
   "settings.usage": { scope: "page", offer: "settings_usage" },
   "settings.integration": page,
   "settings.automations": page,
-  "settings.observability": { scope: "page", offer: "settings_observability" },
-  "settings.upgrades": { scope: "page", offer: "settings_upgrades" },
+  "settings.observability": page,
+  "settings.upgrades": page,
   "settings.experiments": page,
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
-  "account.signOutAll": { scope: "page", offer: "settings_sign_out_all" },
-  "settings.maintenance": { scope: "page", offer: "settings_maintenance" },
+  "account.signOutAll": page,
+  "settings.maintenance": page,
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,
 } satisfies Record<string, Rule>;
@@ -192,10 +187,6 @@ export function heldReason(
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
   if (fn === "composer.activity" && offers?.next_calls) return undefined;
-  if (rule.offer === "repository") {
-    const read = (globalThis as { matrixRepository?: (session: string) => boolean }).matrixRepository;
-    return id && read?.(id) ? undefined : SERVICE_LATER;
-  }
   if (rule.offer && isPageOffer(rule.offer)) {
     if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;

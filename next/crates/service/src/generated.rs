@@ -5134,6 +5134,8 @@ impl TryFrom<String> for MuteTag {
 pub struct Notice {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub session: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub library: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Notice {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5142,6 +5144,8 @@ impl<'de> serde::Deserialize<'de> for Notice {
         struct Wire {
             #[serde(default, deserialize_with = "present")]
             session: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            library: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
         for value in wire.session.as_slice() {
@@ -5161,6 +5165,7 @@ impl<'de> serde::Deserialize<'de> for Notice {
         }
         Ok(Self {
             session: wire.session,
+            library: wire.library,
         })
     }
 }

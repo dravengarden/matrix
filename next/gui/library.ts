@@ -1,0 +1,69 @@
+// Pass only the legacy Drafts protocol, bound to the same person as the
+// in-memory editor. Never forward credentials supplied by a document.
+import { array, record } from "../crates/service/contract.generated.ts";
+import type { Call } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+export class Library {
+  #binding = "";
+  #dataset = "";
+  #version = 0;
+  #active = false;
+  #reading = false;
+  #dirty = false;
+  readonly #call: Call;
+
+  constructor(call: Call) {
+    this.#call = call;
+  }
+
+  async bind(person: string, dataset: unknown): Promise<void> {
+    if (typeof dataset !== "string") throw new Error("Missing dataset");
+    const bytes = new TextEncoder().encode("matrix.gui.off:" + person);
+    const hash = await crypto.subtle.digest("SHA-256", bytes);
+    this.#binding = Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
+    this.#dataset = dataset;
+  }
+
+  async request(req: Request, offers: unknown): Promise<Response> {
+    if (!record(offers) || offers["draft_library"] !== true)
+      return new Response(null, { status: 503 });
+    if (!this.#binding || req.headers.get("x-cowboy-dataset") !== this.#dataset)
+      return new Response(null, { status: 428 });
+    const url = new URL(req.url);
+    const path = url.pathname.slice("/api/drafts".length);
+    const read = req.method === "GET" && /^(?:\/[a-zA-Z0-9_-]{1,128}(?:\/history\/(?:index|[0-9]+))?)?$/.test(path);
+    const change = req.method === "POST" && (path === "/mutations" || path === "/purge");
+    if (url.search || (!read && !change)) return new Response(null, { status: 404 });
+    this.#active = true;
+    return this.#call("/v1/drafts/library" + path, {
+      headers: { "matrix-library": this.#binding, "content-type": "application/json" },
+      method: req.method,
+      signal: req.signal,
+      ...(change ? { body: await req.text() } : {}),
+    });
+  }
+
+  async announce(send: (message: Json) => void, signal: AbortSignal): Promise<void> {
+    if (!this.#active || !this.#binding) return;
+    this.#dirty = true;
+    if (this.#reading) return;
+    this.#reading = true;
+    try {
+      while (this.#dirty && !signal.aborted) {
+        this.#dirty = false;
+        const reply = await this.#call("/v1/drafts/library", {
+          signal: AbortSignal.any([signal, AbortSignal.timeout(15000)]),
+          headers: { "matrix-library": this.#binding },
+        });
+        if (!reply.ok) return;
+        const list: unknown = await reply.json();
+        if (signal.aborted || !record(list) || !array(list["entries"]) || !array(list["purged"])) return;
+        send({ type: "sync_patch", state: "drafts", version: ++this.#version,
+          value: [...list["entries"], ...list["purged"]], confirmed: [] });
+      }
+    } finally {
+      this.#reading = false;
+    }
+  }
+}

@@ -307,6 +307,10 @@ export class Service {
             throw new Error("Invalid notice.");
           if (this.#link && previous !== undefined && previous === row.session) continue;
           previous = row.session;
+          if (row.library === true) {
+            yield "library";
+            continue;
+          }
           yield row.session ?? null;
         }
       }

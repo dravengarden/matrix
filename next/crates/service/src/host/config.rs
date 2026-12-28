@@ -77,6 +77,8 @@ pub struct Config {
     pub(super) move_draft: bool,
     #[serde(default)]
     pub(super) schedule_draft: bool,
+    #[serde(default)]
+    pub(super) draft_library: bool,
     /// The exact context figures a worker reports.
     #[serde(default)]
     pub(super) context: bool,

@@ -474,15 +474,17 @@ export function decodeMoveDraft(raw: unknown): T_MoveDraft | Refusal {
   return { session: v_session, to_session: v_to_session, draft: v_draft, operation: v_operation };
 }
 
-export type T_Notice = { readonly session?: T_Id };
+export type T_Notice = { readonly session?: T_Id; readonly library?: T_CallFlag };
 
 export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session"];
+  const keys: readonly string[] = ["session", "library"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
   if (v_session instanceof Refusal) return v_session.at("session");
-  return { ...(v_session === undefined ? {} : { session: v_session }) };
+  const v_library = Object.hasOwn(raw, "library") ? decodeCallFlag(raw["library"]) : undefined;
+  if (v_library instanceof Refusal) return v_library.at("library");
+  return { ...(v_session === undefined ? {} : { session: v_session }), ...(v_library === undefined ? {} : { library: v_library }) };
 }
 
 export type T_PatchAsk = { readonly session: T_Id; readonly oid: T_UploadDigest; readonly path: T_FileName };

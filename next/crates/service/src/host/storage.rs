@@ -442,6 +442,9 @@ fn choices(
     if cfg.send_first {
         list["send_first"] = json!(true);
     }
+    if cfg.draft_library {
+        list["draft_library"] = json!(true);
+    }
     if cfg.drafts {
         list["drafts"] = json!(true);
         if cfg.schedule_draft {
