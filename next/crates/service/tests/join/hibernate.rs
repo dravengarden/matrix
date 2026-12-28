@@ -598,3 +598,6 @@ async fn automatic_failed_start_does_not_repeat() -> Result<()> {
     );
     l.host.stop().await
 }
+
+#[path = "reload_probes.rs"]
+mod reload_probes;

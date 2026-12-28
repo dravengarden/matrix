@@ -22,7 +22,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 #[derive(Clone)]
 pub(super) struct Order {
     handoff: Option<Handoff>,
-    q: Fork,
+    pub(super) q: Fork,
     revision: u64,
     cursor: Value,
 }
@@ -266,7 +266,6 @@ impl Joined {
             if t.inherit != Some(false) && source.provider == reg.provider {
                 copy_options(tx, q, "service_options")?;
             }
-            self.limit_mode(tx, &q.session, reg, &Principal::Agent(s.clone()))?;
             return Ok(());
         }
         ensure!(
@@ -341,8 +340,6 @@ impl Joined {
         for table in ["service_options", "service_modes"] {
             copy_options(tx, q, table)?;
         }
-        // Not more than the source has, also while its worker is still behind.
-        self.limit_mode(tx, &q.session, reg, &Principal::Agent(s.clone()))?;
         let title: Option<String> = tx
             .query_row(
                 "SELECT title FROM service_activity WHERE session=? AND title<>''",

@@ -397,8 +397,9 @@ impl Ledger for Host {
                     if let Some(order) = &i.fork {
                         service.store_fork(tx, order, &i.registration, &i.caller)?;
                     }
+                    service.inherit_limits(tx, session, i)?;
                 }
-                if i.limited {
+                if i.limited && !i.create {
                     service.limit_mode(tx, session, &i.registration, &i.caller)?;
                 }
                 tx.execute(

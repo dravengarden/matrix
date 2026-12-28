@@ -15,6 +15,8 @@ use tempfile::TempDir;
 use crate::place::SLOW;
 
 pub const NO_GIT: &str = "no repository here";
+const SNAPSHOT_TEMP: &str = "tmp_obj_matrix_";
+const RANDOM: usize = 16;
 const BROKEN: &str = "the repository cannot be read";
 const PATIENCE: Duration = Duration::from_secs(6);
 const SETTINGS: [&str; 7] = [
@@ -358,6 +360,29 @@ impl Repository {
             Mode::empty(),
             ResolveFlags::NO_SYMLINKS,
         )?;
+        // Publish from one directory on the object store's filesystem. A kill
+        // releases this advisory lock, so a later snapshot can remove our
+        // unfinished files without racing a live publisher or touching Git's.
+        let objects = fs::File::from(objects);
+        objects
+            .try_lock()
+            .context("another snapshot is being published")?;
+        let staging = PathBuf::from(format!("/proc/self/fd/{}", objects.as_raw_fd()));
+        for entry in fs::read_dir(&staging)? {
+            ensure!(Instant::now() < self.until, SLOW);
+            let entry = entry?;
+            if entry
+                .file_name()
+                .to_str()
+                .and_then(|n| n.strip_prefix(SNAPSHOT_TEMP))
+                .is_some_and(|suffix| {
+                    suffix.len() == RANDOM && suffix.bytes().all(|b| b.is_ascii_alphanumeric())
+                })
+                && entry.file_type()?.is_file()
+            {
+                fs::remove_file(entry.path())?;
+            }
+        }
         let mut bytes = 0;
         for dir in fs::read_dir(self.private.path().join("objects"))? {
             let dir = dir?;
@@ -377,8 +402,18 @@ impl Repository {
                 let entry = entry?;
                 bytes += entry.metadata()?.len();
                 ensure!(bytes <= 8 * 1024 * 1024, SLOW);
-                let mut file = tempfile::NamedTempFile::new_in(&dst)?;
+                let mut file = tempfile::Builder::new()
+                    .prefix(SNAPSHOT_TEMP)
+                    .rand_bytes(RANDOM)
+                    .tempfile_in(&staging)?;
                 std::io::copy(&mut fs::File::open(entry.path())?, &mut file)?;
+                #[cfg(test)]
+                if let Some(root) = std::env::var_os("SNAPSHOT_TEST_EXIT_AT")
+                    && self.common.starts_with(root)
+                {
+                    // Exit without unwinding, while the partial file and lock exist.
+                    std::process::exit(75);
+                }
                 if let Err(e) = file.persist_noclobber(dst.join(entry.file_name())) {
                     ensure!(e.error.kind() == std::io::ErrorKind::AlreadyExists, BROKEN);
                 }
