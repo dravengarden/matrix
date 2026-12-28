@@ -150,7 +150,17 @@ fn requests(
                 Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
                 Ok(Ok(data)) => data,
             };
-            next.run(Request::from_parts(parts, bytes.into())).await
+            // A slow upload has no effect yet. Once admitted, let a handler
+            // finish its write even when the client stops reading.
+            let active = HANDLER.try_with(Clone::clone).ok();
+            if let Some(tx) = &active {
+                tx.send_replace(true);
+            }
+            let response = next.run(Request::from_parts(parts, bytes.into())).await;
+            if let Some(tx) = active {
+                tx.send_replace(false);
+            }
+            response
         }
     }))
 }
@@ -205,6 +215,10 @@ pub async fn serve(cfg: Config) -> Result<()> {
     Ok(())
 }
 
+tokio::task_local! {
+    static HANDLER: watch::Sender<bool>;
+}
+
 async fn connection(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
     app: Router,
@@ -216,12 +230,21 @@ async fn connection(
         .header_read_timeout(HEADERS)
         .serve_connection(hyper_util::rt::TokioIo::new(stream), router)
         .with_upgrades();
+    // HTTP/1 runs one handler at a time. Never wait for an idle page,
+    // unfinished request body or backpressured response during a release.
+    let (activity, mut running) = watch::channel(false);
+    let connection = HANDLER.scope(activity, connection);
     tokio::pin!(connection);
     tokio::select! {
         _=&mut connection=>{},
         _=closing.changed()=>{
-            connection.as_mut().graceful_shutdown();
-            let _=connection.await;
+            if *running.borrow_and_update() {
+                connection.as_mut().future_pin_mut().graceful_shutdown();
+                tokio::select! {
+                    _ = &mut connection => {},
+                    _ = running.wait_for(|active| !*active) => {},
+                }
+            }
         }
     }
 }
