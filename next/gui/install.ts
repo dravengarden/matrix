@@ -44,6 +44,7 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
+import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
@@ -72,6 +73,7 @@ if (!migrating) watchMute((id, muted) => {
   }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
 });
 const notices = new Subscription((path, init) => network(path, init));
+const targetScreen = migrating || main === undefined ? undefined : new PromptTarget();
 const waiting = new Waiting();
 const library = new Library(call);
 let origins = new Origins();
@@ -96,6 +98,7 @@ Object.assign(globalThis, {
 });
 function activate(line: Line): void {
   active = line;
+  targetScreen?.reset();
 }
 let state: Access | undefined;
 let expires = 0;
@@ -717,6 +720,7 @@ class Line extends EventTarget {
   constructor(url: string, protocols: readonly string[]) {
     super();
     activate(this);
+    if (targetScreen) this.#matrix.canSubmit = id => active === this && targetScreen.permits(id);
     this.url = url;
     this.protocol = protocols[0] ?? "";
     if (migrating && !protocols.includes("cowboy-device.offline")) this.#oldSide(protocols);
@@ -786,6 +790,7 @@ class Line extends EventTarget {
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
     if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
+    if (active === this && targetScreen) message = targetScreen.receive(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }
@@ -933,6 +938,7 @@ class Line extends EventTarget {
     clearInterval(this.#alive);
     if (active === this) {
       active = undefined;
+      targetScreen?.reset();
       clearTimeout(timer);
     }
     this.#end.abort();
@@ -1004,6 +1010,7 @@ if (!migrating) {
     const ended = new URLSearchParams(location.search).has("sign-in");
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
+    targetScreen?.start();
     openMain(main, integrity);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {

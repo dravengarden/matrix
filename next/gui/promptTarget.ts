@@ -1,0 +1,127 @@
+// The original page falls back to sessions[0] as soon as the device list
+// paints. Keep a link in this tab until the page has selected its own row.
+// Neither the link nor a storage entry is evidence for sending.
+import { array, record } from "../crates/service/contract.generated.ts";
+import { guardSend, screen, watchPrompt } from "../install/prompt-guard.ts";
+import type { Json } from "./wire.ts";
+
+const TAB = "matrix:tab-session";
+const notFound = "Conversation not found";
+
+function pending(id: string, missing: boolean): Json {
+  return {
+    id, provider: "", cwd: "", title: missing ? notFound : "Opening conversation",
+    status: "exited", history_unavailable: missing ? notFound : "Opening conversation",
+  };
+}
+
+export class PromptTarget {
+  readonly #listed = new Set<string>();
+  #opening: string | undefined;
+  #current: string | undefined;
+  #received = false;
+  #frame = 0;
+  #picks = 0;
+
+  start(): void {
+    const url = new URL(location.href);
+    const link = url.searchParams.get("session");
+    const id = link ?? lastTab();
+    if (id !== null && /^n-[A-Za-z0-9_-]{1,126}$/.test(id) && (link !== null || url.hash === "")) {
+      this.#opening = id;
+      remember(id);
+      if (link === null) {
+        url.searchParams.set("session", id);
+        history.replaceState(history.state, "", url);
+      }
+    }
+    watchPrompt(() => this.#ready(), () => this.#schedule(), () => {
+      // A person choosing a row supersedes the initial navigation.
+      this.#opening = undefined;
+      this.#schedule();
+    });
+    this.#schedule();
+  }
+
+  reset(): void {
+    this.#listed.clear();
+    this.#received = false;
+    this.#picks = 0;
+    this.#schedule();
+  }
+
+  #ready(): string | undefined {
+    const id = screen();
+    return this.#opening === undefined && id !== undefined && id === this.#current && this.#listed.has(id) ? id : undefined;
+  }
+
+  permits(id: string): boolean {
+    return this.#ready() === id;
+  }
+
+  #schedule(): void {
+    if (this.#frame === 0) this.#frame = requestAnimationFrame(() => this.#sync());
+  }
+
+  #sync(): void {
+    this.#frame = 0;
+    const id = screen();
+    const asked = this.#opening;
+    if (asked !== undefined && id !== undefined && id !== asked && this.#picks < 3) {
+      // Use the same selection and temporary row as the page's Create flow.
+      // The real list replaces it. Never copy editor text between sessions.
+      const detail = this.#listed.has(asked) ? { id: asked } :
+        { id: asked, session: pending(asked, this.#received) };
+      // The page installs its listener after mount. Bound the wait if the
+      // requested row cannot be opened, keeping delivery disabled.
+      this.#picks++;
+      window.dispatchEvent(new CustomEvent("cowboy:pick-session", { detail }));
+      this.#schedule();
+    }
+    if (id !== undefined && id !== this.#current && (asked === undefined || asked === id)) {
+      this.#opening = undefined;
+      this.#current = id;
+      remember(id);
+    }
+    guardSend(id === undefined || this.#opening !== undefined || !this.#listed.has(id));
+  }
+
+  receive(message: Json): Json {
+    const type = message["type"];
+    const rows = message["sessions"];
+    const id = this.#opening ?? this.#current;
+    if (type === "sessions" && array(rows)) {
+      this.#listed.clear();
+      this.#picks = 0;
+      this.#received = message["partial"] !== true;
+      if (this.#received) for (const row of rows) this.#learn(row);
+      this.#schedule();
+      // A missing link must neither select another conversation nor let
+      // the GUI prune the draft while the list catches up.
+      if (id !== undefined && !rows.some(row => record(row) && row["id"] === id))
+        return { ...message, sessions: [...rows, pending(id, this.#received)] };
+    } else if (type === "session_updated" && this.#received) {
+      this.#learn(message["session"]);
+      this.#schedule();
+    } else if (type === "session_removed") {
+      this.#listed.delete(String(message["session_id"]));
+      if (message["session_id"] === this.#current) this.#current = undefined;
+      this.#schedule();
+    }
+    return message;
+  }
+
+  #learn(row: unknown): void {
+    if (!record(row) || typeof row["id"] !== "string") return;
+    if (row["trashed_at_ms"] !== undefined || typeof row["history_unavailable"] === "string") this.#listed.delete(row["id"]);
+    else this.#listed.add(row["id"]);
+  }
+}
+
+function lastTab(): string | null {
+  try { return sessionStorage.getItem(TAB); } catch { return null; }
+}
+
+function remember(id: string): void {
+  try { sessionStorage.setItem(TAB, id); } catch { /* The in-memory selection still works. */ }
+}
