@@ -5,11 +5,10 @@ test "$#" = 2 || { echo "usage: adapter.sh GUI_DIRECTORY OUTPUT.js" >&2; exit 2;
 next=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
-mkdir -p "$stage/crates/service" "$stage/crates/push" "$stage/contract"
+mkdir -p "$stage/crates/service/account" "$stage/crates/push" "$stage/contract"
 cp -R "$1" "$stage/gui"
 cp "$next"/contract/{*generated,strict-json}.ts "$stage/contract/"
 cp "$next"/crates/service/*generated.ts "$stage/crates/service/"
-mkdir -p "$stage/crates/service/account"
 cp "$next"/crates/service/account/*generated.ts "$stage/crates/service/account/"
 cp "$next"/crates/push/*generated.ts "$stage/crates/push/"
 output=$(realpath -m "$2")

@@ -108,7 +108,9 @@ impl Joined {
         );
         self.check_provider(reg)?;
         let effort = match self.provider_kinds.get(&reg.digest) {
-            Some(ProviderKind::Codex) => "reasoning_effort",
+            Some(ProviderKind::Grok | ProviderKind::DeepSeek | ProviderKind::Codex) => {
+                "reasoning_effort"
+            }
             Some(ProviderKind::Antigravity) => "thought_level",
             _ => bail!("not accepted: options unavailable for provider"),
         };
@@ -136,10 +138,15 @@ impl Joined {
                 let name = self.option_name(caller, reg, name)?;
                 if name == modes::OPTION {
                     self.db
-                        .read_with(|tx| modes::check(tx, &c.session, &value))?;
+                        .read_with(|tx| modes::check(tx, &c.session, &reg.provider, &value))?;
                 }
                 map.insert(name, value);
             }
+        }
+        if self.session_options
+            && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
+        {
+            models::complete(&mut map);
         }
         if self.find_registration(&c.session)?.is_some() {
             ensure!(
@@ -156,7 +163,7 @@ impl Joined {
         ensure!(valid(&q.value), "not accepted: invalid option value");
         self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {
             if name == modes::OPTION {
-                modes::check(tx, s, &q.value)?;
+                modes::check(tx, s, &reg.provider, &q.value)?;
             }
             tx.execute(
                 &format!(
@@ -257,7 +264,7 @@ impl Joined {
         Ok(Some(machine_wire::CoreCommand::SetConfigOption {
             session_id: s.clone(),
             command_id,
-            config_id: change.name,
+            config_id: modes::wire_name(&v.binding.launch.provider, &change.name).to_owned(),
             value: change.value,
         }))
     }
@@ -314,6 +321,8 @@ fn sent_changes(tx: &Transaction<'_>, s: &str, worker: &str, name: &str) -> Resu
          WHERE f.session=? AND f.epoch=? AND f.kind IN ('config_options','error') AND f.seq>?
          ORDER BY f.position",
     )?;
+    let reg = Joined::registration_in(tx, s)?;
+    let name = modes::wire_name(reg.as_ref().map_or("", |r| r.provider.as_str()), name);
     let failure = format!("set {name}: ");
     let mut rows = stmt.query((s, worker, first.after))?;
     while sent.last().is_some_and(|c| c.answered.is_none())
@@ -420,7 +429,10 @@ pub(super) fn pending(tx: &Transaction<'_>, v: &View) -> Result<Option<Change>> 
                 ))
             },
         )?;
-        let found = option(&frame["frame"]["event"], &name);
+        let found = option(
+            &frame["frame"]["event"],
+            modes::wire_name(&v.binding.launch.provider, &name),
+        );
         // Even if a person reselects the old value, a report preceding
         // the previous write cannot confirm that it is still in effect,
         // and neither can one that belongs to an earlier change.

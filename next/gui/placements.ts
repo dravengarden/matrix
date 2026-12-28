@@ -19,6 +19,8 @@ export interface Choice {
   readonly modes?: readonly Mode[];
 }
 interface Account {
+  readonly ready: boolean;
+  readonly models: unknown;
   readonly provider: string;
   readonly scope: string;
   readonly machine: string;
@@ -29,7 +31,8 @@ interface Offer {
   readonly projects: readonly { readonly name: string; readonly machine: string }[];
 }
 
-const providers = ["codex", "antigravity"];
+import { NAMES as names } from "./accounts.ts";
+const providers = Object.keys(names);
 export const supported = (provider: string): boolean => providers.includes(provider);
 const id = (x: unknown): x is string => typeof x === "string" && !(decodeId(x) instanceof Refusal);
 
@@ -62,12 +65,14 @@ function offer(raw: unknown): Offer {
     const offered = modes(a["access_modes"]);
     accounts.set(scope, {
       provider: a["provider"],
+      ready: a["ready"] !== false,
+      models: a["models"],
       scope,
       machine: a["machine"],
       ...(offered === undefined ? {} : { modes: offered }),
     });
   }
-  return { projects: [...projects.values()], accounts: [...accounts.values()] };
+  return { projects: [...projects.values()], accounts: [...accounts.values()].filter((a) => a.ready) };
 }
 
 /** Every pair of an account and a project on the same Machine. */
@@ -75,7 +80,7 @@ export function choices(raw: unknown, provider: string): Choice[] {
   const { accounts, projects } = offer(raw);
   return accounts
     .filter((a) => a.provider === provider)
-    .flatMap(({ scope, ...account }) =>
+    .flatMap(({ scope, ready: _ready, models: _models, ...account }) =>
       projects
         .filter((p) => p.machine === account.machine)
         .map((p) => ({ ...account, account: scope, project: p.name })),
@@ -84,7 +89,7 @@ export function choices(raw: unknown, provider: string): Choice[] {
 
 const PREFIX = "service:";
 const REVISION = 1;
-const NAMES: Readonly<Record<string, string>> = { codex: "Codex", antigravity: "Antigravity" };
+const NAMES: Readonly<Record<string, string>> = names;
 
 /** `GET /api/agents`, in the order of the providers. */
 export function agents(raw: unknown): Json[] {
@@ -178,6 +183,17 @@ export function options(raw: unknown, told: readonly Told[]): Json {
       .filter((provider) => accounts.some((a) => a.provider === provider))
       .map((provider) => {
         const rows: { model: string | null; effort: string | null }[] = [];
+        for (const account of accounts) {
+          if (!offered || account.provider !== provider || !array(account.models)) continue;
+          for (const item of account.models) {
+            if (!record(item) || typeof item["value"] !== "string") continue;
+            const model = item["value"];
+            rows.push({ model, effort: null });
+            if (array(item["efforts"]))
+              for (const e of item["efforts"])
+                if (record(e) && typeof e["value"] === "string") rows.push({ model, effort: e["value"] });
+          }
+        }
         for (const row of offered ? told : []) {
           if (row.provider !== provider) continue;
           const model = option(row.options, (name) => name === "model");

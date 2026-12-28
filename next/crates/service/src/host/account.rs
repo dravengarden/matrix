@@ -175,10 +175,13 @@ pub(super) fn routes(
     machines: Arc<Machines>,
     route: Route,
 ) -> anyhow::Result<Router> {
+    let main = cfg.scope == route.scope;
+    // Every account has its own name here. The first one keeps its old path.
+    let named = format!("/v1/account/{}", route.scope);
     if route.account.is_some() {
         let dir = &cfg.signin.state_dir;
         let uid = dir.metadata()?.uid();
-        let path = dir.join(if cfg.scope == route.scope {
+        let path = dir.join(if main {
             "account.sock".into()
         } else {
             format!("account-{}.sock", route.scope)
@@ -213,13 +216,7 @@ pub(super) fn routes(
         });
     }
     let show_login = cfg.settings_providers && cfg.settings_login;
-    Ok(Router::new().route(
-        &if cfg.scope == route.scope {
-            "/v1/account".into()
-        } else {
-            format!("/v1/account/{}", route.scope)
-        },
-        post(
+    let handler = post(
             move |Extension(caller): Extension<Caller>,
                   headers: axum::http::HeaderMap,
                   body: axum::body::Bytes| async move {
@@ -238,8 +235,12 @@ pub(super) fn routes(
                     ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(v))
                 })
             },
-        ),
-    ))
+    );
+    let mut router = Router::new().route(&named, handler.clone());
+    if main {
+        router = router.route("/v1/account", handler);
+    }
+    Ok(router)
 }
 
 fn person_command(caller: Caller, body: &[u8]) -> Result<(String, Command), Code> {

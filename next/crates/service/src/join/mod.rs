@@ -18,6 +18,7 @@ mod dismiss;
 mod dispatch;
 mod machine;
 pub(crate) mod manage;
+pub(crate) mod models;
 pub(crate) mod modes;
 mod usage;
 pub use machine::{MachineJournal, MachineRoute};

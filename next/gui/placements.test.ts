@@ -1,7 +1,7 @@
 import { Creation } from "./create.ts";
 import { test, expect } from "bun:test";
 import { agents, choices, machines, options, placement, wanted } from "./placements.ts";
-const placements = (raw: unknown) => ["codex", "antigravity"].flatMap((p) => choices(raw, p));
+const placements = (raw: unknown) => ["codex", "antigravity", "deepseek-harness"].flatMap((p) => choices(raw, p));
 const projects = [
   { name: "alpha", machine: "one" },
   { name: "beta", machine: "two" },
@@ -22,6 +22,18 @@ test("cold choices contain only service accounts on the project's Machine", () =
   expect(placements({ projects, accounts: accounts.slice(1) }).map((x) => x.provider)).toEqual([
     "antigravity",
   ]);
+});
+test("the models of an account come from the service", () => {
+  const efforts = [{ value: "low", name: "Low" }];
+  const models = [
+    { value: "one", name: "One", efforts, default: "low" },
+    { value: "two", name: "Two", efforts: [] },
+  ];
+  const list = (given: unknown) =>
+    placements({ projects, accounts: [{ ...accounts[1], models: given }] })[0]?.models;
+  expect(list(models)).toEqual(models);
+  for (const bad of [undefined, null, [], [{ value: 1, name: "One" }]])
+    expect(list(bad)).toBeUndefined();
 });
 test("missing, ambiguous and malformed placement lists offer no default", () => {
   for (const bad of [
@@ -169,4 +181,9 @@ test("without an old side an unknown operation was never sent", async () => {
     }),
   );
   expect(reply.headers.has("matrix-creation-final")).toBe(true);
+});
+test("unconfirmed accounts remain available only to account settings", () => {
+  const item = { provider: "deepseek-harness", machine: "two", scope: "new" };
+  expect(placements({ projects, accounts: [{ ...item, ready: false }] })).toEqual([]);
+  expect(placements({ projects, accounts: [{ ...item, ready: true }] })).toHaveLength(1);
 });

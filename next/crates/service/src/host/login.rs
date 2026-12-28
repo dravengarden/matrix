@@ -1,5 +1,7 @@
 //! Only a verified profile can open the start gate. A missing answer to any
 //! write is recoverable by observation, never by another automatic begin.
+#[path = "login/portable.rs"]
+mod portable;
 #[path = "login/records.rs"]
 mod records;
 use super::{Account, Authority, Route, ac, now};
@@ -19,6 +21,11 @@ use std::sync::{
 
 #[derive(Default)]
 struct Live {
+    recipient: Option<[u8; 32]>,
+    line: u64,
+    applying: Option<String>,
+    device: Option<String>,
+    finalizing: Option<(String, machine_wire::SealedProviderAuth)>,
     installed: bool,
     challenge: Option<(String, String, Option<String>, u64)>,
     // A browser challenge belongs only to the line that sent the begin.
@@ -33,6 +40,7 @@ pub(in crate::host) struct Login {
     pub(super) allow_logout: bool,
     binding: Binding,
     package: Package,
+    signer: Option<portable::SigningKey>,
     generation: AtomicU64,
     live: Mutex<Live>,
 }
@@ -56,8 +64,10 @@ impl Login {
         let b = Binding::new(a);
         let r = &package.desired().release;
         ensure!(
-            matches!(r.plugin_id.as_str(), "codex" | "antigravity")
-                && r.plugin_id == b.provider
+            matches!(
+                r.plugin_id.as_str(),
+                "codex-deepseek" | "deepseek-harness" | "grok" | "codex" | "antigravity"
+            ) && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
                 && package.allows("start_worker")
@@ -76,11 +86,23 @@ impl Login {
             matches!(command(frame)?, Out::BeginNativeLogin{spec,..} if spec.method==b.method),
             "wrong login method"
         );
+        let signer = if matches!(b.method.as_str(), "api-key" | "xai-account") {
+            ensure!(
+                package.allows("service_login"),
+                "service custody unavailable"
+            );
+            Some(portable::SigningKey::open(
+                a.service_signer.clone().context("no signer")?,
+            )?)
+        } else {
+            None
+        };
         let records = Records::install(db, scope, &b.machine)?;
         let generation = AtomicU64::new(records.active(&b)?);
         Ok(Self {
             records,
             allow_logout: false,
+            signer,
             package,
             binding: b,
             generation,
@@ -122,6 +144,9 @@ impl Login {
             .map_err(anyhow::Error::msg)
     }
     fn observe(&self, row: &Row, live: &mut Live, send: &SendFrame) -> Result<()> {
+        if self.signer.is_some() {
+            return Ok(());
+        }
         let mut check = self
             .native(row)?
             .track(row.binding.machine.clone(), row.binding.fingerprint.clone())
@@ -169,11 +194,22 @@ impl Login {
                 .get(&self.binding.machine)
                 .map_or(0, |l| l.generation),
         );
+        if self.signer.is_some() {
+            ensure!(
+                adopt.is_none() && live.recipient.is_some(),
+                "unavailable recipient"
+            );
+        }
         let row = self.records.reserve(id, who, &self.binding, floor, adopt)?;
         *live = Live {
             installed: true,
+            recipient: live.recipient,
+            line: live.line,
             ..Default::default()
         };
+        if self.signer.is_some() {
+            return self.start_portable(&row, live, send);
+        }
         if adopt.is_some() {
             return self.observe(&row, live, send);
         }
@@ -205,6 +241,13 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         let mut live = self.live.lock().unwrap();
+        if self.binding.method == "xai-account" {
+            ensure!(
+                who.strip_prefix("person:")
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "person required"
+            );
+        }
         let adoption_only =
             self.google() && !who.strip_prefix("person:").is_some_and(|s| !s.is_empty());
         if adoption_only {
@@ -281,7 +324,7 @@ impl Login {
             ensure!(
                 online
                     && live.installed
-                    && row.binding.provider == "antigravity"
+                    && (row.binding.provider == "antigravity" || row.binding.method == "api-key")
                     && live.cancel.is_none()
                     && view(&row, &mut live, now()).input_required == Some(true),
                 "no active browser challenge"
@@ -301,6 +344,10 @@ impl Login {
             );
             // Consume before transport. Even an uncertain write is never repeated.
             live.challenge = None;
+            if row.binding.method == "api-key" {
+                self.apply_key(&row, &mut live, code, send)?;
+                return Ok(Some(view(&row, &mut live, now())));
+            }
             ensure!(
                 send(Out::SubmitLoginCode {
                     request_id: row.id.clone(),
@@ -309,7 +356,12 @@ impl Login {
                 "submission unconfirmed"
             );
         }
-        if row.open() && row.binding.adopted && matches!(cmd, Command::CancelLogin(_)) {
+        if row.open() && row.binding.method == "api-key" && matches!(cmd, Command::CancelLogin(_)) {
+            self.records.mark(&row, "cancelled")?;
+            live.challenge = None;
+            live.applying = None;
+            row.state = "cancelled".into();
+        } else if row.open() && row.binding.adopted && matches!(cmd, Command::CancelLogin(_)) {
             self.records.cancel_adoption(&row)?;
             live.query = None;
             live.reason = None;
@@ -335,7 +387,11 @@ impl Login {
         }
         Ok(Some(view(&row, &mut live, now())))
     }
+    #[cfg(test)]
     pub fn event(&self, route: &Route, event: &Event, raw: &str) -> Result<()> {
+        self.receive(route, event, raw, &|_| false)
+    }
+    pub fn receive(&self, route: &Route, event: &Event, raw: &str, send: &SendFrame) -> Result<()> {
         if let Event::PluginInventory { plugins, .. } = event {
             self.inventory(plugins);
             return Ok(());
@@ -355,6 +411,14 @@ impl Login {
         let Some(row) = self.records.read(None)?.filter(Row::open) else {
             return Ok(());
         };
+        if self.signer.is_some() {
+            if self.binding.method == "xai-account"
+                && !matches!(event, Event::ProviderAuthReceipt { .. })
+            {
+                return self.device_event(&row, &mut live, event, raw, send);
+            }
+            return self.receipt(route, &row, &mut live, event);
+        }
         if row.binding.adopted && !matches!(event, Event::NativeProfileObserved { .. }) {
             return Ok(());
         }

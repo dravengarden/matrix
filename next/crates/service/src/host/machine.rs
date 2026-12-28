@@ -315,6 +315,7 @@ impl Machines {
             for login in peer.routes.iter().filter_map(Route::login) {
                 login.disconnected();
                 login.inventory(&hello.plugins);
+                login.recipient(hello.encryption_public_key.as_deref());
             }
             state.preparing.clear();
             state.searches.disconnected();
@@ -363,7 +364,7 @@ impl Machines {
                                         return Ok(())
                                     }
                                     for route in &peer.routes {
-                                        if let Some(login)=route.login(){let _=login.event(route,event,&text);}
+                                        if let Some(login)=route.login(){let _=login.receive(route,event,&text,&|c|peer.link.login(id,c).is_ok());}
                                     }
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{

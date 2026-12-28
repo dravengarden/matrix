@@ -81,7 +81,7 @@ const CODEX: &[Rule] = &[
 const ANTIGRAVITY: &[Rule] = &[
     ("location_unsupported", signal("location_unsupported")),
     ("verification_required", signal("verification_required")),
-    ("rate_limited", UNKNOWN),
+    ("rate_limited", signal("rate_limited")),
     ("image_answer", Conversation),
     ("provider_model_not_found", Conversation),
     ("invalid_argument_400", Conversation),
@@ -98,7 +98,7 @@ const ANTIGRAVITY: &[Rule] = &[
         "antigravity-location-unsupported",
         signal("location_unsupported"),
     ),
-    ("antigravity-rate-limited", UNKNOWN),
+    ("antigravity-rate-limited", signal("rate_limited")),
     ("antigravity-suspended", SUSPENSION),
     ("antigravity-policy-violation", VIOLATION),
     ("antigravity-unknown-refusal", UNKNOWN),
@@ -127,6 +127,9 @@ fn known(provider: &str, name: &str) -> Option<Decision> {
 /// A rejected start or crash carries a diagnostic, sometimes inside
 /// Machine readiness framing. Only Claude treats every failure as a hold.
 pub fn failure(provider: &str, detail: Option<&str>) -> Option<Decision> {
+    if matches!(provider, "codex-deepseek" | "deepseek-harness" | "grok") {
+        return Some(UNKNOWN);
+    }
     if claude::matches(provider) {
         return Some(claude::failure(detail));
     }
@@ -159,6 +162,9 @@ pub fn event(provider: &str, event: &RuntimeEvent) -> Option<Decision> {
         RuntimeEvent::TurnEnded { stop_reason, .. } => (stop_reason.strip_prefix("error: ")?, true),
         _ => return None,
     };
+    if matches!(provider, "codex-deepseek" | "deepseek-harness" | "grok") {
+        return Some(UNKNOWN);
+    }
     if raw.starts_with("prompt blocked: ") {
         return ending.then_some(Conversation);
     }

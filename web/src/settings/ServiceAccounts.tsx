@@ -176,6 +176,7 @@ export function ServiceAccounts() {
                   : "Loading accounts…"}
             </Text>
           )}
+          <Action variant="ghost" disabled>Claude · DeepSeek — {SERVICE_LATER}</Action>
           {accounts?.map((row) => (
             <ProviderAccount key={row.label + ":" + row.generation} row={row} />
           ))}

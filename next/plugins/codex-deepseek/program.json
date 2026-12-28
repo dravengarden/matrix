@@ -1,0 +1,7 @@
+{
+  "publisher": "cowboy-first-party",
+  "release": "release.json",
+  "method": "api-key",
+  "portable_schema": "deepseek-api-key-v1",
+  "projection_schema": "codex-deepseek-gateway-v1"
+}

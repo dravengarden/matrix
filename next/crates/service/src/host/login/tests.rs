@@ -17,9 +17,19 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     };
     let mut policy = settings::policy();
     policy.own_login_allowed = true;
+    let signer = root.join("signer");
+    if !matches!(provider, "codex" | "antigravity") && !signer.exists() {
+        assert!(
+            Child::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(&signer)
+                .status()?
+                .success()
+        );
+    }
     let mut a: Account = serde_json::from_value(
         json!({"policy":policy,"place":settings::place(),"plugin":{},
-        "provider_policy":root.join("grant"),"provider_directory":root,"auth_contract_fingerprint":"native",
+        "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,"auth_contract_fingerprint":"native",
         "admitted":true,"provider":provider,"provider_account_id":UUID,"provider_version":version,
         "provider_generation_digest":digest,"generation":"build","cwd":"/"}),
     )?;
@@ -981,5 +991,117 @@ fn settings_logout_once_and_only_matching_cleanup_confirms() -> Result<()> {
     answer["observation"]["process_trees_exited"] = json!(true);
     event(&route, answer)?;
     assert!(!route.login().unwrap().status()?.2);
+    Ok(())
+}
+
+#[test]
+fn portable_key_requires_one_current_receipt() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    for provider in ["codex-deepseek", "deepseek-harness"] {
+        let root = tempfile::tempdir()?;
+        let (route, _db) = provider_fixture(root.path(), provider)?;
+        let login = route.login().unwrap();
+        assert!(route.service.person_only_account(provider));
+        assert!(op(&route, begin(), &|_| panic!()).is_err());
+        login.recipient(Some(&STANDARD.encode([7; 32])));
+        assert_eq!(
+            op(&route, begin(), &|_| panic!())?.input_required,
+            Some(true)
+        );
+        let frames = RefCell::new(Vec::new());
+        let send = |f| {
+            frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+            true
+        };
+        let v = op(&route, code(), &send)?;
+        assert!(v.input_required.is_none());
+        assert!(op(&route, code(), &send).is_err());
+        assert_eq!(frames.borrow().len(), 1);
+        let frame = &frames.borrow()[0];
+        assert_eq!(frame["command"], "apply_provider_auth");
+        assert!(!frame.to_string().contains("synthetic-answer"));
+        let mut receipt = json!({"event":"provider_auth_receipt","request_id":frame["request_id"],"provider_id":provider,"account_id":UUID,"auth_generation":2,"replica_state":"current","materialization_state":"current"});
+        assert!(event(&route, receipt.clone()).is_err());
+        assert_eq!(login.current(), None);
+        receipt["auth_generation"] = json!(1);
+        event(&route, receipt)?;
+        assert_eq!(login.current(), Some(1));
+        for entry in fs::read_dir(root.path())? {
+            let path = entry?.path();
+            if path.is_file() {
+                let data = fs::read(path)?;
+                for s in [
+                    "synthetic-answer".to_string(),
+                    STANDARD.encode("synthetic-answer"),
+                ] {
+                    assert!(!data.windows(s.len()).any(|w| w == s.as_bytes()));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[test]
+fn device_login_requires_person_matching_code_cleanup_and_application() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    let root = tempfile::tempdir()?;
+    let (route, _db) = provider_fixture(root.path(), "grok")?;
+    let login = route.login().unwrap();
+    login.recipient(Some(&STANDARD.encode([7; 32])));
+    let frames = RefCell::new(Vec::new());
+    let send = |f| {
+        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        true
+    };
+    assert!(
+        login
+            .operate(
+                &route,
+                serde_json::from_value(begin())?,
+                "local",
+                true,
+                &send
+            )
+            .is_err()
+    );
+    op(&route, begin(), &send)?;
+    let receive = |value: Value| -> Result<()> {
+        let raw = json!({"type":"event","event":value}).to_string();
+        let MachineFrame::Event { event } =
+            machine_wire::decode(&raw).map_err(|_| anyhow::anyhow!("decode"))?
+        else {
+            unreachable!()
+        };
+        login.receive(&route, &event, &raw, &send)
+    };
+    assert_eq!(frames.borrow()[0]["auth_method"], "xai-account");
+    let challenge = |code: &str| json!({"event":"login_challenge","request_id":"first","provider":"grok","verification_url":format!("https://accounts.x.ai/oauth2/device?user_code={code}"),"user_code":"FAKE","input_required":false,"secret_input":false,"expires_at_ms":now()+30000});
+    assert!(receive(challenge("other")).is_err());
+    receive(challenge("FAKE"))?;
+    assert_eq!(
+        op(&route, json!({"tag":"login_status"}), &send)?
+            .user_code
+            .as_deref(),
+        Some("FAKE")
+    );
+    let b = &login.binding;
+    let candidate = json!({"event":"service_auth_candidate","request_id":"first","provider_id":"grok","account_id":UUID,"auth_method":"xai-account","provider_version":b.provider_version,"generation_digest":b.generation_digest,"auth_contract_fingerprint":"native","portable_schema":"grok-auth-v1","bundle":{"auth_json":STANDARD.encode("fixture")}});
+    receive(candidate.clone())?;
+    receive(candidate)?;
+    assert_eq!(frames.borrow().len(), 2);
+    assert_eq!(
+        frames.borrow()[1]["command"],
+        "finalize_provider_auth_candidate"
+    );
+    let id = frames.borrow()[1]["request_id"].clone();
+    receive(json!({"event":"command_result","accepted":true,"request_id":id}))?;
+    assert_eq!(frames.borrow()[2]["command"], "apply_provider_auth");
+    assert_eq!(login.current(), None);
+    let id = frames.borrow()[2]["request_id"].clone();
+    receive(
+        json!({"event":"provider_auth_receipt","request_id":id,"provider_id":"grok","account_id":UUID,"auth_generation":1,"replica_state":"current","materialization_state":"current"}),
+    )?;
+    assert_eq!(login.current(), Some(1));
     Ok(())
 }

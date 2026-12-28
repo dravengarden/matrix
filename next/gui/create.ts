@@ -139,7 +139,7 @@ export class Creation {
     const sources = body["context_sources"];
     if (sources !== undefined && (!array(sources) || sources.length > 0))
       return refuse(
-        "Context sources are unavailable for a new Codex session. Remove them before creating it.",
+        "Context sources are unavailable for a new session here. Remove them before creating it.",
       );
     // A navigation to sign in may interrupt even the placement read.
     // This phase proves no Create was attempted. A receipt read cannot advance it.

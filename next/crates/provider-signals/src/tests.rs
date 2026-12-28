@@ -129,11 +129,7 @@ fn proxy_refusals_and_executed_tools() {
                 "antigravity",
                 &format!("antigravity_backend_refusal:{class}: {data}")
             ),
-            account(if class == "rate_limited" {
-                "unknown_refusal"
-            } else {
-                class
-            })
+            account(class)
         );
     }
     assert_eq!(
@@ -260,7 +256,7 @@ fn pinned_provider_classifications() {
     for (code, name) in [
         ("antigravity-verification-required", "verification_required"),
         ("antigravity-location-unsupported", "location_unsupported"),
-        ("antigravity-rate-limited", "unknown_refusal"),
+        ("antigravity-rate-limited", "rate_limited"),
         ("antigravity-suspended", "suspended"),
         ("antigravity-policy-violation", "policy_violation"),
         ("antigravity-unknown-refusal", "unknown_refusal"),
@@ -440,7 +436,8 @@ fn no_reply_is_local_only_for_clean_antigravity_end() {
 #[test]
 fn no_timed_hold_for_unbounded_rate_limits_or_conflicting_statuses() {
     for code in ["rate_limited", "antigravity-rate-limited"] {
-        assert_eq!(classify("antigravity", code), account("unknown_refusal"));
+        // The policy holds the usage group for a person.
+        assert_eq!(classify("antigravity", code), account("rate_limited"));
     }
     for data in [
         r#"{"codexErrorInfo":{"httpConnectionFailed":{"httpStatusCode":null}},"httpStatusCode":403}"#,
