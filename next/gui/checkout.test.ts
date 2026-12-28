@@ -245,3 +245,17 @@ test("content search uses visible text only, smart case, UTF-16 and reports a pa
   expect((await read("content-search",{q:""})).status).toBe(422);
   expect(checkoutRead("/api/code/sessions/n-one/content-search")?.what).toBe("content-search");
 });
+
+test("a failed Changes read cannot advertise a clean checkout", async () => {
+  let reads = 0;
+  const read = reader(() => {
+    reads++;
+    return Response.json({ reason: "Checkout reader unavailable" }, { status: 503 });
+  });
+  const replies = await Promise.all([read("manifest"), read("changes")]);
+  for (const reply of replies) {
+    expect(reply.status).toBe(503);
+    expect(await reply.json()).toEqual({ error: "Checkout reader unavailable", code: null });
+  }
+  expect(reads).toBe(1);
+});

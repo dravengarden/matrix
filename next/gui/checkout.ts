@@ -211,7 +211,8 @@ export class Checkout {
     let list: T_Changes | undefined;
     if (this.#offered(session).changes) {
       const shown = this.#lists.findLast((one) => one.key.endsWith(" " + session));
-      list = await this.#list(session, shown?.key.startsWith("base") === true).catch(() => undefined);
+      // Let the page retain its count on failure. Zero means a verified clean checkout.
+      list = await this.#list(session, shown?.key.startsWith("base") === true);
     }
     return Response.json({
       apiVersion: 1,
