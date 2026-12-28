@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { PromptTarget } from "./promptTarget.ts";
 import { explain } from "./explain.ts";
 import { copyId } from "./fork.ts";
 import { Service } from "./service.ts";
@@ -26,4 +27,21 @@ test("Explain verifies reuse, otherwise forks the exact completed answer", async
   const session = await copyId("n-a", "op");
   expect(await explain(service, "n-a", body)).toEqual({ state: "done", session });
   expect(calls).toEqual([{ tag: "fork", operation: "op", source: "n-a", session, message: "m-2" }]);
+});
+
+test("each confirmed child admits one automatic question and never an ordinary submit", () => {
+  const target = new PromptTarget(() => undefined);
+  const ask = (session_id: string, cmid: string) =>
+    target.bindReview({ type: "submit", session_id, cmid, text: "selection" });
+  target.expectReview("n-source", "n-one", true);
+  target.expectReview("n-source", "n-two", true);
+  target.expectReview("n-source", "n-one", false);
+  expect(ask("n-source", "review-a")).toBeUndefined();
+  expect(ask("n-one", "c-ordinary")).toBeUndefined();
+  expect(ask("n-one", "review-a")).toBe("submit");
+  expect(target.permits("n-one", "review-a")).toBe(false); // not listed yet
+  expect(ask("n-two", "explain-b")).toBe("submit");
+  expect(ask("n-one", "review-c")).toBe("draft"); // connection changed
+  expect(ask("n-one", "review-d")).toBeUndefined();
+  expect(ask("n-two", "explain-e")).toBeUndefined();
 });

@@ -694,6 +694,17 @@ test("only the displayed conversation accepts a new submission, a receipt stays 
   await line.receive(input);
   expect(calls).toEqual([]);
   expect(sent.at(-1)?.["outcome"]).toBe("rejected");
+  // A review operation can wait for its fork. If the page never selects
+  // that fork, even the completed wait must leave the prompt unsent.
+  const waits: string[][] = [];
+  line.waitForSelection = (id, operation) => {
+    waits.push([id, operation]);
+    return Promise.resolve();
+  };
+  await line.receive({ ...input, cmid: "review-unselected" });
+  expect(waits).toEqual([[session, "review-unselected"]]);
+  expect(calls).toEqual([]);
+  expect(sent.at(-1)?.["outcome"]).toBe("rejected");
   const paint = Promise.withResolvers<void>();
   const restoring = Promise.withResolvers<void>();
   line.waitForSelection = () => {
@@ -1113,4 +1124,20 @@ test("a structured plan can clear the list, while malformed entries cannot repla
   expect(project(items([{ content: 7 }]))).toEqual({ tag: "nothing" });
   const file = { sessionUpdate: "plan_update", plan: { type: "file", planId: "f", uri: "file:///fixture" } };
   expect(project(file)).toMatchObject({ envelope: { update: file } });
+});
+
+test("a fork question stays lookup-only across cuts and unrelated receipts", async () => {
+  const operation = "review-fork";
+  const calls: Json[] = [];
+  const line = new Matrix(new Service(async (_, init) => {
+    calls.push(parse(init.body));
+    const n = calls.length;
+    if (n === 1 || n === 3 || n === 5)
+      return Response.json({ tag: "error", field: "operation", rule: "never accepted", value: "" }, { status: 422 });
+    if (n === 2) throw new Error("cut");
+    const item = { prompt: operation, text: n === 4 ? "other" : "question", state: { tag: "ended", reason: "done" } };
+    return Response.json({ tag: "lookup_result", operation, record: { ...history, items: [item] } });
+  }), undefined, 1);
+  expect(await line.reviewOutcome(session, operation, "question", { never: 0 })).toBe("confirmed");
+  expect(calls).toEqual(Array(6).fill({ tag: "lookup", session, operation }));
 });

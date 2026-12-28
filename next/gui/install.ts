@@ -48,6 +48,7 @@ import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
+import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
 import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
@@ -78,6 +79,11 @@ if (!migrating) watchMute((id, muted) => {
 const notices = new Subscription((path, init) => network(path, init));
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 const waiting = new Waiting();
+const reviewSubmit = new ReviewSubmit({
+  identity: () => identity,
+  connected: () => active?.connected(),
+  tell: message => active?.tell(message),
+});
 const earlier = new EarlierText({
   keep: ({ session, text, content }, operation) =>
     active?.connected()?.keepText(session, operation, text, content),
@@ -663,7 +669,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         if (choice["fork_target"] !== true && (parts[4] === "duplicate" ||
             (record(body) && [body["config"], body["overrides"]].some(v => record(v) && Object.keys(v).length > 0))))
           return no(LATER, 409);
+        const owner = identity;
         const copied = await matrix.fork(session, body, parts[4] === "duplicate");
+        if (copied.state === "done" && record(body) && body["latest_completed"] === true &&
+            owner === identity && !req.signal.aborted)
+          targetScreen?.expectReview(session, copied.session, active?.connected() === matrix);
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
@@ -763,7 +773,7 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
-      this.#matrix.waitForSelection = id => targetScreen.waitForSelection(id);
+      this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op) => targetScreen.steerOnly(id, op);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     }
@@ -961,6 +971,7 @@ class Line extends EventTarget {
         (saved().read("new") ?? []).map((row) => String(row["id"])),
       );
       this.#connected();
+      if (targetScreen && active === this) reviewSubmit.recover();
       const current = choice;
       if (!migrating && record(current) && current["settings_machines"] === true) {
         void snapshot("machines", call, this.#end.signal).then(rows => {
@@ -1015,6 +1026,15 @@ class Line extends EventTarget {
     // The page holds settings, folders and the like; the refusal is the last guard.
     if (!migrating && message["type"] === "auth_activity") return;
     const target = route(message, this.#both.up, !migrating);
+    const review = targetScreen?.bindReview(message);
+    if (targetScreen && review) {
+      void reviewSubmit.take(message, async () => {
+        if (review === "submit" && target.tag === "to" && target.side === "new" &&
+            active === this && this.connected()) return this.#matrix.submitReview(message);
+        return false;
+      }).finally(() => targetScreen.finishReview(String(message["cmid"])));
+      return;
+    }
     if (target.tag === "refused")
       return this.#emit({
         type: "error",
