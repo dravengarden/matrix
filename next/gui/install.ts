@@ -44,6 +44,7 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
+import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
@@ -631,7 +632,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return options ? Response.json(options) : no("Check the target agent and project.", 409);
       }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
-        const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
+        if (!record(choice) || choice["fork"] !== true) return no(LATER, 409);
+        const body: unknown = await req.json().catch(() => undefined);
+        if (choice["fork_target"] !== true && (parts[4] === "duplicate" ||
+            (record(body) && [body["config"], body["overrides"]].some(v => record(v) && Object.keys(v).length > 0))))
+          return no(LATER, 409);
+        const copied = await matrix.fork(session, body, parts[4] === "duplicate");
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
@@ -1029,6 +1035,7 @@ if (!migrating) {
     // Before the page reads them.
     carryDrafts(localStorage);
     openMain(main, integrity);
+    watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;
