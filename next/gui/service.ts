@@ -23,6 +23,7 @@ import {
   Refusal,
   type T_FolderAsk,
   type T_Folders,
+  type T_DeliveryPolicy,
   type T_Response,
   type T_Summary,
 } from "../crates/service/contract.generated.ts";
@@ -113,16 +114,16 @@ export class Service {
     }
   }
 
-  async deliveryPolicy(session: string, change?: unknown): Promise<Response> {
-    const q = decodePolicyRequest({session, ...(change === undefined ? {} : {policy: change})});
-    if (q instanceof Refusal) return new Response(null, {status: 400});
+  async deliveryPolicy(session: string, change?: unknown): Promise<T_DeliveryPolicy | Response> {
+    const q = decodePolicyRequest({ session, ...(change === undefined ? {} : { policy: change }) });
+    if (q instanceof Refusal) return new Response(null, { status: 400 });
     const reply = await this.#call("/v1/delivery-policy", post(q, 5000));
-    if (reply.status !== 200 && reply.status !== 409) return new Response(null, {status: 503});
+    if (reply.status !== 200 && reply.status !== 409) return new Response(null, { status: 503 });
     const policy = decodeDeliveryPolicy(strictJson(await reply.text(), 1024, 4));
-    if (policy instanceof Refusal || (reply.ok && q.policy &&
+    if (policy instanceof Refusal || (reply.ok && q.policy !== undefined &&
         (q.policy.mode !== policy.mode || q.policy.revision + 1 !== policy.revision)))
-      return new Response(null, {status: 503});
-    return Response.json(policy, {status: reply.status});
+      return new Response(null, { status: 503 });
+    return reply.ok ? policy : Response.json(policy, { status: 409 });
   }
 
   async timeDraft(raw: unknown): Promise<Answer> {

@@ -37,15 +37,16 @@ export async function delivery(
   const hold = row.holds?.[0] ?? row.issue?.reason ?? null;
   if (path === "delivery-policy") {
     if (!shared || req.method !== "PUT") return new Response(null, {status: 404});
-    return service.deliveryPolicy(row.session, await req.json().catch(() => null));
+    const saved = await service.deliveryPolicy(row.session, await req.json().catch(() => null));
+    return saved instanceof Response ? saved : Response.json(saved);
   }
   if (path === "delivery-options") {
     const saved = shared ? await service.deliveryPolicy(row.session) : undefined;
-    if (saved && !saved.ok) return saved;
+    if (saved instanceof Response) return saved;
     return Response.json({
       target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       status: status(row), paused: row.paused === true, hold,
-      policy: saved ? await saved.json() : { mode: "next_turn", revision: 0 },
+      policy: saved ?? { mode: "next_turn", revision: 0 },
     });
   }
   const body: unknown = await req.json().catch(() => undefined);

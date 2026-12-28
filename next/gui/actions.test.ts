@@ -370,7 +370,7 @@ test("delivery options and policy use the selected session and expose conflicts"
     if (q["tag"] === "list") return Response.json({tag:"listing",sessions:[summary]});
     expect(path).toBe("/v1/delivery-policy");
     calls.push(q);
-    return Response.json(current,{status:q["policy"] ? 409 : 200});
+    return Response.json(current,{status:q["policy"] !== undefined ? 409 : 200});
   }));
   const url="https://example.invalid";
   const put=()=>line.delivery(session,"delivery-policy",undefined,new Request(url,{method:"PUT",body:JSON.stringify({mode:"steer",revision:1})}));
@@ -384,4 +384,16 @@ test("delivery options and policy use the selected session and expose conflicts"
   expect(saved.status).toBe(409);
   expect(await saved.json()).toEqual(current);
   expect(calls).toEqual([{session},{session,policy:{mode:"steer",revision:1}}]);
+});
+
+
+test("a delivery policy write never reports success for a mismatched receipt", async () => {
+  let writes = 0;
+  const service = new Service(async () => {
+    writes++;
+    return Response.json({ mode: "next_turn", revision: 8 });
+  });
+  const answer = await service.deliveryPolicy(session, { mode: "steer", revision: 7 });
+  expect(answer instanceof Response && answer.status).toBe(503);
+  expect(writes).toBe(1);
 });
