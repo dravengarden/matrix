@@ -591,6 +591,19 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       }
       done = stays.length === 0;
       if (done) {
+        const tree = asked["folders"];
+        if (tree !== undefined) {
+          assert(record(tree) && Array.isArray(tree["items"]));
+          assert.equal(tree["revision"], arranged.revision);
+          for (const target of tree["items"]) {
+            assert(record(target));
+            const f = arranged.folders.find((it) => it.id === target["id"]);
+            assert(f && f.trashed_ms !== undefined && f.trash_batch !== undefined);
+            assert.deepEqual(target, { id: f.id, batch: f.trash_batch, trashed_ms: f.trashed_ms });
+            arranged.folders = arranged.folders.filter((it) => it !== f);
+          }
+          arranged.revision++;
+        }
         plans.set(String(operation), { sessions: items.map((item) => item["session"]) });
         for (const item of items) {
           const id = String(item["session"]);
@@ -2577,6 +2590,35 @@ const cases: Readonly<
     assert.equal(sent(), 2);
   },
   // What nothing holds goes, the rest is counted and stays. The time is one choice.
+  async emptyFolders(context, url, phone) {
+    start(["trash", "empty_trash", "delete_permanently", "folders", "folder_trash"]);
+    for (const id of ["empty", "protected"]) {
+      arranged.change("make-" + id, { tag: "create", id, name: id });
+      arranged.change("move-" + id, { tag: "folder_trash", id });
+    }
+    arranged.places.set("n-third", "protected");
+    for (const id of ["n-second", "n-third"]) move(id, Date.now());
+    kept.set("n-third", "review the folder first");
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    const folder = (id: string) => rowOf(page, "trash:folder:" + id);
+    await folder("empty").waitFor();
+    await folder("protected").waitFor();
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button", { name: /^Empty Trash/ }).click();
+    await page.getByText(/^1 sessions, 0 drafts, .*1 folders .*1 kept sessions/).waitFor();
+    loseErase = true;
+    await page.getByRole("button", { name: /^Delete permanently/ }).click();
+    await folder("empty").waitFor({ state: "detached" });
+    await folder("protected").waitFor();
+    assert.deepEqual(arranged.folders.map((f) => f.id), ["protected"]);
+    assert.deepEqual([...erased], ["n-second"]);
+    assert.equal(commands.filter((c) => c["tag"] === "erase").length, 1);
+    assert.equal(commands.filter((c) => c["tag"] === "erased").length, 1);
+  },
   async empties(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
     const asks = (tag: string) => commands.filter((row) => row["tag"] === tag);

@@ -5,6 +5,9 @@ import {
   decodeTrashAsk,
   record,
   Refusal,
+  type T_Folders,
+  type T_FolderPlan,
+  type T_TrashFolder,
   type T_GoneItem,
   type T_Summary,
   type T_TrashAsk,
@@ -112,18 +115,23 @@ export class TrashView {
   readonly #question: Question;
   /** Whether the service deletes at all. The page counts down otherwise too. */
   deletes = false;
+  empty = false;
+  folders: () => T_Folders | undefined = () => undefined;
 
   constructor(store: () => Kept | undefined, question: Question = asked) {
     this.#store = store;
     this.#question = question;
     question.watch({
-      shelf: () =>
-        new Map(
-          [...this.#told].map(([session, { version, root, kept }]) => [
-            session,
-            JSON.stringify([version ?? null, root ?? null, kept ?? null]),
-          ]),
-        ),
+      shelf: () => {
+        const shelf = new Map<string, string>();
+        for (const [session, { version, root, kept }] of this.#told)
+          shelf.set(session, JSON.stringify([version ?? null, root ?? null, kept ?? null]));
+        const snapshot = this.folders();
+        for (const f of snapshot?.folders ?? [])
+          if (f.trashed_ms !== undefined)
+            shelf.set("folder:" + f.id, JSON.stringify([snapshot?.revision, f.trash_batch, f.trashed_ms, f.parent]));
+        return shelf;
+      },
       undoing: () => this.#undoing().map(({ id }) => id),
     });
   }
@@ -218,10 +226,13 @@ export class TrashView {
   plan(
     wanted: readonly { readonly id: string; readonly at: unknown }[],
     drafts: readonly { readonly id: unknown; readonly state: string }[] = [],
+    folders?: T_FolderPlan,
   ): T_TrashItems | undefined {
     const yes = this.#question.confirmed();
     if (yes === undefined) return undefined;
     const { kind, seen, now } = yes;
+    if (folders !== undefined && (kind !== "all" || !this.empty ||
+      folders.items.some((f) => !seen.has("folder:" + f.id)))) return undefined;
     if (kind === "item" && wanted.length + drafts.length !== 1) return undefined;
     if (drafts.some(({ id, state }) => typeof id !== "string" || seen.get("draft:" + id) !== state)) return undefined;
     const plan = new Map<string, number>();
@@ -307,6 +318,7 @@ export function learnDrafts(raw: unknown, question: Question = asked): void {
 export interface Rows {
   readonly title: (session: string) => string;
   readonly removed: (items: readonly T_GoneItem[]) => void;
+  readonly refreshFolders: () => Promise<void>;
   /** Whether the drafts are here at all. */
   readonly library: boolean;
   readonly view: TrashView;
@@ -326,18 +338,53 @@ async function erase(service: Service, ask: T_TrashAsk, operation: string): Prom
   return answer;
 }
 
+/** The old page lists each root with its descendants. Bind every name to
+ * the displayed batch, never to a fresh listing fetched after confirmation. */
+function folderPlan(
+  snapshot: T_Folders | undefined,
+  roots: readonly unknown[],
+  sessions: ReadonlySet<string>,
+): T_FolderPlan | undefined {
+  if (!snapshot) return undefined;
+  const items: T_TrashFolder[] = [];
+  const used = new Set<string>();
+  for (const root of roots) {
+    if (!record(root) || typeof root["id"] !== "string") return undefined;
+    const below = root["expected_subfolders"];
+    const members = root["expected_sessions"];
+    if (!array(below) || !array(members)) return undefined;
+    const ids = new Set<string>([root["id"]]);
+    for (const id of ids)
+      for (const row of snapshot.folders) if (row.parent === id) ids.add(row.id);
+    const same = (expected: readonly unknown[], actual: string[]): boolean =>
+      expected.length === actual.length && new Set(expected).size === actual.length &&
+      actual.every((id) => expected.includes(id));
+    if (!same(below, [...ids].slice(1))) return undefined;
+    const filed = snapshot.places.filter((p) => p.folder !== undefined && ids.has(p.folder)).map((p) => p.session);
+    if (!same(members, filed) || filed.some((id) => !sessions.has(id))) return undefined;
+    for (const id of ids) {
+      const row = snapshot.folders.find((f) => f.id === id);
+      if (used.has(id) || row?.trashed_ms === undefined || row.trash_batch === undefined) return undefined;
+      if (id === root["id"] && row.trashed_ms !== root["expected_trashed_at_ms"]) return undefined;
+      used.add(id);
+      items.push({ id, batch: row.trash_batch, trashed_ms: row.trashed_ms });
+    }
+  }
+  return { revision: snapshot.revision, items };
+}
+
 /** `POST /api/trash/purge-plan`. All of it goes, or nothing and the page hears why. */
 export async function purge(service: Service, body: unknown, rows: Rows): Promise<Response> {
   if (!record(body) || !array(body["sessions"])) return no("Invalid Trash change.", 400);
-  // A folder comes back as a whole. Nothing deletes it yet.
   const [folders, wishes] = [body["folders"] ?? [], body["drafts"] ?? []];
-  if (!array(folders) || folders.length > 0 || !array(wishes)) return no(CANNOT("folders"), 409);
+  if (!array(folders) || !array(wishes)) return no(CANNOT("folders"), 409);
   if (wishes.length > 0 && !rows.library) return no(CANNOT("drafts"), 409);
   const wanted: { id: string; at: unknown }[] = [];
   for (const item of body["sessions"]) {
     if (!record(item) || typeof item["id"] !== "string") return no(CHANGED, 409);
     wanted.push({ id: item["id"], at: item["expected_trashed_at_ms"] });
   }
+  const tree = folders.length ? folderPlan(rows.view.folders(), folders, new Set(wanted.map((s) => s.id))) : undefined;
   const sessions = rows.view.plan(
     wanted,
     wishes.map((it) =>
@@ -345,16 +392,17 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
         ? { id: it["id"], state: draftState(it["expected_revision"], it["expected_trashed_at_ms"]) }
         : { id: undefined, state: "" },
     ),
+    tree,
   );
-  if (sessions === undefined) return no(CHANGED, 409);
+  if (sessions === undefined || (folders.length && !tree)) return no(CHANGED, 409);
   const drafts = wishes.map((it) =>
     record(it) ? { id: it["id"], revision: it["expected_revision"], trashed_ms: it["expected_trashed_at_ms"] } : it,
   );
   if (sessions.length > AT_ONCE || drafts.length > AT_ONCE / 2)
     return no("Too much for one step. Delete some items of the Trash on their own first. Nothing was deleted.", 409);
-  if (sessions.length + drafts.length === 0) return Response.json({ purged_drafts: [] });
+  if (sessions.length + drafts.length + folders.length === 0) return Response.json({ purged_drafts: [] });
   const operation = "t-" + crypto.randomUUID();
-  const ask = decoded({ tag: "erase", operation, sessions, ...(drafts.length > 0 ? { drafts } : {}) });
+  const ask = decoded({ tag: "erase", operation, sessions, ...(tree ? { folders: tree } : {}), ...(drafts.length > 0 ? { drafts } : {}) });
   if (ask === undefined) return no(CHANGED, 409);
 
   const answer = await erase(service, ask, operation);
@@ -363,6 +411,7 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
   const { done, gone, kept } = answer.state;
   if (done === true) {
     rows.removed(gone);
+    if (tree) await rows.refreshFolders().catch(() => undefined);
     return Response.json({
       purged_drafts: (answer.state.drafts ?? []).map((it) => ({ ...it, purged: true })),
     });

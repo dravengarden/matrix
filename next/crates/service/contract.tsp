@@ -242,8 +242,11 @@ model TrashItem { session: Id; version: Count; }
 alias TrashItems = List<TrashItem, 1000>;
 model TrashDraft { id: Id; revision: Count; trashed_ms: Count; }
 alias TrashDrafts = List<TrashDraft, 500>;
+model TrashFolder { id: Id; batch: Id; trashed_ms: Count; }
+alias TrashFolders = List<TrashFolder, 256>;
+model FolderPlan { revision: Count; items: TrashFolders; }
 alias EraseTag = "erase";
-model Erase { tag: EraseTag; operation: Id; sessions: TrashItems; drafts?: TrashDrafts; }
+model Erase { tag: EraseTag; operation: Id; sessions: TrashItems; drafts?: TrashDrafts; folders?: FolderPlan; }
 // What became of a plan. One that did not arrive until now never will.
 alias ErasedTag = "erased";
 model Erased { tag: ErasedTag; operation: Id; }
