@@ -29,7 +29,7 @@ function registry(dataset:Json,rows:readonly T_ProviderRow[]){
  return answer({dataset,session_admission:"enabled",registry:{revision:0,defaults,
  accounts:rows.map(r=>({id:id(r.label),label:r.label,provider_id:r.provider,enabled:true}))},
  account_controls:{loaded:true,accounts:rows.map(r=>({
- account_id:id(r.label),provider_id:r.provider,admitted:!r.holds.includes("Account not admitted"),
+ account_id:id(r.label),provider_id:r.provider,admitted:!r.holds.some(reason=>reason==="Account not admitted"),
  requires_admission:false,supports_logout:r.can_logout,state:hold(r)?"needs_attention":"ok",reason:hold(r),
  revision:r.generation,fences:[],stop_confirmed:false,uncertain_effects:[],
  }))}});
