@@ -45,6 +45,7 @@ fn schema(db: &Connection) -> Result<()> {
     let dir = tmp.path().join("empty");
     let fresh = Journal::create(&dir, &tmp.path().join("generation"))?;
     Joined::install_events(&fresh)?;
+    fresh.write_with(super::transfer::install)?;
     fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
@@ -364,6 +365,12 @@ mod tests {
         let dir = tmp.path().join("test");
         let journal = Journal::create(&dir, &tmp.path().join("witness"))?;
         Joined::install_events(&journal)?;
+        journal.write_with(super::super::transfer::install)?;
+        journal.write_with(|tx| {
+            Ok(tx.execute_batch(
+                "INSERT INTO service_link_uploads VALUES('user','n-test','digest',1)",
+            )?)
+        })?;
         journal.write_with(|tx|{
             tx.execute_batch(include_str!("../../host/login/schema.sql"))?;
             tx.execute_batch(session_push::SCHEMA)?;
