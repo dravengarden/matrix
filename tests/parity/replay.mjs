@@ -1,0 +1,97 @@
+// One recording, two independent transports. Never use the adapter to generate
+// expected events. Synthetic turns extend the checked-in worker capture.
+import { readFileSync } from "node:fs";
+const read = name => readFileSync("next/gui/fixture/" + name, "utf8");
+const recorded = read("recorded.jsonl").trim().split("\n").map(line=>JSON.parse(line).frame.event);
+const forms = JSON.parse(read("forms.json"));
+const say = (text,user=false)=>({event:"update",update:{sessionUpdate:user?"user_message_chunk":"agent_message_chunk",content:{type:"text",text}}});
+const start = {event:"turn_started",turn_id:"first",command_id:"first"};
+const end = {event:"turn_ended",turn_id:"first",stop_reason:"EndTurn"};
+const markdown = "## Results\n\n- Check the inputs\n- [Read the guide](/guide)\n\n```ts\nconst total = 3 + 2;\n```\n\n| Test | Result |\n| --- | --- |\n| Sum | Passed |\n\n![Mark](/icon-192.png)";
+const notice = (severity,title)=>({event:"update",update:{sessionUpdate:"notice",severity,title,description:"Check the working directory."}});
+const sessions = new Map();
+function add(name,title,events,{busy=false,request,queue=[],child=false}={}){
+ const session="n-"+name;
+ const created=Date.UTC(2026,11,3,6)-sessions.size*60000;
+ const approvals=Number(name==="approval"), questions=Number(name==="question");
+ const summary={session,provider:"codex",title,project:"demo",created_ms:created,changed_ms:created,last:events.length,activity:busy?"busy":"idle",approvals,questions,queued:queue.length,start:{tag:"ready"},tree:true,changes:true,calls:true,
+ ...(child?{parent:"n-recorded",call:{id:"c-test",purpose:"task",state:"completed",notice:"none"}}:{})};
+ const row={id:session,provider:"codex",title,cwd:"demo",workspace_name:"demo",workspace_id:"demo",machine_id:"studio",created_at_ms:created,origin:"web",status:busy?"busy":"running",...(child?{parent_session_id:"n-recorded",parent_relation:"spawned"}:{}),...(request?{attention:{approvals,questions}}:{})};
+ const transcript=[],envelopes=[],items=[];
+ for(const [i,event] of events.entries()){
+ const position=i+1,base={session_id:session,seq:position};
+ const user=event.update?.sessionUpdate==="user_message_chunk";
+ const prompt=event.cmid??"p-"+position;
+ if(user)items.push({prompt,text:event.update.content.text,state:busy?{tag:"running",...(request?{approval:{tag:"approval",epoch:1,sequence:events.length,request:request.request_id,question:"question",options:request.options.map(o=>o.optionId)}}:{})}:{tag:"delivered",reply:"Done."}});
+ transcript.push({position,...(user?{prompt}:{}),frame:JSON.stringify({type:"runtime",frame:{type:"worker_event",session_id:session,worker_epoch:"worker-1",runtime_seq:position,event}})});
+ if(event.event==="update"&&!event.update.sessionUpdate.startsWith("cowboy_"))envelopes.push({...base,kind:"update",update:event.update,...(user?{cmid:prompt}:{})});
+ if(event.event==="turn_ended")envelopes.push({...base,kind:"turn_end",stop_reason:event.stop_reason,usage:event.usage});
+ if(event.event==="status"||event.event==="turn_started")envelopes.push({...base,kind:"lifecycle",status:event.state??"busy",detail:null});
+ if(event.event==="permission_request")envelopes.push({...base,kind:event.event,request_id:event.request_id,options:event.options,tool_call:event.tool_call});
+ }
+ const waiting=queue.map((text,i)=>({prompt:"q-"+i,text,state:{tag:"waiting",reason:{tag:"queued"}}}));
+ sessions.set(session,{summary,row,transcript,record:{tag:"record",summary,items:[...items,...waiting],queue:{prompts:waiting.map(x=>x.prompt)}},bootstrap:{messages:[
+ {type:"snapshot",session_id:session,events:envelopes,reached_start:true},
+ {type:"sync_patch",state:"queue:"+session,version:1,value:{queue:waiting.map(({prompt,text})=>({id:prompt,cmid:prompt,text,content:[]})),drafts:[]},confirmed:[]},
+ {type:"session_updated",session:row}]}});
+}
+add("recorded","Fix addition",recorded);
+add("markdown","Read the results",[start,say("Show the results",true),say(markdown),end]);
+add("child","Check tests",[start,say("Check tests",true),say("Tests passed."),end],{child:true});
+for(const [name,key] of [["approval","command"],["question","single choice"]]){
+ const request=forms.find(f=>f.name===key).request;
+ add(name,"Waiting for "+name,[start,say("Ask me",true),request],{busy:true,request});
+}
+add("long","Long history",Array.from({length:120},(_,n)=>[{...start,turn_id:"t"+n,command_id:"t"+n},say("Check "+n,true),say("Finished step "+n),{...end,turn_id:"t"+n}]).flat());
+add("running","Run tests",[start,say("Run the checks",true),say("Running the checks")],{busy:true,queue:["Check the report","Write notes"]});
+add("error","Build failure",[start,say("Build it",true),notice("error","Build failed"),end]);
+add("notices","Workspace notice",[start,say("Inspect it",true),notice("warning","Workspace changed"),end]);
+const all=[...sessions.values()];
+const who={account:"demo",user_id:"demo",role:"owner",auth_enabled:false};
+const path="README.md",text="# Read this\n\nThe result is **five**.\n",size=text.length,revision="a-1";
+const file={path,name:path,kind:"file",size,mtime_ms:null,mime_hint:"text/plain"};
+const answers={
+ "/api/auth/status":{registration:{enabled:false,mode:"disabled",accepts_registration:false},me:who},
+ "/api/auth/me":who,
+ "/api/sync/dataset":{schema:"dravengarden.cowboy.product-sync-dataset/v1",dataset_id:"dataset-"+"0".repeat(64),user_id:"demo",database_version:2,outbox_contract:"atomic-delta-v1"},
+ "/api/plugins":{providers:[],authentications:[],authentication_executors:[],platform:{hosts:[]}},
+ "/api/workspaces":{workspaces:[{id:"demo",name:"demo",path:"demo",machine_id:"studio"}]},
+ "/v1/me":{person:"demo",expires_ms:Date.now()+3600000},
+ "/v1/projects":{accounts:[{machine:"studio",provider:"codex",scope:"personal"}],projects:[{machine:"studio",name:"demo"}],uploads:true,rename:true},
+ "/v1/tree":{entries:[{name:path,directory:false}],truncated:false},
+ "/v1/file":{size,revision,text},
+ "/v1/changes":{entries:[{path,status:"modified",added:1,removed:1,mark:"m-1"}],truncated:false,hidden:0,base:false,revision},
+};
+export function serve(dist,modern){
+ return Bun.serve({hostname:"127.0.0.1",port:0,idleTimeout:0,
+ websocket:{open(ws){
+ for(const msg of [{type:"sessions",sessions:all.map(s=>s.row)},{type:"machines",revision:1,machines:[],resync:true},...["title","order","workspace-order","folders"].map(state=>({type:"sync_patch",state,version:1,confirmed:[],resync:true,value:state==="title"?{}:state==="folders"?{folders:[],placement:{}}:[]})),{type:"bootstrap_complete"}])ws.send(JSON.stringify(msg));
+ },message(ws,raw){if(JSON.parse(raw).type==="connection_probe")ws.send(raw)}},
+ async fetch(req,server){
+ const p=new URL(req.url).pathname,json=Response.json;
+ if(p==="/ws"&&!modern&&server.upgrade(req))return;
+ if(p.startsWith("/v1/")&&modern){
+ if(p==="/v1/watch")return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode("{}\n"))}}),{headers:{"content-type":"application/x-ndjson"}});
+ if(p==="/v1/commands"||p==="/v1/transcript"){
+ const b=await req.json(),s=sessions.get(b.session);
+ if(p==="/v1/transcript"){
+ const events=s.transcript.filter(e=>e.position>(b.after??0)&&e.position<(b.before??Infinity));
+ return json({first:1,last:s.transcript.length,events:b.after===undefined?events.slice(-128):events.slice(0,128)});
+ }
+ if(b.tag==="list")return json({tag:"listing",sessions:all.map(s=>s.summary)});
+ if(b.tag==="history")return json(s.record);
+ throw Error("Unexpected command "+b.tag);
+ }
+ if(answers[p])return json(answers[p]);
+ }
+ if(p.startsWith("/api/")&&!modern){
+ if(answers[p])return json(answers[p]);
+ if(p.endsWith("/bootstrap"))return json(sessions.get(p.split("/")[3]).bootstrap);
+ if(p.endsWith("/artifacts/tree"))return json({root:"",entries:[file],truncated:false,total_count:null});
+ if(p.endsWith("/artifacts/file"))return json({...file,encoding:"utf8",text,truncated:false});
+ if(p.endsWith("/changes"))return json({apiVersion:1,revision,changes:[{path,status:"modified",staged:false,unstaged:false,fingerprint:"m-1",additions:1,deletions:1}],truncated:false,hiddenCount:0,comparisons:[],fetchAvailable:false});
+ }
+ const asset=Bun.file(dist+(p==="/"?"/index.html":p));
+ return await asset.exists()?new Response(asset):json({},{status:404});
+ }});
+}
