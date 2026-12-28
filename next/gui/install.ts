@@ -393,6 +393,10 @@ async function check(signal: AbortSignal): Promise<boolean> {
   if (signal.aborted || generation !== signOutGeneration) return false;
   if (!migrating && descriptor === undefined) {
     if (!record(raw) || typeof raw["person"] !== "string" || raw["person"] === "") {
+      // A quick sign-in can navigate away before the page registers
+      // its worker. Give the return trip the same retrying asset loader.
+      if (raw === null && main && navigator.serviceWorker && !navigator.serviceWorker.controller)
+        void navigator.serviceWorker.register("/sw.js").catch(() => undefined);
       publish(raw === null ? "signed-out" : "away");
       return false;
     }
@@ -581,8 +585,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return document;
   }
   const allowLinks = !migrating && linksOffered(choice);
-  if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
-    return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
+  if (!migrating && !url.search && ["GET", "PUT"].includes(req.method) &&
+      /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname)) {
+    // A restored session can open its settings before the first list.
+    // Only reads wait for the offer. Never hold or replay a policy edit.
+    if (req.method === "GET") await waitForList(req.signal);
+    if (!req.signal.aborted && record(choice) && choice["session_tools"] === true)
+      return sessionTools.answer(req, url.pathname.split("/")[3] ?? "", call);
+  }
   if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
     const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
     if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req,choice);

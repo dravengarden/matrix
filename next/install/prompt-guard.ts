@@ -1,5 +1,6 @@
 const send = '[data-composer-action="send"],[data-mobile-primary-composer] button:is([aria-label="send" i],[aria-label="Choose delivery"],[aria-label="Enqueue message"])';
 const reader = "[data-transcript-session]";
+const work = '[data-cockpit-work-tabs] :is([data-ui-tab="review"],[data-ui-tab="artifacts"])[data-ui-active="true"] [role="tab"][aria-selected="true"]';
 const mobile = '[data-rename-surface="title"]';
 const desktop = '[data-desktop-tab][aria-selected="true"] [data-rename-surface="tab"]';
 
@@ -28,7 +29,15 @@ export function screen(): string | undefined {
     : visible("[data-cockpit-prompt-session]")?.dataset["cockpitPromptSession"];
   if (!id || (!phone && visible("[data-desktop-prompt-session]")?.dataset["desktopPromptSession"] !== id)) return;
   const transcript = visible(`[data-transcript-session="${CSS.escape(id)}"]`);
-  if (!transcript) return;
+  if (!transcript) {
+    // Code and Artifacts replace the reader. Both belong to the root
+    // session. Require its selected tab and both prompt owners to agree,
+    // with no other pane or visible conversation to disambiguate.
+    if (phone || title !== id || visible(reader)) return;
+    const panes = document.querySelectorAll("[data-desktop-stage-pane]");
+    return panes.length === 1 && visible(work)?.closest("[data-desktop-stage-pane]") === panes[0]
+      ? id : undefined;
+  }
   if (title === id) return id;
   if (phone) return;
   // A fork opens inside its source tab. Require the selected child title
@@ -85,7 +94,7 @@ export function watchPrompt(
   author: (session: string, text: string, steer: boolean) => void,
 ): void {
   watchNextTap();
-  const relevant = [reader, mobile, desktop, send, "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
+  const relevant = [reader, mobile, desktop, send, "[data-desktop-stage-pane]", "[data-ui-tab]", "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
   const touches = (node: Node) => node instanceof Element &&
     (node.matches(relevant) || node.querySelector(relevant) !== null);
   // Do not measure layout for streaming text or unrelated UI changes.

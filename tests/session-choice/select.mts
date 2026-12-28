@@ -43,6 +43,7 @@ let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
 let createAnswer: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
+let projectsGate: PromiseWithResolvers<void> | undefined;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
@@ -129,7 +130,7 @@ let signedIn = true;
 let rate: number | undefined;
 let free = 0;
 /** The connection is cut when the page asks for one of these files. */
-let cutAt: { readonly file: RegExp; times: number; readonly after: number } | undefined;
+let cutAt: { readonly file: RegExp; times: number; readonly after: number; readonly returned?: Promise<void> } | undefined;
 /** These files get no answer, or an error, for a number of times. Later: one
  *  answer that no browser keeps comes first. */
 let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" | "later" } | undefined;
@@ -552,6 +553,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       rows: [{ kind: "terminal", title: "Worker build", status: "running",
         slot: 0, changed: at, position: 2, fresh: true, stop: false }],
     });
+  if (path === "/v1/projects") await projectsGate?.promise;
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -873,9 +875,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
 /** Cuts the line when the page asks for the chosen file. True: no answer. */
 function cutsAssetRequest(path: string): boolean {
   if (cutAt === undefined || cutAt.times <= 0 || !cutAt.file.test(path)) return false;
-  cutAt.times--;
-  pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
-  return cutAt.after === 0;
+  const cut = cutAt;
+  Promise.resolve(cut.returned).then(() => pause(cut.after)).then(async () => {
+    // Concurrent requests during one outage only count once.
+    if (cut !== cutAt || unreachable || cut.times <= 0) return;
+    cut.times--;
+    await away(2500);
+  }).catch(() => undefined);
+  return cut.after === 0;
 }
 
 /** As the service that brings the newest page. */
@@ -883,7 +890,12 @@ const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 /** One line for all files at once, 200 ms long. */
 async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
+  // The HTTP/2 compatibility response has no destroyed flag. A cut
+  // must release the line for the next connection, including during RTT.
+  let closed = false;
+  reply.once("close", () => { closed = true; });
   await pause(bundle ? 300 : 200);
+  if (closed || reply.destroyed) return;
   const packed = gzipSync(bytes);
   reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
@@ -891,13 +903,13 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?
     "cache-control": keep(file),
     ...(extname(file) === ".html" && dist === newest ? { "content-security-policy": policy(bytes.toString()) } : {}),
   });
-  for (let at = 0; at < packed.length && !reply.destroyed; at += 4096) {
+  for (let at = 0; at < packed.length && !closed && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
     await pause(Math.max(1, free - Date.now()));
-    if (!reply.destroyed) reply.write(part);
+    if (!closed && !reply.destroyed) reply.write(part);
   }
-  if (!reply.destroyed) reply.end();
+  if (!closed && !reply.destroyed) reply.end();
 }
 /** Every connection is cut, and new ones fail for a while. */
 async function away(ms: number): Promise<void> {
@@ -1753,6 +1765,10 @@ const cases: Readonly<
       } else {
         assert(requests.some((p) => p.startsWith("/assets/adapter-")));
       }
+      if (name === "fast") {
+        assert(edgeRequests.some(p => /^\/assets\/app-.*\.js$/.test(p)));
+        assert.deepEqual(requests.filter(p => p.startsWith("/assets/")), [], "unexpected service fallback");
+      }
       if (name === "content") assert.equal(await page.evaluate(() => "corrupt" in globalThis), false);
       if (name === "unlisted") {
         const path = "/assets/unlisted-12345678.js";
@@ -1847,11 +1863,30 @@ const cases: Readonly<
     await until("session policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{memory_tools:false}]);
   },
+  async sessionToolsOpening(context, url, phone) {
+    const page = await opened(context, url, phone, ["session_tools"]);
+    projectsGate = Promise.withResolvers<void>();
+    try {
+      await page.reload();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+      await settings(page, phone);
+      await page.locator("[data-session-tools]").first().waitFor({ state: "attached" });
+    } finally {
+      projectsGate.resolve();
+      projectsGate = undefined;
+    }
+    const toggle = page.getByRole("switch", { name: "Allow agent calls", exact: true });
+    await toggle.waitFor();
+    assert(await toggle.isChecked());
+    assert(!commands.some(c => record(c["change"])));
+  },
   async sessionTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools"]);
     await settings(page,phone);
     const toggle=page.locator("[data-session-tools] input[aria-label='Allow agent calls']").filter({visible:true}).first();
-    await toggle.click({force:true});
+    await settledControl(toggle);
+    assert(await toggle.isChecked());
+    await toggle.click();
     await until("session policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
   },
@@ -3129,8 +3164,10 @@ const cases: Readonly<
     await entry("LICENSE");
     await shown(phone ? "Couldn’t load this file" : "The Machine is away").waitFor();
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    const before = prompts().length;
     await fresh(page, phone, "still here");
     await said(page, phone, "still here");
+    assert.deepEqual(prompts().slice(before).map(p => p["session"]), ["n-second"]);
   },
   // Files an answer names open beside it, others are only told about.
   async links(context, url, phone) {
@@ -3349,8 +3386,10 @@ const cases: Readonly<
     assert(!requests.includes("/v1/repository/explain"));
     machine = "away";
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    const before = prompts().length;
     await fresh(page, phone, "still here");
     await said(page, phone, "still here");
+    assert.deepEqual(prompts().slice(before).map(p => p["session"]), ["n-second"]);
   },
   // The commands the worker names, and why some or all of them are held.
   async slash(context, url, phone) {
@@ -3767,9 +3806,25 @@ const cases: Readonly<
     const sent = () => commands.flatMap((row) => (["trash", "restore"].includes(String(row["tag"])) ? [`${String(row["tag"])} ${String(row["session"])}`] : []));
     commands = [];
     for (const id of ["n-second", "n-third"]) {
-      const menu = await rowMenu(page, phone, id);
-      await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
-      if (!phone) await page.locator("[data-session-trash-confirm]").click();
+      let menu = await rowMenu(page, phone, id);
+      if (!phone) {
+        const name = `Title ${id} actions`;
+        // Focus restoration after the previous move can win the race
+        // with the shortcut. Dismiss a neighbour's menu before acting.
+        if (await menu.getAttribute("aria-label") !== name) {
+          await page.keyboard.press("Escape");
+          await menu.waitFor({ state: "hidden" });
+          menu = await rowMenu(page, phone, id);
+        }
+        menu = page.getByRole("menu", { name, exact: true });
+      }
+      const move = menu.getByRole("menuitem", { name: /^Move to Trash/ });
+      await settledControl(move);
+      await move.click();
+      if (!phone) {
+        await page.locator("[data-delete-session-name]").filter({hasText: `Title ${id}`}).waitFor();
+        await page.locator("[data-session-trash-confirm]").click();
+      }
       await rowOf(page, id).waitFor({ state: "detached" });
     }
     await openTrash(page, phone);
@@ -4234,15 +4289,26 @@ async function install(
   signedIn = false;
   issuer = "approve";
   rate = 150_000;
+  // A worker may start caching app.js even before the sign-in click.
+  // Withhold the file from its first request, including prefetches.
+  const returned = Promise.withResolvers<void>();
   if (atOnce) cutAt = { ...cut };
+  else if (cut.after === 0) cutAt = { ...cut, returned: returned.promise };
   const page = context.pages()[0] ?? (await context.newPage());
   await page.goto(url, { waitUntil: "commit" });
   const signIn = page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last();
   await signIn.waitFor({ timeout: 120_000 });
   await signIn.click();
   await page.getByRole("link", { name: "Continue" }).waitFor();
-  if (!atOnce) cutAt = { ...cut };
-  await page.getByRole("link", { name: "Continue" }).click();
+  if (!atOnce && cut.after > 0) cutAt = { ...cut };
+  // Cut the whole line only when the app has its recovery script.
+  // A navigation commit can still leave WebKit with half a document.
+  await Promise.all([
+    cutAt?.returned && page.waitForEvent("requestfinished",
+      request => request.isNavigationRequest() && request.url() === url),
+    page.getByRole("link", { name: "Continue" }).click(),
+  ]);
+  returned.resolve();
   await opens(page, phone);
   assert.equal(cutAt?.times, 0, "the line was cut");
 }
@@ -4398,6 +4464,18 @@ async function fileInFirstFolder(page: Page): Promise<void> {
   const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
   await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
 }
+// The settings sheet slides and the desktop menu grows. Wait for the
+// enclosing surface before aiming a pointer at a moving control.
+async function settledControl(control: Locator): Promise<void> {
+  await control.waitFor();
+  await control.evaluate(async (el) => {
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      await Promise.all(node.getAnimations().filter(a => a.effect?.getTiming().iterations !== Infinity)
+        .map(a => a.finished.catch(() => undefined)));
+    }
+  });
+}
+
 async function rowMenu(page: Page, phone: boolean, id: string) {
   if (phone) {
     const drawer = page.getByRole("button", { name: /^Open sessions$/ });
@@ -4666,7 +4744,11 @@ const edge = bundle ? await secondServer(await readFile(key), await readFile(cer
     if (gap.how === "refused") reply.writeHead(503).end();
     return;
   }
-  if (rate !== undefined) return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
+  // The speed comparison models the slow route to the service and
+  // a fast static host (next/install/bundle/README.md). Outage and
+  // shared phone-line cases still cut and throttle both origins.
+  if (rate !== undefined && fault !== "fast")
+    return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
   reply.writeHead(200, headers).end(bytes);
 }) : undefined;
 edge?.on("connection", reachable);
