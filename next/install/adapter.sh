@@ -6,6 +6,8 @@ next=$(cd "$(dirname "$0")/.." && pwd)
 stage=$(mktemp -d)
 trap 'rm -rf "$stage"' EXIT
 mkdir -p "$stage/crates/service/account" "$stage/crates/push" "$stage/contract"
+mkdir -p "$stage/crates/signin"
+cp "$next"/crates/signin/contract.generated.ts "$stage/crates/signin/"
 cp -R "$1" "$stage/gui"
 cp "$next"/contract/{*generated,strict-json}.ts "$stage/contract/"
 cp "$next"/crates/service/*generated.ts "$stage/crates/service/"

@@ -29,3 +29,13 @@ test("maintenance keeps policies read-only, shows real occupancy and fails close
   }]);
   expect(await operationalRead(new Request(request, { method: "PUT" }), read)).toBeUndefined();
 });
+
+test("only verified browser rows are returned to the account screen", async () => {
+  const request = new Request("https://example.test/api/auth/sessions");
+  const grant = { current: true, expires_ms: 10000 };
+  const read = (sessions: unknown[]) => operationalRead(request, async () => Response.json({ sessions }));
+  expect(await (await read([grant]))?.json()).toEqual({ sessions: [{ current: true, expires_at_ms: 10000 }] });
+  for (const rows of [[], [grant, grant], [{ ...grant, credential: "private" }]]) {
+    await expect(read(rows)).rejects.toThrow();
+  }
+});

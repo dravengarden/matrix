@@ -8,6 +8,7 @@ const SETTINGS_KEYS = [
   "settings_maintenance",
   "settings_observability",
   "settings_evals",
+  "settings_security",
   "settings_about",
   "settings_capacity",
   "settings_machines",

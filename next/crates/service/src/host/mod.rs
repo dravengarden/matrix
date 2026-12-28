@@ -128,7 +128,13 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         (status, Json(body))
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
+    let browsers = if cfg.settings_security {
+        auth.browser_inventory()
+    } else {
+        Router::new()
+    };
     let api = http::router(service.clone())
+        .merge(browsers)
         .merge(service.upload_routes())
         .merge(reviews::routes(cfg, service.clone()))
         .merge(service.pin_routes(cfg.message_pins))

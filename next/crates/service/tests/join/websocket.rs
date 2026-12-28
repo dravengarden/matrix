@@ -1016,7 +1016,13 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     let root = tempfile::tempdir()?;
     let file = prepare(root.path())?;
     let browser = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    let names = ["observability", "maintenance", "upgrades", "evals"];
+    let names = [
+        "security",
+        "observability",
+        "maintenance",
+        "upgrades",
+        "evals",
+    ];
     let mut cfg: Value = serde_json::from_slice(&fs::read(&file)?)?;
     let host = Process::start(&file).await?;
     for name in names {

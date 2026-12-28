@@ -1,3 +1,4 @@
+import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signin/contract.generated.ts";
 import { evaluateSessions } from "./evals.ts";
 import { diagnostics } from "./diagnostics.ts";
 import { maintenance, type Located } from "./maintenance.ts";
@@ -9,6 +10,14 @@ export async function operationalRead(request: Request, call: Call, list?: () =>
   if (request.method !== "GET") return undefined;
   const url = new URL(request.url);
   const path = url.pathname;
+  if (path === "/api/auth/sessions") {
+    const response = await call("/v1/settings/security", { signal: request.signal, cache: "no-store", redirect: "error" });
+    if (!response.ok) throw new Error("Unavailable");
+    const grants = decodeBrowserInventory(await response.json());
+    if (grants instanceof InvalidGrant || grants.sessions.filter(s => s.current).length !== 1)
+      throw new Error("Invalid browser list");
+    return Response.json({ sessions: grants.sessions.map(s => ({ current: s.current, expires_at_ms: s.expires_ms })) }, { headers: { "cache-control": "no-store" } });
+  }
   const read = async (name: string) => {
     const response = await call("/v1/settings/" + name, {
       signal: request.signal, redirect: "error", cache: "no-store",

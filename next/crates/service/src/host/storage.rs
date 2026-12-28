@@ -373,6 +373,9 @@ fn choices(
     if cfg.settings_evals {
         list["settings_evals"] = json!(true);
     }
+    if cfg.settings_security {
+        list["settings_security"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
