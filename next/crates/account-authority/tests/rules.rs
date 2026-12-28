@@ -197,6 +197,31 @@ fn a_usage_limit_closes_its_group_until_its_end() {
 }
 
 #[test]
+fn a_group_can_also_wait_for_a_person() {
+    let mut policy = policy();
+    let rules = policy.signals.get_mut("limit").unwrap();
+    rules[0].lift = Lift::Person;
+    let mut state = World::new().state();
+    let now = World::new().time.now();
+    let mut refuse = |group: Option<&str>| {
+        let signal = Signal {
+            group: group.map(Into::into),
+            ..signal("limit")
+        };
+        apply(&mut state, &policy, &now, &Op::Signal { signal }).unwrap();
+        state.clone()
+    };
+    let known = |name: &str| BTreeSet::from([name.to_owned()]);
+    let held = refuse(Some("large"));
+    assert!(held.hold_for(Some(&known("large"))).is_some());
+    assert!(held.hold_for(None).is_some());
+    assert!(held.hold_for(Some(&known("small"))).is_none());
+    // A refusal that names no group closes them all.
+    let held = refuse(None);
+    assert!(held.hold_for(Some(&known("small"))).is_some());
+}
+
+#[test]
 fn a_clock_that_is_set_ends_no_hold_and_gives_no_start() {
     let world = World::new();
     world.accounts.signal(ACCOUNT, signal("limit")).unwrap();

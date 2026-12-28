@@ -128,8 +128,10 @@ impl<R: MachineRoute> MachineJournal<R> {
             self.route.stop_workers(scope);
         }
         // Never suppress a refusal if the authority failed to store it.
+        let mut signal = report.signal;
+        signal.group = self.turn_group(&binding.launch.session_id);
         self.authority
-            .signal(scope, report.signal)
+            .signal(scope, signal)
             .map_err(|_| Error::Account)?;
         self.db()
             .write_with(|tx| {
@@ -141,6 +143,21 @@ impl<R: MachineRoute> MachineJournal<R> {
                 Ok(())
             })
             .map_err(storage)
+    }
+    /// The group that the turn was admitted with. Without one, a refusal
+    /// closes the account.
+    fn turn_group(&self, session: &str) -> Option<String> {
+        let state = self.authority.state(&self.service.scope).ok()?;
+        let groups = state
+            .sessions
+            .get(session)?
+            .turn
+            .as_ref()?
+            .attempt
+            .groups
+            .as_ref()?;
+        let mut groups = groups.iter();
+        groups.next().filter(|_| groups.next().is_none()).cloned()
     }
     fn candidate(&self, request: &Request) -> Result<super::Reservation, Error> {
         self.service
@@ -790,7 +807,14 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         if report.stop_workers {
             self.route.stop_workers(scope);
         }
-        Ok(vec![(scope.clone(), report.signal)])
+        let mut signal = report.signal;
+        if let machine_wire::MachineFrame::Runtime {
+            frame: machine_wire::Frame::WorkerEvent { session_id, .. },
+        } = frame
+        {
+            signal.group = self.turn_group(session_id);
+        }
+        Ok(vec![(scope.clone(), signal)])
     }
     fn pending_report(&self) -> Result<Option<PendingReport>, Error> {
         let scope = &self.service.scope;
