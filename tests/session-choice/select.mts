@@ -169,7 +169,7 @@ function summary(id: string): Json {
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
     questions: 0,
-    queued: 0,
+    queued: id === running && offers.has("pending") ? 1 : 0,
     start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } : {}),
     ...(muted.has(id) ? { muted: true } : {}),
@@ -244,6 +244,10 @@ function page(id: string): Json {
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
+  if (id === running && offers.has("pending")) {
+    items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
+    return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] } };
+  }
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
 async function command(asked: Json): Promise<readonly [number, Json]> {
@@ -496,6 +500,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
+  if (offers.has("message_pins") && path.startsWith("/v1/pins/")) {
+    const doc = { id: "n-pin-example", session: "n-first", first: 1, last: 1, created: 1, title: "Cold document", digest: "a".repeat(64) };
+    if (path === "/v1/pins/list") return json({ docs: [doc] });
+    if (path === "/v1/pins/read") return json({ doc, text: "Pinned evidence" });
+  }
   if (offers.has("activity") && path === "/v1/activity")
     return json({
       worker: "w", position: 2, truncated: false,
@@ -530,6 +539,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("checks") ? { project_checks: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...(offers.has("activity") ? { activity: true } : {}),
+      ...(offers.has("message_pins") ? { message_pins: true } : {}),
+      ...(offers.has("pending") ? { queue_control: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -972,6 +983,38 @@ async function commandOutcome(
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async phoneQueuedEdit(context, url, phone) {
+    if (!phone) return;
+    start(["pending"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByRole("button", { name: /^Expand queued messages/i }).tap();
+    await page.getByRole("button", { name: "message actions", exact: true }).tap();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).tap();
+    const editor = page.locator("[data-mobile-pending-editor] textarea:visible").first();
+    await editor.waitFor({ timeout: 3500 });
+    assert.equal(await editor.inputValue(), "Queued original");
+    await editor.fill("Edited once");
+    assert.equal(await editor.inputValue(), "Edited once");
+    assert(!commands.some((q) => q["tag"] === "prompt"));
+  },
+  async phoneColdPin(context, url, phone) {
+    if (!phone) return;
+    start(["message_pins"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "#pinned-docs/n-pin-example");
+    const sheet = page.locator('[data-mobile-pinned-doc="n-pin-example"]');
+    await sheet.getByText("Pinned evidence", { exact: true }).first().waitFor({ timeout: 9000 });
+    assert.equal(new URL(page.url()).hash, "#pinned-docs/n-pin-example");
+    await page.reload();
+    await sheet.getByText("Pinned evidence", { exact: true }).first().waitFor({ timeout: 9000 });
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached", timeout: 3500 });
+    assert.equal(new URL(page.url()).hash, "");
+    assert(requests.includes("/v1/pins/read"));
+    assert(!requests.includes("/v1/pins/remove"));
+  },
   async legacyUndo(context, url, phone) {
     start(["trash"]);
     const page = context.pages()[0] ?? await context.newPage();

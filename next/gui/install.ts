@@ -1,3 +1,4 @@
+import { phoneEdit, phonePin } from "./phone.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
@@ -1012,6 +1013,9 @@ if (!migrating) {
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
     targetScreen?.start();
+    const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
+    phoneEdit(() => enabled("queue_control"));
+    if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {

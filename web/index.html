@@ -946,6 +946,11 @@
         }
       })();
     </script>
+    <script type="module">
+      if (globalThis.matrixPhonePin) {
+        import("./src/pinnedDocs/navigation.ts").then(({ openMobileDoc }) => globalThis.matrixPhonePin?.(openMobileDoc));
+      }
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
