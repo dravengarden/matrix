@@ -164,6 +164,42 @@ impl Journal {
         self.apply(turn, Some(crate::encode(input)?), &[], apply)
     }
 
+    /// Admit an effect and a state-only command on a second actor together.
+    /// Neither actor can advance on a stale peer or a failed extension write.
+    pub fn command_pair_with(
+        &mut self,
+        first: (Turn, &Input),
+        second: (Turn, &Input),
+        apply: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<Commit> {
+        let (one, a) = first;
+        let (two, b) = second;
+        let p = &two.proposal;
+        ensure!(
+            one.actor != two.actor
+                && p.effects.is_empty()
+                && p.messages.is_empty()
+                && p.timers.is_empty()
+                && matches!(p.answer, Some(CommandAnswer::Accepted(_)))
+                && matches!(one.proposal.answer, Some(CommandAnswer::Accepted(_))),
+            "invalid command pair"
+        );
+        let (x, y) = (crate::encode(&one)?, crate::encode(&two)?);
+        let (a, b) = (crate::encode(a)?, crate::encode(b)?);
+        let mut db = self.lock()?;
+        let guard = db.access.clone();
+        db.write(|tx| {
+            let status = crate::turns::record(tx, &one, &x, Some(&a), &[])?;
+            ensure!(status == Commit::Committed, "first command changed");
+            ensure!(
+                crate::turns::record(tx, &two, &y, Some(&b), &[])? == Commit::Committed,
+                "second command changed"
+            );
+            guard.run(WRITE, || apply(tx))?;
+            Ok(status)
+        })
+    }
+
     /// Consume a held input without evaluating it. Record the caller's
     /// review and any matching extension position in the same transaction.
     pub fn dismiss_with(
