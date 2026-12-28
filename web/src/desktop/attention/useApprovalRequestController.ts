@@ -22,6 +22,7 @@ export function useDesktopPermissionController(
     item.requestId,
     item.elicitation,
     respond,
+    item.seq,
   );
   const raw = item.elicitation
     ? form.choices

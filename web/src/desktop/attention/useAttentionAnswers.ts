@@ -4,11 +4,13 @@ import {
   canonicalTimeline,
   currentSessions,
   frontPrompt,
+  submitPrompt,
   getSyncStatus,
   notify,
   send,
   subscribe,
 } from "../../store";
+import { joinedSession } from "../../joinedSession";
 import { useServices } from "../../services";
 import { rt, sessionHydrations } from "../../store/state";
 import {
@@ -98,7 +100,8 @@ export function useAttentionAnswers(options: Options): AttentionAnswers {
           return Promise.resolve(false);
         return answerPresentedCall(request, decision);
       },
-      sendCourse: (sessionId, text) => frontPrompt(sessionId, text),
+      sendCourse: (sessionId, text, capture) =>
+        joinedSession(sessionId) ? submitPrompt(sessionId, text, [], capture) : frontPrompt(sessionId, text),
       confirmed: (request) => latest.current.options.onConfirmed?.(request),
       abandoned: (request) => latest.current.options.onAbandoned?.(request),
       failedCourse: () =>

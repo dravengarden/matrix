@@ -6,8 +6,10 @@ import { Commands } from "./commands.ts";
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
-import { inventory, places, type Told } from "./placements.ts";
+import { fork, lineage, type Copied } from "./fork.ts";
+import { agentId, inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
+import { arranges, Folders } from "./folders.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
 import type {
@@ -60,6 +62,16 @@ const waitingApproval = (item: T_Entry): T_Approval | undefined => {
   return item.state.tag === "waiting" && item.state.reason.tag === "approval"
     ? item.state.reason
     : undefined;
+};
+/**
+ * The service names a question by a token. An ID that is no token, such as one
+ * in JSON quotes, is named by its digest: the same rule as `question_key` there.
+ */
+export const questionKey = async (raw: unknown): Promise<string | undefined> => {
+  if (typeof raw !== "string") return undefined;
+  if (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(raw) && !raw.startsWith("acp-")) return raw;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  return "acp-" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 };
 /** The most characters the service takes as the content of a form. */
 const ANSWER_LIMIT = 8192;
@@ -133,19 +145,28 @@ export class Matrix {
   #wanted: object | undefined;
   readonly #actions: Actions;
   readonly checkout: Checkout;
+  readonly #folders: Folders;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
   readonly #pending = new Map<string, string>();
   readonly #posted = new Set<string>();
+  /** Prompts whose fate is asked a second time, see `#settle`. */
+  readonly #settling = new Set<string>();
   #generation = 0;
   #revision = 0;
   #places: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
   #send: Send | undefined;
+  readonly settleMs: number;
 
-  constructor(service: Service, receipts?: Receipts) {
+  constructor(
+    service: Service,
+    receipts?: Receipts,
+    settleMs = 10_000,
+  ) {
+    this.settleMs = settleMs;
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
@@ -154,6 +175,7 @@ export class Matrix {
       (session) => this.#actions.checkout(session),
       (session, query) => this.files(session, query),
     );
+    this.#folders = new Folders(service, (message) => this.#send?.(message));
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)
@@ -279,6 +301,7 @@ export class Matrix {
       machine_id: this.#places.get(summary.project ?? "") ?? "local",
       cwd: summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
+      ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
       title,
       ...(call === undefined
         ? {}
@@ -405,14 +428,11 @@ export class Matrix {
     if (generation !== this.#generation) return;
     this.#actions.reset(offered);
     this.#places = places(offered);
+    const arranged = await this.#folders.open(offered);
+    if (generation !== this.#generation) return;
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-    for (const [state, value] of [
-      ["title", {}],
-      ["order", []],
-      ["workspace-order", []],
-      ["folders", { folders: [], placement: {} }],
-    ] as const)
-      send({ type: "sync_patch", state, version: 1, value, confirmed: [], resync: true });
+    send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
+    for (const patch of arranged) send(patch);
     this.#send = send;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
@@ -438,22 +458,28 @@ export class Matrix {
       if (signal.aborted) return;
       if (initial && notice !== null) throw new Error("Missing watch greeting.");
       if (!initial && notice === null) {
-        const rows = await this.#listing();
+        await this.refresh(signal);
         if (signal.aborted) return;
-        this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-        for (const row of rows) {
-          if (signal.aborted) return;
-          if (!this.#opened.has(row.session)) continue;
-          const known = this.#known(row.session);
-          if (
-            row.last > known.position ||
-            JSON.stringify(row) !== JSON.stringify(known.record?.summary)
-          )
-            await this.changed(row.session);
-        }
       }
       initial = false;
       yield notice;
+    }
+  }
+
+  /** The list of now, and what is new in the conversations that are open. */
+  async refresh(signal: AbortSignal): Promise<void> {
+    const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
+    if (signal.aborted) return;
+    this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    for (const row of rows) {
+      if (signal.aborted) return;
+      if (!this.#opened.has(row.session)) continue;
+      const known = this.#known(row.session);
+      if (
+        row.last > known.position ||
+        JSON.stringify(row) !== JSON.stringify(known.record?.summary)
+      )
+        await this.changed(row.session);
     }
   }
 
@@ -570,6 +596,7 @@ export class Matrix {
     const { source, directory, machine, account } = place;
     return {
       ...this.#meta(history.summary),
+      agent_id: agentId(history.summary.provider, account),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
       drafts_count: history.items.filter(kept).length,
@@ -579,6 +606,35 @@ export class Matrix {
         ...(source === undefined ? {} : { workspace_source_path: source }),
         cwd: directory ?? (source === undefined ? "Not recorded" : "Not prepared yet"),
       },
+    };
+  }
+
+  /** A copy of one session, with its row as far as it can be read already. */
+  async fork(source: string, body: unknown): Promise<Copied & { readonly row?: Json }> {
+    const copied = await fork(this.#service, source, body);
+    if (copied.state !== "done") return copied;
+    const history = await this.#history(copied.session).catch(() => undefined);
+    return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
+  }
+  lineage(session: string): Json {
+    return {
+      session_id: session,
+      hops: lineage((id) => this.#actions.row(id), session),
+      branches: [],
+    };
+  }
+  /** A page of the conversation before this session began, or undefined if it is not its own. */
+  async inherited(session: string, hop: string, before: number): Promise<Json | undefined> {
+    const edge = lineage((id) => this.#actions.row(id), session).find(
+      (it) => it["session_id"] === hop,
+    );
+    const end = edge?.["before_seq"];
+    if (typeof end !== "number") return undefined;
+    return {
+      ...(await this.older(hop, Math.min(before, end))),
+      session_id: hop,
+      edge_version: 1,
+      is_sealed: true,
     };
   }
 
@@ -709,6 +765,7 @@ export class Matrix {
       this.#send?.(message);
       return;
     }
+    if (arranges(message)) return this.#folders.receive(message);
     if (typeof session !== "string" || !newSession(session)) return;
     try {
       await this.#receive(session, message);
@@ -732,8 +789,9 @@ export class Matrix {
         return;
       }
       case "permission": {
+        const key = await questionKey(message["request_id"]);
         const matches = this.#known(session).record?.items.filter(
-          (entry) => waitingApproval(entry)?.request === message["request_id"],
+          (entry) => waitingApproval(entry)?.request === key,
         );
         const item = matches?.length === 1 ? matches[0] : undefined;
         const question = item === undefined ? undefined : waitingApproval(item);
@@ -938,10 +996,14 @@ export class Matrix {
             ...(front ? { front } : {}),
           },
     );
-    if (!already && answer.tag === "signed_out") {
+    // What the service never accepted may be sent under the same ID, by a person.
+    const release = (): void => {
       this.#posted.delete(key);
       if (storage?.removeItem !== undefined) storage.removeItem(key);
       else storage?.setItem(key, "");
+    };
+    if (!already && answer.tag === "signed_out") {
+      release();
       return reject("Sign in again. Your prompt was not sent.");
     }
     if (!already && answer.tag === "refused") return reject(answer.reason);
@@ -959,12 +1021,49 @@ export class Matrix {
       : response?.tag === "accepted" &&
         response.operation === operation &&
         response.session === session;
-    if (!confirmed)
-      return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+    if (!confirmed) {
+      this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+      const back = (reason: string): void => {
+        release();
+        reject(reason);
+      };
+      this.#settle(session, operation, key, back, message).catch(() => undefined);
+      return;
+    }
     await this.#serial(session, async () => {
       const history = await this.#history(session);
       this.#send?.(await this.#queue(history, [operation]));
     });
+  }
+
+  /** A prompt that never reached the service goes back to its person. Only the
+   *  service can say so. It is asked twice, long after the cut connection ended,
+   *  so the request can no longer arrive. Nothing is sent again here. */
+  async #settle(
+    session: string,
+    operation: string,
+    key: string,
+    reject: (reason: string) => void,
+    message: Json,
+  ): Promise<void> {
+    if (this.#settling.has(key)) return;
+    this.#settling.add(key);
+    const generation = this.#generation;
+    try {
+      for (let never = 0; never < 2; ) {
+        await new Promise((resolve) => setTimeout(resolve, this.settleMs));
+        if (generation !== this.#generation) return;
+        const answer = await this.#service.command({ tag: "lookup", operation, session });
+        if (generation !== this.#generation) return;
+        if (answer.tag === "ok") break;
+        never = answer.tag === "refused" && answer.reason === "never accepted" ? never + 1 : 0;
+        if (never === 2) return reject("Your message did not arrive. Nothing was sent.");
+      }
+      // It is there: the ordinary way compares and confirms it.
+      await this.#submit(session, message);
+    } finally {
+      this.#settling.delete(key);
+    }
   }
 
   async #act(session: string, request: Json): Promise<void> {

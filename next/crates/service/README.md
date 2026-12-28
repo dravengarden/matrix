@@ -274,6 +274,48 @@ takes `choose` and `chosen` for one subscribed browser. Its three kinds are what
 needs a person, failures, and finished turns. A browser that never chose gets
 all of them, as before.
 
+## Folders and the order of the list
+
+The optional top-level `folders` flag defaults to false and is reported by
+`GET /v1/projects`. Without it `/v1/folders` does not exist. `GET` returns the
+folders, which session is in which, and the order of sessions and rows, with the
+number of the last change. `POST` takes one change with an operation ID: create,
+rename, move, sort, bind to a project, file sessions, remove, and both orders.
+Only the signed-in person may read or change them, never an agent.
+
+There is one arrangement for all devices. The change and its receipt are one
+write, so the same operation changes nothing again and answers what is true now.
+Removing a folder deletes no session: what was directly inside goes to the top
+level. After a change every open watch gets a line without a session, as a sign
+to read again.
+
+An earlier release ignores the tables and shows all sessions at the top. They
+return with this release. They do not block the rollback check.
+
+## Forking a session
+
+The optional top-level `fork` flag defaults to false and is reported by
+`GET /v1/projects`. A person's `fork` creates a session that continues the
+conversation of its source, up to the answer in `message` or whole. Its worktree
+begins as a copy of the source's, with uncommitted changes. Its first worker
+copies the thread and then waits: a fork never starts a turn.
+
+The new session keeps the account, Machine, project, model options and folder of
+its source, and an access mode that is not wider. Only a person can fork, only a
+Codex session with its own worktree, and never one made by an agent call or in
+Trash. `message` has to be the last answer of a finished turn. Without it the
+source must be idle with an empty queue.
+
+The session, the copied settings and what the worker has to copy are one write,
+so the same operation always names the same session. If the first start was not
+confirmed, the usual evidence of its worker decides, and nothing is copied twice.
+`forked` in the summary names the source and the first position of its
+transcript that the copy does not have. It goes only to a caller that names it
+in `matrix-reads`.
+
+An earlier release cannot copy a thread. `--check-call-rollback` names each fork
+whose first worker has not started and ended yet.
+
 ## Renaming
 
 The optional top-level `rename` flag defaults to false and is reported by
@@ -345,10 +387,10 @@ The optional top-level `change_view` list names the Machines whose program also
 shows changes. The summary then has `changes`. `POST /v1/changes` lists up to
 500 changed files against the last commit, or against the start of the session
 with `base`. The start is the commit the Machine recorded when it made the
-checkout, `base` in the answer says whether there is one. `POST /v1/diff` gives
-the diff of one listed file, up to 256 KiB. The rules, limits and persons are
-those of the files above. Changed files which the search hides are only
-counted in `hidden`.
+checkout, or else the first one in the log of the checkout. `base` in the
+answer says whether there is one. `POST /v1/diff` gives the diff of one listed
+file, up to 256 KiB. The rules, limits and persons are those of the files
+above. Changed files which the search hides are only counted in `hidden`.
 
 The program needs `git` in its path. It runs under a private directory with an
 empty configuration, so hooks, filters, text conversion, external diffs,

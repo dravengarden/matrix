@@ -94,6 +94,7 @@ impl Joined {
                 row.drafts = Some(drafts::changes(tx, &row.session)?);
             }
             self.describe_clear(row, reg);
+            fork::describe(tx, row)?;
             let (files, tree) = (&self.offers.files, &self.offers.tree);
             let changes = &self.offers.changes;
             row.files = Self::place_in(tx, &row.session, files)?.map(|_| true);

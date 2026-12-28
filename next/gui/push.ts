@@ -97,9 +97,19 @@ function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
   return key.every((byte, i) => byte === bytes[i]);
 }
 
-/** `other`: this browser already receives notices of another sender. */
-export type Notices = "later" | "unable" | "away" | "other" | "off" | "on";
+/** `other`: this browser already receives notices of another sender. `denied`:
+ *  a person or the device refused them. `install`: an iPhone gives them only to
+ *  an app on its Home Screen. */
+export type Notices = "later" | "unable" | "install" | "denied" | "away" | "other" | "off" | "on";
 export type Changed = "done" | "unclear" | "failed";
+
+/** Kept while a person wants notices here, so that a lost subscription can be
+ *  told from one that was turned off. */
+const WANTED = "matrix.push.wanted";
+/** A sign-out does not wait longer for the service to forget this device. */
+const FORGET_MS = 4000;
+const granted = (): boolean =>
+  typeof Notification !== "undefined" && Notification.permission === "granted";
 
 /** The notices of this browser. Never replaces the subscription of another
  *  sender. The browser asks for its permission only after an explicit press. */
@@ -113,7 +123,8 @@ export class Subscription {
   }
 
   async read(): Promise<Notices> {
-    if (!("PushManager" in window && "serviceWorker" in navigator)) return "unable";
+    if (!("PushManager" in window && "serviceWorker" in navigator))
+      return Reflect.get(navigator, "standalone") === false ? "install" : "unable";
     const offer = await sender(this.#call);
     if (offer === "away") return "away";
     if (offer === undefined) return "later";
@@ -124,6 +135,9 @@ export class Subscription {
     this.#key = key;
     this.#manager = (await navigator.serviceWorker.ready).pushManager;
     this.#sub = await this.#manager.getSubscription();
+    // A subscription without the permission shows nothing. It is no "on".
+    if (typeof Notification !== "undefined" && Notification.permission === "denied")
+      return "denied";
     if (this.#sub === null) return "off";
     return sameSender(this.#sub, key) ? "on" : "other";
   }
@@ -164,9 +178,48 @@ export class Subscription {
         await sub.unsubscribe();
         this.#sub = await manager.getSubscription();
       }
+      if (tag === "subscribe") localStorage.setItem(WANTED, String(Date.now()));
+      else localStorage.removeItem(WANTED);
       return "done";
     } catch {
       return "failed";
     }
+  }
+
+  /** Browsers replace or drop a subscription, and the service forgets one that
+   *  failed. Once a day, or when it is missing, it is told to the service anew. */
+  async renew(): Promise<void> {
+    const wanted = Number(localStorage.getItem(WANTED) ?? "0");
+    if (!granted()) return;
+    const state = await this.read();
+    if (state === "on" && Date.now() < wanted + 86_400_000) return;
+    if (state !== "on" && wanted === 0) return;
+    // The service has another key now, and this subscription was made for it.
+    if (state === "other") {
+      await this.#sub?.unsubscribe();
+      this.#sub = null;
+    } else if (state !== "on" && state !== "off") return;
+    await this.change("subscribe");
+  }
+
+  /** Before a sign-out: this device gets no more notices. It never stops the
+   *  sign-out. A device the service could not forget is gone at its push
+   *  service, and the service drops it after the next notice. */
+  async forget(): Promise<void> {
+    try {
+      const worker = await navigator.serviceWorker?.getRegistration();
+      const sub = await worker?.pushManager?.getSubscription();
+      if (sub === null || sub === undefined) return;
+      const removed = updateSubscription(this.#call, "remove", sub.toJSON(), crypto.randomUUID());
+      await Promise.race([removed, new Promise((resolve) => setTimeout(resolve, FORGET_MS))]);
+      await sub.unsubscribe();
+      this.#sub = null;
+    } catch {
+      /* The sign-out goes on. */
+    }
+  }
+  /** After it: only a new press turns them on again. */
+  signedOut(): void {
+    localStorage.removeItem(WANTED);
   }
 }

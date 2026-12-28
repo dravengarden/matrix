@@ -1,3 +1,4 @@
+import { questionKey, restoreQuestion, saveQuestion } from "./questionDraft";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { type Ref, useCallback, useEffect, useState } from "react";
 import { Box, Button, Typography } from "@mui/material";
@@ -50,6 +51,7 @@ export function useElicitationForm(
   requestId: string,
   elicitation: Elicitation | null,
   respond: (optionId: string) => void,
+  sequence?: number,
 ): {
   values: ElicitationValues;
   setValue: (id: string, value: ElicitationValue) => void;
@@ -60,24 +62,18 @@ export function useElicitationForm(
   closed: boolean;
 } {
   const fields = elicitation?.mode === "form" ? elicitation.fields : [];
-  const [state, setState] = useState<{ requestId: string; values: ElicitationValues }>(() => ({
-    requestId,
-    values: initialElicitationValues(fields),
-  }));
-  const values = state.requestId === requestId ? state.values : initialElicitationValues(fields);
+  const key = questionKey(sessionId, requestId, sequence, fields);
+  const identity = key ?? JSON.stringify([sessionId, requestId, sequence]);
+  const initial = () => ({ ...initialElicitationValues(fields), ...restoreQuestion(key, fields) });
+  const [state, setState] = useState(() => ({ identity, values: initial() }));
+  const values = state.identity === identity ? state.values : initial();
   const setValue = useCallback(
     (id: string, value: ElicitationValue): void => {
-      setState((previous) => ({
-        requestId,
-        values: {
-          ...(previous.requestId === requestId
-            ? previous.values
-            : initialElicitationValues(fields)),
-          [id]: value,
-        },
-      }));
+      const next = { ...values, [id]: value };
+      saveQuestion(key, next);
+      setState({ identity, values: next });
     },
-    [fields, requestId],
+    [identity, key, values],
   );
   if (!elicitation) return { values, setValue, choices: [], problem: null, closed: false };
   const problem = joinedAnswerProblem(sessionId, fields, values);

@@ -64,6 +64,9 @@ export type RenderItem = { key: string } & (
       options: PermissionOption[];
       resolved: boolean;
       chosen: string | null;
+      endedUnanswered?: boolean;
+      questions?: [string, string][];
+      answer?: string;
       /** Title of the subagent that asked, when a child session asked. */
       subagent?: string | undefined;
     }
@@ -217,6 +220,9 @@ export function sameRenderItem(a: RenderItem, b: RenderItem): boolean {
         a.title === b.title &&
         a.resolved === b.resolved &&
         a.chosen === b.chosen &&
+        a.answer === b.answer &&
+        a.endedUnanswered === b.endedUnanswered &&
+        JSON.stringify(a.questions) === JSON.stringify(b.questions) &&
         a.subagent === b.subagent &&
         Object.is(a.options, b.options)
       );

@@ -129,6 +129,10 @@ const PREFIX = "service:";
 const REVISION = 1;
 const NAMES: Readonly<Record<string, string>> = names;
 
+/** The agent of the creation form that stands for one account. */
+export const agentId = (provider: string, account: string): string =>
+  PREFIX + provider + ":" + account;
+
 /** `GET /api/agents`, in the order of the providers. */
 export function agents(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
@@ -136,7 +140,7 @@ export function agents(raw: unknown): Json[] {
     accounts
       .filter((a) => a.provider === provider && projects.some((p) => p.machine === a.machine))
       .map((a) => ({
-        id: PREFIX + provider + ":" + a.scope,
+        id: agentId(provider, a.scope),
         revision: REVISION,
         name: NAMES[provider] ?? provider,
         runtime: provider,
@@ -175,6 +179,7 @@ export function machines(raw: unknown): Json[] {
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),
     components: [],
     plugins: [],
+    ...(record(raw) && raw["fork"] === true ? { capabilities: { native_fork: true } } : {}),
     capacity: { max_sessions: 0, draining: false },
     active_sessions: 0,
   }));
@@ -286,7 +291,7 @@ export function wanted(body: Json): Json {
   const agent = chosen(body["agent_id"]);
   if (agent === undefined || body["agent_revision"] !== REVISION) return body;
   const changed = record(body["overrides"]) ? body["overrides"] : {};
-  const { mode, initial_prompt, context_sources } = body;
+  const { mode, initial_prompt, context_sources, folder_id } = body;
   return {
     provider: agent.provider,
     provider_account_id: agent.account,
@@ -297,6 +302,7 @@ export function wanted(body: Json): Json {
         mode,
         initial_prompt,
         context_sources,
+        folder_id,
         model: changed["model"],
         effort: changed["effort"],
       }).filter(([, value]) => value !== undefined),

@@ -181,6 +181,7 @@ impl Joined {
             paused: None,
             drafts: None,
             clear: None,
+            forked: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -233,6 +234,9 @@ impl Joined {
                 if state.is_null() || self.catalog.pin("session").is_err() =>
             {
                 unavailable("session Pack unavailable")
+            }
+            Status::Waiting | Status::Evaluated(_) if self.parked(session)? => {
+                unavailable("the account is on hold, this prompt runs after its release")
             }
             Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
                 unavailable("stopped, waiting for a person to resume")

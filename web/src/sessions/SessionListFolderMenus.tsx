@@ -27,6 +27,10 @@ import { DesktopModal as DesktopModalShell } from "../desktop/DesktopModal";
 import { Kbd } from "../Kbd";
 import { organizeUnboundSessionsByProject } from "./sessionListActions";
 import type { SessionListOverlaysProps } from "./SessionListOverlays";
+import { newServiceOnly, serviceMark } from "../service/serviceFunctions";
+
+/** The new Matrix keeps no folders in Trash. */
+const removal = (): string => (newServiceOnly() ? "Delete folder" : "Move to Trash");
 
 function handleDesktopFolderModalKeyDown(event: React.KeyboardEvent<HTMLElement>): void {
   if (
@@ -101,8 +105,7 @@ export function MobileFolderMenu(props: SessionListOverlaysProps): React.JSX.Ele
           <ListItemText primary="New session here" />
         </MenuItem>
       )}
-      <MenuItem
-        onClick={(): void => {
+      <MenuItem {...serviceMark("folder.defaults")} onClick={(): void => {
           if (folderMenuFolder) setDefaultsFolder(folderMenuFolder.id);
           setFolderMenu(null);
         }}
@@ -112,8 +115,7 @@ export function MobileFolderMenu(props: SessionListOverlaysProps): React.JSX.Ele
         </ListItemIcon>
         <ListItemText primary="Directory defaults…" />
       </MenuItem>
-      <MenuItem
-        onClick={(): void => {
+      <MenuItem {...serviceMark("page.trash")} onClick={(): void => {
           if (folderMenuFolder) setSelectFolderSessions(folderMenuFolder.id);
           setFolderMenu(null);
         }}
@@ -208,7 +210,7 @@ export function MobileFolderMenu(props: SessionListOverlaysProps): React.JSX.Ele
         <ListItemIcon>
           <DeleteOutline fontSize="medium" color="error" />
         </ListItemIcon>
-        <ListItemText primary="Move to Trash" />
+        <ListItemText primary={removal()} />
       </MenuItem>
     </Menu>
   );
@@ -255,7 +257,7 @@ function DesktopFolderTailActions({
         sx={{ justifyContent: "flex-start" }}
       >
         <Box component="span" sx={{ flex: 1, textAlign: "left" }}>
-          Move to Trash
+          {removal()}
         </Box>
         <Kbd keys="X" />
       </Button>
@@ -345,6 +347,7 @@ function DesktopFolderMenuActions(props: SessionListOverlaysProps): React.JSX.El
       </Button>
       <Button
         data-folder-shortcut="d"
+        {...serviceMark("folder.defaults")}
         data-folder-shortcut-alt=","
         fullWidth
         startIcon={<SettingsIcon />}
@@ -378,6 +381,7 @@ function DesktopFolderMenuActions(props: SessionListOverlaysProps): React.JSX.El
       </Button>
       <Button
         data-folder-shortcut="s"
+        {...serviceMark("page.trash")}
         fullWidth
         startIcon={<ChecklistOutlined />}
         onClick={(): void => {

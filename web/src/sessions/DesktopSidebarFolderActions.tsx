@@ -15,6 +15,7 @@ import type { ContextDockAction } from "../ui/primitives/ContextDock";
 import { UI_FONT_FAMILY, uiSize } from "../ui/tokens/designTokens";
 import { FolderActivityBadges } from "./SessionListBadges";
 import type { SessionRowCommand } from "./useSessionListCommands";
+import { heldReason, newServiceOnly } from "../service/serviceFunctions";
 
 export function DesktopSidebarFolderActions({
   row,
@@ -77,12 +78,18 @@ export function DesktopSidebarFolderActions({
               label: `Folder defaults ${row.folder.name}`,
               caption: "Defaults",
               icon: <TuneOutlined />,
+              // Read when shown: what the service offers is known only once connected.
+              get held() {
+                return heldReason("folder.defaults");
+              },
               onInvoke: run("preferences"),
             },
             {
               key: "X",
-              label: `Move ${row.folder.name} to Trash`,
-              caption: "Trash",
+              label: newServiceOnly()
+                ? `Delete ${row.folder.name}`
+                : `Move ${row.folder.name} to Trash`,
+              caption: newServiceOnly() ? "Delete" : "Trash",
               icon: <DeleteOutlineOutlined />,
               onInvoke: run("trash"),
             },

@@ -219,6 +219,9 @@ impl Shared {
             }
             RuntimeEvent::Status { state, detail } => {
                 crashed_drain::apply_status_to_snapshot(self, &mut snapshot, *state, detail);
+                if *state == WorkerState::Exited {
+                    snapshot.pending_permissions.clear();
+                }
             }
             RuntimeEvent::PermissionRequest { request_id, .. } => {
                 if !snapshot.pending_permissions.contains(request_id) {
@@ -246,6 +249,9 @@ impl Shared {
             RuntimeEvent::TurnEnded { turn_id, .. } => {
                 if snapshot.current_turn_id.as_deref() == Some(turn_id) {
                     snapshot.current_turn_id = None;
+                    // An asynchronous question need not have a resolution event.
+                    // Retire it before publishing a possible crash or reconnect.
+                    snapshot.pending_permissions.clear();
                 }
             }
             RuntimeEvent::ConfigOptions { options } => {
@@ -1497,6 +1503,42 @@ pub fn shared() -> (Arc<Shared>, mpsc::UnboundedReceiver<()>) {
 mod tests {
     use super::*;
     use tokio::net::UnixListener;
+
+    #[test]
+    fn ended_questions_do_not_block_crash_drain() {
+        let (worker, _notifications) = shared();
+        worker.emit(RuntimeEvent::TurnStarted {
+            turn_id: "current".into(),
+            command_id: "current".into(),
+        });
+        worker.snapshot.lock().pending_permissions.push("q".into());
+        for id in ["earlier", "current"] {
+            worker.emit(RuntimeEvent::TurnEnded {
+                turn_id: id.into(),
+                stop_reason: "error: failed".into(),
+                usage: None,
+            });
+            assert_eq!(
+                worker.snapshot().pending_permissions.is_empty(),
+                id == "current"
+            );
+        }
+        worker.emit(RuntimeEvent::Status {
+            state: WorkerState::Crashed,
+            detail: Some("failed".into()),
+        });
+        assert!(worker.snapshot().pending_permissions.is_empty());
+        worker
+            .snapshot
+            .lock()
+            .pending_permissions
+            .push("other".into());
+        worker.emit(RuntimeEvent::Status {
+            state: WorkerState::Exited,
+            detail: None,
+        });
+        assert!(worker.snapshot().pending_permissions.is_empty());
+    }
 
     #[tokio::test]
     async fn broken_pipe_only_settles_cleanly_after_idle_worker_stop() {

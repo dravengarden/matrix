@@ -10,9 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_clear" | "next_compact" | "next_tree" | "next_changes" | "next_calls" | "next_commands"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_clear" | "next_compact" | "next_tree" | "next_changes" | "next_calls" | "next_commands" | "next_fork"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "workTabs" | "commands" | "compact" | "clear";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
   | "settings_about"
@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -69,7 +69,12 @@ export const SERVICE_RULES = {
   "session.compact": { scope: "session", offer: "compact" },
   "session.clear": { scope: "session", offer: "clear" },
   "session.reload": session,
-  "session.fork": session,
+  "session.fork": { scope: "session", offer: "fork" },
+  "session.replace": session,
+  "session.forkTarget": {
+    scope: "session",
+    reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
+  },
   "session.signIn": session,
   "session.providerUpdate": session,
   // The calls of the session: each one opens, none can be stopped or cleared.
@@ -78,6 +83,8 @@ export const SERVICE_RULES = {
   "call.clear": session,
   // Beside the conversation: files and changes, the other kinds of tab are held.
   "session.workTabs": { scope: "session", offer: "workTabs" },
+  // The code screen of a phone, which shows files and changes but no calls.
+  "session.code": { scope: "session", offer: "code" },
   "session.files": { scope: "session", offer: "tree" },
   "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
@@ -85,7 +92,7 @@ export const SERVICE_RULES = {
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
-  "message.fork": session,
+  "message.fork": { scope: "session", offer: "fork" },
   "message.document": session,
   "message.pin": { scope: "session", offer: "message_pins" },
   "conversation.branches": session,
@@ -93,7 +100,8 @@ export const SERVICE_RULES = {
   // One row of the session list
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
-  "session.move": session,
+  "session.move": { scope: "session", offer: "folders" },
+  "session.detach": session,
   "session.mute": { scope: "session", offer: "mute" },
   "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
@@ -102,7 +110,8 @@ export const SERVICE_RULES = {
   "create.options": { scope: "page", offer: "createOptions" },
   "create.context": page,
   // The rest of the page
-  "page.folders": page,
+  "page.folders": { scope: "page", offer: "folders" },
+  "folder.defaults": page,
   "page.trash": { scope: "page", offer: "trash" },
   "page.emptyTrash": page,
   "page.browsers": page,
@@ -143,7 +152,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -161,6 +170,7 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   tree: (row) => row.next_tree === true,
   changes: (row) => row.next_changes === true,
   calls: (row) => row.next_calls === true,
+  code: (row) => row.next_tree === true || row.next_changes === true,
   workTabs: (row) => row.next_tree === true || row.next_changes === true || row.next_calls === true,
   commands: (row) => Array.isArray(row.next_commands),
   compact: (row) => row.next_compact === true,
@@ -178,6 +188,7 @@ export function heldReason(
   if (!applies) return undefined;
   if (fn === "composer.activity" && offers?.next_calls) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
+    if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.
@@ -351,16 +362,21 @@ export function heldView(view: string): string | undefined {
 
 /** Row commands of the session list, which keys and events also reach. */
 const ROWS: Readonly<Record<string, readonly [ServiceFunction | undefined, ServiceFunction]>> = {
-  // command: [on a session, on a folder, draft or other row]
+  // command: [on a session, on a folder]
   move: ["session.move", "page.folders"],
   newFolder: ["page.folders", "page.folders"],
   rename: ["session.rename", "page.folders"],
   trash: ["session.trash", "page.folders"],
-  preferences: [undefined, "page.folders"],
-  replaceOrFork: ["session.fork", "page.folders"],
+  preferences: [undefined, "folder.defaults"],
+  replaceOrFork: ["session.fork", "folder.defaults"],
 };
-export function heldRow(command: string, id: string | undefined): string | undefined {
+export function heldRow(
+  command: string,
+  id: string | undefined,
+  draft = false,
+): string | undefined {
   const fns = Object.hasOwn(ROWS, command) ? ROWS[command] : undefined;
+  if (fns && draft && command !== "newFolder") return heldReason("page.drafts");
   const fn = fns?.[id === undefined ? 1 : 0];
   return fn && heldReason(fn, id);
 }

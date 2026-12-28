@@ -91,7 +91,7 @@ function RunConfigContextBody({
       )}
       {liveSession && (
         <Box data-run-config-context-settings sx={runConfigContextSx}>
-          <ServiceGate fn="session.context" session={sessionId} block>
+          <ServiceGate fn="session.fork" session={sessionId} offers={liveSession} block>
             <ContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
           </ServiceGate>
           <Divider />
@@ -289,7 +289,7 @@ function RunConfigurationDialogContent({
           sessionLabel={liveSession?.title || sessionId}
           onApply={() => void draft.applyConfig()}
           onCancel={() => draft.setConfirming(false)}
-          forkHeld={heldReason("session.fork", sessionId)}
+          forkHeld={heldReason("session.forkTarget", sessionId)}
           onFork={draft.fork.available ? draft.fork.run : undefined}
         />
       )}

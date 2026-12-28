@@ -5,6 +5,7 @@ mod calls;
 mod checkout;
 mod config;
 mod files;
+mod folders;
 mod reviews;
 mod side;
 pub use access::credential;
@@ -83,11 +84,13 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     let hosts = auth.clone();
     let cfg_uploads = cfg.uploads;
+    let blocked = db.needs_review();
     let routes = peers.clone().routes();
     let files = files::routes(service.clone(), peers.clone())
         .merge(checkout::routes(service.clone(), peers.clone()));
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
+    let folders = folders::routes(service.clone(), cfg.folders && !blocked);
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -112,6 +115,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(files)
         .merge(activity)
         .merge(side)
+        .merge(folders)
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
@@ -141,6 +145,8 @@ fn requests(
                 crate::join::uploads::LIMIT
             } else if uploads && path.ends_with(crate::PATH) {
                 crate::http::COMMAND_LIMIT
+            } else if path == folders::PATH {
+                folders::LIMIT
             } else {
                 65536
             };

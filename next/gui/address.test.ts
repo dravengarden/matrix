@@ -25,11 +25,12 @@ test("sign-out sends once and requires a confirmed answer", async () => {
   }
 });
 
-test("sign-in start refusal page displays the rule and only a manual retry", async () => {
+test("sign-in start refusal page returns to the app and never signs in by itself", async () => {
   const source = await Bun.file(new URL("../crates/signin/src/oidc.rs", import.meta.url)).text();
   const page = source.slice(source.indexOf("fn page("), source.indexOf("fn private("));
   expect(source).toContain("too many started, wait five minutes");
   expect(page).toContain("Sign-in did not work ({rule})");
   expect(page).toContain("Try again</a>");
-  expect(page).not.toMatch(/refresh|<script|onload|setTimeout/i);
+  expect(page).not.toMatch(/<script|onload|setTimeout/i);
+  expect(page.match(/refresh content=\\"0;url=([^\\]*)/)?.[1]).toBe("/?sign-in={word}");
 });

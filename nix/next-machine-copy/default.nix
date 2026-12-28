@@ -14,7 +14,7 @@ let
 in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";
-  patches = (old.patches or []) ++ [ ./copy.patch ]
+  patches = (old.patches or []) ++ [ ./copy.patch ./questions.patch ]
     ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = (old.postPatch or "") + ''

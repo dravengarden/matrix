@@ -89,7 +89,10 @@ alias HibernateTag = "hibernate";
 model Hibernate { tag: HibernateTag; operation: Id; session: Id; }
 alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
-union Request { ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias ForkTag = "fork";
+model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; }
+model Forked { session: Id; before: Count; }
+union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -112,7 +115,7 @@ model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
 alias TranscriptLimit = Int<1, 128>;
 model TranscriptAsk { session: Id; before?: Count; after?: Count; limit?: TranscriptLimit; }
 alias FrameText = Text<33554432>;
-model Event { position: Count; prompt?: Id; frame: FrameText; }
+model Event { position: Count; prompt?: Id; answer?: AnswerInput; frame: FrameText; }
 alias Events = List<Event, 128>;
 model Transcript { events: Events; first: Count; last: Count; }
 alias FileQuery = Text<256>;
@@ -135,6 +138,38 @@ alias ChangeEntries = List<Change, 500>;
 model Changes { entries: ChangeEntries; truncated: CallFlag; hidden: Count; base: CallFlag; revision: Id; }
 model DiffAsk { session: Id; path: FileName; old?: FileName; base: CallFlag; context: Count; whitespace: CallFlag; }
 model FileDiff { text: FileText; limited: CallFlag; mark: Id; }
+// Folders of the session list. One person has one arrangement on all devices.
+alias FolderName = NonBlankText<320>;
+alias FolderProject = NonBlankText<255>;
+model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+alias FolderList = List<Folder, 256>;
+alias FolderIds = List<Id, 256>;
+model FolderPlace { session: Id; folder?: Id; }
+alias FolderPlaces = List<FolderPlace, 4096>;
+alias RowKey = NonBlankText<512>;
+alias RowKeys = List<RowKey, 4096>;
+alias PlacedSessions = List<Id, 4096>;
+model Folders { revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+alias FolderCreateTag = "create";
+model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+alias FolderRenameTag = "rename";
+model FolderRename { tag: FolderRenameTag; id: Id; name: FolderName; }
+alias FolderMoveTag = "move";
+model FolderMove { tag: FolderMoveTag; id: Id; parent?: Id; }
+alias FolderSortTag = "sort";
+model FolderSort { tag: FolderSortTag; parent?: Id; order: FolderIds; }
+alias FolderBindTag = "bind";
+model FolderBind { tag: FolderBindTag; id: Id; project?: FolderProject; }
+alias FolderFileTag = "file";
+model FolderFile { tag: FolderFileTag; sessions: PlacedSessions; folder?: Id; }
+alias FolderRemoveTag = "remove";
+model FolderRemove { tag: FolderRemoveTag; id: Id; }
+alias SortSessionsTag = "sort_sessions";
+model SortSessions { tag: SortSessionsTag; order: RowKeys; }
+alias SortRowsTag = "sort_rows";
+model SortRows { tag: SortRowsTag; order: RowKeys; }
+union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+model FolderAsk { operation: Id; change: FolderChange; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
@@ -176,7 +211,7 @@ model SteerTarget { prompt: Id; }
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; paused?: CallFlag; drafts?: Count; clear?: CallFlag; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

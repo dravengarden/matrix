@@ -1,3 +1,5 @@
+import { courseKey, trackCourse } from "../../courseDraft";
+import { newCmid } from "../../store/types";
 import type { CallApprovalDecision } from "../../callApproval";
 import {
   PERMISSION_CONFIRM_TIMEOUT_MS,
@@ -36,7 +38,7 @@ export interface AttentionAnswerPorts {
   answerCall: (request: CallAttention, decision: CallApprovalDecision) => Promise<boolean>;
   /** Queue the user's explicit follow-up for this exact session. Called only
    * after a confirmed decline; never borrow the current Prompt target. */
-  sendCourse: (sessionId: string, text: string) => Promise<void>;
+  sendCourse: (sessionId: string, text: string, capture?: string) => Promise<void>;
   confirmed: (request: Answerable) => void;
   abandoned?: ((request: Answerable) => void) | undefined;
   failedCourse: (sessionId: string, text: string, error: unknown) => void;
@@ -129,7 +131,9 @@ export function createAttentionAnswers(ports: AttentionAnswerPorts) {
   const complete = async (request: Answerable, course?: string): Promise<void> => {
     finishing.add(request.key);
     try {
-      if (course) await ports.sendCourse(request.owner.sessionId, course);
+      if (course) {
+        await ports.sendCourse(request.owner.sessionId, course, captureCourse(request, course));
+      }
       if (active) ports.confirmed(request);
     } catch (error) {
       // The decline already landed. Do not retry it (or the follow-up) as a
@@ -260,3 +264,13 @@ export function createAttentionAnswers(ports: AttentionAnswerPorts) {
 }
 
 export type AttentionAnswers = ReturnType<typeof createAttentionAnswers>;
+
+function captureCourse(request: Answerable, course: string): string | undefined {
+  if (request.kind !== "permission") return undefined;
+  const session = request.owner.sessionId;
+  const key = courseKey(session, request.item.requestId + ":" + request.item.seq);
+  if (!key) return undefined;
+  const capture = newCmid();
+  trackCourse(session, key, course, capture);
+  return capture;
+}

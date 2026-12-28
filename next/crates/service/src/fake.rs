@@ -344,6 +344,7 @@ impl Session {
             calls: None,
             commands: None,
             muted: None,
+            forked: None,
             title: self
                 .items
                 .first()

@@ -103,6 +103,66 @@ impl Joined {
     }
 }
 
+// The worker echoes only "accept". Resolve that receipt against the
+// person-authored form for this worker. Never guess between attempts.
+pub(super) fn confirmed(
+    tx: &Transaction<'_>,
+    session: &str,
+    worker: &str,
+    frame: &str,
+) -> Result<Option<String>> {
+    if !frame.contains("permission_resolved") {
+        return Ok(None);
+    }
+    let Ok(raw) = serde_json::from_str::<Value>(frame) else {
+        return Ok(None);
+    };
+    let event = &raw["frame"]["event"];
+    if event["event"] != "permission_resolved" || event["option_id"] != ACCEPT {
+        return Ok(None);
+    }
+    let Some(id) = event["request_id"].as_str() else {
+        return Ok(None);
+    };
+    let request = machine_link::question_key(id);
+    let mut q = tx.prepare(
+        "SELECT t.action, a.content, p.outcome FROM attempts p
+         JOIN link_targets t ON t.id=p.attempt_id
+         JOIN effects e ON e.effect_id=t.id JOIN log l ON l.receipt=e.receipt
+         JOIN service_answers a ON a.session=p.destination AND a.id=l.input_id
+         WHERE p.destination=? AND t.worker=? AND l.actor=?",
+    )?;
+    let mut rows = q.query((session, worker, key(session)))?;
+    let mut content = None;
+    while let Some(row) = rows.next()? {
+        let machine_link::Action::Permission {
+            request: asked,
+            option,
+            ..
+        } = serde_json::from_slice(row.get_ref(0)?.as_blob()?)?
+        else {
+            continue;
+        };
+        if asked != request {
+            continue;
+        }
+        if let Some(outcome) = row.get::<_, Option<Vec<u8>>>(2)?
+            && matches!(
+                a::decode::<a::Outcome>(&outcome)?,
+                a::Outcome::NotWritten(_)
+            )
+        {
+            continue;
+        }
+        let text: String = row.get(1)?;
+        if split(&option).1 != Some(text.as_str()) || content.is_some() {
+            return Ok(None);
+        }
+        content = Some(text);
+    }
+    Ok(content)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -156,6 +156,12 @@ impl View {
             .clone()
             .unwrap_or_else(|| format!("unbound-start-{}", self.binding.epoch))
     }
+    /// The conversation a later worker can continue or copy.
+    pub fn thread_id(&self) -> Option<&str> {
+        self.native
+            .as_deref()
+            .filter(|id| self.materialized && !id.trim().is_empty())
+    }
     pub fn missing_conversation(&self) -> bool {
         self.conversation
             && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
@@ -177,7 +183,7 @@ impl View {
         self.conversation |= materialized;
     }
 
-    pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+    pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot, ended: bool) {
         self.steer_turn = s.current_turn_id.clone().filter(|_| {
             s.supports_current_turn
                 && !s.drain_requested
@@ -200,7 +206,7 @@ impl View {
         };
         self.end_refusal = if s.state == machine_wire::WorkerState::Starting {
             Some("session is starting")
-        } else if !s.pending_permissions.is_empty() {
+        } else if !ended && !s.pending_permissions.is_empty() {
             Some("session is waiting for a permission decision")
         } else if pins != Some(0) {
             Some("session has background work in progress")
@@ -238,6 +244,8 @@ impl View {
                 let mut l = l.clone();
                 l.provider_behavior
                     .clone_from(&self.binding.launch.provider_behavior);
+                // Only the start names it. The ledger of the session keeps it.
+                l.native_fork = None;
                 l == self.binding.launch
             })
     }

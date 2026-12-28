@@ -22,6 +22,7 @@ pub(super) fn observe(w: &mut WorkerSnapshot, e: &Event) {
         }
         Event::TurnEnded { turn_id, .. } if w.current_turn_id.as_ref() == Some(turn_id) => {
             w.current_turn_id = None;
+            w.pending_permissions.clear();
             if w.state == WorkerState::Busy {
                 w.state = WorkerState::Running;
             }

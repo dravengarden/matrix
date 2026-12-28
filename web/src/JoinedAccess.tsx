@@ -1,6 +1,7 @@
 import { useState, useSyncExternalStore } from "react";
 import { Button, Typography } from "@mui/material";
 import { authNavigationReady } from "./authNavigation";
+import { newServiceOnly } from "./service/serviceFunctions";
 
 function subscribe(change: () => void) {
   window.addEventListener("matrix-new-access", change);
@@ -14,6 +15,8 @@ function access() {
 export function JoinedAccess() {
   const state = useSyncExternalStore(subscribe, access, () => undefined);
   const [phase, setPhase] = useState<"idle" | "waiting" | "failed">("idle");
+  // Beside the old service only. Alone, the page has its connection mark and lock.
+  if (newServiceOnly()) return null;
   if (state === "away") {
     return <Typography variant="caption" role="status">New service cannot be reached</Typography>;
   }

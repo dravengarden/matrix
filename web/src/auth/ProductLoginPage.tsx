@@ -31,6 +31,7 @@ import { loginMethodLabel } from "./productReauthMethods";
 import { ExternalSignInButton } from "./ExternalSignInButton";
 import { CardeaPasskeyAction, CardeaShieldIcon } from "./CardeaPasskeyAction";
 import { SegmentedTabs } from "../SegmentedTabs";
+import { lastSignInAnswer } from "../service/signInAnswer";
 
 export type OidcLoginContext = {
   kind: "oidc";
@@ -272,7 +273,7 @@ export function ProductLoginPage({
   const [password, setPassword] = useState("");
   const [confirm, setConfirm] = useState("");
   const [setupToken, setSetupToken] = useState("");
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(lastSignInAnswer);
   const [nativeBrowserUnavailable, setNativeBrowserUnavailable] = useState(
     false,
   );

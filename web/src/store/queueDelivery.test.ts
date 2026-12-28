@@ -925,3 +925,29 @@ test("a joined refusal survives a reload and a later move into retained text", a
     qClients.delete(joined);
   }
 });
+
+test("a person can consider an earlier message longer than a local save", async () => {
+  queue();
+  const decision = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const work = mutateQueueDurably(sessionId, "addQueue", { row: {
+    id: "opt-" + cmid, cmid, text: "new words", attachments: [],
+  } }, cmid, async () => {
+    const preview = queuePreviews.get(sessionId)?.get(cmid);
+    if (!preview) throw new Error("no preview");
+    preview.deciding = true;
+    commitQueue(sessionId);
+    entered.resolve();
+    await decision.promise;
+    preview.deciding = false;
+    commitQueue(sessionId);
+  });
+  await entered.promise;
+  clock.advance(COMMITTING_STALL_MS * 2);
+  expect(qStatus.get(cmid)).toBe("committing");
+  expect(sent).toEqual([]);
+  decision.resolve();
+  await work;
+  expect(sent).toHaveLength(1);
+  expect(sent[0]).toMatchObject({ type: "submit", text: "new words", session_id: sessionId });
+});
