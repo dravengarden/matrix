@@ -376,6 +376,9 @@ fn choices(
     if cfg.message_document {
         list["message_document"] = json!(true);
     }
+    if cfg.conversation_pages {
+        list["conversation_pages"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }

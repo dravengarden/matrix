@@ -31,6 +31,8 @@ pub struct Config {
     pub(super) message_pins: bool,
     #[serde(default)]
     pub(super) message_document: bool,
+    #[serde(default)]
+    pub(super) conversation_pages: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,

@@ -21,6 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | "message_document"
+  | "conversation_pages"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -97,7 +98,7 @@ export const SERVICE_RULES = {
   "message.document": { scope: "session", offer: "message_document" },
   "message.pin": { scope: "session", offer: "message_pins" },
   "conversation.branches": session,
-  "conversation.pages": session,
+  "conversation.pages": { scope: "session", offer: "conversation_pages" },
   // One row of the session list
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
@@ -153,7 +154,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
