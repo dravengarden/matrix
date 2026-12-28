@@ -347,6 +347,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
   if (offers.has("maintain") && path === "/v1/settings/maintenance") {
     return json({ machines: [{ machine: "fixture", connected: true, since_ms: 1, maximum: 4, used: 1 }] });
@@ -380,6 +381,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
@@ -595,6 +597,15 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async evaluate(context, url, phone) {
+    const page = await opened(context, url, phone, ["evaluate"]);
+    if (phone) await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "evals" } }));
+    });
+    else await page.evaluate(() => { location.hash = "evals"; });
+    await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/evals"));
+  },
   async observeSessions(context, url, phone) {
     const page = await opened(context, url, phone, ["observe"]);
     await page.evaluate(() => {

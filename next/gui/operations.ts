@@ -1,3 +1,4 @@
+import { evaluateSessions } from "./evals.ts";
 import { diagnostics } from "./diagnostics.ts";
 import { maintenance, type Located } from "./maintenance.ts";
 import { decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
@@ -17,6 +18,12 @@ export async function operationalRead(request: Request, call: Call, list?: () =>
     if (data instanceof Refusal) throw new Error("Invalid snapshot");
     return data;
   };
+  if (path.startsWith("/api/evals/")) {
+    if (!(await read("evals")).about) throw new Error("Unavailable");
+    const sessions = await list?.();
+    if (!sessions) throw new Error("Disconnected");
+    return evaluateSessions(url, sessions, Date.now());
+  }
   if (path === "/api/logs" || path.startsWith("/api/logs/") ||
     path === "/api/observability/overview" || path === "/api/observability/ui-anomalies") {
     if (!(await read("observability")).about) throw new Error("Unavailable");

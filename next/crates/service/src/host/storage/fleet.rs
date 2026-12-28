@@ -53,6 +53,9 @@ pub(in crate::host::storage) fn routes(
             })
         })
     };
+    if cfg.settings_evals {
+        api = api.merge(access("/v1/settings/evals"));
+    }
     if cfg.settings_observability {
         api = api.merge(access("/v1/settings/observability"));
     }

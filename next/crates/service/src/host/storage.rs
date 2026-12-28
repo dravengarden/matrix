@@ -370,6 +370,9 @@ fn choices(
     if cfg.settings_observability {
         list["settings_observability"] = json!(true);
     }
+    if cfg.settings_evals {
+        list["settings_evals"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }

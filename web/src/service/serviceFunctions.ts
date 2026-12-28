@@ -19,6 +19,7 @@ type SettingsOffer =
   | "settings_upgrades"
   | "settings_maintenance"
   | "settings_observability"
+  | "settings_evals"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -122,7 +123,7 @@ export const SERVICE_RULES = {
   "page.documents": page,
   "page.drafts": page,
   "page.undo": page,
-  "page.evals": page,
+  "page.evals": { scope: "page", offer: "settings_evals" },
   "settings.agents": page,
   "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": { scope: "page", offer: "settings_machines" },

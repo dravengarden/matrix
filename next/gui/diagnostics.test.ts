@@ -23,3 +23,17 @@ test("logs page by stable identity and omit free text even in detail and inciden
     expect(await reply.text()).not.toContain("private");
   }
 });
+
+import { evaluateSessions } from "./evals.ts";
+test("Evals uses real cohorts and withholds unsupported or empty estimates", async () => {
+  const get = (path: string) => evaluateSessions(new URL("https://example.test/api/evals/" + path), rows, 300);
+  expect(await get("metric?window=1d").json()).toMatchObject({ summary: { estimate: 1, n_units: 2 } });
+  expect(await get("metric?provider=other").json()).toMatchObject({ summary: { estimate: null, n_units: 0 } });
+  expect(await get("compare?a_window=1d&b_window=7d").json()).toMatchObject({ shared_units: 2 });
+  expect(get("metric?metric=missing").ok).toBe(false);
+  for (const name of ["registry","overview","health","drilldown","exemplars"]) {
+    const response = get(name);
+    expect(response.ok).toBe(true);
+    expect(await response.text()).not.toContain("private");
+  }
+});
