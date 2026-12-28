@@ -8,7 +8,7 @@ export const bundle = process.env["BUNDLE_TEST"] === "1";
 export const remote = "https://localhost:34871";
 export const missing = "https://unresolvable.invalid";
 export const fonts = { ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf" };
-export const scenarios = ["normal", "dns", "hang", "404", "content", "swapped", "old", "header", "cors", "live", "fast"];
+export const scenarios = ["normal", "privacy", "unlisted", "dns", "hang", "404", "content", "swapped", "old", "header", "cors", "live", "fast"];
 export let fault = "";
 export const edgeRequests: string[] = [];
 const violations: string[] = [];
@@ -37,6 +37,7 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
     if (offline()) return void answer.destroy();
     const path = ask.url ?? "";
     if (ask.headers.cookie || ask.headers.authorization || ask.headers.referer ||
+        ask.headers["x-session-token"] || path.includes("n-second") ||
         ask.headers.origin !== site || !/^\/assets\/[\w.@-]+$/.test(path)) {
       violations.push(path);
       return void answer.destroy();

@@ -321,6 +321,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json(answer, status);
   }
   const file = path === "/" ? "/index.html" : normalize(path);
+  if (bundle && file === "/assets/unlisted-12345678.js")
+    return void reply.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.unlisted = true;");
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
   if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
@@ -483,11 +485,39 @@ const cases: Readonly<
       if (name === "live") return;
       assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
       if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
-      if (name === "normal" || name === "fast") {
+      if (["normal", "fast", "privacy", "unlisted"].includes(name)) {
         assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
         assert(!requests.some((p) => p.startsWith("/assets/main-")));
       } else {
         assert(requests.some((p) => p.startsWith("/assets/adapter-")));
+      }
+      if (name === "content") assert.equal(await page.evaluate(() => "corrupt" in globalThis), false);
+      if (name === "unlisted") {
+        const path = "/assets/unlisted-12345678.js";
+        const refused = await page.evaluate(async (path) => {
+          const script = document.createElement("script");
+          script.src = path;
+          const failed = new Promise<boolean>((done) => {
+            script.onload = () => done(false);
+            script.onerror = () => done(true);
+          });
+          document.head.append(script);
+          return (await failed) && !("unlisted" in globalThis) && !(await caches.match(path));
+        }, path);
+        assert(refused && !edgeRequests.includes(path) && !requests.includes(path));
+      }
+      if (name === "privacy") {
+        const path = await page.evaluate(async () => {
+          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
+          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
+          if (!path) throw new Error("Expected a lazy font");
+          const response = await fetch(path + "?session=n-second&token=fixture", {
+            credentials: "include", headers: { Authorization: "Bearer fixture", "X-Session-Token": "fixture" },
+          });
+          await response.arrayBuffer();
+          return path;
+        });
+        assert(edgeRequests.includes(path));
       }
       if (name === "normal") {
         // A cached file with a valid MIME type but the wrong bytes is unusable.
