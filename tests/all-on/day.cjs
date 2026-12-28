@@ -211,6 +211,10 @@ module.exports = async ({
     await pause(1600);
     await until(async () => !!(await N.sum(F)).session, "reconnect", 60000);
     await say(F, "after-cut-" + n);
+    // A service receipt can arrive before the browser has restored its watch.
+    await Promise.all([p, second.pages()[0]].map((view) =>
+      view.waitForFunction((id) => window.matrixRepository?.(id) === true, F, { timeout: 40000, polling: 500 }),
+    ));
     assert.equal((await api({ tag: "drafts", session: F })).items[0].text, "draft-one");
     samples["after" + n] = await N.ctl("memory");
     console.log("RSS", n, JSON.stringify(samples["after" + n]));
@@ -463,11 +467,13 @@ module.exports = async ({
       200,
     );
   });
+  let revoking;
   if (approve)
     await step("fresh sign in and sign out everywhere", async () => {
       await approve();
       const grants = await page("/api/auth/sessions");
       assert(grants.sessions.length >= 2);
+      revoking = e.bad.length;
       const status = await p.evaluate(
         async () => (await fetch("/auth/sign-out-all", { method: "POST" })).status,
       );
@@ -486,6 +492,7 @@ module.exports = async ({
     errors,
     http: e.bad,
     activityConflicts: e.conflicts,
+    revoking,
     direct: N.refusals,
     timings,
     samples,
@@ -504,10 +511,10 @@ module.exports = async ({
   const stale = conflicts.length === e.conflicts.length &&
     e.conflicts.every((state) => state === "ended" || state === "ending");
   const unexpected = e.bad.filter(
-    ([code, , path]) =>
+    ([code, , path], index) =>
       !(stale && code === 409 && path === "/v1/activity") &&
       !(code === 428 && path === "/auth/sign-out-all") &&
-      !(code === 401 && path === "/v1/me" && approve),
+      !(code === 401 && revoking !== undefined && index >= revoking && path.startsWith("/v1/")),
   );
   if (unexpected.length || N.refusals.some(([code]) => code !== 429))
     throw Error("unexpected HTTP refusal, see observations");
