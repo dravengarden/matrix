@@ -415,15 +415,11 @@ impl SignIn {
         {
             return Err(StatusCode::PRECONDITION_REQUIRED);
         }
-        inner
+        let others = inner
             .persons
-            .end_approvals(&inner.config.issuer, &subject, now)
+            .remove_others(&key, &inner.config.issuer, &subject, (inner.clock)())
             .map_err(|_| unavailable)?;
         inner.starts().pending.clear();
-        let (others, unresolved) = inner
-            .persons
-            .remove_others(&key, &inner.config.issuer, &subject)
-            .map_err(|_| unavailable)?;
         if !clear() {
             return Err(unavailable);
         }
@@ -431,6 +427,7 @@ impl SignIn {
             .persons
             .remove(scope, token)
             .map_err(|_| unavailable)?;
+        let unresolved = others.unresolved;
         let mut response = if unresolved == 0 {
             StatusCode::NO_CONTENT.into_response()
         } else {
@@ -446,7 +443,7 @@ impl SignIn {
         };
         response.headers_mut().insert(
             "x-matrix-revoked",
-            HeaderValue::from(others + u64::from(current)),
+            HeaderValue::from(others.removed + u64::from(current)),
         );
         response.headers_mut().append(
             header::SET_COOKIE,
