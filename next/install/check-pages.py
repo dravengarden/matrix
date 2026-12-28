@@ -1,4 +1,5 @@
 """Check assembled release inputs before copying them to the store output."""
+import base64
 import hashlib
 import json
 import re
@@ -29,6 +30,19 @@ def check(root, joined):
         assert f'data-old="off" data-main="{main}"' in html
         assert 'navigator.serviceWorker.register("/sw.js")' in html
         assert worker.index('url.pathname.startsWith("/api/")') < worker.index("importScripts(")
+    if 'name="matrix-bundle"' in html:
+        origin, = re.findall(r'<meta name="matrix-bundle" content="([^"]+)">', html)
+        assert worker.startswith(f"// bundle {origin}\n")
+        block, = re.findall(r'<script type="application/json" id="bundle-hashes">([^<]+)</script>', html)
+        assert block in worker
+        hashes = json.loads(block)
+        assert hashes == {
+            "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
+            for file in (root / "assets").iterdir()
+        }
+        for tag, path in re.findall(r'(<(?:link|script) [^>]*?(?:href|src)="(/assets/[^"]+)"[^>]*>)', html):
+            assert f' integrity="sha256-{hashes[path]}"' in tag and "crossorigin" in tag
+        assert f'data-integrity="sha256-{hashes[main]}"' in html
     return int(generation), main, adapter
 
 

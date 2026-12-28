@@ -63,6 +63,8 @@
     const line = heardWithin(QUIET_MS);
     const build = document.querySelector('meta[name="cowboy-web-build"]')?.content;
     const cache = "caches" in window && build ? await caches.open(build + "-assets") : undefined;
+    const manifest = document.getElementById("bundle-hashes");
+    const hashes = manifest && JSON.parse(manifest.textContent);
     const files = [document.querySelector("script[data-main]")?.src]
       .concat([...document.querySelectorAll("script[data-main]")].map((it) => it.dataset.main))
       .concat([...document.querySelectorAll("link[rel=modulepreload]")].map((it) => it.href))
@@ -72,7 +74,9 @@
       if (have.has(url.pathname)) return;
       if (!(await cache?.match(url.pathname))) {
         const again = navigator.serviceWorker?.controller ? `?start=${Date.now()}` : "";
-        const response = await fetch(url.pathname + again, { cache: "reload", credentials: "omit" });
+        if (hashes && !hashes[url.pathname]) throw new Error("Unknown file.");
+        const integrity = hashes ? "sha256-" + hashes[url.pathname] : "";
+        const response = await fetch(url.pathname + again, { cache: "reload", credentials: "omit", integrity });
         if (!response.ok) throw new Error("No such file.");
         const reader = response.body.getReader();
         const parts = [];
