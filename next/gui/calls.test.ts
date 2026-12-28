@@ -190,7 +190,7 @@ test("the calls of a session come from the list, the reply from its history", as
   const foreign = { ...child, session: "n-other", parent: "n-else", call: { ...call, id: "c-other" } };
   f.data.sessions = [parent, child];
   await f.connect();
-  expect((await f.line.calls({ session: "n-parent" })).status).toBe(409);
+  expect((await f.line.calls({ session: "n-parent" })).status).toBe(404);
   f.data.sessions = [seen, child, done, foreign];
   await f.connect();
   const list = rows(obj(await (await f.line.calls({ session: "n-parent" })).json())["calls"]);

@@ -87,7 +87,7 @@ export async function answerCalls(
 ): Promise<Response> {
   const { call, session } = asked;
   if (rows.find((row) => row.session === session)?.calls !== true)
-    return refuse(409, "Calls are not available here");
+    return refuse(404, "Calls are not available here");
   const calls = rows.filter(
     (row): row is Called => row.call !== undefined && row.parent === session && row.session !== session,
   );
