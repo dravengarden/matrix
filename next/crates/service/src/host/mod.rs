@@ -119,7 +119,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(
-        page::mount(router, &cfg.page)?,
+        page::mount(router, cfg)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
     ))

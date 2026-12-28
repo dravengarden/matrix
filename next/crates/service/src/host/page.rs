@@ -98,8 +98,17 @@ fn collect(root: &Path, dir: &str, files: &mut Files) -> Result<()> {
     Ok(())
 }
 
-pub(super) fn validate(root: &Path) -> Result<()> {
-    files(root).map(drop)
+pub(super) struct Index {
+    root: std::path::PathBuf,
+    files: Files,
+}
+
+pub(super) fn index(root: &Path) -> Result<Index> {
+    let root = root.canonicalize()?;
+    Ok(Index {
+        files: files(&root)?,
+        root,
+    })
 }
 
 fn files(root: &Path) -> Result<Files> {
@@ -121,12 +130,21 @@ fn files(root: &Path) -> Result<Files> {
     Ok(files)
 }
 
-pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
-    let root = page.canonicalize()?;
-    for (name, file) in files(&root)? {
+pub(super) fn mount(mut router: Router, cfg: &super::Config) -> Result<Router> {
+    // Mount exactly the files validated at startup. Each read still verifies
+    // the open file against its registered device and inode.
+    let fresh;
+    let index = match &cfg.assets {
+        Some(saved) if saved.root == cfg.page.canonicalize()? => saved,
+        _ => {
+            fresh = index(&cfg.page)?;
+            &fresh
+        }
+    };
+    for (name, &file) in &index.files {
         // The directory can include many icons and chunks. Load only the
         // requested file, using the registered path, never the request URI.
-        let path = root.join(&name);
+        let path = index.root.join(name);
         let asset = get(move || async move {
             let bytes = tokio::task::spawn_blocking(move || file.read(&path))
                 .await
