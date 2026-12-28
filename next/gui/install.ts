@@ -1,3 +1,6 @@
+import { pageRequest } from "./pages.ts";
+import { transcriptLink } from "./fileLinks.ts";
+import { ReviewState } from "./reviewState.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -5,18 +8,18 @@ import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
-import { documents } from "./documents.ts";
+import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
+import { resources } from "./resources.ts";
+import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
-import { pins } from "./pins.ts";
-import { side } from "./side.ts";
-import { activity } from "./activity.ts";
+import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
@@ -110,6 +113,7 @@ function publish(next: Access, finishReply = false): void {
     uploads.close();
     uploads = new Attachments();
     offerRead(undefined);
+    reviewState = new ReviewState();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -203,8 +207,11 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
   switch (req.method + " " + path) {
     case "POST /api/cards/query": {
       const asked: unknown = await req.json();
-      return record(asked) && asked["describe"] === "domains" ? Response.json("agent") : undefined;
+      if (choice === undefined) await readChoice(req.signal).catch(() => false);
+      return resources(asked, choice, call, req.signal).catch(() => no("Resource unavailable."));
     }
+    case "GET /api/admission/profiles":
+      return Response.json({ profiles: [] });
     case "GET /api/project-policies":
       return Response.json({
         schema: 1,
@@ -244,7 +251,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (req.method === "GET")
     switch (path) {
       case "/api/pinned-docs":
-        return documents(call, req);
+        if (choice === undefined) await readChoice(req.signal).catch(() => false);
+        return record(choice) && choice["documents"] === true ? documents(call, req) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -257,6 +265,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (dashboardPath(path)) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
+    if (response) return response;
+  }
   const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
@@ -442,6 +455,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
+  if (document) return document;
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -463,6 +478,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "new": {
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (taskMethod(decodeURIComponent(url.pathname))) {
+        if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
+        const report = await tasks(req, call, matrix.children);
+        if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
+          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+        return report;
+      }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
@@ -477,6 +499,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "hibernate") {
+        if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
+        const result = await matrix.manage(session, { kind: "hibernate" });
+        return result.state === "done"
+          ? new Response(null, { status: 204 })
+          : no(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+      }
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
@@ -490,6 +519,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
       }
       try {
+        const page = pageRequest(parts.join("/"), url.searchParams);
+        if (page) {
+          if (!record(choice) || choice["conversation_pages"] !== true) return no("Pages unavailable", 409);
+          const answer = await matrix.pages(page, req.signal);
+          return answer ? Response.json(answer) : no("Question unavailable", 404);
+        }
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
@@ -509,9 +544,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixActivity: activity(call) });
-Object.assign(globalThis, { matrixSide: side(call) });
-Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
@@ -529,6 +561,7 @@ const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
 
+let reviewState = new ReviewState();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -552,6 +585,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
+    undefined, undefined, undefined, reviewState,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -740,13 +774,20 @@ class Line extends EventTarget {
           // While the old server exists, titles, order, folders and Machines come from there.
           const shared =
             message["type"] === "machines" ||
-            (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+            (message["type"] === "sync_patch" && !/^(queue|mobile-review):/.test(String(message["state"])));
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },
         offers.finally(() => this.#answered()),
       );
       this.#connected();
+      const current = choice;
+      if (!migrating && record(current) && current["settings_machines"] === true) {
+        void snapshot("machines", call, this.#end.signal).then(rows => {
+          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
+          this.#matrix.offer({ ...current, machine_rows: rows });
+        }).catch(() => undefined);
+      }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
       this.#heard = Date.now();
@@ -852,6 +893,8 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    document.addEventListener("click", event => transcriptLink(event,
+      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

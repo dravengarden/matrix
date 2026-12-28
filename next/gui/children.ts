@@ -13,7 +13,7 @@ export function childPath(path: string): "GET" | "POST" | undefined {
 type Target = { position: number; worker: string; sequence: number };
 
 export class Children {
-  readonly #seen = new Map<string, Target>();
+  readonly #seen = new Map<string, Target & { session: string }>();
   readonly #call: Call;
   constructor(call: Call) {
     this.#call = call;
@@ -27,7 +27,16 @@ export class Children {
       const oldest = this.#seen.keys().next();
       if (!oldest.done) this.#seen.delete(oldest.value);
     }
-    this.#seen.set(key, target);
+    this.#seen.set(key, { session, worker: target.worker, sequence: target.sequence, position: target.position });
+  }
+  // Activity positions are local to a worker. Never merge by title or by
+  // transcript position, which can belong to a different worker generation.
+  assignments(session: string, worker: string): ReadonlySet<number> {
+    const positions = new Set<number>();
+    for (const target of this.#seen.values()) {
+      if (target.session === session && target.worker === worker) positions.add(target.sequence);
+    }
+    return positions;
   }
   async stop(session: string, child: unknown): Promise<void> {
     if (typeof child !== "string") throw new Error("Missing child");

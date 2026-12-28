@@ -150,7 +150,7 @@ test("changes since the last commit or the start, and the diff of one", async ()
   });
   const [list, manifest] = await Promise.all([read("changes"), read("manifest")]);
   expect(await list?.json()).toMatchObject({
-    changes: [{ path: "new.rs", oldPath: "old.rs", fingerprint: "m1", additions: 2, staged: false }],
+    changes: [{ path: "new.rs", oldPath: "old.rs", fingerprint: "m1", additions: 2, staged: false, unstaged: true }],
     comparisons: [{ reference: start }],
     defaultComparison: start,
     hiddenCount: 1,
@@ -158,7 +158,7 @@ test("changes since the last commit or the start, and the diff of one", async ()
   expect(await manifest?.json()).toMatchObject({ changeCount: 1, revision: "v1" });
   // One answer served both.
   expect(asked).toEqual([["/v1/changes", { session: SESSION, base: false }]]);
-  expect(await (await read("changes", { comparison: start })).json()).toMatchObject({ comparison: start });
+  expect(await (await read("changes", { comparison: start })).json()).toMatchObject({ comparison: start, changes: [{unstaged:false}] });
   expect(asked[1]?.[1]).toEqual({ session: SESSION, base: true });
   const query = { path: "new.rs", comparison: start, context: "5", showWhitespace: "false" };
   expect(await (await read("diff", query)).json()).toMatchObject({
@@ -228,4 +228,20 @@ test("extension and repository requests share the Machine checkout limit", async
   const pages = await Promise.all(pending);
   expect(pages.map((page) => page.status)).toEqual([200,200,200]);
   expect(started).toBe(3);
+});
+
+test("content search uses visible text only, smart case, UTF-16 and reports a partial file", async () => {
+  const read = reader((path,ask) => {
+    if (path === "/v1/tree") return Response.json({entries:[
+      {name:"icon",directory:false},{name:"lib",directory:true},
+    ].filter(entry => !ask["path"] || !entry.directory).map(entry => ask["path"] ? {...entry,name:"a.txt"} : entry),truncated:false});
+    if (ask["path"] === "icon") return part({binary:true});
+    expect(ask["path"]).toBe("lib/a.txt");
+    return part({text:"X\n😀Foo.bar\nFooXbar",next:50});
+  });
+  const search = async (q:string) => (await read("content-search",{q})).json();
+  expect(await search("foo.bar")).toMatchObject({matches:[{path:"lib/a.txt",line:2,column:3}],filesScanned:1,filesSkipped:1,stopped:"bytes"});
+  expect(await search("FOO")).toMatchObject({matches:[]});
+  expect((await read("content-search",{q:""})).status).toBe(422);
+  expect(checkoutRead("/api/code/sessions/n-one/content-search")?.what).toBe("content-search");
 });
