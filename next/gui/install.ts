@@ -1,4 +1,6 @@
 import { pageRequest } from "./pages.ts";
+import { transcriptLink } from "./fileLinks.ts";
+import { ReviewState } from "./reviewState.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -6,7 +8,7 @@ import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
-import { documents } from "./documents.ts";
+import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
@@ -17,7 +19,6 @@ import { accountActionForPerson, settings, settingsOffers } from "./settings.ts"
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
-import { pins } from "./pins.ts";
 import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
@@ -111,6 +112,7 @@ function publish(next: Access, finishReply = false): void {
     uploads.close();
     uploads = new Attachments();
     offerRead(undefined);
+    reviewState = new ReviewState();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -256,7 +258,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (req.method === "GET")
     switch (path) {
       case "/api/pinned-docs":
-        return documents(call, req);
+        if (choice === undefined) await readChoice(req.signal).catch(() => false);
+        return record(choice) && choice["documents"] === true ? documents(call, req) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -470,6 +473,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     await waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
   }
+  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
+  if (document) return document;
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -519,6 +524,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "hibernate") {
+        if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
+        const result = await matrix.manage(session, { kind: "hibernate" });
+        return result.state === "done"
+          ? new Response(null, { status: 204 })
+          : no(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+      }
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
@@ -557,7 +569,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
@@ -575,6 +586,7 @@ const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
 
+let reviewState = new ReviewState();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -598,6 +610,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
+    undefined, undefined, undefined, reviewState,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -786,7 +799,7 @@ class Line extends EventTarget {
           // While the old server exists, titles, order, folders and Machines come from there.
           const shared =
             message["type"] === "machines" ||
-            (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+            (message["type"] === "sync_patch" && !/^(queue|mobile-review):/.test(String(message["state"])));
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },
@@ -905,6 +918,8 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    document.addEventListener("click", event => transcriptLink(event,
+      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

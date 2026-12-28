@@ -15,6 +15,8 @@ export class Actions {
   #options = false;
   uploads = false;
   drafts = false;
+  queueControl = false;
+  sendFirst = false;
   moveDraft = false;
   scheduleDraft = false;
   #compact = false;
@@ -36,6 +38,8 @@ export class Actions {
     this.#fork = record(offers) && offers["fork"] === true;
     this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
+    this.queueControl = record(offers) && offers["queue_control"] === true;
+    this.sendFirst = record(offers) && offers["send_first"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
     this.moveDraft = this.drafts && record(offers) && offers["move_draft"] === true;
     this.scheduleDraft = this.drafts && record(offers) && offers["schedule_draft"] === true;

@@ -64,6 +64,8 @@ async function capture(browser, phone, theme, i, screen) {
   const wait = (ms) => page.waitForTimeout(ms);
   const shot = async (name = screen) => {
     await wait(450);
+    if (name !== "update-arrival")
+      await page.locator("[data-transcript-viewport-restore]").waitFor({ state: "hidden" });
     await page.evaluate(() => document.fonts.ready);
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
     const path = base.replace("-" + screen + "-", "-" + name + "-");
@@ -124,14 +126,22 @@ async function capture(browser, phone, theme, i, screen) {
       await wait(450);
     };
     await ready();
-    if (screen === "markdown") await page.getByRole("table").first().waitFor({ timeout: 30000 });
+    if (["markdown", "conversation", "composer", "offline", "slow"].includes(screen))
+      await page.locator("table:visible").first().waitFor({ timeout: 30000 });
+    if (screen === "approval" || screen === "question") {
+      await page.getByText("Ask me", { exact: true }).first().waitFor();
+      await page.locator("[data-approval-target]:visible").first().waitFor();
+    }
     if (screen === "question") await page.getByText("SQLite", { exact: true }).first().waitFor();
     if (screen === "error") await page.getByText("Build failed").first().waitFor();
     if (screen === "notices") await page.getByText("Workspace changed").first().waitFor();
     if (screen === "running") await page.getByText("Running the checks").first().waitFor();
     if (!ids.has(screen)) await page.getByText("I read the file first.").first().waitFor();
     if (screen === "long") await page.getByText("Finished step 119").first().waitFor();
-    if (screen === "running" && !phone) await btn(/^Queue · messages waiting/).click();
+    if (screen === "running" && !phone) {
+      await shot("queue-closed");
+      await btn(/^Queue · messages waiting/).click();
+    }
     if (screen === "offline") {
       await context.setOffline(true);
       await page.evaluate(() => dispatchEvent(new Event("offline")));
@@ -177,8 +187,11 @@ async function capture(browser, phone, theme, i, screen) {
           await wait(900);
           await page.locator('[aria-label="row actions n-markdown"]').tap();
           await wait(900);
+        } else {
+          await page.locator('[data-desktop-item="n-markdown"]:visible').first().focus();
+          await page.keyboard.press("s");
         }
-        else await page.locator("[data-desktop-session-row]").nth(1).click({ button: "right" });
+        await page.getByRole("menu").first().waitFor();
       }
       if (screen === "create") await btn(phone ? "Create" : /^New session/i).click();
       if (screen.startsWith("settings")) {
@@ -265,6 +278,10 @@ async function capture(browser, phone, theme, i, screen) {
     }
     await page.mouse.move(0, 0);
     await shot();
+    if (screen === "running" && phone) {
+      await page.getByText("2 Queued Messages", { exact: true }).first().tap();
+      await shot("queue-open");
+    }
     console.log(
       prefix,
       i,

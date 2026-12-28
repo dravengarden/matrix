@@ -18,6 +18,7 @@ import {
   type T_FilePart,
   type T_Tree,
 } from "../crates/service/contract.generated.ts";
+import { contentSearch } from "./contentSearch.ts";
 import { extensionRead } from "./extensions.ts";
 import type { Found, Read, Service } from "./service.ts";
 
@@ -83,7 +84,7 @@ interface Picture {
 /** The addresses above, for a new session. Every other one stays refused. */
 export function checkoutRead(path: string): { session: string; what: string } | undefined {
   const found =
-    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-blob|file-raw|search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
+    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-blob|file-raw|search|content-search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
       path,
     );
   const session = found?.[1] ?? found?.[3];
@@ -190,6 +191,11 @@ export class Checkout {
         return await (what === "diff" ? this.#diff(question) : this.#changes(question));
       }
       if (!this.#offered(session).tree) return refuse(409, "Files are not available here");
+      if (what === "content-search") {
+        return await contentSearch(question.query,question.signal,
+          path => this.#directory(session,path,question.signal),
+          path => this.#part(question,path));
+      }
       if (what === "search") return await this.#search(question);
       if (what.endsWith("tree")) return await this.#tree(question);
       return await this.#file(question);
@@ -258,7 +264,9 @@ export class Checkout {
         ...(old === undefined ? {} : { oldPath: old }),
         status,
         staged: false,
-        unstaged: false,
+        // This checkout exposes a single working tree against HEAD, with
+        // no separately addressable index. Use the working-tree lane.
+        unstaged: comparison === null,
         fingerprint: mark,
         ...(added === undefined ? {} : { additions: added }),
         ...(removed === undefined ? {} : { deletions: removed }),
@@ -313,12 +321,16 @@ export class Checkout {
       : refuse(503, notice);
   }
 
+  #directory(session: string, path: string, signal: AbortSignal): Promise<T_Tree> {
+    const ask = decodeTreeAsk({ session, path });
+    if (ask instanceof Refusal) throw new Refused(404, "This name cannot be shown");
+    return this.#ask<T_Tree>("/v1/tree", ask, decodeTree, signal);
+  }
+
   async #tree({ session, what, query, signal }: Question): Promise<Response> {
     const artifact = what === "artifacts/tree";
     const path = query.get(artifact ? "root" : "path") ?? "";
-    const ask = decodeTreeAsk({ session, path });
-    if (ask instanceof Refusal) return refuse(404, "This name cannot be shown");
-    const tree = await this.#ask<T_Tree>("/v1/tree", ask, decodeTree, signal);
+    const tree = await this.#directory(session,path,signal);
     const within = path === "" ? "" : path + "/";
     const entries = tree.entries.map(({ name, directory }) =>
       artifact
