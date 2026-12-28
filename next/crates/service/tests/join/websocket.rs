@@ -1031,6 +1031,8 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
         assert_eq!(host.request(&path, None, &browser).await?.0, 404);
         cfg[format!("settings_{name}")] = json!(true);
     }
+    assert_eq!(host.request("/version", None, &browser).await?.0, 404);
+    cfg["settings_about"] = json!(true);
     let end = "/auth/sign-out-all";
     assert_eq!(host.request(end, Some(""), &browser).await?.0, 404);
     host.stop().await?;
@@ -1044,6 +1046,13 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
         assert_eq!(host.request(&path, None, &agent).await?.0, 403);
         assert_eq!(host.request(&path, None, &browser).await?.0, 200);
     }
+    assert_eq!(host.request("/version", None, &agent).await?.0, 403);
+    let (code, version) = host.request("/version", None, &browser).await?;
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&version)?["version"],
+        env!("CARGO_PKG_VERSION")
+    );
     for action in ["pause", "fence"] {
         let path = format!("/v1/settings/experiments/missing/{action}");
         assert_eq!(host.request(&path, Some("{}"), &browser).await?.0, 409);

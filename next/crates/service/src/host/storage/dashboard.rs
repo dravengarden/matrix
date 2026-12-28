@@ -132,6 +132,19 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
         }));
     }
     if cfg.settings_about {
+        // The page probes this address when it records its runtime identity.
+        api = api.route(
+            "/version",
+            get(|Extension(caller): Extension<Caller>| async move {
+                if !matches!(caller, Caller::Person { .. }) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                Ok((
+                    [(header::CACHE_CONTROL, "no-store")],
+                    Json(serde_json::json!({"version": env!("CARGO_PKG_VERSION")})),
+                ))
+            }),
+        );
         api = api.merge(read("/v1/settings/about", || {
             Ok(SettingsSnapshot {
                 about: Some(env!("CARGO_PKG_VERSION").into()),
