@@ -496,3 +496,61 @@ test("a lost draft order reply is unconfirmed and never resubmitted", async () =
   expect(result).toBe("unknown");
   expect(writes).toBe(1);
 });
+
+for (const loss of ["replace", "history", "wrong receipt"]) {
+  test("lease release after queued edit with lost " + loss, async () => {
+    const messages: Json[] = [];
+    const writes: Json[] = [];
+    let editing: unknown;
+    let item = waiting("a");
+    let cuts = loss === "history" ? 2 : 0;
+    const line = new Matrix(new Service(async (path, init) => {
+      const q: unknown = JSON.parse(String(init.body));
+      if (!record(q)) throw new Error("expected command");
+      if (path === "/v1/queue/lease") {
+        editing = q["action"] === "release" ? undefined : q["editing"];
+        return new Response(null, { status: 204 });
+      }
+      const page = { tag: "record", summary, items: [item], queue: { prompts: ["a"], editing } };
+      switch (q["tag"]) {
+        case "list": return Response.json({ tag: "listing", sessions: [summary] });
+        case "history":
+          if (cuts > 0 && writes.length) {
+            cuts--;
+            return new Response(null, { status: 502 });
+          }
+          return Response.json(page);
+        case "replace":
+          writes.push(q);
+          item = waiting("a", { text: q["text"] });
+          return loss === "history" ? accept(q) : new Response(null, { status: 502 });
+        case "lookup":
+          writes.push(q);
+          return Response.json({
+            tag: "lookup_result", operation: loss === "wrong receipt" ? "other" : q["operation"], record: page,
+          });
+        default: throw new Error("unexpected command");
+      }
+    }));
+    const lease = { type: "set_queue_editing", session_id: session, id: "a", token: "mine" };
+    await line.connect((event) => messages.push(event), { queue_lease: true });
+    try {
+      await line.receive(lease);
+      await Promise.all([
+        line.receive({ type: "edit_queued", session_id: session, id: "a", text: "saved",
+          content: [{ type: "text", text: "saved" }], cmid: "edit-one" }),
+        line.receive({ ...lease, id: null }),
+      ]);
+      const patches = messages.filter((m) => m["state"] === "queue:" + session);
+      const receipts = patches.filter((m) => JSON.stringify(m["confirmed"]) === '["edit-one"]');
+      expect(receipts).toHaveLength(loss === "wrong receipt" ? 0 : 1);
+      if (receipts.length) expect(receipts[0]).toMatchObject({ value: { queue: [{ id: "a", text: "saved" }] } });
+      expect(patches.at(-1)).toMatchObject({ value: { editing: null, queue: [{ id: "a", text: "saved" }] } });
+      expect(writes.map((q) => [q["tag"], q["operation"]])).toEqual([
+        ["replace", "edit-one"], ...(loss === "history" ? [] : [["lookup", "edit-one"]]),
+      ]);
+    } finally {
+      line.close();
+    }
+  });
+}

@@ -62,6 +62,7 @@ interface Known {
   position: number;
   projection: Projection;
   pending: Promise<void>;
+  savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
   record: T_RecordPage | undefined;
@@ -273,6 +274,7 @@ export class Matrix {
       position: 0,
       projection: new Projection(),
       pending: Promise.resolve(),
+      savedEdits: new Set(),
       notices: new Map(),
       record: undefined,
       drafts: NO_DRAFTS,
@@ -518,8 +520,9 @@ export class Matrix {
       record = await this.#history(record.summary.session);
       drafts = await this.#drafts(record.summary, opening);
     }
+    const saved = this.#known(record.summary.session).savedEdits;
     this.#version += 1;
-    return {
+    const patch = {
       type: "sync_patch",
       state: `queue:${record.summary.session}`,
       version: this.#version,
@@ -533,8 +536,12 @@ export class Matrix {
           ...drafts,
         ],
       },
-      confirmed,
+      confirmed: saved.size ? [...confirmed, ...saved] : confirmed,
     };
+    // Drain only after all reads succeeded. A lease update may be the first
+    // complete snapshot after a saved edit lost its history response.
+    saved.clear();
+    return patch;
   }
 
   #contexts(rows: readonly T_Summary[], send?: Send): void {
@@ -1473,14 +1480,25 @@ export class Matrix {
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
       if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
-      const result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
+      let result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
         if (typeof cmid === "string") {
           storage?.setItem(key, "1");
           this.#posted.add(key);
         }
       });
+      if (edit.kind === "replace" && result.state === "unclear") {
+        // A matching row alone could be another device's edit. Ask only
+        // for this operation's receipt, never repeat the replacement.
+        result = await editQueue(this.#service, session, record, { kind: "check", operation });
+      }
       if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
       if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+      if (message["type"] === "edit_queued" && result.state === "done") {
+        this.#known(session).savedEdits.add(operation);
+        const history = await this.#history(session).catch(() => this.#history(session));
+        this.#send?.(await this.#queue(history, []));
+        return;
+      }
       const confirmed = result.state === "done" && typeof cmid === "string" ? [cmid] : [];
       this.#send?.(await this.#queue(await this.#history(session), confirmed));
     });
