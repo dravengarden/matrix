@@ -903,6 +903,8 @@ mod projects;
 mod checkout;
 #[path = "files.rs"]
 mod files;
+#[path = "terminal.rs"]
+mod terminal;
 
 #[path = "trusted.rs"]
 mod trusted;

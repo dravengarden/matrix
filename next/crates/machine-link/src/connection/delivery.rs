@@ -753,10 +753,7 @@ impl<L: Ledger> Link<L> {
             i.send(machine_wire::MachineFrame::Command {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
-                    adapter: if matches!(
-                        &payload,
-                        machine_wire::AdapterPayload::Terminal { .. }
-                    ) {
+                    adapter: if matches!(&payload, machine_wire::AdapterPayload::Terminal { .. }) {
                         machine_wire::WorkspaceAdapter::Terminal
                     } else if matches!(
                         &payload,
