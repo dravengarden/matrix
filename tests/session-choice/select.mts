@@ -390,7 +390,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...later(),
         },
       ],
-      ...(offers.has("session_tools") ? {session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
@@ -685,6 +685,15 @@ const cases: Readonly<
     await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
     await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
     assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
+  },
+  async tierTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click();
+    await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
+    await until("preset policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
   },
   async memoryTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools","session_memory"]);

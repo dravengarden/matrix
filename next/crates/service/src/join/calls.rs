@@ -56,6 +56,7 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    pub(super) preset: Option<call_presets::Preset>,
     defaults: Option<(String, String, String)>,
     caller: String,
     operation: String,
@@ -96,6 +97,12 @@ impl Record {
         );
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
+            if create {
+                ensure!(
+                    self.preset == call_presets::read(tx, caller, target)?,
+                    "call preset changed"
+                );
+            }
         }
         ensure!(self.fence == Fence::read(tx, scope)?, "account changed");
         ensure!(
@@ -481,7 +488,18 @@ pub async fn invoke(
     } else {
         false
     };
+    let preset = if let Request::Create(c) = &request {
+        root.db
+            .read_with(|tx| call_presets::read(tx, &parent, &c.provider))?
+    } else {
+        None
+    };
+    ensure!(
+        preset.is_none() || root.session_tiers,
+        "session tier unavailable"
+    );
     let record = Record {
+        preset,
         defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
             let Principal::Person(owner) = &reg.owner else {
                 bail!("person required")

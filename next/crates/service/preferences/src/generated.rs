@@ -1216,6 +1216,10 @@ impl<'de> serde::Deserialize<'de> for SessionPolicy {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SessionRules {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_preset: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_preset: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_tools: Option<Flag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_recall: Option<Flag>,
@@ -1236,6 +1240,10 @@ impl<'de> serde::Deserialize<'de> for SessionRules {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            codex_preset: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            antigravity_preset: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             memory_tools: Option<Flag>,
             #[serde(default, deserialize_with = "present")]
             memory_recall: Option<Flag>,
@@ -1251,6 +1259,36 @@ impl<'de> serde::Deserialize<'de> for SessionRules {
             per_turn: Option<Count>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.codex_preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionRules.codex_preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.antigravity_preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionRules.antigravity_preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
 
         for value in wire.targets.as_slice() {
             if value.len() > 2 {
@@ -1300,6 +1338,8 @@ impl<'de> serde::Deserialize<'de> for SessionRules {
             }
         }
         Ok(Self {
+            codex_preset: wire.codex_preset,
+            antigravity_preset: wire.antigravity_preset,
             memory_tools: wire.memory_tools,
             memory_recall: wire.memory_recall,
             enabled: wire.enabled,

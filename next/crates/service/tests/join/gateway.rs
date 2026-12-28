@@ -412,3 +412,64 @@ async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for field in [
+        "settings_agents",
+        "session_tools",
+        "session_tiers",
+        "session_options",
+    ] {
+        v[field] = json!(true);
+    }
+    v["agent_calls"] = json!({"mode":"tasks"});
+    fs::write(&cfg, v.to_string())?;
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx|{
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS service_session_tools(session TEXT PRIMARY KEY, policy TEXT NOT NULL) STRICT;")?;
+        tx.execute("INSERT INTO service_session_tools VALUES('n-a',?)",[json!({"session":"n-a","provider":"codex","revision":1,"base":0,"rules":{"targets":["codex"],"codex_preset":"astra-6-3-medium"}}).to_string()])?;
+        Ok(())
+    })?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let reset = json!({"session":"n-a","change":{"session":"n-a","provider":"codex","base":0,"revision":1}});
+    assert_eq!(
+        host.request("/v1/session-tools", Some(&reset.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    let mut forged = task();
+    forged["preset"] = json!("astra-6-3-max");
+    assert_eq!(
+        ask(&mut ws, &g, invoke("calls.start", forged)).await?["state"],
+        "error"
+    );
+    let result = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(result["state"], "ok", "{result}");
+    let child = result["value"]["child"].as_str().context("child")?;
+    drop(ws);
+    host.stop().await?;
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.read_with(|tx|{
+        for (k,v) in [("model","gpt-6.3-astra"),("reasoning_effort","medium")]{
+            let value:String=tx.query_row("SELECT desired FROM service_options WHERE session=? AND name=? AND desired=initial",(child,k),|r|r.get(0))?;
+            assert_eq!(value,json!(v).to_string());
+        }
+        Ok(())
+    })
+}

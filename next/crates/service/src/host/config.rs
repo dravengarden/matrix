@@ -119,6 +119,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_tools: bool,
     #[serde(default)]
+    pub(super) session_tiers: bool,
+    #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
     pub(super) settings_usage: bool,
@@ -303,6 +305,10 @@ impl Config {
             "invalid Machine floor placement"
         );
         anthropic_machine(&cfg.floors)?;
+        ensure!(
+            !cfg.session_tiers || (cfg.tools_enabled() && cfg.session_options),
+            "session tiers require tools and worker options"
+        );
         ensure!(
             !cfg.session_memory
                 || (cfg.tools_enabled()

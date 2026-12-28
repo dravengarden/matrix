@@ -81,6 +81,7 @@ fn policy(
     tx: &Transaction<'_>,
     owner: &str,
     q: ToolRead,
+    tiers: bool,
     memory: bool,
     recent: bool,
 ) -> Result<SessionPolicy> {
@@ -138,6 +139,7 @@ fn policy(
             "unsupported override"
         );
     }
+    call_presets::validate(&row, &next, tiers, recent)?;
     validate_change(&row, &next, &base, memory, recent)?;
     next.revision += 1;
     tx.execute("INSERT INTO service_session_tools VALUES(?,?) ON CONFLICT(session) DO UPDATE SET policy=excluded.policy",
@@ -165,13 +167,15 @@ impl Joined {
                         ensure!(!root.db.needs_review(), "review required");
                         if q.change.is_some() {
                             auth.browser_edit(&headers, &subject, |recent| {
-                                root.db
-                                    .write_with(|tx| policy(tx, &subject, q, memory, recent()))
+                                root.db.write_with(|tx| {
+                                    policy(tx, &subject, q, root.session_tiers, memory, recent())
+                                })
                             })
                             .map_err(|_| anyhow::anyhow!("session authentication"))?
                         } else {
-                            root.db
-                                .read_with(|tx| policy(tx, &subject, q, memory, false))
+                            root.db.read_with(|tx| {
+                                policy(tx, &subject, q, root.session_tiers, memory, false)
+                            })
                         }
                     })
                     .await

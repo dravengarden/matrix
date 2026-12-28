@@ -366,6 +366,9 @@ fn choices(
     let agent_settings = agents::settings(cfg, routes);
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
+        if cfg.session_tiers {
+            list["session_tiers"] = json!(true);
+        }
         if cfg.session_memory {
             list["session_memory"] = json!(true);
         }
@@ -755,6 +758,7 @@ pub(super) fn connect(
     }
     service.notices = notices;
     service.settings_agents = cfg.settings_agents;
+    service.session_tiers = cfg.session_tiers;
     service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),

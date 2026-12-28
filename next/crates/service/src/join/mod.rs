@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+mod call_presets;
 pub mod calls;
 mod calls_notice;
 mod direct;
@@ -106,6 +107,7 @@ pub struct Joined {
     selected: Option<String>,
     directory_root: bool,
     pub(crate) settings_agents: bool,
+    pub(crate) session_tiers: bool,
     pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
@@ -233,6 +235,7 @@ impl Joined {
             selected: None,
             directory_root: false,
             settings_agents: false,
+            session_tiers: false,
             settings_integration: false,
             roots: Default::default(),
             projects: None,
@@ -637,7 +640,16 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let initial = if let Request::Create(c) = request {
-            self.creation_options(&caller, reg, c)?
+            let mut initial = self.creation_options(&caller, reg, c)?;
+            if let Some(preset) = call.as_ref().and_then(|r| r.preset) {
+                ensure!(
+                    self.session_options
+                        && self.provider_kinds.get(&reg.digest) == Some(&preset.kind()),
+                    "target worker unavailable"
+                );
+                preset.apply(&mut initial);
+            }
+            initial
         } else {
             Default::default()
         };
