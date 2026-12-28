@@ -2073,6 +2073,21 @@ const cases: Readonly<
     await said(page, phone, text);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
   },
+  async longCreateTitle(context, url, phone) {
+    const page = await opened(context, url, phone, ["rename"]);
+    const form = await creation(page, phone);
+    const title = form.getByRole("textbox", { name: "Title", exact: true });
+    await title.fill("x".repeat(161));
+    commands = [];
+    await form.getByRole("button", { name: START }).click();
+    await form.getByText(/session title of at most 160/i).waitFor();
+    assert.equal(await title.inputValue(), "x".repeat(161));
+    assert(!commands.some(row => row["tag"] === "create"));
+    await title.fill("x".repeat(160));
+    await form.getByRole("button", { name: START }).click();
+    await until("corrected title", () => commands.some(row => row["tag"] === "create"));
+    assert.deepEqual(commands.filter(row => row["tag"] === "create").map(row => row["title"]), ["x".repeat(160)]);
+  },
   async offlineSteerReload(context, url, phone) {
     start(["liveTurn"]);
     const id = "n-first";
