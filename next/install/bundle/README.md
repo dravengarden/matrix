@@ -16,6 +16,29 @@ without credentials, redirects, query strings or referrer. It discards the
 remote headers, checks the complete bytes and retries locally after a bad
 response or three seconds. A failed host gets a minute to recover. If no
 worker controls the page, the browser uses the local service directly.
+The service binds the page manifest at startup and hashes each asset read
+before replying. Only the worker policy allows connections to the static
+origin. Entry scripts and preloads carry browser integrity attributes.
+
+## Security checks before release
+
+An independent reviewer from the other model family must include a security
+section before activation. Keep delivery off while any security finding
+remains open. Latency and recovery never justify skipping verification.
+
+- The service page and worker carry the same SHA-256 list. Unknown names
+  trigger a fresh request for the service index. Without a trusted hash
+  the worker refuses the request. The static host cannot supply hashes.
+- Lazy modules, fonts, cache hits and fallback responses pass through the
+  same digest check. The recovery loader also supplies the page digest.
+- The publisher admits only declared files with matching bytes. Earlier
+  pages cannot extend the set. The publishing identity needs no service
+  account, machine access or SSH forwarding. Keep host access independent.
+- The browser fixture tests changed, exchanged and previous-release
+  script bytes separately. It also requests an unknown executable and a
+  lazy font with synthetic credentials, a private query and a session URL.
+  The second server rejects these details if they arrive.
+
 An already installed older worker can finish its update from the local
 service before the new worker takes control.
 
@@ -28,7 +51,7 @@ carried files. Keep store roots for the last 30 pages.
 Run only on the designated publishing machine with Wrangler on PATH and the
 approved profile selected. Use the immutable page directory to be installed.
 The live page and earlier pages can also be supplied as additional arguments,
-newest first. Use a fresh receipt directory for each release.
+newest first, if already included in the assembled manifest. Use a fresh receipt directory for each release.
 
 ```sh
 python3 "$repo/next/install/bundle/publish.py" "$ASSET_ORIGIN" "$PAGE_ORIGIN" "$PAGE"

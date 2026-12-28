@@ -72,7 +72,9 @@
     const one = async (file) => {
       const url = new URL(file, location.origin);
       if (have.has(url.pathname)) return;
-      if (!(await cache?.match(url.pathname))) {
+      // In verified releases a cache hit alone proves nothing. Ask with the
+      // page digest even during recovery, before marking a file as available.
+      if (hashes || !(await cache?.match(url.pathname))) {
         const again = navigator.serviceWorker?.controller ? `?start=${Date.now()}` : "";
         if (hashes && !hashes[url.pathname]) throw new Error("Unknown file.");
         const integrity = hashes ? "sha256-" + hashes[url.pathname] : "";
