@@ -1,3 +1,4 @@
+import { ReviewState } from "./reviewState.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -529,6 +530,7 @@ const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
 
+const reviewState = new ReviewState();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -552,6 +554,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
+    undefined, undefined, undefined, reviewState,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -740,7 +743,7 @@ class Line extends EventTarget {
           // While the old server exists, titles, order, folders and Machines come from there.
           const shared =
             message["type"] === "machines" ||
-            (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+            (message["type"] === "sync_patch" && ! /^(queue|mobile-review):/.test(String(message["state"])));
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },

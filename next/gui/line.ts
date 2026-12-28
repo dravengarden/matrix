@@ -1,3 +1,4 @@
+import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
@@ -174,11 +175,9 @@ export class Matrix {
   // once, never replay an empty workspace on reconnect or refresh.
   readonly #reviewReady = new Set<string>();
   #review(row: T_Summary, send: Send): void {
-    if (!row.pulls || this.#reviewReady.has(row.session)) return;
+    if (this.#reviewReady.has(row.session)) return;
     this.#reviewReady.add(row.session);
-    send({ type: "sync_patch", state: "mobile-review:" + row.session, version: 1,
-      value: { mode: "git", tabs: [], progress: {}, positions: {}, remote_selected: false },
-      confirmed: [], resync: true });
+    send(this.review.seed(row.session, !!row.tree && !row.changes));
   }
   #generation = 0;
   #revision = 0;
@@ -187,15 +186,18 @@ export class Matrix {
   #send: Send | undefined;
   readonly settleMs: number;
   readonly busyMs: number;
+  readonly review: ReviewState;
 
   constructor(
     service: Service,
     receipts?: Receipts,
     settleMs = 10_000,
     busyMs = 300,
+    review: ReviewState = new ReviewState(),
   ) {
     this.settleMs = settleMs;
     this.busyMs = busyMs;
+    this.review = review;
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
@@ -845,6 +847,13 @@ export class Matrix {
     const session = message["session_id"];
     if (message["type"] === "connection_probe") {
       this.#send?.(message);
+      return;
+    }
+    const state = message["state"];
+    if (message["type"] === "sync" && typeof state === "string" && state.startsWith("mobile-review:")) {
+      if (!this.#reviewReady.has(state.slice(14))) return;
+      const patch = this.review.apply(message);
+      if (patch) this.#send?.(patch);
       return;
     }
     if (arranges(message)) return this.#folders.receive(message);
