@@ -11,6 +11,8 @@ import { SessionTools } from "./sessionTools.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
+import { resources } from "./resources.ts";
+import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
@@ -203,8 +205,11 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
   switch (req.method + " " + path) {
     case "POST /api/cards/query": {
       const asked: unknown = await req.json();
-      return record(asked) && asked["describe"] === "domains" ? Response.json("agent") : undefined;
+      if (choice === undefined) await readChoice(req.signal).catch(() => false);
+      return resources(asked, choice, call, req.signal).catch(() => no("Resource unavailable."));
     }
+    case "GET /api/admission/profiles":
+      return Response.json({ profiles: [] });
     case "GET /api/project-policies":
       return Response.json({
         schema: 1,
@@ -257,6 +262,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (dashboardPath(path)) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
+    if (response) return response;
+  }
   const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
@@ -758,6 +768,13 @@ class Line extends EventTarget {
         offers.finally(() => this.#answered()),
       );
       this.#connected();
+      const current = choice;
+      if (!migrating && record(current) && current["settings_machines"] === true) {
+        void snapshot("machines", call, this.#end.signal).then(rows => {
+          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
+          this.#matrix.offer({ ...current, machine_rows: rows });
+        }).catch(() => undefined);
+      }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
       this.#heard = Date.now();
