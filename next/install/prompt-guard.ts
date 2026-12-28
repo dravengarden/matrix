@@ -68,9 +68,10 @@ function watchNextTap(): void {
 // permission check and receives the identity of the reader on each switch.
 export function watchPrompt(
   ready: () => string | undefined,
+  refused: () => void,
   change: () => void,
   select: () => void,
-  author: (session: string, text: string) => void,
+  author: (session: string, text: string, steer: boolean) => void,
 ): void {
   watchNextTap();
   const relevant = [reader, mobile, desktop, send, "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
@@ -87,21 +88,30 @@ export function watchPrompt(
   window.addEventListener("pageshow", change);
   const action = (event: Event) => event.target instanceof Element &&
     event.target.closest(send + ",[data-delivery-command]") !== null;
-  function capture(id: string): void {
+  function capture(id: string, target: EventTarget | null): void {
     const editor = visible("textarea[data-mobile-native-textarea]") ??
       visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
     const text = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent;
-    if (text) author(id, text);
+    author(id, text ?? "", target instanceof Element &&
+      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'));
   }
+  let starting: Element | null = null;
   let pressed: string | null | undefined;
   window.addEventListener("pointerdown", event => {
+    starting = event.target instanceof Element ? event.target.closest('button[aria-label="Enqueue message"]') : null;
     pressed = action(event) ? ready() ?? null : undefined;
-    if (pressed === null) stop(event);
-    else if (pressed !== undefined) capture(pressed);
+    if (pressed === null) { stop(event); refused(); }
+    else if (pressed !== undefined) capture(pressed, event.target);
   }, true);
   // Mobile commits on pointerup, before a click is synthesized.
   window.addEventListener("pointerup", event => {
-    if (pressed !== undefined && (pressed === null || pressed !== ready())) stop(event);
+    // The phone replaces Enqueue with Send as startup finishes. WebKit
+    // delivers the release to the new button and drops the click entirely.
+    if (pressed !== undefined && (pressed === null || pressed !== ready() || (starting && !starting.isConnected))) {
+      stop(event);
+      if (pressed !== null) refused();
+      pressed = null;
+    }
   }, true);
   window.addEventListener("click", event => {
     if (event.target instanceof Element &&
@@ -110,16 +120,24 @@ export function watchPrompt(
     pressed = undefined;
     if (!action(event)) return;
     const now = ready();
-    if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) stop(event);
+    if (now && event.detail === 0) capture(now, event.target);
+    if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) {
+      stop(event);
+      if (before !== null) refused();
+    }
   }, true);
   window.addEventListener("keydown", event => {
-    if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+    if (((event.ctrlKey || event.metaKey) && event.key === "Enter") ||
+        (action(event) && (event.key === "Enter" || event.key === "l"))) {
       const id = ready();
-      if (id) capture(id);
+      if (id) capture(id, event.target);
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" &&
       ready() === undefined && document.querySelector(send) !== null &&
-      !(event.target instanceof Element && event.target.closest('[role="dialog"]') !== null)) stop(event);
+      !(event.target instanceof Element && event.target.closest('[role="dialog"]') !== null)) {
+      stop(event);
+      refused();
+    }
   }, true);
 }
 
@@ -129,10 +147,9 @@ export function guardSend(blocked: boolean): void {
   for (const button of document.querySelectorAll<HTMLElement>(send)) {
     if (blocked && !button.inert && !button.hasAttribute("aria-disabled")) {
       guarded.add(button);
-      button.inert = true;
+      // Keep the disabled button hit-testable so a tap can explain the refusal.
       button.setAttribute("aria-disabled", "true");
     } else if (!blocked && guarded.delete(button)) {
-      button.inert = false;
       button.removeAttribute("aria-disabled");
     }
   }

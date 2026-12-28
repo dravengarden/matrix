@@ -23,11 +23,12 @@ export class PromptTarget {
   #received = false;
   #frame = 0;
   #picks = 0;
+  #steer: string | undefined;
 
   readonly #dataset: () => unknown;
   constructor(dataset: () => unknown) { this.#dataset = dataset; }
 
-  start(): void {
+  start(refused: () => void): void {
     const url = new URL(location.href);
     const link = url.searchParams.get("session");
     const id = link ?? lastTab();
@@ -47,11 +48,15 @@ export class PromptTarget {
       if (shown && this.#listed.has(shown)) remember(shown);
     });
     watchOutbox();
-    watchPrompt(() => this.#ready(), () => this.#schedule(), () => {
+    watchPrompt(() => this.#ready(), refused, () => this.#schedule(), () => {
       // A person choosing a row supersedes the initial navigation.
       this.#opening = undefined;
       this.#schedule();
-    }, (id, text) => {
+    }, (id, text, steer) => {
+      // The desktop editor renders only a window of the text. Bind the
+      // choice to this tab's delivery gesture, never to rendered text.
+      this.#steer = steer ? id : undefined;
+      if (steer || !text) return;
       const dataset = this.#dataset();
       if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
         void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
@@ -62,6 +67,7 @@ export class PromptTarget {
   reset(signedOut = false): void {
     if (signedOut) {
       this.#listed.clear();
+      this.#steer = undefined;
       forgetTargets();
     }
     this.#received = false;
@@ -94,6 +100,17 @@ export class PromptTarget {
       const limit = setTimeout(finish, 2000);
       frame = requestAnimationFrame(check);
     });
+  }
+
+  steerOnly(id: string, operation: string): boolean {
+    if (this.#steer !== id) return false;
+    const dataset = this.#dataset();
+    // Never obstruct a previously authored offline message.
+    return typeof dataset !== "string" || !authored(dataset, id, operation);
+  }
+
+  postedSteer(id: string): void {
+    if (this.#steer === id) this.#steer = undefined;
   }
 
   permits(id: string, operation?: string): boolean {
