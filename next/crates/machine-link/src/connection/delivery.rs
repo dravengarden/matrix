@@ -555,7 +555,11 @@ impl<L: Ledger> Link<L> {
                 account_id,
                 auth_method,
                 ..
-            } => provider_id == "grok" && auth_method == "xai-subscription" && !account_id.is_default(),
+            } => {
+                provider_id == "grok"
+                    && auth_method == "xai-subscription"
+                    && !account_id.is_default()
+            }
             ApplyProviderAuth { envelope, .. } => {
                 matches!(
                     envelope.provider_id.as_str(),
