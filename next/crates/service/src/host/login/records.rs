@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Mutex;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
-pub(super) struct Binding {
+pub(crate) struct Binding {
     pub machine: String,
     pub provider: String,
     pub account_id: machine_wire::ProviderAccountId,

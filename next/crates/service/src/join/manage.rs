@@ -134,6 +134,7 @@ impl Joined {
                 )
                 .optional()?
             {
+                receipt::decode(&prior)?;
                 ensure!(by == prior, "operation conflict");
                 return Ok(());
             }

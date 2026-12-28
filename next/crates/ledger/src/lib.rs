@@ -3,6 +3,7 @@
 mod attached;
 mod attempts;
 mod backup;
+pub use backup::BACKUP_SCHEMA;
 mod database;
 mod hold;
 mod pages;

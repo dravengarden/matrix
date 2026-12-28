@@ -12,7 +12,8 @@ use machine_wire::{
     AuthState, MachineCommand as Out, MachineEvent as Event, MachineFrame, PluginInventory,
 };
 use provider_plugins::{Package, Policy, ProfileCheck};
-use records::{Binding, Records, Row};
+pub(crate) use records::Binding;
+use records::{Records, Row};
 use sha2::{Digest, Sha256};
 use std::sync::{
     Arc, Mutex,

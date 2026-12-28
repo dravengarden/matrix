@@ -15,6 +15,7 @@ mod page;
 mod proof;
 mod push;
 mod storage;
+pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
 mod trust;
 
 use crate::{http, join::Joined};

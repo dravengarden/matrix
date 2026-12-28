@@ -168,7 +168,7 @@ impl Joined {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;
         let reg = self.registration(s)?;
-        let by = serde_json::to_vec(&("end_anyway", owner))?;
+        let by = receipt::Control::EndAnyway.encode(owner)?;
         let response = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
             session: s.clone(),

@@ -41,6 +41,7 @@ mod clearing;
 mod drafts;
 mod pausing;
 mod queue;
+mod receipt;
 mod recovery;
 mod reply;
 mod resume;

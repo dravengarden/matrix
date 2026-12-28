@@ -2,7 +2,7 @@
 //! release gate is opened. Never start a listener, Pack, provider or Machine.
 #[allow(dead_code)]
 mod generated;
-use super::{Joined, Principal, Registration};
+use super::{Joined, Registration};
 use actor_contract as a;
 use anyhow::{Context, Result, bail, ensure};
 use ledger::Journal;
@@ -48,32 +48,34 @@ fn schema(db: &Connection) -> Result<()> {
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
-    let mut stmt = db.prepare("SELECT name,type FROM sqlite_schema WHERE type NOT IN ('index')")?;
+    for installer in [
+        ledger::BACKUP_SCHEMA,
+        session_push::SCHEMA,
+        crate::execution::SCHEMA,
+        crate::host::ROUTES_SCHEMA,
+        crate::host::UPGRADE_SCHEMA,
+    ] {
+        expected.execute_batch(installer)?;
+    }
+    let mut stmt = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
-        let name = row.get::<_, String>(0)?;
-        ensure!(
-            row.get::<_, String>(1)? == "table",
-            "unknown ledger object {name}"
-        );
-        let columns = |db: &Connection| -> Result<String> {
-            Ok(db.query_row(
-                "SELECT coalesce(group_concat(name,','),'') FROM pragma_table_xinfo(?1)",
-                [&name],
-                |r| r.get(0),
-            )?)
+        let name: String = row.get(0)?;
+        let columns = |db: &Connection| -> Result<std::collections::BTreeSet<String>> {
+            let mut cols = db.prepare("SELECT name FROM pragma_table_xinfo(?1)")?;
+            Ok(cols
+                .query_map([&name], |r| r.get(0))?
+                .collect::<rusqlite::Result<_>>()?)
         };
-        let known = match name.as_str() {
-            "service_routes" => "scope,provider,account,machine".to_owned(),
-            "service_identity" => "id,service,original".to_owned(),
-            "service_workspace_upgrade" => "done".to_owned(),
-            "backup_history" => "singleton,completed_ms".to_owned(),
-            _ => columns(&expected)?,
-        };
-        ensure!(
-            !known.is_empty() && known == columns(db)?,
-            "unknown table or column in {name}"
-        );
+        let known = columns(&expected)?;
+        if known.is_empty() || !columns(db)?.is_subset(&known) {
+            let quoted = name.replace('"', "\"\"");
+            let query = format!(r#"SELECT EXISTS(SELECT 1 FROM "{quoted}")"#);
+            ensure!(
+                !db.query_row(&query, [], |r| r.get::<_, bool>(0))?,
+                "unknown table or column in {name}"
+            );
+        }
     }
     Ok(())
 }
@@ -152,47 +154,7 @@ fn input(actor: &str, payload: &[u8]) -> Result<()> {
             serde_json::from_str::<generated::Worker>(&m.payload)?;
         }
         a::Input::EffectResult(_) => {}
-        a::Input::Timer(t) => ensure!(
-            matches!(
-                t.payload.as_str(),
-                "start_worker" | "write_prompt" | "stop" | "answer_permission"
-            ),
-            "unknown timer"
-        ),
-    }
-    Ok(())
-}
-
-fn review(raw: &[u8]) -> Result<()> {
-    if let Ok((kind, _, request)) =
-        serde_json::from_slice::<(String, Principal, crate::generated::Request)>(raw)
-    {
-        let value = serde_json::to_value(request)?;
-        ensure!(
-            matches!(
-                kind.as_str(),
-                "mute"
-                    | "rename"
-                    | "hibernate"
-                    | "trash"
-                    | "restore"
-                    | "clear_conversation"
-                    | "pause"
-                    | "set_option"
-                    | "save_draft"
-                    | "drop_draft"
-            ) && value["tag"] == kind,
-            "unknown review action"
-        );
-    } else {
-        let (kind, _) = serde_json::from_slice::<(String, Principal)>(raw)?;
-        ensure!(
-            matches!(
-                kind.as_str(),
-                "steer" | "end_worker" | "end_anyway" | "withdraw_notice"
-            ),
-            "unknown review kind"
-        );
+        a::Input::Timer(_) => {}
     }
     Ok(())
 }
@@ -244,14 +206,13 @@ fn contents(db: &Connection) -> Result<()> {
         db,
         "SELECT session,epoch,frame FROM transcript_events",
         |r| {
-            let event = transcript::Stream::new(r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?)?
+            transcript::Stream::new(r.get_ref(0)?.as_str()?, r.get_ref(1)?.as_str()?)?
                 .decode(r.get(2)?)?;
-            ensure!(!event.is_opaque(), "unknown transcript event");
             Ok(())
         },
     )?;
     scan(db, "SELECT session,principal FROM service_reviews", |r| {
-        review(r.get_ref(1)?.as_blob()?)
+        super::receipt::decode(r.get_ref(1)?.as_blob()?)
     })?;
     for query in [
         "SELECT session,name,initial,desired FROM service_options",
@@ -259,22 +220,13 @@ fn contents(db: &Connection) -> Result<()> {
         "SELECT session,name,NULL,value FROM service_changes",
     ] {
         scan(db, query, |r| {
-            ensure!(
-                matches!(
-                    r.get_ref(1)?.as_str()?,
-                    "mode" | "model" | "reasoning_effort" | "thought_level"
-                ),
-                "unknown option"
-            );
+            let name = r.get_ref(1)?.as_str()?;
             for index in [2, 3] {
                 if let Some(s) = r.get_ref(index)?.as_str_or_null()? {
-                    if r.get_ref(1)?.as_str()? == "mode" {
-                        super::modes::rank(&serde_json::from_str(s)?)?;
+                    let value = super::options::stored(name, s)?;
+                    if name == super::modes::OPTION {
+                        super::modes::rank(&value)?;
                     }
-                    ensure!(
-                        super::options::valid(&serde_json::from_str(s)?),
-                        "unknown setting"
-                    );
                 }
             }
             Ok(())
@@ -327,54 +279,39 @@ fn contents(db: &Connection) -> Result<()> {
         "SELECT scope,reading FROM settings_turn",
         crate::account_contract::TurnReading
     );
-    scan(
-        db,
-        "SELECT session,kind FROM service_frames WHERE kind IS NOT NULL",
-        |r| {
-            ensure!(
-                matches!(
-                    r.get_ref(1)?.as_str()?,
-                    "context_usage" | "config_options" | "error" | "available_commands"
-                ),
-                "unknown frame index"
-            );
-            Ok(())
-        },
-    )?;
+    decode!(
+        "SELECT scope,binding FROM native_logins",
+        crate::host::Binding
+    );
+    let has = |table: &str| -> Result<bool> {
+        Ok(db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?)",
+            [table],
+            |r| r.get(0),
+        )?)
+    };
+    if has("push_devices") {
+        decode!(
+            "SELECT generation,keys FROM push_devices",
+            session_push::Keys
+        );
+    }
+    if has("push_queue") {
+        decode!(
+            "SELECT generation,body FROM push_queue",
+            session_push::Notice
+        );
+    }
+    if has("execution_sessions") {
+        decode!(
+            "SELECT session,state FROM execution_sessions",
+            crate::execution::State
+        );
+    }
     Ok(())
 }
 
 fn extra(db: &Connection) -> Result<()> {
-    scan(db, "SELECT scope,binding,state FROM native_logins", |r| {
-        let binding: serde_json::Value = serde_json::from_str(r.get_ref(1)?.as_str()?)?;
-        let fields = binding.as_object().context("unknown login binding")?;
-        for key in [
-            "machine",
-            "provider",
-            "account_id",
-            "method",
-            "provider_version",
-            "generation_digest",
-            "fingerprint",
-        ] {
-            ensure!(
-                fields.get(key).is_some_and(serde_json::Value::is_string),
-                "unknown login field"
-            );
-        }
-        ensure!(
-            fields.len() == 7 || fields.len() == 8 && binding["adopted"].is_boolean(),
-            "unknown login setting"
-        );
-        ensure!(
-            matches!(
-                r.get_ref(2)?.as_str()?,
-                "sending" | "sent" | "completed" | "cancelled" | "failed"
-            ),
-            "unknown login state"
-        );
-        Ok(())
-    })?;
     scan(db, "SELECT session,state FROM service_steers", |r| {
         let state = r.get::<_, String>(1)?;
         ensure!(
@@ -424,6 +361,13 @@ mod tests {
         Joined::install_events(&journal)?;
         journal.write_with(|tx|{
             tx.execute_batch(include_str!("../../host/login/schema.sql"))?;
+            tx.execute_batch(session_push::SCHEMA)?;
+            tx.execute_batch(crate::execution::SCHEMA)?;
+            tx.execute("INSERT INTO push_scope VALUES(1, x'00')",[])?;
+            let person = super::super::Principal::Person("user".into());
+            let dismiss = super::super::receipt::Control::Dismiss.encode(&person)?;
+            tx.execute("INSERT INTO service_reviews VALUES('n-test','d','input',?)",[dismiss])?;
+            tx.execute("INSERT INTO service_reviews VALUES('n-test','r','input',?)",[serde_json::to_vec(&person)?])?;
             tx.execute("INSERT INTO service_muted VALUES('n-test')",[])?;
             let raw=br#"["mute",{"Person":"user"},{"tag":"mute","operation":"m","session":"n-test","muted":true}]"#;
             tx.execute("INSERT INTO service_reviews VALUES('n-test','m','mute',?)",[raw.as_slice()])?;
@@ -441,6 +385,9 @@ mod tests {
         })?;
         assert!(contents(&db).unwrap_err().to_string().contains("n-test"));
         journal.write_with(|tx| Ok(tx.execute_batch("CREATE TABLE future_state(session)")?))?;
+        schema(&db)?;
+        journal
+            .write_with(|tx| Ok(tx.execute_batch("INSERT INTO future_state VALUES('n-test')")?))?;
         assert!(schema(&db).is_err());
         Ok(())
     }

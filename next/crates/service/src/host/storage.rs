@@ -3,7 +3,7 @@
 mod admin;
 mod dashboard;
 #[path = "login.rs"]
-pub(super) mod login;
+pub(crate) mod login;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -674,9 +674,7 @@ pub(super) fn connect(
         for route in routes.values().filter(|r| r.account.is_some()) {
             route.journal().upgrade_workspace()?;
         }
-        db.write_with(|tx| {
-            Ok(tx.execute_batch("CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT")?)
-        })?;
+        db.write_with(|tx| Ok(tx.execute_batch(UPGRADE_SCHEMA)?))?;
     }
     if cfg.uploads {
         service = service.with_uploads();
@@ -818,12 +816,7 @@ fn pin_routes(
 ) -> Result<std::collections::BTreeSet<String>> {
     db.write_with(|tx| {
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS service_routes(
-                scope TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL UNIQUE,machine TEXT NOT NULL
-             ) STRICT;
-             CREATE TABLE IF NOT EXISTS service_identity(
-                id INTEGER PRIMARY KEY,service TEXT NOT NULL,original TEXT NOT NULL
-             ) STRICT;"
+            ROUTES_SCHEMA
         )?;
         let service = &cfg.service_id;
         tx.execute("INSERT OR IGNORE INTO service_identity VALUES(1,?,?)", (service, &cfg.scope))?;
@@ -1070,3 +1063,12 @@ fn pi_limits_require_a_person() -> Result<()> {
     assert!(a.effective().is_err());
     Ok(())
 }
+
+pub const ROUTES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_routes(
+                scope TEXT PRIMARY KEY,provider TEXT NOT NULL,account TEXT NOT NULL UNIQUE,machine TEXT NOT NULL
+             ) STRICT;
+             CREATE TABLE IF NOT EXISTS service_identity(
+                id INTEGER PRIMARY KEY,service TEXT NOT NULL,original TEXT NOT NULL
+             ) STRICT;";
+
+pub const UPGRADE_SCHEMA: &str = "CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT";

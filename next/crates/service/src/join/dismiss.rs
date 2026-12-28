@@ -10,7 +10,7 @@ impl Joined {
         let actor = key(session);
         // Re-evaluation receipts encode the principal alone. Include the action
         // here so the same operation cannot authorize both kinds of review.
-        let principal = serde_json::to_vec(&("dismiss", owner))?;
+        let principal = receipt::Control::Dismiss.encode(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
             session: session.clone(),
