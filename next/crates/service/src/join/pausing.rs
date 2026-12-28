@@ -42,8 +42,13 @@ pub(super) fn others(state: &Value) -> bool {
 fn released(state: &Value) -> bool {
     state["cursor"]["stopped"] == true
         && state["paused_by_stop"] != true
-        && !queue(state).is_empty()
-        && matches!(state["cursor"]["phase"].as_str(), Some("ready" | "cold"))
+        && match state["cursor"]["phase"].as_str() {
+            // The held prompts may all have left the queue meanwhile.
+            Some("ready") => true,
+            // Without a prompt no worker has to start. The next one starts it.
+            Some("cold") => !queue(state).is_empty(),
+            _ => false,
+        }
 }
 
 fn message(input: &a::Input) -> Result<Option<Value>> {

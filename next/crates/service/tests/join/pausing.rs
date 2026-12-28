@@ -255,6 +255,48 @@ async fn clearing_keeps_every_text() -> Result<()> {
     Ok(())
 }
 
+/// What the pause held has left the queue. After it the next prompt goes.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn an_emptied_pause_holds_nothing_back() -> Result<()> {
+    for (rests, cleared) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut l = lab_with(if rests { 100 } else { 600_000 }, false, true).await?;
+        if rests {
+            finish(&mut l).await?;
+            workers::next(&mut l.ws, "hibernate_session").await?;
+            send(
+                &mut l.ws,
+                json!({"type":"snapshot","worker":slept(&l.start,4)}),
+            )
+            .await?;
+        }
+        soon(&l.host, &pause("hold", true)).await?;
+        api(&l.host, &more("second")).await?;
+        if !rests {
+            finish(&mut l).await?;
+        }
+        quiet(&mut l.ws).await?;
+        let empty = if cleared {
+            clear("c", &["second"])
+        } else {
+            json!({"tag":"withdraw","session":"n-a","operation":"c","prompt":"second"})
+        };
+        soon(&l.host, &empty).await?;
+        soon(&l.host, &pause("on", false)).await?;
+        quiet(&mut l.ws).await?;
+        soon(&l.host, &more("third")).await?;
+        if rests {
+            let start = workers::next(&mut l.ws, "ensure_session").await?;
+            let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
+            assert_eq!(prompt["content"][0]["text"], "third");
+        } else {
+            sent(&mut l.ws, "third").await?;
+        }
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
 /// The worker is gone. The chosen prompt starts it, the others still wait.
 #[tokio::test]
 #[ignore = "staged Pack"]
