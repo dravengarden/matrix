@@ -484,7 +484,13 @@ async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Resu
     assert_eq!(answer["response"]["status"], 503);
     ws.send(query(2)).await?;
     assert_eq!(gateway::control(&mut ws).await?["response"]["status"], 403);
-    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    // The released worker omits the separate descriptor on its snapshot.
+    let mut observed = start.clone();
+    observed["session"]
+        .as_object_mut()
+        .unwrap()
+        .remove("extensions");
+    let prompt = workers::ready(&mut ws, &observed, "w").await?;
     assert!(prompt.to_string().contains("keep"));
     let page = api_reading(
         &host,

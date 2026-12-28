@@ -49,6 +49,7 @@ interface Known {
   projection: Projection;
   pending: Promise<void>;
   notices: Map<string, T_Entry>;
+  memoryNotice?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
   /** The last report of the worker, and when a compaction made it history. */
@@ -307,7 +308,6 @@ export class Matrix {
     }
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
-    if(summary.memory_notice) reasons.add(summary.memory_notice);
     return {
       ...this.#actions.show(summary),
       ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
@@ -585,6 +585,18 @@ export class Matrix {
     );
   }
 
+  // Use the page's general notice. A resource wait would incorrectly mark
+  // the session as blocked, and a turn error would sound a failure alert.
+  #memoryNotice(known: Known, summary: T_Summary): Json[] {
+    if (!summary.memory_notice) {
+      delete known.memoryNotice;
+      return [];
+    }
+    if (known.memoryNotice === summary.memory_notice) return [];
+    known.memoryNotice = summary.memory_notice;
+    return [{ type: "error", message: summary.memory_notice }];
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
@@ -606,6 +618,7 @@ export class Matrix {
             : [{ type: "config_options", session_id: session, options }]),
           await this.#queue(history, []),
           { type: "session_updated", session: row },
+          ...this.#memoryNotice(known, history.summary),
         ],
       };
     });
@@ -781,6 +794,9 @@ export class Matrix {
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
       this.#send?.(await this.#queue(history, []));
+      if (this.#opened.has(session)) {
+        for (const message of this.#memoryNotice(known, summary)) this.#send?.(message);
+      }
     });
   }
 

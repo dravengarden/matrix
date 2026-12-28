@@ -60,15 +60,19 @@ impl Relay {
                     return reply(denied());
                 }
                 let recall = request.path == "/v1/context";
-                let Some((service, (identity, epoch))) = from.routes.iter().find_map(|r| {
-                    let service = r.memory_service()?;
-                    Some((
-                        service.clone(),
-                        service
-                            .memory_identity(&session_id, &r.machine, recall)
-                            .ok()?,
-                    ))
-                }) else {
+                let seconds = if request.path == "/mcp" { 32 } else { 9 };
+                let Some((service, machine, (identity, epoch))) =
+                    from.routes.iter().find_map(|r| {
+                        let service = r.memory_service()?;
+                        Some((
+                            service.clone(),
+                            r.machine.clone(),
+                            service
+                                .memory_identity(&session_id, &r.machine, recall)
+                                .ok()?,
+                        ))
+                    })
+                else {
                     return reply(denied());
                 };
                 let Some(home) = home else {
@@ -99,7 +103,7 @@ impl Relay {
                         },
                     );
                 }
-                let machine = identity.machine.clone();
+                let expected = identity.clone();
                 if home
                     .link
                     .memory(
@@ -118,11 +122,10 @@ impl Relay {
                 }
                 let relay = self.clone();
                 tokio::spawn(async move {
-                    let response =
-                        timeout(Duration::from_secs(if recall { 3 } else { 30 }), receive)
-                            .await
-                            .ok()
-                            .and_then(Result::ok);
+                    let response = timeout(Duration::from_secs(seconds), receive)
+                        .await
+                        .ok()
+                        .and_then(Result::ok);
                     relay.pending.lock().unwrap().remove(&key);
                     let response = response
                         .filter(|r| (200..600).contains(&r.status) && r.body.len() <= 1048576)
@@ -130,7 +133,7 @@ impl Relay {
                     let _ = spawn_blocking(move || {
                         if !service
                             .memory_identity(&session_id, &machine, recall)
-                            .is_ok_and(|current| current.1 == epoch)
+                            .is_ok_and(|current| current.1 == epoch && current.0 == expected)
                         {
                             return reply(denied());
                         }

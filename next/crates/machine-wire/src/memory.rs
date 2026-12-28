@@ -10,7 +10,7 @@ pub struct MemoryRequest {
 }
 impl MemoryRequest {
     pub fn valid(&self) -> bool {
-        (matches!(self.path.as_str(), "/mcp" | "/mcp/blitz")
+        (self.path == "/mcp"
             || self.path.strip_prefix("/v1/").is_some_and(|action| {
                 !action.is_empty()
                     && action.len() <= 64
@@ -58,7 +58,13 @@ fn reject_unbound_memory_paths_and_headers() {
         body: "{}".into(),
     };
     assert!(r.valid());
-    for path in ["/v1/../health", "/v1/", "/mcp/direct", "/mcp?session=other"] {
+    for path in [
+        "/v1/../health",
+        "/v1/",
+        "/mcp/direct",
+        "/mcp/blitz",
+        "/mcp?session=other",
+    ] {
         r.path = path.into();
         assert!(!r.valid());
     }

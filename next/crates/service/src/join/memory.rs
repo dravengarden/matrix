@@ -91,16 +91,46 @@ impl Joined {
                     && !view.worker_fault
                     && view.binding.account == self.scope
                     && launch.session_id == s
+                    && launch.agent_no.unwrap_or(1) == 1
                     && launch.provider == reg.provider
                     && !launch.system
                     && launch.extensions.as_ref().is_some_and(permits),
                 "not enrolled"
             );
+            // The authenticated sender runs the worker. For a split launch the
+            // project is on its execution Machine, which owns the workspace.
+            use machine_wire::execution::LaunchBinding;
+            let (environment, workspace) = match launch.execution_binding.as_deref() {
+                Some(LaunchBinding::Split(binding)) => {
+                    ensure!(
+                        binding.validate().is_ok()
+                            && binding.runtime.machine_id == machine
+                            && binding.runtime.cwd == launch.cwd,
+                        "wrong runtime"
+                    );
+                    (
+                        binding.environment.machine_id.clone(),
+                        binding.workspace.id.clone(),
+                    )
+                }
+                Some(LaunchBinding::Colocated(binding)) => {
+                    let p = &binding.pending;
+                    ensure!(
+                        p.machine_id == machine
+                            && p.session_id == s
+                            && p.account_id == launch.provider_account_id
+                            && binding.matches(p, &launch.cwd),
+                        "wrong checkout"
+                    );
+                    (p.machine_id.clone(), binding.workspace.id.clone())
+                }
+                None => (machine.into(), reg.project().context("no project")?.into()),
+            };
             Ok((
                 MemoryIdentity {
-                    machine: machine.into(),
+                    machine: environment,
                     session: s.into(),
-                    workspace: Some(reg.project().context("no project")?.into()),
+                    workspace: Some(workspace),
                     provider: reg.provider,
                 },
                 view.binding.epoch,
