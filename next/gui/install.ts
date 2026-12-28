@@ -45,7 +45,7 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
-import { watchSessionMenus } from "../install/session-menu-guard.ts";
+import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -231,7 +231,7 @@ async function waitForList(signal: AbortSignal): Promise<void> {
 }
 async function readChoice(signal: AbortSignal): Promise<boolean> {
   await waitForList(signal);
-  // The line has just read them. A creation reads them again before it is sent.
+  // The line has just read them.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
   if (!reply.ok) return false;
@@ -462,7 +462,7 @@ function recallCreation(): void {
     sessionStorage.setItem(forTab(), operation);
 }
 
-async function create(req: Request): Promise<Response> {
+async function create(req: Request, text?: string): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
   const fresh = !req.headers.has("matrix-receipt-only") && (scope.load(OPEN) ?? "") === "";
@@ -473,7 +473,7 @@ async function create(req: Request): Promise<Response> {
       return refuse("Cannot save the operation. Nothing was sent.");
     }
   }
-  const reply = await write(req, scope);
+  const reply = await write(req, scope, fresh, text);
   if (
     !migrating &&
     (reply.ok || reply.headers.has("matrix-creation-final")) &&
@@ -483,8 +483,15 @@ async function create(req: Request): Promise<Response> {
   return reply;
 }
 
-async function write(req: Request, scope: Saved): Promise<Response> {
+async function write(req: Request, scope: Saved, fresh: boolean, text?: string): Promise<Response> {
+  // Only the submitting tab's operation owns the title. A receipt read
+  // must never take text from another form.
+  const operation = req.headers.get("idempotency-key");
+  const title = !req.headers.has("matrix-receipt-only") && !migrating && main !== undefined && operation !== null &&
+    req.headers.has("matrix-creation-receipt") && sessionStorage.getItem(forTab()) === operation
+    ? creationTitle() : undefined;
   const writer = new Creation({
+    ...(title !== undefined ? { title } : {}),
     read: (k) => scope.load(k),
     write: (k, v) => {
       scope.save(k, v);
@@ -496,14 +503,20 @@ async function write(req: Request, scope: Saved): Promise<Response> {
       active?.tell("The session was created, but its folder is not confirmed. Look at the list.");
     },
     side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
+    // Use the connected form's choices. The service checks account,
+    // project and agent revision again at acceptance.
+    projects: title !== undefined && state === "ready" && Date.now() < expires &&
+      active?.connected() !== undefined ? choice : undefined,
     call,
   });
   if (typeof navigator === "undefined" || !("locks" in navigator))
     return refuse("Cannot safely save the creation. Open in a secure browser.");
-  return navigator.locks.request(
-    "matrix.create." + String(req.headers.get("idempotency-key")),
-    () => writer.handle(req),
-  );
+  // The form owns a fresh UUID per sheet. Use that UUID as the
+  // session key too, so even simultaneous submissions name one session.
+  // Do not wait for a lock callback which navigation can cancel.
+  if (fresh && title !== undefined && operation && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation))
+    return writer.handle(req, text);
+  return navigator.locks.request("matrix.create." + String(operation), () => writer.handle(req));
 }
 
 const translates = (): boolean => record(choice) && choice["settings_translation"] === true;
@@ -552,6 +565,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     const receipt = record(body) && typeof body["receipt_id"] === "string" ? body["receipt_id"] : undefined;
     return matrix.folderOnly(folderOnly[1] ?? "", undo, receipt);
   }
+  // Read the form's original JSON string for both routing and submission.
+  // A stream read can be cancelled by the navigation immediately after Start.
+  const formText = !migrating && url.pathname === "/api/sessions" && req.method === "POST" &&
+    typeof init?.body === "string" && !(input instanceof Request) ? init.body : undefined;
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) {
     if (translates()) await origins.observe(document);
@@ -566,7 +583,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
-  switch (await inspect(req.clone(), allowLinks)) {
+  switch (await inspect(formText === undefined ? req.clone() : req, allowLinks, formText)) {
     case "old":
       return old(req);
     case "refused":
@@ -574,7 +591,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         noneYet(req.method, url.pathname) ?? no("This action is unavailable for new sessions.", 409)
       );
     case "create":
-      return create(req).catch(() => no("Cannot confirm creation."));
+      return create(req, formText).catch(() => no("Cannot confirm creation."));
     case "new": {
       const path = decodeURIComponent(url.pathname);
       // Before the first list, the signed-in HTTP route enforces the offer

@@ -1,7 +1,21 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_DraftsTag, decodeDraftsTag, type T_Id, decodeId, type T_DraftRows, decodeDraftRows, type T_PageCursor, decodePageCursor, type T_Count, decodeCount, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_DeliveryTarget, decodeDeliveryTarget, array, type T_HeldReason, decodeHeldReason, type T_AutoPolicy, decodeAutoPolicy, type T_AgentRef, decodeAgentRef, type T_CallView, decodeCallView, type T_FileName, decodeFileName, type T_Again, decodeAgain, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue } from "./contract.part3.generated.ts";
+import { Refusal, array, type T_Draft, decodeDraft, record, refusal, newer, type T_DraftsTag, decodeDraftsTag, type T_Id, decodeId, type T_PageCursor, decodePageCursor, type T_Count, decodeCount, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_DeliveryTarget, decodeDeliveryTarget, type T_HeldReason, decodeHeldReason, type T_AutoPolicy, decodeAutoPolicy, type T_AgentRef, decodeAgentRef, type T_CallView, decodeCallView, type T_FileName, decodeFileName, type T_Again, decodeAgain, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue } from "./contract.part3.generated.ts";
 
+
+export type T_DraftRows = readonly T_Draft[];
+
+export function decodeDraftRows(raw: unknown): T_DraftRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 32) return new Refusal("", "length <= 32", raw.length);
+  const values = new Array<T_Draft>();
+  for (const item of raw) {
+    const value = decodeDraft(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_DraftPage = { readonly tag: T_DraftsTag; readonly session: T_Id; readonly items: T_DraftRows; readonly next?: T_PageCursor };
 
@@ -770,25 +784,4 @@ export type T_ErrorTag = "error";
 
 export function decodeErrorTag(raw: unknown): T_ErrorTag | Refusal {
   return raw === "error" ? raw : refusal;
-}
-
-export type T_Problem = { readonly tag: T_ErrorTag; readonly field: T_Detail; readonly rule: T_Detail; readonly value: T_Detail };
-
-export function decodeProblem(raw: unknown): T_Problem | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "field", "rule", "value"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeErrorTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "field")) return new Refusal("field", "required");
-  const v_field = decodeDetail(raw["field"]);
-  if (v_field instanceof Refusal) return v_field.at("field");
-  if (!Object.hasOwn(raw, "rule")) return new Refusal("rule", "required");
-  const v_rule = decodeDetail(raw["rule"]);
-  if (v_rule instanceof Refusal) return v_rule.at("rule");
-  if (!Object.hasOwn(raw, "value")) return new Refusal("value", "required");
-  const v_value = decodeDetail(raw["value"]);
-  if (v_value instanceof Refusal) return v_value.at("value");
-  return { tag: v_tag, field: v_field, rule: v_rule, value: v_value };
 }

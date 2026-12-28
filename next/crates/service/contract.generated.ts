@@ -1,7 +1,21 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part7.generated.ts";
-import { Refusal, record, refusal, newer, type T_TreeEntries, decodeTreeEntries, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_VisibilityIds, decodeVisibilityIds, array } from "./contract.part7.generated.ts";
+import { Refusal, array, type T_TreeEntry, decodeTreeEntry, record, refusal, newer, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part7.generated.ts";
 
+
+export type T_TreeEntries = readonly T_TreeEntry[];
+
+export function decodeTreeEntries(raw: unknown): T_TreeEntries | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 500) return new Refusal("", "length <= 500", raw.length);
+  const values = new Array<T_TreeEntry>();
+  for (const item of raw) {
+    const value = decodeTreeEntry(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_Tree = { readonly entries: T_TreeEntries; readonly truncated: T_CallFlag };
 
