@@ -3,7 +3,11 @@
 export const LATER = "Not available in the new Matrix yet";
 
 export function heldAction(path: readonly EventTarget[]): boolean {
-  return path.some((el) => el instanceof Element && el.matches(
-    'button[aria-label="New Browser"],button[aria-label^="Open browser for "],input[type="file"][aria-label="Automation folder"]',
-  ));
+  return path.some(
+    (el) =>
+      el instanceof Element &&
+      el.matches(
+        'button[aria-label="New Browser"],button[aria-label^="Open browser for "],input[type="file"][aria-label="Automation folder"]',
+      ),
+  );
 }
