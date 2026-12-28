@@ -312,22 +312,7 @@ fn contents(db: &Connection) -> Result<()> {
 }
 
 fn extra(db: &Connection) -> Result<()> {
-    scan(db, "SELECT session,state FROM service_steers", |r| {
-        let state = r.get::<_, String>(1)?;
-        ensure!(
-            state == "unknown" || crate::generated::SteerState::try_from(state).is_ok(),
-            "unknown steering state"
-        );
-        Ok(())
-    })?;
-    scan(db, "SELECT session,state FROM side_questions", |r| {
-        let state = r.get::<_, String>(1)?;
-        ensure!(
-            state == "waiting" || crate::generated::SideState::try_from(state).is_ok(),
-            "unknown question state"
-        );
-        Ok(())
-    })?;
+    decode_state_columns(db)?;
     scan(
         db,
         "SELECT caller,purpose,state,notice FROM agent_calls",
@@ -342,12 +327,31 @@ fn extra(db: &Connection) -> Result<()> {
             Ok(())
         },
     )?;
+    // The workspace upgrade looks only for recognized refusal ACKs.
+    // All other private frames are opaque history, including older wire versions.
     scan(db, "SELECT 'machine',raw FROM link_private", |r| {
-        machine_wire::decode(r.get_ref(1)?.as_str()?)
-            .map_err(|_| anyhow::anyhow!("unknown private frame"))?;
+        r.get_ref(1)?.as_str()?;
+        Ok(())
+    })
+}
+
+fn decode_state_columns(db: &Connection) -> Result<()> {
+    scan(db, "SELECT session,state FROM service_steers", |r| {
+        crate::generated::SteerState::try_from(r.get::<_, String>(1)?)
+            .map_err(anyhow::Error::msg)?;
         Ok(())
     })?;
-    Ok(())
+    // side_read maps unrecognized outcomes (including "unknown" after a
+    // disconnect) to Unclear. It needs a string and an unsigned timestamp.
+    scan(
+        db,
+        "SELECT session,state,created FROM side_questions",
+        |r| {
+            r.get_ref(1)?.as_str()?;
+            r.get::<_, u64>(2)?;
+            Ok(())
+        },
+    )
 }
 
 #[cfg(test)]
@@ -368,6 +372,8 @@ mod tests {
             let dismiss = super::super::receipt::Control::Dismiss.encode(&person)?;
             tx.execute("INSERT INTO service_reviews VALUES('n-test','d','input',?)",[dismiss])?;
             tx.execute("INSERT INTO service_reviews VALUES('n-test','r','input',?)",[serde_json::to_vec(&person)?])?;
+            tx.execute("INSERT INTO link_private VALUES('opaque history')",[])?;
+            tx.execute("INSERT INTO side_questions(session,operation,state,created) VALUES('n-test','s','unknown',1)",[])?;
             tx.execute("INSERT INTO service_muted VALUES('n-test')",[])?;
             let raw=br#"["mute",{"Person":"user"},{"tag":"mute","operation":"m","session":"n-test","muted":true}]"#;
             tx.execute("INSERT INTO service_reviews VALUES('n-test','m','mute',?)",[raw.as_slice()])?;

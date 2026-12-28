@@ -234,6 +234,10 @@ async fn return_with_all_offers() -> Result<()> {
     }
     l.host.child.kill().await?;
     fs::copy(l.root().join("witness"), l.root().join("generation"))?;
+    fs::copy(
+        l.root().join("witness.lock"),
+        l.root().join("generation.lock"),
+    )?;
     let result = std::process::Command::new(BIN)
         .arg("--check-return")
         .arg(l.root())
