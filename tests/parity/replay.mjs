@@ -69,6 +69,8 @@ export function serve(dist,modern){
  },message(ws,raw){if(JSON.parse(raw).type==="connection_probe")ws.send(raw)}},
  async fetch(req,server){
  const p=new URL(req.url).pathname,json=Response.json;
+ if(!modern&&p==="/device-proof.js")return new Response("self.CowboyDeviceProof={install(){},resetChallenge(){},proof:async()=>\"fixture\"}",{headers:{"content-type":"application/javascript"}});
+ if(p.endsWith("/manifest"))return json({apiVersion:1,provider:"worktree",revision,project:"",changeCount:1,bufferMode:"unavailable",language:{provider:"",state:"unavailable",diagnostics:false,inlayHints:false,semanticTokens:false,hover:false,navigation:false,outline:false}});
  if(p==="/ws"&&!modern&&server.upgrade(req))return;
  if(p.startsWith("/v1/")&&modern){
  if(p==="/v1/watch")return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode("{}\n"))}}),{headers:{"content-type":"application/x-ndjson"}});
