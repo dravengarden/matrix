@@ -1,6 +1,10 @@
 # Filtered Machine source from 68e580ad7ad79c634f211474a3e522253b27a265.
 # This expression is deliberately outside the service and the release matrix.
-{ project ? builtins.getFlake (toString ../..) }:
+{ project ? builtins.getFlake (toString ../..), registeredWorker ? null }:
+assert registeredWorker == null || (
+  builtins.match "[a-zA-Z0-9._-]{1,128}" registeredWorker.generation != null
+  && builtins.match "/nix/store/[a-z0-9]{32}-[a-zA-Z0-9+._-]+" (toString registeredWorker.package) != null
+);
 let
   pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
   bun = import ../bun.nix { inherit pkgs; };
@@ -10,9 +14,16 @@ let
 in
 machine.overrideAttrs (old: {
   pname = "next-machine-copy-release";
-  patches = (old.patches or []) ++ [ ./copy.patch ];
+  patches = (old.patches or []) ++ [ ./copy.patch ]
+    ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = (old.postPatch or "") + ''
+    ${pkgs.lib.optionalString (registeredWorker != null) ''
+      test -x ${registeredWorker.package}/bin/matrix-acp-worker
+      substituteInPlace components/machine/src/machine_broker.rs \
+        --replace-fail '@NEXT_GENERATION@' '${registeredWorker.generation}' \
+        --replace-fail '@NEXT_WORKER@' '${registeredWorker.package}/bin/matrix-acp-worker'
+    ''}
     cp ${./isolated.rs} components/machine/src/machine_cli/isolated.rs
   '';
   buildPhase = ''
