@@ -2,7 +2,7 @@
 let
   script = pkgs.util-linux;
   closure = pkgs.closureInfo { rootPaths = [ pkgs.bash pkgs.coreutils script ]; };
-in pkgs.runCommand "terminal-supervisor" { nativeBuildInputs = [ pkgs.rustc ]; } ''
+in pkgs.runCommand "terminal-supervisor" { nativeBuildInputs = [ pkgs.rustc pkgs.stdenv.cc ]; } ''
   substitute ${./terminal-unit.rs} unit.rs \
     --replace-fail '@closure@' '${closure}/store-paths' \
     --replace-fail '@bwrap@' '${pkgs.bubblewrap}/bin/bwrap' \
