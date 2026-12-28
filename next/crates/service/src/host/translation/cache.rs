@@ -3,7 +3,7 @@
 use super::*;
 use rusqlite::OptionalExtension;
 
-pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS reader_settings(
       owner TEXT PRIMARY KEY,revision INTEGER NOT NULL,prefs BLOB NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS reader_receipts(

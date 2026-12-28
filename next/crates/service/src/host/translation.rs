@@ -1,6 +1,7 @@
 //! Local, credential-free OpenAI-compatible document translation. The release
 //! selects a private socket. A page cannot supply a destination or a secret.
 mod cache;
+pub(crate) use cache::install as install_reader_schema;
 mod prompt;
 mod validator;
 use super::now;

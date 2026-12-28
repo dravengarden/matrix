@@ -210,9 +210,22 @@ async fn return_with_all_offers() -> Result<()> {
             cfg[name] = json!(true);
         }
     }
-    for name in ["file_search", "file_view", "change_view", "settings_logout"] {
+    for name in [
+        "file_search",
+        "file_view",
+        "change_view",
+        "repository_view",
+        "extension_view",
+        "pull_view",
+        "worktree_view",
+        "settings_logout",
+    ] {
         cfg[name] = json!(["fixture"]);
     }
+    cfg["link"] = json!({});
+    cfg["settings_translation"] = json!({
+        "socket":l.root().join("reader.sock"), "model_name":"fixture", "daily_token_budget":100
+    });
     cfg["agent_calls"] = json!({"mode":"reviews"});
     cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
     fs::write(&l.cfg, cfg.to_string())?;
@@ -238,6 +251,36 @@ async fn return_with_all_offers() -> Result<()> {
         l.root().join("witness.lock"),
         l.root().join("generation.lock"),
     )?;
+    // Compare the running service's complete schema, including empty tables,
+    // with the offline reader. Keep the negative control on this fixture only.
+    {
+        use service::join::return_check::schema;
+        let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+        let tables = db
+            .prepare("SELECT name FROM sqlite_schema WHERE type='table'")?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<std::collections::BTreeSet<_>>>()?;
+        println!("Service tables {tables:?}");
+        for name in [
+            "service_link_uploads",
+            "reader_dataset",
+            "service_agent_defaults",
+        ] {
+            ensure!(tables.contains(name), "fixture missing {name}");
+        }
+        db.execute(
+            "INSERT INTO service_link_uploads VALUES('fixture','n-a','test',1)",
+            [],
+        )?;
+        let known = schema(&db)?;
+        assert_eq!(tables, known);
+        db.execute_batch(
+            "BEGIN; CREATE TABLE future_offer(v); INSERT INTO future_offer VALUES(1);",
+        )?;
+        let err = schema(&db).unwrap_err();
+        ensure!(err.to_string().contains("future_offer"), "{err}");
+        db.execute_batch("ROLLBACK")?;
+    }
     let result = std::process::Command::new(BIN)
         .arg("--check-return")
         .arg(l.root())

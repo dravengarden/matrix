@@ -750,7 +750,7 @@ pub(super) fn connect(
         }
         if cfg.link.is_some() {
             service = service.with_link(&cfg.signin.owner)?;
-    }
+        }
         if cfg.session_provider_update && cfg.session_reload {
             service.installed_update = account
                 .as_ref()

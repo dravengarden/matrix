@@ -14,6 +14,7 @@ mod skills;
 mod translation;
 pub use access::credential;
 pub use config::Config;
+pub(crate) use translation::install_reader_schema;
 mod machine;
 mod page;
 mod proof;
@@ -195,7 +196,10 @@ fn requests(
                 crate::http::COMMAND_LIMIT
             } else if path == "/v1/drafts/library/mutations" {
                 16 * 1024 * 1024
-            } else if matches!(path, "/v1/drafts/library/purge" | "/v1/translation/blocks" | "/v1/translation/cached") {
+            } else if matches!(
+                path,
+                "/v1/drafts/library/purge" | "/v1/translation/blocks" | "/v1/translation/cached"
+            ) {
                 256 * 1024
             } else if path == folders::PATH {
                 folders::LIMIT
