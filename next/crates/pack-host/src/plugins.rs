@@ -113,6 +113,7 @@ struct Slot {
 }
 
 /// Keep this pin through the native commit. It grants no effect authority.
+#[derive(Clone)]
 pub struct Pinned(Arc<Slot>);
 
 impl Pinned {

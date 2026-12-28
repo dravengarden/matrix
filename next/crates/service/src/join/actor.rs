@@ -16,6 +16,12 @@ struct Host {
 }
 
 impl TurnHost for Host {
+    fn selected(&mut self, pin: &Pinned) {
+        // The admission pin prevents removal while queued. A replacement
+        // may still win the lane. Use its snapshot through native commit.
+        self.pin = pin.clone();
+    }
+
     fn after_commit(&mut self) {
         if !self.staged {
             self.service.changed(&self.session);

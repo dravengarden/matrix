@@ -694,3 +694,6 @@ mod steer;
 
 #[path = "join/uploads.rs"]
 mod uploads;
+
+#[path = "join/replacement.rs"]
+mod replacement;
