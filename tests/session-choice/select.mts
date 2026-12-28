@@ -136,7 +136,6 @@ let hanging = false;
 /** The next prompt is cut on its way and never reaches the service. */
 let dropped = false;
 const cuts: Json[] = [];
-let recovered: { session: string; draft: Json } | undefined;
 let beats: ReturnType<typeof setInterval> | undefined;
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
@@ -148,7 +147,6 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
-    ...(recovered?.session === id ? { drafts: 1 } : {}),
     ...(offers.has("fork") ? { fork_account: "fixture" } : {}),
     ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
@@ -346,7 +344,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, { tag: "stored", session: id, operation }];
     case "save_draft": {
       const rows = drafted.get(id) ?? new Map<string, string>();
-      if (!rows.has(operation)) drafted.set(id, rows.set(operation, String(asked["text"])));
+      const key = operation.startsWith("recovery-") ? "d-recovered" : operation;
+      if (!rows.has(key)) drafted.set(id, rows.set(key, String(asked["text"])));
       changed();
       return [200, { tag: "stored", session: id, operation }];
     }
@@ -356,19 +355,14 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, page(id)];
     case "create":
       return [200, { tag: "accepted", session: id, operation }];
-    case "save_draft":
-      recovered = { session: id, draft: { id: "d-recovered", revision: 1, text: asked["text"] } };
-      changed();
-      return [200, { tag: "stored", session: id, operation }];
-    case "drafts":
-      return [200, { tag: "drafts", session: id, items: recovered?.session === id ? [recovered.draft] : [] }];
     case "prompt":
       if (asked["draft"] !== undefined) {
         const mark = asked["draft"];
-        if (!record(mark) || recovered?.session !== id || mark["id"] !== recovered.draft["id"] ||
-          mark["revision"] !== recovered.draft["revision"] || asked["text"] !== recovered.draft["text"])
+        const rows = drafted.get(id);
+        if (!record(mark) || !rows?.has("d-recovered") || mark["id"] !== "d-recovered" ||
+          mark["revision"] !== 1 || asked["text"] !== rows.get("d-recovered"))
           return [409, { tag: "error", field: "draft", rule: "draft changed", value: "" }];
-        recovered = undefined;
+        rows.delete("d-recovered");
       }
       prompts.push({ operation, text: String(asked["text"]) });
       changed();
@@ -820,7 +814,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (gap.how === "refused") reply.writeHead(503).end();
     return;
   }
-  if (cuts(path)) return;
+  if (cutsAssetRequest(path)) return;
   if (transition === "offline" && file === "/sw.js" && dist === before) {
     // WebKit has no stop-worker protocol. Recreate the bundle closure from
     // the installed worker source, losing exactly its volatile bindings.
@@ -850,7 +844,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
 }
 
 /** Cuts the line when the page asks for the chosen file. True: no answer. */
-function cuts(path: string): boolean {
+function cutsAssetRequest(path: string): boolean {
   if (cutAt === undefined || cutAt.times <= 0 || !cutAt.file.test(path)) return false;
   cutAt.times--;
   pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
@@ -3922,7 +3916,7 @@ async function early(
   assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [["n-second", text]]);
   if (cut) {
     assert.deepEqual(prompts()[0]?.["draft"], { id: "d-recovered", revision: 1 });
-    assert.equal(recovered, undefined);
+    assert.deepEqual(draftTexts("n-second"), []);
   }
   await seen(text).waitFor();
 }
@@ -4111,7 +4105,6 @@ function start(offered: readonly string[]): void {
   hanging = false;
   dropped = false;
   cuts.length = 0;
-  recovered = undefined;
   commandFailure = undefined;
   clearInterval(beats);
   devices = [];
@@ -4248,7 +4241,7 @@ const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
 const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
-  if (cuts(path)) return;
+  if (cutsAssetRequest(path)) return;
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     if (gap.how === "refused") reply.writeHead(503).end();
     return;
