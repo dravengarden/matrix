@@ -350,6 +350,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (offers.has("security") && path === "/v1/settings/security") {
     return json({ sessions: [{ current: true, expires_ms: at + 600000 }, { current: false, expires_ms: at + 720000 }] });
   }
+  if (offers.has("experiments") && path === "/v1/settings/experiments") return json({ enabled: false, total: 0 });
   if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
   if (offers.has("maintain") && path === "/v1/settings/maintenance") {
@@ -385,6 +386,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ],
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("security") ? { settings_security: true } : {}),
+      ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
@@ -617,6 +619,22 @@ const cases: Readonly<
     await until("Cardea", () => requests.includes("/auth/sign-in"));
     assert(requests.includes("/v1/settings/security"));
     assert(!requests.some(path => path.includes("passkeys")));
+  },
+  async emptyExperiments(context, url, phone) {
+    const page = await opened(context, url, phone, ["experiments"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
+    });
+    await page.locator("[data-experiments-empty]").filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/experiments"));
+    for (const command of ["pause", "fence"]) {
+      const [status, reason] = await page.evaluate(async action => {
+        const response = await fetch("/api/experiments/absent/" + action, { method: "POST", body: "{}" });
+        return [response.status, await response.text()] as const;
+      }, command);
+      assert.equal(status, 409);
+      assert.match(reason, /no experiments/);
+    }
   },
   async evaluate(context, url, phone) {
     const page = await opened(context, url, phone, ["evaluate"]);

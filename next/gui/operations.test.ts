@@ -39,3 +39,21 @@ test("only verified browser rows are returned to the account screen", async () =
     await expect(read(rows)).rejects.toThrow();
   }
 });
+
+test("only a disabled empty registry can show the empty state", async () => {
+  const list = new Request("https://example.test/api/experiments");
+  const read = (enabled: boolean, total: number) =>
+    operationalRead(list, async () => Response.json({ enabled, total }));
+  expect(await (await read(false, 0))?.json()).toMatchObject({
+    experiments: [], next_cursor: null, pending_proposals_total: 0, policy: { enabled: false },
+  });
+  await expect(read(true, 0)).rejects.toThrow();
+  await expect(read(false, 1)).rejects.toThrow();
+  await expect(operationalRead(list, async () => new Response(null, { status: 403 }))).rejects.toThrow();
+  for (const action of ["pause", "fence", "approve"]) {
+    const request = new Request(list.url + "/missing/" + action, { method: "POST" });
+    const response = await operationalRead(request, async () => { throw new Error("Unexpected write"); });
+    expect(response?.status).toBe(409);
+    expect(await response?.text()).toContain("no experiments");
+  }
+});

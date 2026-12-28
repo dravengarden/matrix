@@ -46,3 +46,4 @@ alias MachineRows = List<MachineRow, 1024>;
 alias Holders = List<Id, 65536>;
 model CapacityRow { label: Id; machine: Id; maximum: Count; holders: Holders; }
 alias CapacityRows = List<CapacityRow, 1024>;
+model ExperimentRegistry { enabled: Flag; total: Count; }

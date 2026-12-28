@@ -2,14 +2,28 @@ import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signi
 import { evaluateSessions } from "./evals.ts";
 import { diagnostics } from "./diagnostics.ts";
 import { maintenance, type Located } from "./maintenance.ts";
-import { decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
+import { decodeExperimentRegistry, decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
 import { upgrades } from "./upgrades.ts";
 import type { Call } from "./service.ts";
 
 export async function operationalRead(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined): Promise<Response | undefined> {
-  if (request.method !== "GET") return undefined;
   const url = new URL(request.url);
   const path = url.pathname;
+  if (path === "/api/experiments" || path.startsWith("/api/experiments/")) {
+    if (request.method !== "GET" || path !== "/api/experiments")
+      return new Response("This Matrix runs no experiments.", { status: request.method === "GET" ? 404 : 409 });
+    const response = await call("/v1/settings/experiments", { signal: request.signal, cache: "no-store", redirect: "error" });
+    if (!response.ok) throw new Error("Unavailable");
+    const registry = decodeExperimentRegistry(await response.json());
+    if (registry instanceof Refusal || registry.enabled || registry.total !== 0)
+      throw new Error("Unsupported experiment registry");
+    return Response.json({
+      experiments: [], next_cursor: null, pending_proposals_total: 0,
+      policy: { enabled: false, ai_control_policy: "disabled", max_active_experiments: 0,
+        hard_min_sessions_per_arm: 0, hard_min_days: 0, hard_srm_alpha: 0 },
+    }, { headers: { "cache-control": "no-store" } });
+  }
+  if (request.method !== "GET") return undefined;
   if (path === "/api/auth/sessions") {
     const response = await call("/v1/settings/security", { signal: request.signal, cache: "no-store", redirect: "error" });
     if (!response.ok) throw new Error("Unavailable");
