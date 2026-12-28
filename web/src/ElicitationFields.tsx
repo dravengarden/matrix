@@ -1,4 +1,3 @@
-import { questionKey, restoreQuestion, saveQuestion } from "./questionDraft";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { type Ref, useCallback, useEffect, useState } from "react";
 import { Box, Button, Typography } from "@mui/material";
@@ -19,7 +18,6 @@ import {
 } from "./ui";
 import { handleOptionListKey } from "./desktop/commands/widgetFormKeys";
 import {
-  asksSecret,
   autoResolutionSecondsLeft,
   type Elicitation,
   ELICITATION_ACCEPT,
@@ -31,7 +29,6 @@ import {
   type ElicitationValue,
   type ElicitationValues,
   initialElicitationValues,
-  joinedAnswerProblem,
 } from "./elicitation";
 
 export interface ElicitationChoiceButton {
@@ -47,37 +44,36 @@ export interface ElicitationChoiceButton {
  *  choices each approval surface draws with its own buttons. Surfaces are
  *  reused across requests, so the answers reset when the request changes. */
 export function useElicitationForm(
-  sessionId: string,
   requestId: string,
   elicitation: Elicitation | null,
   respond: (optionId: string) => void,
-  sequence?: number,
 ): {
   values: ElicitationValues;
   setValue: (id: string, value: ElicitationValue) => void;
   choices: ElicitationChoiceButton[];
-  /** Why this form cannot be submitted here. */
-  problem: string | null;
-  /** The form takes no input at all. */
-  closed: boolean;
 } {
   const fields = elicitation?.mode === "form" ? elicitation.fields : [];
-  const key = questionKey(sessionId, requestId, sequence, fields);
-  const identity = key ?? JSON.stringify([sessionId, requestId, sequence]);
-  const initial = () => ({ ...initialElicitationValues(fields), ...restoreQuestion(key, fields) });
-  const [state, setState] = useState(() => ({ identity, values: initial() }));
-  const values = state.identity === identity ? state.values : initial();
+  const [state, setState] = useState<{ requestId: string; values: ElicitationValues }>(() => ({
+    requestId,
+    values: initialElicitationValues(fields),
+  }));
+  const values = state.requestId === requestId ? state.values : initialElicitationValues(fields);
   const setValue = useCallback(
     (id: string, value: ElicitationValue): void => {
-      const next = { ...values, [id]: value };
-      saveQuestion(key, next);
-      setState({ identity, values: next });
+      setState((previous) => ({
+        requestId,
+        values: {
+          ...(previous.requestId === requestId
+            ? previous.values
+            : initialElicitationValues(fields)),
+          [id]: value,
+        },
+      }));
     },
-    [identity, key, values],
+    [fields, requestId],
   );
-  if (!elicitation) return { values, setValue, choices: [], problem: null, closed: false };
-  const problem = joinedAnswerProblem(sessionId, fields, values);
-  const complete = problem === null && elicitationComplete(fields, values);
+  if (!elicitation) return { values, setValue, choices: [] };
+  const complete = elicitationComplete(fields, values);
   const choices: ElicitationChoiceButton[] = [
     {
       id: ELICITATION_ACCEPT,
@@ -99,7 +95,7 @@ export function useElicitationForm(
       run: () => respond(ELICITATION_DECLINE),
     },
   ];
-  return { values, setValue, choices, problem, closed: asksSecret(sessionId, fields) };
+  return { values, setValue, choices };
 }
 
 /** Choices for a non-elicitation permission or an invalid/unrenderable
@@ -476,7 +472,6 @@ export function ElicitationFields({
   values,
   setValue,
   disabled,
-  problem = null,
   seenKey,
   shrinkable = false,
   desktop = false,
@@ -486,7 +481,6 @@ export function ElicitationFields({
   values: ElicitationValues;
   setValue: (id: string, value: ElicitationValue) => void;
   disabled: boolean;
-  problem?: string | null | undefined;
   seenKey?: string | undefined;
   shrinkable?: boolean | undefined;
   desktop?: boolean | undefined;
@@ -555,13 +549,6 @@ export function ElicitationFields({
           disabled={disabled}
           desktop={desktop}
         />
-      )}
-      {problem === null ? null : (
-        <Box role="alert" data-elicitation-problem="">
-          <Text role="caption" tone="warning">
-            {problem}
-          </Text>
-        </Box>
       )}
       <ScrollEdges />
     </Box>

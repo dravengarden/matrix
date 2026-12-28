@@ -1,3 +1,10 @@
+import { showMute, watchMute } from "./sessionMute.ts";
+import { pageRequest } from "./pages.ts";
+import { transcriptLink } from "./fileLinks.ts";
+import { ReviewState } from "./reviewState.ts";
+import { projectChecks } from "./checks.ts";
+import { ExtensionManagement } from "./extensionManagement.ts";
+const extensionManager = new ExtensionManagement();
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -5,18 +12,18 @@ import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
-import { documents } from "./documents.ts";
+import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
+import { resources } from "./resources.ts";
+import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
-import { pins } from "./pins.ts";
-import { side } from "./side.ts";
-import { activity } from "./activity.ts";
+import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
@@ -33,7 +40,7 @@ import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
@@ -54,6 +61,15 @@ const Native = globalThis.WebSocket;
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
+if (!migrating) watchMute((id, muted) => {
+  const line = active;
+  const matrix = line?.connected();
+  if (!matrix || !record(choice) || choice["mute"] !== true) return;
+  if (!matrix.reviewSessions().some(row => row.session === id)) return;
+  void matrix.manage(id, { kind: "mute", muted }).then(result => {
+    if (line === active && result.state !== "done") line?.tell(result.reason ?? LATER);
+  }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
+});
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
 const library = new Library(call);
@@ -69,7 +85,6 @@ Object.assign(globalThis, {
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
     (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
-  matrixNotices: notices,
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -110,6 +125,8 @@ function publish(next: Access, finishReply = false): void {
     uploads.close();
     uploads = new Attachments();
     offerRead(undefined);
+    reviewState = new ReviewState();
+    extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -182,14 +199,22 @@ function offerRead(list: unknown): void {
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }
-async function readChoice(signal: AbortSignal): Promise<boolean> {
-  // A form can be opened before the live list. It waits for the line, not for a retry.
-  if (active?.connected() === undefined)
+async function waitForList(signal: AbortSignal): Promise<void> {
+  if (!signal.aborted && active?.connected() === undefined)
     await new Promise<void>((resolve) => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
       end.addEventListener("abort", () => resolve(), { once: true });
-      globalThis.addEventListener(CONNECTED, () => resolve(), { once: true, signal: end });
+      // A superseded line can finish its list while its replacement is opening.
+      const ready = (): void => {
+        if (!active?.connected()) return;
+        globalThis.removeEventListener(CONNECTED, ready);
+        resolve();
+      };
+      globalThis.addEventListener(CONNECTED, ready, { signal: end });
     });
+}
+async function readChoice(signal: AbortSignal): Promise<boolean> {
+  await waitForList(signal);
   // The line has just read them. A creation reads them again before it is sent.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -203,8 +228,11 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
   switch (req.method + " " + path) {
     case "POST /api/cards/query": {
       const asked: unknown = await req.json();
-      return record(asked) && asked["describe"] === "domains" ? Response.json("agent") : undefined;
+      if (choice === undefined) await readChoice(req.signal).catch(() => false);
+      return resources(asked, choice, call, req.signal).catch(() => no("Resource unavailable."));
     }
+    case "GET /api/admission/profiles":
+      return Response.json({ profiles: [] });
     case "GET /api/project-policies":
       return Response.json({
         schema: 1,
@@ -241,10 +269,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (record(choice) && choice["settings_extension_management"] === true) {
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    if (reply !== undefined) return reply;
+  }
   if (req.method === "GET")
     switch (path) {
       case "/api/pinned-docs":
-        return documents(call, req);
+        if (choice === undefined) await readChoice(req.signal).catch(() => false);
+        return record(choice) && choice["documents"] === true ? documents(call, req, active?.connected()?.replies) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -257,6 +290,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (dashboardPath(path)) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
+    if (response) return response;
+  }
   const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
@@ -442,6 +480,19 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
+    const answer = await notices.existing(req);
+    if (!answer.ok) active?.tell("Notification change unconfirmed. Check this browser’s settings.");
+    return answer;
+  }
+  if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
+      (req.method === "PUT" || req.method === "DELETE")) {
+    await waiting.show().catch(() => undefined);
+    return new Response(null, { status: 204 });
+  }
+  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
+  if (document) return document;
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -461,15 +512,33 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      const path = decodeURIComponent(url.pathname);
+      const called = callRead(path);
+      if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+      }
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (taskMethod(decodeURIComponent(url.pathname))) {
+        if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
+        const report = await tasks(req, call, matrix.children);
+        if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
+          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+        return report;
+      }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
+      if (stopPath(path)) return record(choice) && choice["call_stop"] === true
+        ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
+      if (read?.what === "checks") {
+        if (choice === undefined) await readChoice(req.signal);
+        return projectChecks(req, read.session, choice, call);
+      }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-      const called = callRead(decodeURIComponent(url.pathname));
-      if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
+      if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
@@ -477,12 +546,24 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "hibernate") {
+        if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
+        const result = await matrix.manage(session, { kind: "hibernate" });
+        return result.state === "done"
+          ? new Response(null, { status: 204 })
+          : no(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+      }
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "duplicate" && parts[5] === "options") {
+        const source = matrix.reviewSessions().find(row => row.session === session);
+        const options = source && duplicateOptions(choice, await req.json().catch(() => undefined), source);
+        return options ? Response.json(options) : no("Check the target agent and project.", 409);
+      }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
@@ -490,6 +571,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
       }
       try {
+        const page = pageRequest(parts.join("/"), url.searchParams);
+        if (page) {
+          if (!record(choice) || choice["conversation_pages"] !== true) return no("Pages unavailable", 409);
+          const answer = await matrix.pages(page, req.signal);
+          return answer ? Response.json(answer) : no("Question unavailable", 404);
+        }
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
@@ -509,9 +596,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixActivity: activity(call) });
-Object.assign(globalThis, { matrixSide: side(call) });
-Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
@@ -529,6 +613,7 @@ const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
 
+let reviewState = new ReviewState();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -552,6 +637,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
+    undefined, undefined, undefined, reviewState,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -637,6 +723,7 @@ class Line extends EventTarget {
       this.onopen?.(new Event("open"));
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
+    if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }
@@ -740,13 +827,20 @@ class Line extends EventTarget {
           // While the old server exists, titles, order, folders and Machines come from there.
           const shared =
             message["type"] === "machines" ||
-            (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+            (message["type"] === "sync_patch" && !/^(queue|mobile-review):/.test(String(message["state"])));
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },
         offers.finally(() => this.#answered()),
       );
       this.#connected();
+      const current = choice;
+      if (!migrating && record(current) && current["settings_machines"] === true) {
+        void snapshot("machines", call, this.#end.signal).then(rows => {
+          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
+          this.#matrix.offer({ ...current, machine_rows: rows });
+        }).catch(() => undefined);
+      }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
       this.#heard = Date.now();
@@ -768,6 +862,9 @@ class Line extends EventTarget {
 
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
+    // Resolve any open side panel as unconfirmed while the page still
+    // accepts its matched event. A new connection must not resend it.
+    this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
     clearInterval(this.#alive);
@@ -775,7 +872,6 @@ class Line extends EventTarget {
       active = undefined;
       clearTimeout(timer);
     }
-    this.#matrix.close();
     this.#end.abort();
     this.#old?.close();
     this.onclose?.(new CloseEvent("close", { code, wasClean }));
@@ -852,6 +948,8 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    document.addEventListener("click", event => transcriptLink(event,
+      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

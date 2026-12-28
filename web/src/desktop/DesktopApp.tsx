@@ -4,7 +4,6 @@ import { SurfaceContext } from "../surface/SurfaceProfile";
 import { createPortal } from "react-dom";
 import { App } from "../App";
 import { ProductAccountSecurity } from "../auth/ProductAccountSecurity";
-import { personName } from "../auth/authTypes";
 import { useProductAuth } from "../auth/ProductAuthGate";
 import { ProductDevicesPanel } from "../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../auth/ProductSessionCapacityPanel";
@@ -34,7 +33,7 @@ function DesktopSignOutConfirmModal({
   onDismiss,
   onConfirm,
 }: {
-  account: string | undefined;
+  account: string;
   busy: boolean;
   error: string | null;
   onDismiss: () => void;
@@ -49,7 +48,7 @@ function DesktopSignOutConfirmModal({
           intent="confirm"
           size="compact"
           title="Sign out on this device?"
-          subtitle={account ? `${account} · running agents keep working in the background` : "Running agents keep working in the background"}
+          subtitle={`${account} · running agents keep working in the background`}
           onClose={busy ? undefined : onDismiss}
           footer={
             <Action
@@ -90,7 +89,6 @@ function EnabledDesktopAccountCommands({
   me,
   signOut,
 }: Pick<ReturnType<typeof useProductAuth>, "me" | "signOut">): React.JSX.Element {
-  const name = personName(me);
   const [devicesOpen, setDevicesOpen] = useState(false);
   const [passkeysOpen, setPasskeysOpen] = useState(false);
   const [sessionsOpen, setSessionsOpen] = useState(false);
@@ -113,14 +111,14 @@ function EnabledDesktopAccountCommands({
     () => ({
       id: "account.signOut",
       title: "Sign out",
-      description: name ? `Sign out ${name}` : "Sign out",
+      description: `Sign out ${me.account}`,
       group: "Account",
       run: () => {
         setSignOutError(null);
         setSignOutConfirmOpen(true);
       },
     }),
-    [name],
+    [me.account],
   );
   const devicesCommand = useMemo<DesktopCommand>(
     () => ({
@@ -160,7 +158,7 @@ function EnabledDesktopAccountCommands({
     <>
       {signOutConfirmOpen && (
         <DesktopSignOutConfirmModal
-          account={name}
+          account={me.account}
           busy={signingOut}
           error={signOutError}
           onDismiss={() => setSignOutConfirmOpen(false)}

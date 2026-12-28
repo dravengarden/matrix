@@ -1,5 +1,3 @@
-import { useActiveSessionId } from "../../controlPlane";
-import { serviceMark } from "../../service/serviceFunctions";
 import { memo } from "react";
 import { Box, Stack, Tab, Tabs } from "@mui/material";
 import { useSurfaceProfile } from "../../surface/SurfaceProfile";
@@ -18,7 +16,6 @@ export const ReviewRepositoryControls = memo(function ReviewRepositoryControls({
   onControls: (container: HTMLDivElement | null) => void;
 }): React.JSX.Element {
   const mobile = useSurfaceProfile().kind !== "desktop";
-  const held = serviceMark("session.review", useActiveSessionId());
   return (
     <Stack
       data-review-repository-controls
@@ -63,8 +60,8 @@ export const ReviewRepositoryControls = memo(function ReviewRepositoryControls({
         onChange={(_, value: RepositorySection) => onSection(value)}
       >
         <Tab data-segmented-tab="changes" value="changes" label="Changes" />
-        <Tab data-segmented-tab="history" value="history" {...held} label="History" />
-        <Tab data-segmented-tab="worktrees" value="worktrees" {...held} label="Worktrees" />
+        <Tab data-segmented-tab="history" value="history" label="History" />
+        <Tab data-segmented-tab="worktrees" value="worktrees" label="Worktrees" />
       </Tabs>
       {section === "changes" && <Box ref={onControls} sx={{ display: "contents" }} />}
     </Stack>

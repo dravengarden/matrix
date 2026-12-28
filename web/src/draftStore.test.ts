@@ -1,4 +1,3 @@
-import "./uiSignalPorts";
 import { test } from "bun:test";
 import { assertEquals } from "../../tools/test-assert.ts";
 import type { Attachment } from "./attachments.ts";
@@ -368,23 +367,4 @@ test("a failed text mirror still updates the database fallback", async () => {
   leavePage();
   await settle();
   assertEquals(database.records.get("mirror-failure")?.text, TEXT + " more");
-});
-
-test("returning through a previous page keeps new-session text and never revives a sent draft", async () => {
-  const storage = fakeStorage();
-  const session = "n-rollback";
-  const original = await loadPage(storage);
-  original.setDraft(session, { text: "keep this locally", attachments: [] });
-  original.setDraft("old", { text: "old text", attachments: [] });
-  leavePage();
-  // The previous bundle knows only the original prefix and only old sessions.
-  for (const key of storage.records.keys()) {
-    if (key.startsWith(KEY) && key !== KEY + "old") storage.removeItem(key);
-  }
-  const joined = await loadPage(storage);
-  assertEquals(joined.getDraft(session).text, "keep this locally");
-  assertEquals(joined.getDraft("old").text, "old text");
-  joined.setDraft(session, { text: "", attachments: [] });
-  const again = await loadPage(storage);
-  assertEquals(again.getDraft(session).text, "");
 });

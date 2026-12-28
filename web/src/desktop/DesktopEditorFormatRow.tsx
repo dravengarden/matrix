@@ -1,4 +1,3 @@
-import type { ServiceFunction } from "../service/serviceFunctions";
 import { type ReactNode, type RefObject } from "react";
 import { Box, Button, Divider, ListItemIcon, ListItemText, Menu, MenuItem } from "@mui/material";
 import {
@@ -172,7 +171,6 @@ function DesktopEditorInsertCluster({
   onSlash,
   onReference,
   onAttach,
-  gate = (_fn, control) => control,
   renderAction,
 }: {
   kind: DesktopEditorFormatRowProps["kind"];
@@ -182,13 +180,12 @@ function DesktopEditorInsertCluster({
   onSlash?: (() => void) | undefined;
   onReference?: (() => void) | undefined;
   onAttach: () => void;
-  gate?: DesktopEditorFormatRowProps["gate"];
   renderAction: (spec: DesktopToolbarButtonSpec) => ReactNode;
 }): React.JSX.Element {
   return (
     <Box data-composer-insert sx={{ display: "flex", gap: uiSize(1), flexShrink: 0 }}>
       {onSlash &&
-        gate("composer.slash", renderAction({
+        renderAction({
           id: "slash",
           icon: (
             <Box
@@ -219,9 +216,9 @@ function DesktopEditorInsertCluster({
           reason: "Resume this session to use completions",
           hideKeycap: kind === "session",
           onClick: onSlash,
-        }))}
+        })}
       {onReference &&
-        gate("composer.mention", renderAction({
+        renderAction({
           id: "reference",
           icon: <AlternateEmail />,
           label: "Files",
@@ -231,8 +228,8 @@ function DesktopEditorInsertCluster({
           reason: "Resume this session to use completions",
           hideKeycap: kind === "session",
           onClick: onReference,
-        }))}
-      {gate("composer.attach", renderAction({
+        })}
+      {renderAction({
         id: "attach",
         icon: <AttachFile sx={{ transform: "scale(0.86)" }} />,
         label: "Attach",
@@ -242,7 +239,7 @@ function DesktopEditorInsertCluster({
         reason: !writable ? "This draft cannot be edited" : "Resume this session to attach files",
         hideKeycap: kind === "session",
         onClick: onAttach,
-      }))}
+      })}
     </Box>
   );
 }
@@ -326,7 +323,6 @@ export interface DesktopEditorFormatRowProps {
   onSlash?: (() => void) | undefined;
   onReference?: (() => void) | undefined;
   onAttach: () => void;
-  gate?: ((fn: ServiceFunction, control: ReactNode) => ReactNode) | undefined;
   filePicker?: (() => void) | undefined;
   onFormat: (id: string) => void;
   onToggleSourceMode: () => void;
@@ -554,7 +550,6 @@ export function DesktopEditorFormatRow(props: DesktopEditorFormatRowProps): Reac
       onSlash={onSlash}
       onReference={filePicker ? undefined : onReference}
       onAttach={filePicker ?? onAttach}
-      gate={props.gate}
       renderAction={renderAction}
     />
   );

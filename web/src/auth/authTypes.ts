@@ -4,7 +4,7 @@ import {
   isPluginIdentifier,
   type HostSlotId,
 } from "../pluginHost/identity";
-import { newServiceOnly } from "../service/serviceFunctions";
+import { newServiceOnly } from "./probeLater";
 import { PASSWORD_LOGIN_METHOD } from "./coreSecurity";
 export { PASSWORD_LOGIN_METHOD } from "./coreSecurity";
 

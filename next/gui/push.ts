@@ -1,5 +1,8 @@
+import { record } from "../crates/service/contract.generated.ts";
+import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeServerKey,
+  decodeChoices,
   decodeRequest,
   decodeChosen,
   decodeStored,
@@ -80,15 +83,14 @@ export async function choices(call: Call, endpoint: string): Promise<T_Choices |
   const found = fromService(() => decodeChosen(raw));
   return found instanceof Refusal ? undefined : found.choices;
 }
-/** True once the service confirmed it. A lost answer is asked for once more. */
+/** An unconfirmed write may only be reconciled by reading the choices. */
 export async function choose(call: Call, endpoint: string, wish: T_Choices): Promise<boolean> {
   const operation = crypto.randomUUID();
-  for (let i = 0; i < 2; i++) {
-    const raw = await ask(call, { tag: "choose", operation, endpoint, choices: wish });
-    const stored = fromService(() => decodeStored(raw));
-    if (!(stored instanceof Refusal)) return stored.operation === operation;
-  }
-  return false;
+  const raw = await ask(call, { tag: "choose", operation, endpoint, choices: wish });
+  const stored = fromService(() => decodeStored(raw));
+  if (!(stored instanceof Refusal)) return stored.operation === operation;
+  const current = await choices(call, endpoint);
+  return current?.input === wish.input && current.error === wish.error && current.completed === wish.completed;
 }
 function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
   const actual = sub.options.applicationServerKey;
@@ -140,6 +142,34 @@ export class Subscription {
       return "denied";
     if (this.#sub === null) return "off";
     return sameSender(this.#sub, key) ? "on" : "other";
+  }
+
+  // The legacy page only updates existing subscriptions. Verify the sender
+  // and use this browser's endpoint, never keys supplied by an HTTP caller.
+  async existing(req: Request): Promise<Response> {
+    const failed = () => Response.json({ error: "Notification change unconfirmed" }, { status: 409 });
+    if (req.method !== "PUT" && req.method !== "DELETE") return failed();
+    try {
+      const body = strictJson(await req.text(), 1048576, 8);
+      if (!record(body) || await this.read() !== "on" || !this.#sub ||
+          body["endpoint"] !== this.#sub.endpoint || req.signal.aborted) return failed();
+      const endpoint = this.#sub.endpoint;
+      if (req.method === "DELETE") {
+        // The caller removes the browser endpoint after this response.
+        localStorage.removeItem(WANTED);
+        if (!await updateSubscription(this.#call, "remove", this.#sub.toJSON(), crypto.randomUUID())) return failed();
+        this.#sub = null;
+      } else {
+        const prefs = body["preferences"];
+        if (!record(prefs) || prefs["schema"] !== 2 || !record(prefs["categories"])) return failed();
+        const { input, error, completed } = prefs["categories"];
+        const wish = decodeChoices({ input, error, completed });
+        if (wish instanceof Refusal || !await choose(this.#call, endpoint, wish)) return failed();
+      }
+      return new Response(null, { status: 204 });
+    } catch {
+      return failed();
+    }
   }
 
   async preferences(): Promise<T_Choices | undefined> {

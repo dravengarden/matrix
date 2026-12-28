@@ -47,3 +47,6 @@ alias Holders = List<Id, 65536>;
 model CapacityRow { label: Id; machine: Id; maximum: Count; holders: Holders; }
 alias CapacityRows = List<CapacityRow, 1024>;
 model ExperimentRegistry { enabled: Flag; total: Count; }
+model ExtensionInstall { operation_id: Id; version: Detail; digest: Id; }
+model ExtensionRemoval { plan_id: Id; confirm_active_sessions: Flag; }
+model ExtensionAction { target: Id; install?: ExtensionInstall; removal?: ExtensionRemoval; }

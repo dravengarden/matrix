@@ -1,3 +1,5 @@
+import { decodeSettingsSnapshot, Refusal as SnapshotError } from "../crates/service/account/contract.generated.ts";
+import { extensionInventory } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
@@ -21,7 +23,7 @@ export interface Model extends Named {
 }
 function modelList(given: unknown): { models?: readonly Model[] } {
   const list = models(given);
-  return list ? { models: list } : {};
+  return list !== undefined ? { models: list } : {};
 }
 function named(raw: unknown): Named[] {
   if (!array(raw)) return [];
@@ -145,7 +147,7 @@ export function agents(raw: unknown): Json[] {
         name: NAMES[provider] ?? provider,
         runtime: provider,
         backend: provider,
-        account_id: a.scope,
+        account_id: record(raw) && raw["session_login"] === true ? "bound-" + a.scope : a.scope,
         account_label: a.scope,
         model: null,
         effort: null,
@@ -165,24 +167,39 @@ export const places = (raw: unknown): ReadonlyMap<string, string> =>
 export function machines(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
   const names = new Set([...accounts, ...projects].map((row) => row.machine));
-  return Array.from(names, (name) => ({
+  const snapshot = decodeSettingsSnapshot({ machines: record(raw) && raw["settings_machines"] === true ? raw["machine_rows"] : [] });
+  const rows = snapshot instanceof SnapshotError ? [] : (snapshot.machines ?? []);
+  for (const row of rows) names.add(row.machine);
+  return Array.from(names, (name) => {
+    const row = rows.find(r => r.machine === name);
+    const connected = row?.connected ?? true;
+    return ({
     id: name,
     display_name: name,
     platform: "linux",
     architecture: "x86_64",
-    status: "online",
+    status: connected ? "online" : "offline",
     local: false,
-    connected: true,
-    schedulable: true,
+    connected,
+    schedulable: connected,
     workspaces: projects
       .filter((p) => p.machine === name)
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),
-    components: [],
+    components: row?.version === undefined ? [] : [{
+      id: { kind:"machine_host" }, state:connected?"active":"offline", version:row.version,
+      generation:"", active_leases:row.used,
+    }],
     plugins: [],
-    ...(record(raw) && raw["fork"] === true ? { capabilities: { native_fork: true } } : {}),
-    capacity: { max_sessions: 0, draining: false },
-    active_sessions: 0,
-  }));
+    ...extensionInventory(raw, name),
+    ...(record(raw) && (raw["fork"] === true || raw["hibernate"] === true)
+      ? { capabilities: {
+          ...(raw["fork"] === true ? { native_fork: true } : {}),
+          ...(raw["hibernate"] === true ? { hibernation: true } : {}),
+        } }
+      : {}),
+    capacity: { max_sessions: row?.maximum ?? 0, draining: false },
+    active_sessions: row?.used ?? 0,
+  });});
 }
 
 /** The message of the Machine list, whose revision has to grow. */
@@ -308,4 +325,35 @@ export function wanted(body: Json): Json {
       }).filter(([, value]) => value !== undefined),
     ),
   };
+}
+
+/** Preview only settings supported on the target, without consulting a
+ * different account's live worker or inventing a provider default. */
+export function duplicateOptions(
+  raw: unknown,
+  body: unknown,
+  source: { readonly provider: string; readonly project?: string; readonly options?: unknown },
+): Json | undefined {
+  if (!record(raw) || raw["fork_target"] !== true || !record(body)) return undefined;
+  const { provider, provider_account_id, cwd, machine_id, runtime_machine_id, preset, inherit_settings } = body;
+  if (typeof provider !== "string" || !supported(provider) || preset != null ||
+      (inherit_settings !== undefined && typeof inherit_settings !== "boolean")) return undefined;
+  const found = choices(raw, provider).find(c =>
+    (raw["session_login"] === true ? "bound-" + c.account : c.account) === provider_account_id &&
+    c.project === (cwd ?? source.project) && (machine_id == null || machine_id === c.machine) &&
+    (runtime_machine_id == null || runtime_machine_id === c.machine));
+  if (!found) return undefined;
+  if (!found.models || raw["session_options"] !== true) return { options: [] };
+  const inherit = source.provider === provider && inherit_settings !== false ? source.options : [];
+  const current = option(inherit, id => id === "model")?.now;
+  const model = found.models.find(m => m.value === current);
+  const options: Json[] = [{ id: "model", name: "Model", type: "select",
+    currentValue: model?.value ?? "", options: found.models.map(({ value, name }) => ({ value, name })) }];
+  if (model?.efforts.length) {
+    const prior = option(inherit, effort)?.now;
+    const selected = model.efforts.find(e => e.value === prior) ?? model.efforts.find(e => e.value === model.default);
+    options.push({ id: "effort", name: "Effort", type: "select",
+      currentValue: selected?.value ?? "", options: model.efforts });
+  }
+  return { options };
 }

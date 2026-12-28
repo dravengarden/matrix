@@ -1,4 +1,3 @@
-import { heldMark, heldReason } from "../service/serviceFunctions";
 import { UnavailableBtwButton } from "./UnavailableBtwButton";
 import { Box, Button } from "@mui/material";
 import { useId, useLayoutEffect, useRef } from "react";
@@ -21,16 +20,14 @@ import { btwKey } from "./btwKeys";
 
 export function DesktopBtwButton({ id, label = BTW_TITLE }: { id: string; label?: string }) {
   const supported = useBtwCaps(id)?.supported;
-  const held = heldReason("composer.sideQuestion", id);
-  if (!held && supported === false) return <UnavailableBtwButton />;
-  if (!held && supported !== true) return null;
+  if (supported === false) return <UnavailableBtwButton />;
+  if (supported !== true) return null;
   return (
     <Button
       size="small"
       color="inherit"
       sx={{ gap: 0.5, minWidth: 0, whiteSpace: "nowrap" }}
       onClick={() => openBtw(id)}
-      {...heldMark(held)}
     >
       {label}
       <Keycap size="xs" keys={desktopLeaderLabel(DESKTOP_WORKSPACE_KEYS.btw)} />

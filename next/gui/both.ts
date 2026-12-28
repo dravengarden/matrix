@@ -2,6 +2,7 @@
 // A session belongs to one side for good, and its ID says which.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { namesNew, sessionRefs } from "./paths.ts";
+import { listMessage } from "./sessionList.ts";
 import { arranges } from "./folders.ts";
 import { LATER } from "./held.ts";
 import type { Json } from "./wire.ts";
@@ -38,7 +39,9 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
   const type = message["type"];
   // Without an old side the list is arranged here. The page keeps a change it could
   // not send and offers it again under the same ID on its next line.
-  if (alone && arranges(message))
+  if (type === "sync" && typeof state === "string" && state.startsWith("mobile-review:n-") &&
+      named === undefined && up.has("new")) return {tag:"to",side:"new"};
+  if (alone && (arranges(message) || listMessage(message)))
     return up.has("new")
       ? { tag: "to", side: "new" }
       : {
@@ -49,6 +52,7 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
   if (alone && side === "old")
     return { tag: "refused", session, reason: session === undefined ? LATER : READ_ONLY };
   if (
+    (typeof state === "string" && state.startsWith("mobile-review:n-") && named !== undefined) ||
     (typeof state === "string" &&
       state.startsWith("queue:") &&
       named !== undefined &&
@@ -147,6 +151,7 @@ export class Both {
       (record(envelope) &&
         typeof envelope["session_id"] === "string" &&
         owner(envelope["session_id"]) !== side) ||
+      (typeof state === "string" && state.startsWith("mobile-review:") && owner(state.slice(14)) !== side) ||
       (typeof state === "string" && state.startsWith("queue:") && owner(state.slice(6)) !== side)
     ) {
       console.warn("matrix: message of the wrong side", side, message["type"]);

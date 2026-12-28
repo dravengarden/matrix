@@ -1,5 +1,3 @@
-import { Notice } from "../ui/primitives";
-import { heldMark, heldSettings } from "../service/serviceFunctions";
 import {CardAccess,resources,ResourceCards} from "./ResourceCards";
 import {
   ChatBubbleOutline,
@@ -355,9 +353,6 @@ export function MobileSettingsRoute({
         return () => globalThis.clearTimeout(timer);
     }, [activeSection, heavyContent, id]);
     if (activeSection !== null && activeSection !== id) return <></>;
-    const held = heldSettings(id);
-    if (held && activeSection === id)
-        return <Notice tone="neutral" title={title}>{held}</Notice>;
     if(resource&&access?.mode==="denied")return activeSection===id?<span role="alert">Resource access unavailable</span>:<></>;
     if(resource&&!access&&activeSection===id)return <span role="status">Loading Settings…</span>;
     if (activeSection === null) {
@@ -366,7 +361,6 @@ export function MobileSettingsRoute({
             <ButtonBase
                 data-mobile-settings-route={id}
                 onClick={(): void => onChange(id)}
-                {...heldMark(held)}
                 sx={{
                     width: "100%",
                     minHeight: 64,

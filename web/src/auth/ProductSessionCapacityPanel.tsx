@@ -20,6 +20,8 @@ import {
   type ProductBrowserSession,
   type ProductSessionInventory,
 } from "./authApi";
+import { ExternalSignInButton } from "./ExternalSignInButton";
+import { newServiceOnly } from "./probeLater";
 import { useProductAuth } from "./ProductAuthGate";
 import { retryWithRecentProductAuth } from "./recentAuth";
 
@@ -110,7 +112,7 @@ export function ProductSessionCapacityPanel(): React.JSX.Element {
     [inventory],
   );
   const signedIn = inventory?.sessions.length ?? 0;
-  const active = inventory?.active_clients.length ??
+  const active = inventory?.active_clients?.length ??
     pushedCapacity?.active_for_user ?? 0;
   const signedInLimit = capacity?.signed_in_sessions_per_user ??
     inventory?.limit;
@@ -156,7 +158,27 @@ export function ProductSessionCapacityPanel(): React.JSX.Element {
       .finally(() => setBusyId(null));
   };
 
-  if (me.auth_enabled === false || !capacity) return <></>;
+  if (me.auth_enabled === false) return <></>;
+  if (newServiceOnly()) {
+    return (
+      <Stack sx={CARD_SX} spacing={1.5}>
+        <Typography variant="subtitle2">Signed-in browsers</Typography>
+        {loading && <CircularProgress size={18} />}
+        {error && <Alert severity="warning">{error}</Alert>}
+        {inventory?.sessions.map((session, index) => (
+          <Typography key={index} variant="body2">
+            {session.current ? "This browser" : "Other browser"} · Expires{" "}
+            {new Date(session.expires_at_ms).toLocaleString()}
+          </Typography>
+        ))}
+        <Typography variant="body2">
+          Cardea manages passkeys and verification.
+        </Typography>
+        <ExternalSignInButton href="/auth/sign-in">Continue to Cardea</ExternalSignInButton>
+      </Stack>
+    );
+  }
+  if (!capacity) return <></>;
 
   return (
     <Box sx={CARD_SX} data-product-session-capacity>

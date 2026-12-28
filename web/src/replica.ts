@@ -41,7 +41,6 @@ export interface ReplicaTail {
 export interface ReplicaDelivery {
   /** Mutation ids the user left unsent after a timeout. Never auto-resent. */
   readonly held: readonly string[];
-  readonly heldReasons?: Readonly<Record<string, string>>;
   readonly nativeReceipts?: Readonly<Record<string, NativeDeliveryReceipt>>;
 }
 
@@ -143,18 +142,7 @@ export function decodeReplicaDelivery(value: unknown): ReplicaDelivery | null {
       return outcome === "not_delivered" || outcome === "unknown" ? [[id, outcome]] : [];
     })) as Record<string, NativeDeliveryReceipt>
     : {};
-  const reasons = value.heldReasons;
-  const heldReasons = isRecord(reasons)
-    ? Object.fromEntries(held.flatMap((id) => {
-      const reason = reasons[id];
-      return typeof reason === "string" && reason.trim() ? [[id, reason]] : [];
-    }))
-    : {};
-  return {
-    held,
-    ...(Object.keys(receipts).length ? { nativeReceipts: receipts } : {}),
-    ...(Object.keys(heldReasons).length ? { heldReasons } : {}),
-  };
+  return { held, ...(Object.keys(receipts).length ? { nativeReceipts: receipts } : {}) };
 }
 
 interface ReplicaWriter<T> {

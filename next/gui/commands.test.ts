@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { commands } from "./commands.ts";
+import { commands, completionUpdate } from "./commands.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -159,4 +159,15 @@ test("no report and no offer are two things", async () => {
   position = undefined;
   expect(it.first(await it.line.bootstrap(SESSION))).toBeUndefined();
   expect(it.asked).toEqual([]);
+});
+
+test("legacy completions preserve worker inputs and exclude held or unoffered actions", () => {
+  const input = { hint: "branch" };
+  const review = { name: "review-branch", description: "Review", input };
+  const event = { sessionUpdate: "available_commands_update", availableCommands: [
+    { name: "logout" }, review, { name: "plan" }, { name: "$mine" }, { name: "mcp" },
+  ] };
+  expect(completionUpdate(event, false)["availableCommands"]).toEqual([]);
+  expect(completionUpdate(event, true)["availableCommands"]).toEqual([review, { name: "$mine" }]);
+  expect(event.availableCommands).toHaveLength(5);
 });

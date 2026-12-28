@@ -3,8 +3,6 @@
 // this module owns the phase derivation and the user-facing copy so Mobile and
 // Desktop present the same truth.
 
-import { newServiceOnly } from "./service/serviceFunctions";
-
 export type SyncPhase =
   | "live"
   | "connecting"
@@ -84,9 +82,6 @@ export const SYNC_OFFLINE_NOTICE_MS = 5_000;
  * outage before it has retried. */
 export const SYNC_OUTAGE_NOTICE_MS = 20_000;
 export const SYNC_OUTAGE_NOTICE_FAILURES = 3;
-/** The new Matrix answers one question after the other. A page without its live
- * list says so sooner, because it sends nothing before that. */
-const SERVICE_NOTICE_MS = 3_000;
 /** How long the green "Synced" confirmation lingers after recovery. */
 export const SYNC_RECOVERED_FLASH_MS = 2_000;
 
@@ -182,7 +177,6 @@ export function syncStatusLabel(status: SyncStatus, now: number): string | null 
       if (status.retryAt !== undefined && status.retryAt > now + 1_500) {
         return `Reconnecting in ${String(Math.ceil((status.retryAt - now) / 1000))} s`;
       }
-      if (newServiceOnly()) return "Connecting to Matrix…";
       return "Reconnecting…";
     }
     case "waiting":
@@ -308,7 +302,6 @@ export function syncNoticeDelay(status: SyncStatus, now: number): number | null 
       return Math.max(0, status.outageSince + SYNC_OUTAGE_NOTICE_MS - now);
     case "connecting":
     case "unreachable":
-      if (newServiceOnly()) return Math.max(0, status.outageSince + SERVICE_NOTICE_MS - now);
       return status.failures < SYNC_OUTAGE_NOTICE_FAILURES
         ? null
         : Math.max(0, status.outageSince + SYNC_OUTAGE_NOTICE_MS - now);

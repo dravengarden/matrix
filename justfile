@@ -85,7 +85,7 @@ dev-web:
     cd web && bun run dev
 
 # Build the independently deployed frontend bundle.
-build-web:
+build-web: parity-sources
     cd web && bun run build
 
 # Optional real IndexedDB gate. Build .#matrix-idb-test-browser and pass its
@@ -1973,3 +1973,8 @@ query-benchmark-check:
 # Offline, unsigned Pack checks. Omit the directory to check every Pack.
 check-actors directory="" stored="":
     bash actors/check.sh {{quote(directory)}} {{quote(stored)}}
+
+# The migration inventory covers the complete original page, including tests.
+parity-sources:
+    python3 -B tests/parity/inventory_test.py
+    python3 -B tests/parity/inventory.py

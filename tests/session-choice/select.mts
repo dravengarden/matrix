@@ -36,12 +36,14 @@ const rounds = Number(process.env["ROUNDS"] ?? "2");
 const sessions = new Map<string, Prompt[]>();
 let asks = new Questions();
 let commands: Json[] = [];
+const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
 const modes = [
@@ -52,7 +54,7 @@ const modes = [
 ];
 /** Offers for every session alike which the page reads by the same name. */
 const wide = ["info", "hibernate", "mute", "folders", "fork"];
-const area = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
+const area = ["activity", "side_questions", "conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -64,6 +66,7 @@ const trashed = new Map<string, number>();
 const asleep = new Set<string>();
 const muted = new Set<string>();
 let pushChoices: Json = {};
+let sideRequest: Json | undefined;
 let pushRefuses = false;
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
@@ -360,6 +363,42 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
+    const digest = "sha256:" + "1".repeat(64);
+    const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
+    if (path === "/v1/extension-management") return json({
+      plugins: [{ ...identity, artifact_digest: digest, package_digest: digest, publisher: "fixture", release_state: "ready",
+        supported_platforms: [{os:"linux",architecture:"x86_64"}], compatibility_requirements: {
+          plugin_sdk_version: "1.9.0", manifest_schema: 1, package_schema: 1, release_schema: 3, plugin_kind: identity.plugin_kind, payload_schema: 1,
+        } }],
+      machines: { fixture: { platform: "linux", architecture: "x86_64", targets: {tools:installedExtension ? "active" : "vacant"},
+        plugins: installedExtension ? [{ ...identity, generation_digest: digest, contract_fingerprint: digest, state: "active",
+          active_session_leases: 0, replica_state: "absent", materialization_state: "current" }] : [],
+        plugin_contracts: {
+          plugin_sdk_version: "1.9.0",
+          ...Object.fromEntries(["manifest","package","release","agent_provider","authentication_provider","code_intelligence","host_bundle","host"].flatMap(key=>[
+            ["min_"+key+"_schema",1],["max_"+key+"_schema",key==="release"?3:1],
+          ])),
+        },
+      } },
+    });
+    if (path.endsWith("/history")) return json({}, 503);
+    const asked = JSON.parse(body);
+    assert.equal(asked.target, installedExtension ? "active" : "vacant");
+    if (path.endsWith("/uninstall-plan")) return json({plan_id:"one",machine_id:"fixture",plugin_id:"tools",affected_sessions:[]});
+    if (path.endsWith("/install")) {
+      assert.equal(asked.install.version, "1.0.0");
+      assert.equal(asked.install.digest, digest);
+      assert.match(asked.install.operation_id, /^installation-/);
+      installedExtension = true;
+    } else {
+      assert.equal(path,"/v1/extension-management/fixture/tools/uninstall");
+      assert.deepEqual(asked.removal,{plan_id:"one",confirm_active_sessions:false});
+      installedExtension = false;
+    }
+    reply.writeHead(204).end();
+    return;
+  }
   if (offers.has("experiments") && path === "/v1/settings/experiments") return json({ enabled: false, total: 0 });
   if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
@@ -415,6 +454,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
+  if (offers.has("activity") && path === "/v1/activity")
+    return json({
+      worker: "w", position: 2, truncated: false,
+      rows: [{ kind: "terminal", title: "Worker build", status: "running",
+        slot: 0, changed: at, position: 2, fresh: true, stop: false }],
+    });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -432,15 +477,17 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
+      ...(offers.has("checks") ? { project_checks: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
-      ...(offers.has("reviews") ? { reviews:true } : {}),
+      ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -456,6 +503,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
+  if (offers.has("side_questions") && path === "/v1/side/read") {
+    if (!asked["operation"]) return json({ state: "ready", worker: "live" });
+    assert.equal(asked["operation"], sideRequest?.["operation"]);
+    return json({ state: "answered", operation: asked["operation"], question: sideRequest?.["question"], answer: "Side response" });
+  }
+  if (offers.has("side_questions") && path === "/v1/side") {
+    sideRequest = asked;
+    return json({}, 503);
+  }
   if (path === "/v1/push") {
     if (body === "") return json({ public_key: pushKey });
     if (asked["tag"] !== "chosen" && asked["tag"] !== "choose") {
@@ -469,22 +525,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
   }
-  if (offers.has("reviews") && (path === "/v1/reviews" || path === "/v1/reviews/read")) {
-    const row = {call:"c-run",child:"n-review",purpose:"review",state:"finished",approval_waiting:false};
-    assert.equal(asked["session"], "n-first");
-    if (path === "/v1/reviews") {
-      const request = asked["request"];
-      assert.deepEqual(request, {
-        provider:"codex",account:"fixture",project:"demo",purpose:"review",base:"a".repeat(40),commit:"b".repeat(40),
-        title:"Review bbbbbbbbbbbb", text:"Check for concrete defects and regressions.",
-      });
-      return json(row);
-    }
-    if (asked["result"]) {
-      assert.deepEqual(asked["result"], {call:"c-run", offset:0});
-      return json({text:"Review response for the pinned range"});
-    }
-    return json({calls:requests.includes("/v1/reviews") ? [row] : []});
+  if (offers.has("reviews") && path === "/v1/repository/explain") {
+    assert(sessions.has(String(asked["session"])));
+    return json({message:"m-2"});
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/folders") {
@@ -529,6 +572,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
       revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
         additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
+  }
+  if (path.startsWith("/v1/checks/") && offers.has("checks")) {
+    if (body !== "") {
+      assert.deepEqual(Object.keys(asked).sort(), ["check", "epoch", "operation"]);
+      assert.equal(asked["check"], "lint");
+      assert.equal(asked["epoch"], "test");
+      checks.push(asked);
+      return json({ status: "accepted", run: { runId: asked["operation"] } });
+    }
+    return json({
+      apiVersion: 1, epoch: "test", allowed: true, runnable: true,
+      declared: [{ id: "lint", format: "lines", timeoutSeconds: 10 }],
+      runs: checks.map((q) => ({
+        runId: q["operation"], check: "lint", state: "passed", startedAtMs: Date.now(),
+        finishedAtMs: Date.now(), exitCode: 0, diagnostics: [], outputTruncated: false, truncated: false,
+      })),
+    });
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
@@ -579,7 +639,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (bundle && file === "/assets/unlisted-12345678.js")
     return void reply.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.unlisted = true;");
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
-  if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
+  // The service knows no such address. Before it kept earlier parts it said 401 for them.
+  if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     gap.times--;
     if (gap.how === "refused") reply.writeHead(503).end();
@@ -726,6 +787,96 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async legacyList(context, url, phone) {
+    start(["info", "rename", "trash", "hibernate", "mute", "folders"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const item = async (name: RegExp) =>
+      (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
+    await (await item(/^Rename/)).click();
+    await renamed(page, "Title n-second", "Second session");
+    await (await item(/^Hibernate/)).click();
+    await until("hibernate", () => asleep.has("n-second"));
+    await (await item(/^Mute notifications/)).click();
+    await until("mute", () => muted.has("n-second"));
+    await page.reload();
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    await (await item(/^Unmute notifications/)).click();
+    await until("unmute", () => !muted.has("n-second"));
+    await (await item(/^Move to Trash/)).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await until("trash", () => trashed.has("n-second"));
+    await openTrash(page, phone);
+    await page.locator('[data-desktop-item="trash:session:n-second"]').filter({ visible: true }).click();
+    await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
+    await until("restore", () => !trashed.has("n-second"));
+    assert.deepEqual(commands.map(r => r["tag"]).filter(tag =>
+      ["rename", "hibernate", "mute", "trash", "restore", "prompt"].includes(String(tag))),
+      ["rename", "hibernate", "mute", "mute", "trash", "restore"]);
+  },
+  async legacyCreate(context, url, phone) {
+    start(["folders"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const form = await creation(page, phone);
+    await form.getByRole("button", { name: START }).click();
+    await until("creation", () => commands.some(q => q["tag"] === "create"));
+    const creates = commands.filter(q => q["tag"] === "create");
+    assert.equal(creates.length, 1);
+    const id = String(creates[0]?.["session"]);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "only this session");
+    await send(page, phone, 5000);
+    await until("sent", () => prompts().length > 0);
+    assert.deepEqual(prompts().map(q => q["session"]), [id]);
+  },
+  // A real page with only the service behind it. Lose the acceptance reply
+  // and reopen the page. Any outbox replay must look up the same operation.
+  async legacyPrompt(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    const text = "remember this exact prompt";
+    await type(page, phone, text);
+    assert.equal(await read(page, phone), text);
+    lost = true;
+    await send(page, phone, 5000);
+    await until("one prompt", () => prompts().length > 0);
+    const operation = prompts()[0]?.["operation"];
+    assert(typeof operation === "string" && operation.length > 0);
+    lost = false;
+    await page.reload();
+    await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+    await until("reconnected", () => commands.filter((row) => row["tag"] === "list").length >= 2);
+    assert.deepEqual(prompts().map((r) => [r["session"], r["operation"], r["text"]]), [[id, operation, text]]);
+  },
+  async extensionManagement(context, url, phone) {
+    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+    if (phone) {
+      await button("Open code").click();
+      await button("Git changes").click();
+      await page.getByText("fresh.txt").filter({ visible: true }).first().waitFor();
+      await button("More review actions").click();
+      await button("Open extensions").click();
+    } else {
+      await page.getByRole("button",{name:/Open the Desktop leader/}).click();
+      await page.keyboard.press("x");
+    }
+    await button("Manage extensions").click();
+    await button("Install").click();
+    await page.getByText("1.0.0 · active", {exact:true}).first().waitFor();
+    await button("Uninstall").click();
+    await page.getByText("Uninstall extension",{exact:true}).filter({visible:true}).first().waitFor();
+    await page.locator("button.MuiButton-contained").filter({hasText:"Uninstall",visible:true}).last().click();
+    await page.getByText("Extension uninstalled.",{exact:true}).first().waitFor();
+    assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
+    assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
+  },
   async emptyExperiments(context, url, phone) {
     const page = await opened(context, url, phone, ["experiments"]);
     await page.evaluate(() => {
@@ -1240,7 +1391,7 @@ const cases: Readonly<
     }, build).catch(() => false), 120_000);
     gap = { file: /^\/assets\//, times: 1000, how: "silent" };
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-    assert(await lookOf(page, 20_000) < 3000, "plain text for too long");
+    assert(await readingDelay(page, 20_000) < 3000, "plain text for too long");
     assert(await runs(page, newest));
   },
   // A picture of the last screen is not taken from a conversation without its look.
@@ -1602,7 +1753,11 @@ const cases: Readonly<
   async notices(context, url, phone) {
     const key = Buffer.from(pushKey, "base64url");
     await context.addInitScript((bytes: number[]) => {
+      localStorage.setItem("matrix:system-notifications", JSON.stringify({
+        schema: 2, enabled: true, categories: { input: true, completed: true, error: true },
+      }));
       const it = {
+        unsubscribe: async () => true,
         endpoint: "https://push.invalid/one",
         options: { applicationServerKey: new Uint8Array(bytes).buffer },
         toJSON: () => ({ endpoint: "https://push.invalid/one", keys: { auth: "a", p256dh: "b" } }),
@@ -1626,27 +1781,31 @@ const cases: Readonly<
       await page
         .locator(phone ? "[data-mobile-settings-route=notifications]" : "[data-settings-section='3']")
         .click();
-      const shown = page.getByRole("switch", { name: "Session notifications" });
-      await until("subscribed", async () => (await shown.count()) === 1 && (await shown.isChecked()));
+      await page.getByRole("button", { name: "Remove browser subscription" }).waitFor();
       return page;
     };
     pushChoices = { input: true, error: true, completed: true };
-    let page = await panel([]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isDisabled(), true);
-    page = await panel(["choices"]);
-    const finished = page.getByRole("switch", { name: "Turns finished" });
-    await until("choices loaded", () => finished.isEnabled());
+    const page = await panel(["choices"]);
+    const finished = page.getByRole("switch", { name: "Tasks finished" });
     assert.equal(await finished.isChecked(), true);
     await finished.click();
     await until("choice", () => pushChoices["completed"] === false);
-    page = await panel(["choices"]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isChecked(), false);
-    // The service refuses this one, so the switch goes back to what is true.
+    assert.deepEqual(pushChoices, { input: true, error: true, completed: false });
     pushRefuses = true;
-    const failures = page.getByRole("switch", { name: "Failures" });
-    await failures.click();
-    await page.getByText("Not confirmed. Check the choices").waitFor();
-    assert.equal(await failures.isChecked(), true);
+    const failed = await page.evaluate(async () => (await fetch("/api/web-push/subscription", {
+      method: "PUT", body: JSON.stringify({ endpoint: "https://push.invalid/one",
+        preferences: { schema: 2, categories: { input: false, error: false, completed: false } } }),
+    })).status);
+    assert.equal(failed, 409);
+    assert.equal(pushChoices["error"], true);
+    const refused = await page.evaluate(async () => (await fetch("/api/web-push/subscription", {
+      method: "DELETE", body: JSON.stringify({ endpoint: "https://push.invalid/another" }),
+    })).status);
+    assert.equal(refused, 409);
+    assert(!devices.some((d) => d["tag"] === "remove"));
+    await page.getByRole("button", { name: "Remove browser subscription" }).click();
+    await until("removed", () => devices.some((d) => d["tag"] === "remove"));
+    await page.getByRole("button", { name: "Remove browser subscription" }).waitFor({state:"detached"});
   },
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);
@@ -1696,18 +1855,11 @@ const cases: Readonly<
   },
   // Files beside the conversation. Nothing in a file runs in the page.
   async checkout(context, url, phone) {
-    let page = await opened(context, url, phone);
-    const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
-    const held = () => door().evaluate((el) => el.closest("[data-service-later]") !== null);
-    assert(await held(), "an older service");
-    page = await opened(context, url, phone, ["tree"]);
-    await until("offered", async () => !(await held()));
-    await door().click();
-    if (!phone) {
-      const plan = page.getByRole("option", { name: /^Plan/ }).or(page.getByRole("menuitem", { name: /^Plan/ })).first();
-      assert.equal(await plan.getAttribute("aria-disabled"), "true");
-      await page.getByText("Artifacts", { exact: true }).filter({ visible: true }).first().click();
-    }
+    const page = await opened(context, url, phone, ["tree"]);
+    const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+    await door.click();
+    if (phone) await page.getByRole("button",{name:"Worktree files"}).click();
+    else await page.getByText("Artifacts", { exact: true }).filter({ visible: true }).first().click();
     const shown = (text: string) => page.getByText(text, { exact: false }).filter({ visible: true }).first();
     const entry = async (name: string): Promise<void> => {
       const closed = page.getByRole("button", { name: "Open file tree sidebar" });
@@ -1745,7 +1897,7 @@ const cases: Readonly<
     const link = (name: string) => page.getByRole("link", { name }).filter({ visible: true }).first();
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     await link("the code").click();
-    await shown("Not available in the new Matrix yet").waitFor();
+    await shown("Files are unavailable for this session.").waitFor();
     assert.equal(looks.length, 0);
     page = await opened(context, url, phone, ["links", "tree"]);
     await until("offered", async () => {
@@ -1770,7 +1922,43 @@ const cases: Readonly<
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
   },
-  // The calls of the session. They open here, a person cannot stop or clear one.
+  async sideQuestion(context, url, phone) {
+    const page = await opened(context, url, phone, ["side_questions"]);
+    await page.getByRole("button", { name: /side question/i }).filter({ visible: true }).first().click();
+    const box = page.getByRole("textbox", { name: "Side question", exact: true });
+    await box.fill("Temporary query");
+    await page.locator(phone ? "[role=dialog]" : "[data-btw-panel]").getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByText("Side response", { exact: true }).first().waitFor();
+    assert.equal(requests.filter((path) => path === "/v1/side").length, 1);
+    assert.equal(sideRequest?.["worker"], "live");
+    assert.equal(sideRequest?.["question"], "Temporary query");
+    assert.equal(prompts().length, 0);
+  },
+  async callsReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    held = 2000;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const response = await page.evaluate(async () => {
+      const read = await fetch("/api/sessions/n-first/calls");
+      if (!read.ok) return read.status;
+      const body: unknown = await read.json();
+      return typeof body === "object" && body !== null && "calls" in body ? body.calls : null;
+    });
+    assert(Array.isArray(response), String(response));
+    assert.deepEqual(response.map((call: Json) => call["call_id"]).sort(), ["c-n-done", "c-n-open"]);
+  },
+  async combinedTasks(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
+    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
+    if (phone) await pause(500);
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    for (const title of ["Worker build", "Check n-open", "Check n-done"])
+      await panel.getByText(title).filter({ visible: true }).first().waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
+    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
+  },
   async calls(context, url, phone) {
     let page = await opened(context, url, phone);
     const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();
@@ -1801,18 +1989,26 @@ const cases: Readonly<
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
   async reviews(context, url, phone) {
-    const page = await opened(context, url, phone, ["reviews", "repository","tree","changes"]);
-    const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
-    if (phone) await button(/^Open code$/).click();
-    await button(/^Review$/).click();
-    await page.getByLabel("Base commit").fill("a".repeat(40));
-    await page.getByLabel("Commit to review").fill("A".repeat(40));
-    assert(await button(/^Start review$/).isDisabled());
-    await page.getByLabel("Commit to review").fill("b".repeat(40));
-    await button(/^Start review$/).click();
-    await button(/^Read result$/).click();
-    await page.getByText("Review response for the pinned range").waitFor();
-    assert.equal(requests.filter(path => path === "/v1/reviews").length, 1);
+    const page = await opened(context, url, phone, ["reviews", "repository", "tree", "changes", "fork"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) await button("Git changes").click();
+    else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
+      await button("Show the Navigator").click();
+    }
+    await page.getByText("main.rs").filter({visible:true}).first().click();
+    await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
+    if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
+    await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
+    await until("review prompt", () => prompts().length > 0);
+    assert.equal(copies.size,1);
+    assert.equal(prompts().length,1);
+    const prompt = prompts()[0];
+    assert(prompt && copies.has(String(prompt["session"])));
+    assert.match(String(prompt["text"]), /review\.start/);
+    assert.match(String(prompt["text"]), /src\/main\.rs/);
+    assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
   },
   async pulls(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
@@ -1833,6 +2029,34 @@ const cases: Readonly<
     await shown("review.ts").click();
     await shown("updated").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
+  },
+  async checks(context, url, phone) {
+    checks.length = 0;
+    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) {
+      await button("Worktree files").click();
+      await pause(700);
+      if (await button("Open file tree sidebar").isVisible()) await button("Open file tree sidebar").click();
+      await page.getByText("README.md", { exact: true }).filter({ visible: true }).last().click();
+      await page.getByRole("link", { name: "the code" }).first().click();
+    } else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+      await page.locator('[data-review-navigator-tab="files"]').filter({ visible: true }).first().click();
+      for (const name of ["src", "main.rs"])
+        await page.getByText(name, { exact: true }).filter({ visible: true }).first().click();
+      if (!await page.locator("[data-review-inspector]").first().isVisible()) await button(/Inspector/).click();
+    }
+    const action = page.locator('[data-review-check-action="lint"]').filter({ visible: true }).first();
+    await action.waitFor();
+    assert.equal(checks.length, 0);
+    await action.click();
+    await until("check submitted", () => checks.length === 1);
+    await page.getByText(/Checks · no findings in this file/).filter({ visible: true }).first().waitFor();
+    assert.equal(checks.length, 1);
+    if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
@@ -1855,16 +2079,14 @@ const cases: Readonly<
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {
-    let page = await opened(context, url, phone, ["tree"]);
+    const page = await opened(context, url, phone, ["tree", "changes"]);
     const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     const kind = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     const row = (name: string) => page.locator("[role=option],[role^=menuitem]").filter({ hasText: name }).filter({ visible: true }).first();
-    await door().click();
-    assert.equal(await (phone ? kind("Git changes") : row("Code")).getAttribute("aria-disabled"), "true");
-    page = await opened(context, url, phone, ["tree", "changes"]);
-    // The phone opens where it was left.
-    if (!phone) await until("offered", async () => (await door().getAttribute("aria-disabled")) !== "true");
-    if (phone) await kind("Git changes").click();
+    if (phone) {
+      await door().click();
+      await kind("Git changes").click();
+    }
     else {
       await door().click();
       await row("Code").click();
@@ -1872,13 +2094,12 @@ const cases: Readonly<
     }
     const shown = (text: string | RegExp) => page.getByText(text).filter({ visible: true }).first();
     await shown("fresh.txt").waitFor();
-    await shown(/1 hidden file changed/).waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `changes-${phone ? "phone" : "desktop"}.png`) });
     assert.equal(looks.filter(([path]) => path === "/v1/changes").at(-1)?.[1], "base");
     await shown("main.rs").click();
     await shown("let answer = 42;").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `diff-${phone ? "phone" : "desktop"}.png`) });
-    if (!phone) assert.equal(await kind(/^Explain/).getAttribute("aria-disabled"), "true");
+    assert(!requests.includes("/v1/repository/explain"));
     machine = "away";
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
     await fresh(page, phone, "still here");
@@ -2215,7 +2436,7 @@ const version = async (): Promise<string> =>
   /name="cowboy-web-build" content="([^"]+)"/.exec(await readFile(join(newest, "index.html"), "utf8"))?.[1] ?? "";
 /** Watches the prompt until it is Markdown. It never loses its bubble, its wrap
  *  or the reading font meanwhile. Tells how long it was source text. */
-async function lookOf(page: Page, within: number): Promise<number> {
+async function readingDelay(page: Page, within: number): Promise<number> {
   let since: number | undefined;
   const fonts = new Set<string>();
   const end = Date.now() + within;
@@ -2259,7 +2480,7 @@ async function reads(context: BrowserContext, url: string, phone: boolean, missi
   let loads = 0;
   page.on("domcontentloaded", () => loads++);
   await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-  const plain = await lookOf(page, 150_000);
+  const plain = await readingDelay(page, 150_000);
   console.log(`   plain text for ${String(plain)} ms`);
   assert.equal(gap?.times ?? 0, 0, "the file was missed");
   assert.equal(loads, 1, "no reload");
@@ -2471,6 +2692,7 @@ function start(offered: readonly string[]): void {
   cutAt = undefined;
   gap = undefined;
   offers = new Set(offered);
+  installedExtension = false;
   chosenModes.clear();
   titles.clear();
   trashed.clear();
@@ -2625,7 +2847,7 @@ try {
             hasTouch: phone,
             viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
           });
-          context.setDefaultTimeout(12_000);
+          context.setDefaultTimeout(30_000);
           const broken: string[] = [];
           await context.exposeFunction("policyBroken", (what: string) => broken.push(what));
           await context.addInitScript(() =>

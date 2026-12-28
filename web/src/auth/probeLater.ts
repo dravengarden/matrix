@@ -19,3 +19,7 @@ export function probeLater(probe: () => void, waitMs: number): () => void {
   globalThis.document.addEventListener("visibilitychange", back, { signal: events.signal });
   return stop;
 }
+/** Set by the adapter when the page has no old server behind it. */
+export function newServiceOnly(): boolean {
+  return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
+}

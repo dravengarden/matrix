@@ -16,8 +16,7 @@ export function DocumentLoadErrorView({
     const missing = error === 404;
     const unsupported = error === 415;
     const invalid = error === 400;
-    const closed = error === 403;
-    const retryable = !missing && !unsupported && !invalid && !closed;
+    const retryable = !missing && !unsupported && !invalid;
     return (
       <Box
         role="alert"
@@ -53,7 +52,7 @@ export function DocumentLoadErrorView({
               ? "This file is no longer available"
               : unsupported
               ? "This is a binary file"
-              : invalid || closed
+              : invalid
               ? "This file can’t be opened"
               : targetKind === "diff"
               ? "Couldn’t load this diff"
@@ -66,8 +65,6 @@ export function DocumentLoadErrorView({
               ? "Matrix can preview text, images, SVG, and Mermaid files, but not compiled programs or other binary data."
               : invalid
               ? "The saved path or file snapshot is no longer valid."
-              : closed
-              ? "Files that may hold secrets stay closed here."
               : "The connection may have been interrupted. Your tabs and reading position are preserved."}
           </Typography>
           {retryable && (

@@ -50,6 +50,18 @@ export function commands(update: unknown): readonly Command[] {
   ];
 }
 
+// The original autocomplete has no disabled variant. Preserve the worker's
+// input descriptors and order, but supply only commands the service offers.
+export function completionUpdate(update: Json, offered: boolean): Json {
+  const rows = update["availableCommands"];
+  const enabled = new Set(commands(update).filter((item) => item.held === undefined).map((item) => item.name));
+  const availableCommands = offered && array(rows)
+    ? rows.slice(0, LIMIT).filter((item) => record(item) &&
+        typeof item["name"] === "string" && enabled.has(item["name"]))
+    : [];
+  return { ...update, availableCommands };
+}
+
 interface Kept {
   /** Of the list that is shown or being read. */
   position: number;
