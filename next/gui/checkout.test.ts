@@ -229,3 +229,19 @@ test("extension and repository requests share the Machine checkout limit", async
   expect(pages.map((page) => page.status)).toEqual([200,200,200]);
   expect(started).toBe(3);
 });
+
+test("content search uses visible text only, smart case, UTF-16 and reports a partial file", async () => {
+  const read = reader((path,ask) => {
+    if (path === "/v1/tree") return Response.json({entries:[
+      {name:"icon",directory:false},{name:"lib",directory:true},
+    ].filter(entry => !ask["path"] || !entry.directory).map(entry => ask["path"] ? {...entry,name:"a.txt"} : entry),truncated:false});
+    if (ask["path"] === "icon") return part({binary:true});
+    expect(ask["path"]).toBe("lib/a.txt");
+    return part({text:"X\n😀Foo.bar\nFooXbar",next:50});
+  });
+  const search = async (q:string) => (await read("content-search",{q})).json();
+  expect(await search("foo.bar")).toMatchObject({matches:[{path:"lib/a.txt",line:2,column:3}],filesScanned:1,filesSkipped:1,stopped:"bytes"});
+  expect(await search("FOO")).toMatchObject({matches:[]});
+  expect((await read("content-search",{q:""})).status).toBe(422);
+  expect(checkoutRead("/api/code/sessions/n-one/content-search")?.what).toBe("content-search");
+});
