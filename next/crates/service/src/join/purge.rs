@@ -336,7 +336,8 @@ pub(super) fn along(tx: &Transaction<'_>, s: &str, since: u64, root: u64) -> Res
     tx.execute("INSERT OR REPLACE INTO service_trash_children SELECT session,version,? FROM service_trash_moves WHERE session=?",(root,s))?;
     Ok(())
 }
-pub(super) fn back(tx: &Transaction<'_>, s: &str) -> Result<()> {
+pub(super) fn back(tx: &Transaction<'_>, s: &str, now: u64) -> Result<()> {
+    super::timers::restored(tx, s, now)?;
     tx.execute("DELETE FROM service_trash_children WHERE session=?1 OR root_version=(SELECT version FROM service_trash_moves WHERE session=?1)",[s])?;
     tx.execute("DELETE FROM service_trash_moves WHERE session=?", [s])?;
     Ok(())
@@ -1719,7 +1720,7 @@ pub(crate) mod tests {
         pub(crate) fn lift(&self, s: &str) -> Result<()> {
             self.joined.db.write_with(|tx| {
                 tx.execute("DELETE FROM service_trash WHERE session=?", [s])?;
-                back(tx, s)
+                back(tx, s, (self.joined.now)())
             })
         }
         fn call(&self, caller: &str, child: &str, notice: &str) -> Result<()> {
@@ -1761,7 +1762,7 @@ pub(crate) mod tests {
         /// Back and to the Trash again, at the same moment as before.
         fn replace(&self, s: &str) -> Result<()> {
             self.joined.db.write_with(|tx| {
-                back(tx, s)?;
+                back(tx, s, (self.joined.now)())?;
                 moved(tx, s, 1, "again")
             })
         }

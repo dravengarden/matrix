@@ -62,7 +62,7 @@ alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
 model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; expected?: Count; }
-model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
+model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; missed_in_trash?: CallFlag; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }

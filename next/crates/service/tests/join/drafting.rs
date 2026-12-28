@@ -314,6 +314,36 @@ async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn timed_draft_in_trash_keeps_its_time_without_late_delivery() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    let due = Time.now().day_ms + 1500;
+    let plan = json!({"fire_at_ms":due,"delivery":"back"});
+    let q = json!({"session":"n-a","operation":"kept","text":"stay","schedule":plan});
+    let (status, _) = l
+        .host
+        .request(
+            "/v1/drafts/time",
+            Some(&q.to_string()),
+            &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+        )
+        .await?;
+    assert_eq!(status, 200);
+    soon(&l.host, &trash::change("trash", "away")).await?;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    soon(&l.host, &trash::change("restore_shown", "back")).await?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let kept = drafts(&l).await?;
+    assert_eq!(kept[0]["text"], "stay");
+    assert_eq!(kept[0]["schedule"], plan);
+    assert_eq!(kept[0]["missed_in_trash"], true);
+    assert_eq!(kept[0]["revision"], 2);
+    assert!(queue(&l).await?.as_array().unwrap().is_empty());
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn library_preserves_conflicts_and_purged_identity() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     async fn request(host: &Process, path: &str, q: Option<Value>, code: u16) -> Result<Value> {

@@ -81,6 +81,7 @@ interface Known {
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
+  missedDrafts?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
   readonly saving: Map<string, DraftSave>;
@@ -926,6 +927,17 @@ export class Matrix {
     return [{ type: "error", message: summary.memory_notice }];
   }
 
+  #draftNotice(known: Known): Json[] {
+    const missed = known.drafts.items.filter(item => item.missed_in_trash);
+    const ids = JSON.stringify(missed.map(item => item.id).sort());
+    if (known.missedDrafts === ids) return [];
+    known.missedDrafts = ids;
+    if (!missed.length) return [];
+    return [{ type: "error", message: missed.length === 1
+      ? "Scheduled draft not sent. Its time passed in Trash. Check Drafts."
+      : "Scheduled drafts not sent. Their times passed in Trash. Check Drafts." }];
+  }
+
   async bootstrap(session: string, signal?: AbortSignal): Promise<Json | undefined> {
     const generation = this.#generation;
     const start = performance.now();
@@ -962,6 +974,7 @@ export class Matrix {
           await this.#queue(history, [], true),
           { type: "session_updated", session: row },
           ...this.#memoryNotice(known, history.summary),
+          ...this.#draftNotice(known),
         ],
       };
       // The original page discards the HTTP result after 30 s. Deliver
@@ -1199,6 +1212,7 @@ export class Matrix {
       this.#send?.(await this.#queue(history, []));
       if (this.#opened.has(session)) {
         for (const message of this.#memoryNotice(known, summary)) this.#send?.(message);
+        for (const message of this.#draftNotice(known)) this.#send?.(message);
       }
     });
   }

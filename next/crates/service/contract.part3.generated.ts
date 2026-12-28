@@ -759,11 +759,11 @@ export function decodeDraftSchedule(raw: unknown): T_DraftSchedule | Refusal {
   return { fire_at_ms: v_fire_at_ms, delivery: v_delivery };
 }
 
-export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
+export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule; readonly missed_in_trash?: T_CallFlag };
 
 export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule"];
+  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule", "missed_in_trash"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
@@ -778,5 +778,7 @@ export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (v_content instanceof Refusal) return v_content.at("content");
   const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
   if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
-  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
+  const v_missed_in_trash = Object.hasOwn(raw, "missed_in_trash") ? decodeCallFlag(raw["missed_in_trash"]) : undefined;
+  if (v_missed_in_trash instanceof Refusal) return v_missed_in_trash.at("missed_in_trash");
+  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }), ...(v_missed_in_trash === undefined ? {} : { missed_in_trash: v_missed_in_trash }) };
 }
