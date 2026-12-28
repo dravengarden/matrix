@@ -24,7 +24,7 @@ export function useResumeOffer(sessionId: string): ResumeOffer | undefined {
 }
 export const RESUME_NEEDED = "The agent has stopped. Nothing is sent until you press Resume.";
 export const RESUME_HELD =
-  "The account is on hold. Release it in Settings, Account. Then press Resume here.";
+  "The account is on hold. Release it in Settings, Accounts & sign-in. Then press Resume here.";
 
 /** Starts a session again that did not start. The new Matrix resumes it, so
  * that its kept prompt runs once. `held` says what to do where it cannot. */
