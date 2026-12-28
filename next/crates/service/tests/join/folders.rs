@@ -374,3 +374,197 @@ async fn detached_is_a_sidebar_preference() -> Result<()> {
     assert_eq!(restored["detached"], json!([]));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn folder_trash_restores_the_remaining_batch_only() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    ended(&l.host, 0).await?;
+    l.host.child.kill().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["folders"] = json!(true);
+    cfg["trash"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let inventory = vec![worker(&l.start, 4)];
+    again(&mut l, true, inventory).await?;
+    stored(
+        &l.host,
+        "one",
+        json!({"tag":"create","id":"f1","name":"Outside"}),
+    )
+    .await?;
+    stored(
+        &l.host,
+        "two",
+        json!({"tag":"create","id":"f2","parent":"f1","name":"Inside"}),
+    )
+    .await?;
+    stored(
+        &l.host,
+        "three",
+        json!({"tag":"create","id":"f3","parent":"f2","name":"Child"}),
+    )
+    .await?;
+    stored(
+        &l.host,
+        "file",
+        json!({"tag":"file","sessions":["n-a"],"folder":"f3"}),
+    )
+    .await?;
+    let away = json!({"tag":"folder_trash","id":"f2","revision":4});
+    refused(&l.host, "off", away.clone(), "unavailable").await?;
+    l.host.child.kill().await?;
+    cfg["folder_trash"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let inventory = vec![worker(&l.start, 4)];
+    again(&mut l, true, inventory).await?;
+    let row = stored(&l.host, "move", away.clone()).await?;
+    assert_eq!(row["revision"], 5);
+    assert_eq!(
+        row["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["trashed_ms"].is_number())
+            .count(),
+        2
+    );
+    assert!(history(&l.host, "n-a").await?["summary"]["trashed_ms"].is_number());
+    assert_eq!(stored(&l.host, "move", away.clone()).await?, row);
+    refused(&l.host, "stale", away.clone(), "changed").await?;
+    refused(
+        &l.host,
+        "new",
+        json!({"tag":"create","id":"other","name":"Other","parent":"f2"}),
+        "folder",
+    )
+    .await?;
+    api(&l.host, &trash::change("restore", "single")).await?;
+    let live = ask(&l.host, None, &person()).await?.1;
+    assert_eq!(live["places"][0]["folder"], "f1");
+    let undo = json!({"tag":"folder_restore","id":"f2","revision":live["revision"]});
+    let restored = stored(&l.host, "restore", undo).await?;
+    assert!(
+        restored["folders"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|f| f["trashed_ms"].is_null())
+    );
+    assert_eq!(restored["places"][0]["folder"], "f1");
+    assert_eq!(stored(&l.host, "move", away).await?, restored);
+    assert!(history(&l.host, "n-a").await?["summary"]["trashed_ms"].is_null());
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn folder_trash_only_undo_and_whole_restore_survive_restart() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    ended(&l.host, 0).await?;
+    l.host.child.kill().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["folders"] = json!(true);
+    cfg["folder_trash"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let inventory = vec![worker(&l.start, 4)];
+    again(&mut l, true, inventory.clone()).await?;
+    stored(
+        &l.host,
+        "one",
+        json!({"tag":"create","id":"a","name":"One","project":"demo"}),
+    )
+    .await?;
+    stored(
+        &l.host,
+        "two",
+        json!({"tag":"create","id":"b","name":"Two","parent":"a"}),
+    )
+    .await?;
+    stored(
+        &l.host,
+        "three",
+        json!({"tag":"file","sessions":["n-a"],"folder":"a"}),
+    )
+    .await?;
+    let away = stored(
+        &l.host,
+        "lift",
+        json!({"tag":"folder_trash","id":"a","only":true,"revision":3}),
+    )
+    .await?;
+    assert!(away["places"][0]["folder"].is_null());
+    assert!(away["folders"][1]["parent"].is_null());
+    assert!(history(&l.host, "n-a").await?["summary"]["trashed_ms"].is_null());
+    again(&mut l, true, inventory).await?;
+    refused(
+        &l.host,
+        "wrong",
+        json!({"tag":"folder_restore","id":"a","revision":4,"receipt":"other"}),
+        "changed",
+    )
+    .await?;
+    let now = stored(
+        &l.host,
+        "undo",
+        json!({"tag":"folder_restore","id":"a","revision":4,"receipt":"lift"}),
+    )
+    .await?;
+    assert_eq!(now["places"][0]["folder"], "a");
+    assert_eq!(now["folders"][1]["parent"], "a");
+    assert_eq!(now["folders"][0]["project"], "demo");
+    stored(
+        &l.host,
+        "whole",
+        json!({"tag":"folder_trash","id":"a","revision":5}),
+    )
+    .await?;
+    assert!(history(&l.host, "n-a").await?["summary"]["trashed_ms"].is_number());
+    stored(
+        &l.host,
+        "new",
+        json!({"tag":"create","id":"c","name":"Other","project":"demo"}),
+    )
+    .await?;
+    let back = stored(
+        &l.host,
+        "back",
+        json!({"tag":"folder_restore","id":"a","revision":7}),
+    )
+    .await?;
+    assert!(back["folders"][0]["project"].is_null());
+    assert_eq!(back["places"][0]["folder"], "a");
+    assert!(history(&l.host, "n-a").await?["summary"]["trashed_ms"].is_null());
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn folder_trash_refuses_a_running_member_atomically() -> Result<()> {
+    let l = configured_lab(600_000, false, true, true).await?;
+    api(&l.host, &more("second")).await?;
+    stored(
+        &l.host,
+        "one",
+        json!({"tag":"create","id":"a","name":"One"}),
+    )
+    .await?;
+    let before = stored(
+        &l.host,
+        "two",
+        json!({"tag":"file","sessions":["n-a"],"folder":"a"}),
+    )
+    .await?;
+    refused(
+        &l.host,
+        "busy",
+        json!({"tag":"folder_trash","id":"a","revision":2}),
+        "running",
+    )
+    .await?;
+    assert_eq!(ask(&l.host, None, &person()).await?.1, before);
+    assert!(history(&l.host, "n-a").await?["summary"]["trashed_ms"].is_null());
+    l.host.stop().await
+}

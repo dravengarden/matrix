@@ -17,6 +17,7 @@ pub(crate) struct Offers {
     pub mute: bool,
     pub folders: bool,
     pub folder_defaults: bool,
+    pub folder_trash: bool,
     pub sidebar_detach: bool,
     pub fork: bool,
     pub rename: bool,
@@ -430,6 +431,7 @@ impl Joined {
         self.check_person(caller, &q.session)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
         self.store_once(caller, ("restore", &q.operation, &q.session), q, |tx| {
+            folder_trash::restore_one(tx, &q.session)?;
             tx.execute("DELETE FROM service_trash WHERE session=?", [&q.session])?;
             Ok(())
         })

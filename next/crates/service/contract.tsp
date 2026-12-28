@@ -193,7 +193,7 @@ alias SidebarDetachTag = "sidebar_detach";
 model SidebarDetach { tag: SidebarDetachTag; session: Id; detached: CallFlag; }
 alias FolderDefaultsTag = "defaults";
 model FolderDefaults { tag: FolderDefaultsTag; id: Id; values: FolderSettings; inherit: InheritedFields; }
-model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
+model Folder { trashed_ms?: Count; trash_batch?: Id; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderList = List<Folder, 256>;
 alias FolderIds = List<Id, 256>;
 model FolderPlace { session: Id; folder?: Id; }
@@ -201,7 +201,10 @@ alias FolderPlaces = List<FolderPlace, 4096>;
 alias RowKey = NonBlankText<512>;
 alias RowKeys = List<RowKey, 4096>;
 alias PlacedSessions = List<Id, 4096>;
-model Folders { detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+alias LibraryDraftId = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", 128>;
+model LiftedDraft { id: LibraryDraftId; revision: Count; metadata_revision: Count; }
+alias LiftedDrafts = List<LiftedDraft, 4096>;
+model Folders { lifted_drafts?: LiftedDrafts; detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
 alias FolderCreateTag = "create";
 model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderRenameTag = "rename";
@@ -220,7 +223,11 @@ alias SortSessionsTag = "sort_sessions";
 model SortSessions { tag: SortSessionsTag; order: RowKeys; }
 alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
-union FolderChange { SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+alias FolderTrashTag = "folder_trash";
+model FolderTrash { tag: FolderTrashTag; id: Id; revision: Count; only?: CallFlag; }
+alias FolderRestoreTag = "folder_restore";
+model FolderRestore { tag: FolderRestoreTag; id: Id; revision: Count; receipt?: Id; }
+union FolderChange { FolderTrash, FolderRestore, SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
 model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
