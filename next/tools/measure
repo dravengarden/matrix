@@ -58,6 +58,9 @@ if sys.argv[1] == "test":
 elif sys.argv[1] == "gate":
     now = time.monotonic()
     run(".", "tools/check-isolation")
+    # The workspace and CLI test dependencies both enable the server.
+    # Check the shipping client without either source of feature unification.
+    run(".", "cargo", "check", "--locked", "-p", "cli", "--bin", "cli")
     together(pack_checks, lambda: run(".", "just", "lint", "build", "test"))
     seconds = time.monotonic() - now
     print(f"gate: {seconds:.2f}s")

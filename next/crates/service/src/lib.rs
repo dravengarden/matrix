@@ -1,5 +1,7 @@
 //! Public HTTP contract shared by the transport and its clients.
 mod account_client;
+#[cfg(any(test, not(feature = "server")))]
+mod client_form;
 #[cfg(feature = "server")]
 pub mod execution;
 pub mod generated;
@@ -204,6 +206,9 @@ impl Request {
                 id("option", &x.option)?;
                 if let Some(answer) = &x.answer {
                     text("answer", answer)?;
+                    #[cfg(not(feature = "server"))]
+                    client_form::validate(&x.option, answer)?;
+                    #[cfg(feature = "server")]
                     crate::join::form::validate(&x.option, answer)?;
                 }
                 Ok(())
