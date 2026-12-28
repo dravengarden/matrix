@@ -1034,7 +1034,9 @@ export class Matrix {
         return;
       }
       case "set_paused": {
-        const paused = message["paused"] === true;
+        const paused = message["paused"];
+        if (!this.#actions.queueControl || typeof paused !== "boolean")
+          return this.#error(session, "Queue control is unavailable.");
         const { reason } = await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
@@ -1177,6 +1179,9 @@ export class Matrix {
     const { record, drafts } = this.#known(session);
     await this.#serial(session, async () => {
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      if (!posted && this.#actions.row(session)?.holds?.length &&
+          (message["type"] === "activate_draft" || message["type"] === "request_send_queued"))
+        return reject("Account on hold. Check the account before retrying.");
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
       if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
@@ -1247,6 +1252,10 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    if (!sent() && this.#actions.row(session)?.holds?.length)
+      return reject("Account on hold. Check the account before retrying.");
+    if (!sent() && front && !this.#actions.sendFirst)
+      return reject("Sending first is unavailable. Nothing sent.");
     // Mark an attachment synchronously, before hashing yields to another
     // outbox replay. A replay missing any block must not post just the text.
     const pending = (): string | undefined =>
