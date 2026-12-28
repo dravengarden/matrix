@@ -362,7 +362,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise
   for (let at = 0; at < packed.length && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
-    await pause(free - Date.now());
+    await pause(Math.max(1, free - Date.now()));
     if (!reply.destroyed) reply.write(part);
   }
   if (!reply.destroyed) reply.end();
@@ -465,9 +465,11 @@ const cases: Readonly<
       }
       await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
       const page = context.pages()[0] ?? await context.newPage();
-      page.on("console", (line) => {
-        if (line.type() === "error") console.error(line.text().slice(0, 180));
-      });
+      if (results) {
+        page.on("response", (response) => {
+          if (response.status() >= 400) console.log(response.status(), new URL(response.url()).pathname);
+        });
+      }
       page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
       await page.goto(url + "?session=n-second", { waitUntil: "commit" });
       await editorOf(page, phone).waitFor({ timeout: name === "live" ? 90_000 : 25_000 });
@@ -476,6 +478,8 @@ const cases: Readonly<
         paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
         usable: Math.round(performance.now()),
       })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
+      if (results && ["live", "fast"].includes(name))
+        await page.screenshot({ path: join(results, name + (phone ? "-phone.png" : "-desktop.png")) });
       if (name === "live") return;
       assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
       if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
@@ -484,6 +488,21 @@ const cases: Readonly<
         assert(!requests.some((p) => p.startsWith("/assets/main-")));
       } else {
         assert(requests.some((p) => p.startsWith("/assets/adapter-")));
+      }
+      if (name === "normal") {
+        // A cached file with a valid MIME type but the wrong bytes is unusable.
+        const lazy = await page.evaluate(async () => {
+          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
+          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
+          if (!path) throw new Error("Expected a lazy font");
+          const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
+          const cache = await caches.open(version + "-assets");
+          await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
+          const bytes = await (await fetch(path)).arrayBuffer();
+          const digest = await crypto.subtle.digest("SHA-256", bytes);
+          return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === hashes[path] };
+        });
+        assert(lazy.valid && edgeRequests.includes(lazy.path));
       }
       await until("verified adapter in cache", () => page.evaluate(async () => {
         const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;
