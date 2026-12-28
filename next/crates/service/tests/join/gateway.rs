@@ -407,7 +407,7 @@ async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
     let g = grant(&mut ws).await?;
     let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
-    assert_eq!(reply["state"], "error", "{reply}");
+    tool_refusal(&reply);
     let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
     assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
@@ -472,4 +472,101 @@ async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
         }
         Ok(())
     })
+}
+
+fn tool_refusal(answer: &Value) {
+    assert_eq!(answer["state"], "error", "{answer}");
+    assert_eq!(
+        answer["error"],
+        json!({"admission":"not_submitted","code":"tool_limit"}),
+        "{answer}"
+    );
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() -> Result<()> {
+    for rules in [
+        json!({"enabled":false}),
+        json!({"targets":["antigravity"]}),
+        json!({"self_calls":false}),
+        json!({}),
+    ] {
+        let root = tempfile::tempdir()?;
+        let cfg = config(root.path())?;
+        let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+        v["agent_calls"] = json!({"mode":"tasks"});
+        v["settings_agents"] = json!(true);
+        v["session_tools"] = json!(true);
+        fs::write(&cfg, v.to_string())?;
+        let host = Process::start(&cfg).await?;
+        let (key, enc) = enroll(&host, root.path()).await?;
+        let mut ws = online(&host, &key, &enc).await?;
+        api(&host, &create("n-a")).await?;
+        let id = request(&mut ws, "n-a").await?;
+        reply(&mut ws, id, "/worktrees/n-a", true).await?;
+        let g = grant(&mut ws).await?;
+        let start = workers::next(&mut ws, "ensure_session").await?;
+        workers::ready(&mut ws, &start, "w").await?;
+        let me = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+        let path = "/v1/session-tools";
+        let change = |rules: Value| {
+            json!({"session":"n-a","change":{"session":"n-a","provider":"codex","revision":0,"base":0,"rules":rules}}).to_string()
+        };
+        let token = admin(&cfg, "issue", "session", "n-a").await?;
+        assert_eq!(
+            host.request(
+                path,
+                Some(&change(json!({"enabled":false}))),
+                &format!("Authorization: Bearer {token}\r\n")
+            )
+            .await?
+            .0,
+            403
+        );
+        for bad in [
+            json!({"enabled":true}),
+            json!({"per_turn":128}),
+            json!({"self_calls":true}),
+            json!({"targets":["claude-code"]}),
+        ] {
+            assert_eq!(host.request(path, Some(&change(bad)), &me).await?.0, 409);
+        }
+        assert_eq!(
+            host.request(path, Some(&change(rules.clone())), &me)
+                .await?
+                .0,
+            200
+        );
+        assert_eq!(
+            host.request(path, Some(&change(json!({}))), &me).await?.0,
+            409
+        );
+        let answer = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+        if rules == json!({}) {
+            assert_eq!(answer["state"], "ok", "{answer}");
+            host.stop().await?;
+            continue;
+        }
+        tool_refusal(&answer);
+        assert_eq!(
+            ask(&mut ws, &g, invoke("calls.list", json!({}))).await?["value"]["calls"],
+            json!([])
+        );
+        drop(ws);
+        host.stop().await?;
+        v["settings_agents"] = json!(false);
+        v["session_tools"] = json!(false);
+        fs::write(&cfg, v.to_string())?;
+        let host = Process::start(&cfg).await?;
+        let mut worker = snapshot(&start);
+        worker["generation"] = start["session"]["generation"].clone();
+        let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+        let g = grant(&mut ws).await?;
+        let mut again = invoke("calls.start", task());
+        again["operation"] = json!("op2");
+        tool_refusal(&ask(&mut ws, &g, again).await?);
+        host.stop().await?;
+    }
+    Ok(())
 }

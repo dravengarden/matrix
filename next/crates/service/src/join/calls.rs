@@ -3,6 +3,18 @@ use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+/// Only a policy refusal inside the admission transaction produces this
+/// error. The caller rechecks the receipt before propagating it.
+#[derive(Debug)]
+pub(crate) struct ToolLimit(pub(super) &'static str);
+
+impl std::fmt::Display for ToolLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ToolLimit {}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -93,7 +105,7 @@ impl Record {
         }
         ensure!(
             self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
-            "session tools require owner defaults"
+            ToolLimit("session tools require owner defaults")
         );
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
@@ -119,12 +131,12 @@ impl Record {
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
             count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")? < l.open,
-            "open call limit"
+            ToolLimit("open call limit")
         );
         if create {
             ensure!(
                 count("SELECT count(DISTINCT child) FROM agent_calls WHERE caller=?")? < l.children,
-                "child limit"
+                ToolLimit("child limit")
             );
         } else {
             let last:String=tx.query_row("SELECT state FROM agent_calls WHERE caller=? AND child=? AND account=? ORDER BY rowid DESC LIMIT 1",(caller,child,scope),|r|r.get(0))?;
@@ -140,7 +152,7 @@ impl Record {
                 (caller, after),
                 |r| r.get::<_, u32>(0)
             )? < l.hourly,
-            "hourly call limit"
+            ToolLimit("hourly call limit")
         );
         ensure!(
             tx.query_row(
@@ -148,7 +160,7 @@ impl Record {
                 [after],
                 |r| r.get::<_, u32>(0)
             )? < l.total_hourly,
-            "service call limit"
+            ToolLimit("service call limit")
         );
         ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE account=? AND text_digest=? AND state='open')",(scope,&self.text_digest),|r|r.get::<_,bool>(0))?,"same request still open");
         let id = call_id(caller, &self.operation)?;

@@ -285,6 +285,9 @@ async fn handle(
             policy.limits,
         )
         .await;
+        if matches!(&result, Err(error) if error.is::<calls::ToolLimit>()) {
+            return no("tool_limit");
+        }
         let Ok(value) = result else {
             // No automatic retry. A failed read-back can follow a committed operation.
             return if matches!(

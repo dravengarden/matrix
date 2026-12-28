@@ -256,3 +256,170 @@ async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
+
+async fn restart_with_offer(l: &mut Lab) -> Result<Value> {
+    until_running(&l.host).await?;
+    install_next(l)?;
+    let alive = vec![worker(&l.start, 3)];
+    again(l, true, alive).await?;
+    let q = json!({"tag":"history","session":"n-a"});
+    let plan = timeout(Duration::from_secs(5), async {
+        loop {
+            let p = api_reading(&l.host, &q, "update").await.unwrap()["summary"]["update"].clone();
+            if !p.is_null() {
+                break p;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    Ok(plan)
+}
+fn update_request(plan: &Value, op: &str, wait: Option<bool>) -> Value {
+    let mut v = json!({"tag":"hibernate","session":"n-a","operation":op,"reload":true,
+        "update":{"source":plan["source"],"target":plan["target"],"epoch":plan["epoch"]}});
+    if let Some(w) = wait {
+        v["update"]["when_idle"] = json!(w);
+    }
+    v
+}
+
+/// A question waits, then prompts wait: a scheduled update never interrupts them.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn provider_update_waits_for_question_and_queue() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let plan = restart_with_offer(&mut l).await?;
+    refused(
+        &l.host,
+        &update_request(&plan, "now", None),
+        "turn is running",
+    )
+    .await?;
+    api(&l.host, &update_request(&plan, "later", Some(true))).await?;
+    event(&mut l.ws, 4, json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"t"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]})).await?;
+    quiet(&mut l.ws).await?;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    quiet(&mut l.ws).await?;
+    // a prompt waits behind the turn
+    api(&l.host, &more("queued")).await?;
+    event(
+        &mut l.ws,
+        5,
+        json!({"event":"permission_resolved","request_id":"ask","option_id":"no"}),
+    )
+    .await?;
+    let id = l.start["turn"].clone();
+    event(
+        &mut l.ws,
+        6,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    // The waiting prompt goes to the present worker, first.
+    let f = workers::next(&mut l.ws, "prompt").await?;
+    assert_eq!(f["content"][0]["text"], "queued");
+    quiet(&mut l.ws).await?;
+    let id = &f["command_id"];
+    event(
+        &mut l.ws,
+        7,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    event(
+        &mut l.ws,
+        8,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    // A prompt sent while the worker leaves is delivered exactly once, to the new release.
+    api(&l.host, &more("during")).await?;
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,8)}),
+    )
+    .await?;
+    let n = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(n["session"]["provider_generation_digest"], plan["target"]);
+    assert_eq!(n["session"]["agent_session_id"], "thread");
+    let p = workers::ready(&mut l.ws, &n, "w2").await?;
+    assert_eq!(p["content"][0]["text"], "during");
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
+/// A held account cannot start a replacement worker.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn provider_update_does_not_replace_a_worker_while_held() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let plan = restart_with_offer(&mut l).await?;
+    api(&l.host, &update_request(&plan, "later", Some(true))).await?;
+    let id = l.start["turn"].clone();
+    event(&mut l.ws, 4, json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
+    let holds = wait_holds(&l.host).await?;
+    for command in frames(&mut l.ws, 4000).await? {
+        assert_ne!(command["command"], "ensure_session");
+        assert_ne!(command["command"], "prompt");
+    }
+    assert!(
+        api(&l.host, &update_request(&plan, "now", None))
+            .await
+            .is_err()
+    );
+    // The machine reports the worker gone: nothing may start while held.
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    quiet(&mut l.ws).await?;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    quiet(&mut l.ws).await?;
+    for h in holds {
+        account_request(
+            &l.host,
+            json!({"tag":"release","id":h["id"],"reason":h["reason"]}),
+        )
+        .await?;
+    }
+    for command in frames(&mut l.ws, 3000).await? {
+        assert_ne!(command["command"], "prompt");
+    }
+    l.host.stop().await
+}
+
+/// Immediate update; the service dies after the worker was told to end.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn provider_update_now_kill_each_step() -> Result<()> {
+    for kill in 0..3 {
+        let mut l = lab_with(600_000, false, true).await?;
+        let plan = restart_with_offer(&mut l).await?;
+        finish(&mut l).await?;
+        let r = soon(&l.host, &update_request(&plan, "now", None)).await?;
+        let alive = vec![worker(&l.start, 4)];
+        again(&mut l, kill == 0, alive).await?;
+        workers::next(&mut l.ws, "hibernate_session").await?;
+        let gone = vec![slept(&l.start, 4)];
+        if kill == 1 {
+            again(&mut l, true, gone.clone()).await?;
+        } else {
+            send(&mut l.ws, json!({"type":"snapshot","worker":gone[0]})).await?;
+        }
+        let n = workers::next(&mut l.ws, "ensure_session").await?;
+        assert_eq!(n["session"]["provider_generation_digest"], plan["target"]);
+        if kill == 2 {
+            let mut started = worker(&n, 0);
+            started["worker_epoch"] = json!("w2");
+            started["generation"] = n["session"]["generation"].clone();
+            again(&mut l, true, vec![started]).await?;
+        }
+        assert_eq!(api(&l.host, &update_request(&plan, "now", None)).await?, r);
+        quiet(&mut l.ws).await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
