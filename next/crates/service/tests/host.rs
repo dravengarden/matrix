@@ -994,6 +994,7 @@ async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()>
     fs::create_dir_all(&plugin)?;
     fs::create_dir_all(updates.join("chunks/assets"))?;
     fs::write(updates.join("chunks/assets/prior.js"), "prior")?;
+    fs::write(updates.join("chunks/assets/empty-004.js"), "")?;
     for name in ["index.html", "app.css", "app.js"] {
         fs::write(site.join(name), "selected")?;
     }

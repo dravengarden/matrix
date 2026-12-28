@@ -117,41 +117,51 @@ impl Asset {
 
 type Files = BTreeMap<String, Asset>;
 
-fn collect(root: &Path, dir: &str, files: &mut Files) -> Result<()> {
+fn collect(root: &Path, dir: &str, files: &mut Files, archived: bool) -> Result<()> {
     for entry in fs::read_dir(root.join(dir))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name != ".well-known"
-            && (name.starts_with('.')
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c)))
-        {
-            continue;
-        }
-        let relative = format!("{dir}{name}");
-        let kind = entry.file_type()?;
-        ensure!(!kind.is_symlink(), "unexpected link in page directory");
-        if kind.is_dir()
-            && (matches!(relative.as_str(), "assets" | "app-icons" | ".well-known")
-                || dir.starts_with("assets/")
-                || dir.starts_with("app-icons/"))
-        {
-            collect(root, &format!("{relative}/"), files)?;
-        } else if kind.is_file()
-            && let Some(content_type) = mime(&relative)
-        {
-            let meta = fs::File::open(entry.path())?.metadata()?;
-            ensure!(meta.len() > 0, "empty page file {relative}");
-            files.insert(
-                relative,
-                Asset {
-                    mime: content_type,
-                    device: meta.dev(),
-                    inode: meta.ino(),
-                },
-            );
+        let result = (|| -> Result<()> {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return Ok(());
+            };
+            if name != ".well-known"
+                && (name.starts_with('.')
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c)))
+            {
+                return Ok(());
+            }
+            let relative = format!("{dir}{name}");
+            let kind = entry.file_type()?;
+            ensure!(!kind.is_symlink(), "unexpected link in page directory");
+            if kind.is_dir()
+                && (matches!(relative.as_str(), "assets" | "app-icons" | ".well-known")
+                    || dir.starts_with("assets/")
+                    || dir.starts_with("app-icons/"))
+            {
+                collect(root, &format!("{relative}/"), files, archived)?;
+            } else if kind.is_file()
+                && let Some(content_type) = mime(&relative)
+            {
+                let meta = fs::File::open(entry.path())?.metadata()?;
+                ensure!(meta.len() > 0, "empty page file {relative}");
+                files.insert(
+                    relative,
+                    Asset {
+                        mime: content_type,
+                        device: meta.dev(),
+                        inode: meta.ino(),
+                    },
+                );
+            }
+            Ok(())
+        })();
+        if archived && let Err(error) = &result {
+            eprintln!("skipping archived chunk in {dir}: {error}");
+        } else {
+            result?;
         }
     }
     Ok(())
@@ -172,7 +182,7 @@ pub(super) fn index(root: &Path) -> Result<Index> {
 
 fn files(root: &Path) -> Result<Files> {
     let mut files = Files::new();
-    collect(root, "", &mut files)?;
+    collect(root, "", &mut files, false)?;
     ensure!(
         files.contains_key("index.html"),
         "missing page file index.html"
@@ -296,9 +306,11 @@ impl Pages {
             let index = index(&path)?;
             policy(&index.files["index.html"].read(&index.root.join("index.html"))?)?;
             let mut next = BTreeMap::new();
-            if archive.join("assets").try_exists()? {
+            {
                 let mut chunks = Files::new();
-                collect(&archive, "assets/", &mut chunks)?;
+                if let Err(error) = collect(&archive, "assets/", &mut chunks, true) {
+                    eprintln!("skipping archived chunks: {error}");
+                }
                 for (name, file) in chunks {
                     next.insert(name.clone(), (archive.join(name), file));
                 }
