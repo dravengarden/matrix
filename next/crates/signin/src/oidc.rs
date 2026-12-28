@@ -165,12 +165,14 @@ impl Inner {
         let namespace = scope.clone();
         let earlier = cookies(headers, SESSION_COOKIE)?;
         let this = Arc::clone(self);
-        let secret =
-            tokio::task::spawn_blocking(move || this.open_session(&scope, subject, &earlier))
-                .await
-                .map_err(io::Error::other)
-                .flatten()
-                .map_err(|_| Refusal::Unavailable("session store"))?;
+        let secret = tokio::task::spawn_blocking(move || {
+            this.open_session(&scope, subject, approved, &earlier)
+        })
+        .await
+        .map_err(io::Error::other)
+        .flatten()
+        .map_err(|_| Refusal::Unavailable("session store"))?
+        .ok_or(Refusal::SignIn("approval ended, sign in again"))?;
         {
             let mut starts = self.starts();
             let now = (self.clock)();
@@ -190,21 +192,38 @@ impl Inner {
         )
     }
 
-    fn open_session(&self, scope: &str, subject: String, earlier: &[String]) -> io::Result<Secret> {
-        let now = (self.clock)();
+    fn open_session(
+        &self,
+        scope: &str,
+        subject: String,
+        approved: u64,
+        earlier: &[String],
+    ) -> io::Result<Option<Secret>> {
         let _lock = self.persons.exclusive()?;
+        // The exchange may have left the pending list before sign-out,
+        // or have been handled by a different process sharing this store.
+        if self
+            .persons
+            .cutoff(&self.config.issuer, &subject)?
+            .is_some_and(|end| approved <= end)
+        {
+            return Ok(None);
+        }
+        let now = (self.clock)();
         self.persons.sweep(now)?;
         for token in earlier {
             self.persons.remove(scope, token)?;
         }
-        self.persons.create(
-            scope,
-            &Person {
-                issuer: self.config.issuer.clone(),
-                subject,
-                expires: now.saturating_add(self.config.session_seconds),
-            },
-        )
+        self.persons
+            .create(
+                scope,
+                &Person {
+                    issuer: self.config.issuer.clone(),
+                    subject,
+                    expires: now.saturating_add(self.config.session_seconds),
+                },
+            )
+            .map(Some)
     }
 }
 
@@ -396,7 +415,12 @@ impl SignIn {
         {
             return Err(StatusCode::PRECONDITION_REQUIRED);
         }
-        let others = inner
+        inner
+            .persons
+            .end_approvals(&inner.config.issuer, &subject, now)
+            .map_err(|_| unavailable)?;
+        inner.starts().pending.clear();
+        let (others, unresolved) = inner
             .persons
             .remove_others(&key, &inner.config.issuer, &subject)
             .map_err(|_| unavailable)?;
@@ -407,7 +431,19 @@ impl SignIn {
             .persons
             .remove(scope, token)
             .map_err(|_| unavailable)?;
-        let mut response = StatusCode::NO_CONTENT.into_response();
+        let mut response = if unresolved == 0 {
+            StatusCode::NO_CONTENT.into_response()
+        } else {
+            let mut partial = (
+                unavailable,
+                format!("Session records that could not be checked or removed: {unresolved}."),
+            )
+                .into_response();
+            partial
+                .headers_mut()
+                .insert("x-matrix-unresolved", HeaderValue::from(unresolved));
+            partial
+        };
         response.headers_mut().insert(
             "x-matrix-revoked",
             HeaderValue::from(others + u64::from(current)),

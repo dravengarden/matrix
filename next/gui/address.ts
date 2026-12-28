@@ -71,6 +71,17 @@ export async function endEverywhere(call: Call, request: Request, enabled: boole
     signal: AbortSignal.timeout(15000),
   }).catch(() => undefined);
   if (reply?.status === 204) return reply;
+  if (reply?.status === 503) {
+    const left = reply.headers.get("x-matrix-unresolved");
+    const revoked = reply.headers.get("x-matrix-revoked");
+    if (left !== null && revoked !== null && /^[1-9]\d{0,14}$/.test(left) && /^\d{1,15}$/.test(revoked)) {
+      const sessions = revoked === "1" ? "session" : "sessions";
+      return new Response(
+        `Signed out ${revoked} ${sessions}. We could not check or remove ${left} session ${left === "1" ? "record" : "records"}. Ask an administrator to check them.`,
+        { status: 503, headers: { "x-matrix-unresolved": left } },
+      );
+    }
+  }
   if (reply?.status === 428)
     return new Response("Sign in again with Cardea before signing out all sessions.", { status: 428 });
   return new Response("Sign-out of all sessions could not be confirmed.", { status: 503 });
@@ -96,10 +107,11 @@ export async function logout(
 ): Promise<Response> {
   const all = await endEverywhere(network, req, allBrowsers);
   if (all !== undefined) {
-    if (!all.ok) return all;
+    if (!all.ok && !all.headers.has("x-matrix-unresolved")) return all;
     notices.signedOut();
     waiting.clear().catch(() => undefined);
     signedOut();
+    if (!all.ok) return all;
     const count = all.headers.get("x-matrix-revoked");
     return Response.json({ ok: true, scope: "all", provider_logout_url: null,
       revoked_sessions: count !== null && /^\d{1,15}$/.test(count) ? Number(count) : undefined });
