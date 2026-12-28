@@ -54,3 +54,14 @@ test("all scopes need an offer and a confirmed response, never replay", async ()
     expect((await endEverywhere(async () => new Response(null, { status }), request("all"), true))?.status).toBe(status);
   }
 });
+
+test("partial sign-out reports unverified records without claiming success", async () => {
+  const req = new Request("https://example.test/api/auth/logout", {
+    method: "POST", body: JSON.stringify({ scope: "all" }),
+  });
+  const reply = await endEverywhere(async () => new Response(null, {
+    status: 503, headers: { "x-matrix-unresolved": "1", "x-matrix-revoked": "2" },
+  }), req, true);
+  expect(reply?.status).toBe(503);
+  expect(await reply?.text()).toContain("Signed out 2 sessions. We could not check or remove 1 session record.");
+});

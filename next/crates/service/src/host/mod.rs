@@ -80,7 +80,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let (service, peers, account) =
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
     let notifications = if let Some(sender) = push {
-        let routes = push::routes(sender.clone(), cfg.notification_choices);
+        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
         tokio::spawn(sender.run(stop.clone()));
         routes
     } else {
@@ -90,20 +90,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let mut browser_end = Router::new();
     if cfg.settings_sign_out_all && !db.needs_review() {
         let journal = db.clone();
-        browser_end = auth.all_browsers(move || {
-            journal.write_with(|tx| {
-                if tx.table_exists(None, "push_devices")? {
-                    tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
-                }
-                Ok(())
-            }).is_ok()
-        });
+        browser_end = auth.all_browsers(move || clear_push(&journal));
     }
-    let notifications = if cfg.settings_sign_out_all && cfg.push.is_some() && !db.needs_review() {
-        push::serialize_edits(notifications, auth.clone())
-    } else {
-        notifications
-    };
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
@@ -330,4 +318,17 @@ async fn hourly_backup_skips_missed_copies() {
     advance(hour * 2 + Duration::from_secs(1)).await;
     schedule.tick().await;
     assert_eq!(schedule.tick().await, start + hour * 4);
+}
+
+fn clear_push(journal: &Journal) -> bool {
+    journal
+        .write_with(|tx| {
+            if tx.table_exists(None, "push_devices")? {
+                tx.execute_batch(
+                    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;",
+                )?;
+            }
+            Ok(())
+        })
+        .is_ok()
 }
