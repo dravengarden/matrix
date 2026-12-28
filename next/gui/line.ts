@@ -161,7 +161,7 @@ export class Matrix {
   #branches = false;
   #observeChildren = false;
   readonly checkout: Checkout;
-  readonly replies = new ReplyRanges();
+  readonly replies: ReplyRanges = new ReplyRanges();
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
