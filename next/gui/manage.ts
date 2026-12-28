@@ -73,8 +73,7 @@ export async function details(
   return answer.tag === "ok" && answer.response.tag === "info" ? answer.response : undefined;
 }
 
-export async function change(service: Service, session: string, wish: Change): Promise<Changed> {
-  const operation = "c-" + crypto.randomUUID();
+export async function change(service: Service, session: string, wish: Change, operation: string = "c-" + crypto.randomUUID()): Promise<Changed> {
   const { kind, ...rest } = wish;
   const request = { tag: kind, operation, session, ...rest };
   let answer = await service.command(request);

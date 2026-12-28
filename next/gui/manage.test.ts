@@ -351,6 +351,7 @@ test("reload needs its offer and an explicit confirmation bound to a known turn"
   expect(await inspect(new Request(url + "?upgrade_provider=true", { method: "POST" }))).toBe("refused");
 });
 
+import { route } from "./both.ts";
 import { machines } from "./placements.ts";
 
 test("the session menu only offers and posts hibernation when supported", async () => {
@@ -365,3 +366,40 @@ test("the session menu only offers and posts hibernation when supported", async 
   expect(await inspect(new Request(path + "?reload=true", { method: "POST" }))).toBe("refused");
 });
 
+test("title sync uses the mutation id and settles from the stored row", async () => {
+  const sent: Json[] = [];
+  let row = summary;
+  const { it, asked } = service([(q) => {
+    row = { ...summary, title: q["title"] };
+    return stored(q);
+  }], () => row);
+  const line = new Matrix(it);
+  await line.connect((m) => sent.push(m), { rename: true });
+  const message = { type: "sync", state: "title", id: "m-one", name: "rename",
+    args: { session_id: SESSION, title: "Second" } };
+  expect(route(message, new Set(["new"]), true)).toEqual({ tag: "to", side: "new" });
+  await line.receive(message);
+  expect(asked).toEqual([{ tag: "rename", session: SESSION, operation: "m-one", title: "Second" }]);
+  expect(sent).toContainEqual({ type: "session_updated", session: expect.objectContaining({ title: "Second" }) });
+  expect(sent.at(-1)).toMatchObject({ type: "sync_patch", state: "title", confirmed: ["m-one"] });
+  await line.receive({ ...message, args: { session_id: "old", title: "bad" } });
+  expect(asked).toHaveLength(1);
+  expect(sent).toContainEqual(expect.objectContaining({ type: "command_result", outcome: "rejected", cmid: "m-one" }));
+});
+
+test("Trash and Undo validate the whole selection before changing any session", async () => {
+  const sent: Json[] = [];
+  const { it, asked } = service([stored, stored]);
+  const line = new Matrix(it);
+  await line.connect((m) => sent.push(m), { trash: true });
+  const message = { type: "trash_items", session_ids: [SESSION], folder_ids: [] };
+  expect(route(message, new Set(["new"]), true)).toEqual({ tag: "to", side: "new" });
+  expect(route(message, new Set(["new", "old"])).tag).toBe("refused");
+  await line.receive({ ...message, session_ids: [SESSION, "old"] });
+  await line.receive({ ...message, folder_ids: ["folder"] });
+  expect(sent.at(-1)).toMatchObject({ type: "error" });
+  expect(asked).toHaveLength(0);
+  await line.receive(message);
+  await line.receive({ ...message, type: "restore_items" });
+  expect(asked.map((q) => q["tag"])).toEqual(["trash", "restore"]);
+});

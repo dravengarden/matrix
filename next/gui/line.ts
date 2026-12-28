@@ -15,6 +15,7 @@ import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
+import { listMessage, SessionList } from "./sessionList.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
 import type {
@@ -180,6 +181,7 @@ export class Matrix {
       value: { mode: "git", tabs: [], progress: {}, positions: {}, remote_selected: false },
       confirmed: [], resync: true });
   }
+  readonly #list = new SessionList();
   #generation = 0;
   #revision = 0;
   #places: ReadonlyMap<string, string> = new Map();
@@ -469,6 +471,7 @@ export class Matrix {
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
     this.#actions.reset(offered);
+    this.#list.reset(offered);
     this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
     this.#branches = record(offered) && offered["conversation_branches"] === true;
     this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
@@ -847,6 +850,9 @@ export class Matrix {
       this.#send?.(message);
       return;
     }
+    if (listMessage(message))
+      return this.#list.receive(message, (id) => this.#actions.row(id) !== undefined,
+        (id, wish, operation) => this.manage(id, wish, operation), (m) => this.#send?.(m));
     if (arranges(message)) return this.#folders.receive(message);
     if (typeof session !== "string" || !newSession(session)) return;
     try {
@@ -994,9 +1000,9 @@ export class Matrix {
     return response;
   }
 
-  async manage(session: string, wish: Change): Promise<Changed> {
+  async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const result = await change(this.#service, session, wish);
+    const result = await change(this.#service, session, wish, operation);
     await this.changed(session).catch(() => undefined);
     return result;
   }
