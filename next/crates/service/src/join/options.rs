@@ -50,7 +50,7 @@ fn table(name: &str) -> &'static str {
     }
 }
 
-fn valid(value: &Value) -> bool {
+pub(super) fn valid(value: &Value) -> bool {
     value.is_boolean()
         || value.as_str().is_some_and(|s| {
             !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control)

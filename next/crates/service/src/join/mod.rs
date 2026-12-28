@@ -1,6 +1,7 @@
 //! Native intake, followed by Pack decisions and separate, numbered dispatch.
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
+pub mod return_check;
 mod activity;
 pub mod calls;
 mod calls_notice;
