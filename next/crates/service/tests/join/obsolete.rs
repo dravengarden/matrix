@@ -749,3 +749,40 @@ async fn stopped_command_needs_turn_end_and_never_clears_an_unrelated_question()
     assert_eq!(s.peer.commands().len(), 4);
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn unanswered_turn_releases_its_place_even_with_an_old_worker() -> Result<()> {
+    for restart in [false, true] {
+        let mut s = Scene::new().await?;
+        s.feed(&event(2,json!({"event":"permission_request","request_id":"rq","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"}]})));
+        s.lab.service.recover(7).await?;
+        s.feed(&ended(3, &s.turn));
+        s.lab.service.recover(8).await?;
+        if restart {
+            drop(s.link);
+            s.lab = s.lab.reopen();
+            s.link = s.lab.line();
+            let mut w = worker(3);
+            w["pending_permissions"] = json!(["rq"]);
+            s.c = open(&s.link, &s.peer, "again", vec![w]);
+            s.lab.service.recover(9).await?;
+        }
+        assert_eq!(s.link.idle_workers().len(), 1);
+        let svc = &s.lab.service;
+        let late=post(svc,json!({"tag":"approve","session":SESSION,"operation":"late","request":"rq","option":"yes","epoch":1,"sequence":1})).await?;
+        assert_eq!(late.0, 409);
+        call(
+            svc,
+            json!({"tag":"end_worker","operation":"end","session":SESSION,"attempt_id":s.turn}),
+        )
+        .await?;
+        svc.reserve(SESSION)?.unwrap().send(&s.link).await?;
+        let cmd = s.peer.commands().pop().unwrap();
+        assert_eq!(cmd["command"], "hibernate_session");
+        if restart {
+            assert_eq!(cmd["ended_questions"], json!([4, ["rq"]]));
+        }
+    }
+    Ok(())
+}

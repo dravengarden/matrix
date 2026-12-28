@@ -64,6 +64,7 @@ export type RenderItem = { key: string } & (
       options: PermissionOption[];
       resolved: boolean;
       chosen: string | null;
+      endedUnanswered?: boolean;
       /** Title of the subagent that asked, when a child session asked. */
       subagent?: string | undefined;
     }

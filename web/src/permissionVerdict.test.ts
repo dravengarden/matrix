@@ -56,3 +56,23 @@ test("missing and ambiguous permission decisions stay neutral", () => {
   check([option], "unknown", "Decision unavailable");
   check([option, { ...option, kind: "reject_once" }], "yes", "Decision unavailable");
 });
+
+test("turn and worker endings close unanswered requests across replay", () => {
+  const base = { session_id: "n-example", request_id: "q" };
+  for (const end of [
+    { kind: "turn_end", stop_reason: "cancelled" },
+    { kind: "turn_end", stop_reason: "end_turn" },
+    { kind: "lifecycle", status: "exited" },
+  ] as const) {
+    const request = { ...base, seq: 1, kind: "permission_request", tool_call: { title: "Read" }, options: [] } as const;
+    const rows = derive([
+      { ...request, options: [] },
+      { ...base, seq: 2, ...end },
+      { ...base, seq: 3, kind: "permission_resolved", option_id: "late" },
+      { ...request, seq: 4, options: [] },
+    ]).filter((row) => row.kind === "permission");
+    if (!rows[0]?.resolved) throw new Error("still waiting");
+    assertEquals(permissionVerdict(rows[0], base.session_id), "Ended without an answer");
+    assertEquals(rows[1]?.resolved, false);
+  }
+});

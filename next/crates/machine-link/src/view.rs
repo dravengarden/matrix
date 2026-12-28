@@ -166,7 +166,7 @@ impl View {
         self.conversation |= materialized;
     }
 
-    pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot) {
+    pub(crate) fn observe_controls(&mut self, s: &WorkerSnapshot, ended: bool) {
         self.steer_turn = s.current_turn_id.clone().filter(|_| {
             s.supports_current_turn
                 && !s.drain_requested
@@ -189,7 +189,7 @@ impl View {
         };
         self.end_refusal = if s.state == machine_wire::WorkerState::Starting {
             Some("session is starting")
-        } else if !s.pending_permissions.is_empty() {
+        } else if !ended && !s.pending_permissions.is_empty() {
             Some("session is waiting for a permission decision")
         } else if pins != Some(0) {
             Some("session has background work in progress")

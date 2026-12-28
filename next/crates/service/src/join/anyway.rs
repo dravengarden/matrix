@@ -373,6 +373,8 @@ fn close(tx: &Transaction<'_>, s: &str, id: &str, v: &View, confirmed: bool) -> 
     next.start_failure = None;
     next.held = true;
     next.exited = true;
+    next.permissions.clear();
+    next.end_refusal = None;
     next.ready = None;
     next.unreachable = false;
     next.position += 1;

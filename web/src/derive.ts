@@ -87,6 +87,17 @@ export function derive(timeline: Envelope[]): RenderItem[] {
   const items: RenderItem[] = [];
   const nativeTools = new ContextTools(items);
   const permIndex = new Map<string, number>();
+  const closePermissions = (workerGone: boolean) => {
+    for (const [id, index] of permIndex) {
+      const row = items[index];
+      if (row?.kind !== "permission" || (!workerGone && row.subagent !== undefined)) continue;
+      if (!row.resolved) {
+        row.resolved = true;
+        row.endedUnanswered = true;
+      }
+      permIndex.delete(id);
+    }
+  };
   const compactionIndex = new Map<string, number>();
   const subagentIndex = new Map<string, number>();
   // The seq that last informed each subagent row: the Controller's receipt seq
@@ -369,10 +380,12 @@ export function derive(timeline: Envelope[]): RenderItem[] {
         break;
       }
       case "lifecycle": {
+        if (permissionWaiterGone(env.status)) closePermissions(true);
         workerBoundarySeq = foldLifecycleEnvelope(env, items, runtimeFailures, workerBoundarySeq);
         break;
       }
       case "turn_end": {
+        closePermissions(false);
         foldTurnEndEnvelope(env, items);
         break;
       }
