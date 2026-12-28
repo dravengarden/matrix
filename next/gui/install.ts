@@ -462,7 +462,7 @@ function recallCreation(): void {
     sessionStorage.setItem(forTab(), operation);
 }
 
-async function create(req: Request): Promise<Response> {
+async function create(req: Request, text?: string): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
   const fresh = !req.headers.has("matrix-receipt-only") && (scope.load(OPEN) ?? "") === "";
@@ -473,7 +473,7 @@ async function create(req: Request): Promise<Response> {
       return refuse("Cannot save the operation. Nothing was sent.");
     }
   }
-  const reply = await write(req, scope);
+  const reply = await write(req, scope, fresh, text);
   if (
     !migrating &&
     (reply.ok || reply.headers.has("matrix-creation-final")) &&
@@ -483,14 +483,15 @@ async function create(req: Request): Promise<Response> {
   return reply;
 }
 
-async function write(req: Request, scope: Saved): Promise<Response> {
+async function write(req: Request, scope: Saved, fresh: boolean, text?: string): Promise<Response> {
   // Only the submitting tab's operation owns the title. A receipt read
   // must never take text from another form.
-  const title = !migrating && main !== undefined && !req.headers.has("matrix-receipt-only") &&
-    sessionStorage.getItem(forTab()) === req.headers.get("idempotency-key")
+  const operation = req.headers.get("idempotency-key");
+  const title = !req.headers.has("matrix-receipt-only") && !migrating && main !== undefined && operation !== null &&
+    req.headers.has("matrix-creation-receipt") && sessionStorage.getItem(forTab()) === operation
     ? creationTitle() : undefined;
   const writer = new Creation({
-    ...(title ? { title } : {}),
+    ...(title !== undefined ? { title } : {}),
     read: (k) => scope.load(k),
     write: (k, v) => {
       scope.save(k, v);
@@ -502,18 +503,20 @@ async function write(req: Request, scope: Saved): Promise<Response> {
       active?.tell("The session was created, but its folder is not confirmed. Look at the list.");
     },
     side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
-    // Use the open form's live choices. The service checks account,
-    // project and agent revision at acceptance. A second round trip
-    // here would lose Start on immediate reload.
-    call: (path, init) => title !== undefined && path === "/v1/projects" && choice !== undefined &&
-      state === "ready" && Date.now() < expires && active?.connected() !== undefined
-      ? Promise.resolve(Response.json(choice)) : call(path, init),
+    // Use the connected form's choices. The service checks account,
+    // project and agent revision again at acceptance.
+    projects: title !== undefined && state === "ready" && Date.now() < expires &&
+      active?.connected() !== undefined ? choice : undefined,
+    call,
   });
   if (typeof navigator === "undefined" || !("locks" in navigator))
     return refuse("Cannot safely save the creation. Open in a secure browser.");
-  return writer.handle(req, (run) =>
-    navigator.locks.request("matrix.create." + String(req.headers.get("idempotency-key")), run),
-  );
+  // The form owns a fresh UUID per sheet. Use that UUID as the
+  // session key too, so even simultaneous submissions name one session.
+  // Do not wait for a lock callback which navigation can cancel.
+  if (fresh && title !== undefined && operation && /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(operation))
+    return writer.handle(req, text);
+  return navigator.locks.request("matrix.create." + String(operation), () => writer.handle(req));
 }
 
 const translates = (): boolean => record(choice) && choice["settings_translation"] === true;
@@ -562,11 +565,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     const receipt = record(body) && typeof body["receipt_id"] === "string" ? body["receipt_id"] : undefined;
     return matrix.folderOnly(folderOnly[1] ?? "", undo, receipt);
   }
-  // For a form POST, inspect an independent copy of the string. Teeing
-  // the body stream can defer the send past the next navigation.
-  const probe = !migrating && url.pathname === "/api/sessions" && req.method === "POST" &&
-    typeof init?.body === "string" && !(input instanceof Request)
-    ? new Request(url, { method: req.method, headers: req.headers, body: init.body }) : undefined;
+  // Read the form's original JSON string for both routing and submission.
+  // A stream read can be cancelled by the navigation immediately after Start.
+  const formText = !migrating && url.pathname === "/api/sessions" && req.method === "POST" &&
+    typeof init?.body === "string" && !(input instanceof Request) ? init.body : undefined;
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) {
     if (translates()) await origins.observe(document);
@@ -581,7 +583,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
-  switch (await inspect(probe ?? req.clone(), allowLinks)) {
+  switch (await inspect(formText === undefined ? req.clone() : req, allowLinks, formText)) {
     case "old":
       return old(req);
     case "refused":
@@ -589,7 +591,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         noneYet(req.method, url.pathname) ?? no("This action is unavailable for new sessions.", 409)
       );
     case "create":
-      return create(req).catch(() => no("Cannot confirm creation."));
+      return create(req, formText).catch(() => no("Cannot confirm creation."));
     case "new": {
       const path = decodeURIComponent(url.pathname);
       // Before the first list, the signed-in HTTP route enforces the offer

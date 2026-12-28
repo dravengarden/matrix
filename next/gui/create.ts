@@ -27,6 +27,7 @@ interface Ports {
   alone?: boolean;
   /** The original Create form sends its title as a separate rename after success. */
   title?: string;
+  projects?: unknown;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
   /** The session exists, but not confirmed in the folder it was made for. */
   unfiled?: () => void;
@@ -72,48 +73,45 @@ export class Creation {
     this.#ports = ports;
   }
 
-  // Start the body read and digest while acquiring the cross-tab lock.
-  // Only the lock holder may inspect a receipt or send the command.
-  static async #prepare(req: Request) {
-    const text = await req.text();
-    const hash = await digest(
-      JSON.stringify([new URL(req.url).pathname, req.headers.get("matrix-provider"), text]),
-    );
-    return { text, hash };
-  }
-
-  async handle(req: Request, lock?: (run: () => Promise<Response>) => Promise<Response>): Promise<Response> {
+  async handle(req: Request, supplied?: string): Promise<Response> {
     try {
-      const prepared = Creation.#prepare(this.#ports.alone ? req : req.clone()).catch(() => undefined);
-      const run = async () => {
-        const body = await prepared;
-        return body ? this.#handle(req, body) : pending();
-      };
-      return await (lock ? lock(run) : run());
+      return await this.#handle(req, supplied);
     } catch {
       return pending();
     }
   }
 
+  async #projects(signal: AbortSignal): Promise<unknown> {
+    if (this.#ports.projects !== undefined) return this.#ports.projects;
+    const reply = await this.#ports.call("/v1/projects", { signal, cache: "no-store", redirect: "error" });
+    return reply.ok ? reply.json() : undefined;
+  }
+
   async #resolve(raw: Json, signal:AbortSignal):Promise<Json|undefined> {
     if(typeof raw["agent_id"]!=="string"||!raw["agent_id"].startsWith("agt_"))return wanted(raw);
-    const r=await this.#ports.call("/v1/projects",{signal,cache:"no-store",redirect:"error"});
-    if(!r.ok)return undefined;
-    const picked=selectProfile(agents(await r.json()),raw);
+    const picked=selectProfile(agents(await this.#projects(signal)),raw);
     if(!picked)return undefined;
     return {...wanted(picked),profile:{id:raw["agent_id"],revision:raw["agent_revision"]}};
   }
 
-  async #handle(req: Request, { text, hash }: { text: string; hash: string }): Promise<Response> {
+  async #handle(req: Request, supplied?: string): Promise<Response> {
     const operation = req.headers.get("idempotency-key");
     if (operation === null || decodeId(operation) instanceof Refusal)
       return refuse("Missing creation key.");
     const read = req.headers.get("matrix-receipt-only") === "1";
     const key = "create:" + operation;
     const saved = this.#ports.read(key);
+    const form = this.#ports.alone && this.#ports.title !== undefined && !read;
+    const text = supplied ?? await req.clone().text();
+    // A fresh form accepts receipt reads only on reuse. No digest task
+    // (which may never run after reload) or saved copy of the raw form.
+    const hash = form ? undefined : await digest(
+      JSON.stringify([new URL(req.url).pathname, req.headers.get("matrix-provider"), text]),
+    );
     if (saved !== null) {
       const entry: unknown = JSON.parse(saved);
       if (!record(entry) || entry["operation"] !== operation) return pending();
+      if (!read && (form || entry["hash"] === undefined)) return pending();
       if (!read && hash !== entry["hash"])
         return refuse("This operation already belongs to another request.");
       if (entry["side"] === "old") {
@@ -172,6 +170,7 @@ export class Creation {
       return refuse(
         "Context sources are unavailable for a new session here. Remove them before creating it.",
       );
+    if (form) return this.#place(req, body, provider, key, operation, hash);
     // A navigation to sign in may interrupt even the placement read.
     // This phase proves no Create was attempted. A receipt read cannot advance it.
     try {
@@ -198,14 +197,11 @@ export class Creation {
     provider: string,
     key: string,
     operation: string,
-    hash: string,
+    hash: string | undefined,
   ): Promise<Response> {
-    const projects = await this.#ports
-      .call("/v1/projects", { cache: "no-store", redirect: "error", signal: req.signal })
-      .catch(() => undefined);
-    if (projects?.ok !== true)
+    const offer = await this.#projects(req.signal).catch(() => undefined);
+    if (offer === undefined)
       return refuse("Cannot load projects. Check your sign-in and connection.");
-    const offer: unknown = await projects.json();
     const sources = body["context_sources"] ?? [];
     if (!linkedIds(sources) || (sources.length && (!this.#ports.alone || !linksOffered(offer))))
       return refuse("Linked sessions are unavailable. Check the selection.");
@@ -229,7 +225,8 @@ export class Creation {
     const { mode, model, effort } = body;
     if (mode !== undefined && placement.modes?.some((m) => m.value === mode) !== true)
       return refuse("The access mode is unavailable for this account.");
-    const session = "n-" + crypto.randomUUID();
+    if (hash === undefined && this.#ports.read(key) !== null) return pending();
+    const session = "n-" + (hash === undefined ? operation : crypto.randomUUID());
     const title = this.#ports.title;
     const request = decodeRequest({
       tag: "create",

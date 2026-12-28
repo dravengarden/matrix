@@ -431,3 +431,33 @@ test("Pi crash brake is a final refusal and a receipt check cannot send Create a
   }
   expect(writes).toEqual(["/accounts/a/v1/commands"]);
 });
+
+test("the same form submitted together or after reload can only create once", async () => {
+  const store = new Map<string, string>();
+  const sent: string[] = [];
+  const writer = new Creation({
+    alone: true,
+    title: "Typed",
+    read: (key) => store.get(key) ?? null,
+    write: (key, value) => { store.set(key, value); },
+    side: () => "new",
+    old: async () => { throw new Error("wrong server"); },
+    call: async (path, init) => {
+      if (path === "/v1/projects")
+        return Response.json({
+          rename: true,
+          projects: [{ name: "demo", machine: "m" }],
+          accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+        });
+      sent.push(String(init.body));
+      throw new Error("lost reply");
+    },
+  });
+  await Promise.all([writer.handle(post(payload)), writer.handle(post(payload))]);
+  await writer.handle(post(payload.replace("first", "changed")));
+  await writer.handle(post("", true));
+  expect(sent.map((s) => JSON.parse(s))).toMatchObject([
+    { tag: "create", session: "n-operation", operation: "operation", first: "first", title: "Typed" },
+    { tag: "lookup", session: "n-operation", operation: "operation" },
+  ]);
+});

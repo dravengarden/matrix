@@ -109,19 +109,19 @@ export function sessionRefs(value: unknown, key = ""): string[] {
   return Object.entries(value).flatMap(([k, v]) => sessionRefs(v, k));
 }
 
-async function payload(req: Request): Promise<unknown> {
+async function payload(req: Request, supplied?: string): Promise<unknown> {
   if (req.body === null) return null;
   const type = req.headers.get("content-type") ?? "";
   if (/^(multipart\/form-data|application\/x-www-form-urlencoded)/i.test(type))
     return [...(await req.formData()).entries()];
-  const text = await req.text();
+  const text = supplied ?? await req.text();
   if (text === "") return null;
   if (type.includes("json") || /^\s*[[{]/.test(text)) return strictJson(text, 16_777_216, 64);
   return text;
 }
 
 export type Destination = "old" | "new" | "create" | "refused";
-export async function inspect(req: Request, allowLinks = false): Promise<Destination> {
+export async function inspect(req: Request, allowLinks = false, supplied?: string): Promise<Destination> {
   try {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").map(decodeURIComponent);
@@ -198,7 +198,7 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
       query.some(([k, v]) => encoded(k) || (!(file && k === "path") && encoded(v)))
     )
       return "refused";
-    const body = await payload(req);
+    const body = await payload(req, supplied);
     // One plan never deletes on both sides.
     if (kind === "purge" && req.method === "POST" && query.length === 0 && record(body)) {
       const sessions = body["sessions"];
