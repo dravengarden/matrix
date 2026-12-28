@@ -454,7 +454,7 @@ const cases: Readonly<
 > = {
   ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
     async (context: BrowserContext, url: string, phone: boolean) => {
-      start();
+      start([]);
       scenario(name);
       if (name === "live") {
         assert(before);
@@ -485,7 +485,7 @@ const cases: Readonly<
       if (name === "live") return;
       assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
       if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
-      if (["normal", "fast", "privacy", "unlisted"].includes(name)) {
+      if (["normal", "fast", "lazy", "privacy", "unlisted"].includes(name)) {
         assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
         assert(!requests.some((p) => p.startsWith("/assets/main-")));
       } else {
@@ -519,20 +519,21 @@ const cases: Readonly<
         });
         assert(edgeRequests.includes(path));
       }
-      if (name === "normal") {
-        // A cached file with a valid MIME type but the wrong bytes is unusable.
-        const lazy = await page.evaluate(async () => {
+      if (name === "normal" || name === "lazy") {
+        // Cover corrupted stored bytes and an independently corrupted lazy response.
+        const lazy = await page.evaluate(async (corruptCache) => {
           const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
           const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
           if (!path) throw new Error("Expected a lazy font");
           const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
           const cache = await caches.open(version + "-assets");
-          await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
+          if (corruptCache) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
           const bytes = await (await fetch(path)).arrayBuffer();
           const digest = await crypto.subtle.digest("SHA-256", bytes);
           return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === hashes[path] };
-        });
+        }, name === "normal");
         assert(lazy.valid && edgeRequests.includes(lazy.path));
+        if (name === "lazy") assert(requests.includes(lazy.path));
       }
       await until("verified adapter in cache", () => page.evaluate(async () => {
         const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;

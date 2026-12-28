@@ -8,7 +8,7 @@ export const bundle = process.env["BUNDLE_TEST"] === "1";
 export const remote = "https://localhost:34871";
 export const missing = "https://unresolvable.invalid";
 export const fonts = { ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf" };
-export const scenarios = ["normal", "privacy", "unlisted", "dns", "hang", "404", "content", "swapped", "old", "header", "cors", "live", "fast"];
+export const scenarios = ["normal", "lazy", "privacy", "unlisted", "dns", "hang", "404", "content", "swapped", "old", "header", "cors", "live", "fast"];
 export let fault = "";
 export const edgeRequests: string[] = [];
 const violations: string[] = [];
@@ -55,7 +55,7 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
         "access-control-expose-headers": "Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-Content-Type-Options",
         "cross-origin-resource-policy": "cross-origin",
         "x-content-type-options": "nosniff",
-      }).end(fault === "content" ? "globalThis.corrupt = true;" : bytes);
+      }).end(fault === "content" || (fault === "lazy" && path.endsWith(".ttf")) ? "globalThis.corrupt = true;" : bytes);
     }, () => answer.writeHead(404).end());
   });
   server.on("sessionError", () => undefined);
