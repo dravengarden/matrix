@@ -518,6 +518,26 @@ async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()> {
+    held_wake(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_held_prompt_after_confirmed_sleep_runs_after_release() -> Result<()> {
+    held_wake(true).await
+}
+
+async fn hibernate_held(l: &mut Lab) -> Result<()> {
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    confirmed_sleep(l.root()).await
+}
+
+async fn held_wake(asleep: bool) -> Result<()> {
     let mut l = lab_with(1500, false, false).await?;
     let id = &l.start["turn"];
     event(&mut l.ws,4,json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
@@ -530,19 +550,17 @@ async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()>
         Ok::<_, anyhow::Error>(())
     })
     .await??;
+    if asleep {
+        hibernate_held(&mut l).await?;
+    }
     api(&l.host, &more("later")).await?;
     let page = history(&l.host, "n-a").await?;
     assert_eq!(page["items"][1]["state"]["tag"], "waiting", "{page}");
     let reason = page["items"][1]["state"]["reason"]["reason"].as_str();
-    assert!(reason.is_some_and(|r| r.contains("on hold")), "{page}");
-    // No prompt command comes before the end of the idle worker.
-    let seen = frames(&mut l.ws, 2500).await?;
-    assert_eq!(kinds(&seen), ["hibernate_session"]);
-    send(
-        &mut l.ws,
-        json!({"type":"snapshot","worker":slept(&l.start,4)}),
-    )
-    .await?;
+
+    if !asleep {
+        hibernate_held(&mut l).await?;
+    }
     quiet(&mut l.ws).await?;
     l.host.child.kill().await?;
     l.host = Process::start(&l.cfg).await?;
@@ -560,6 +578,7 @@ async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()>
     let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
     assert_eq!(prompt["content"][0]["text"], "later");
     quiet(&mut l.ws).await?;
+    assert!(reason.is_some_and(|r| r.contains("on hold")), "{page}");
     l.host.stop().await
 }
 
