@@ -1,3 +1,4 @@
+import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
@@ -160,6 +161,7 @@ export class Matrix {
   #branches = false;
   #observeChildren = false;
   readonly checkout: Checkout;
+  readonly replies = new ReplyRanges();
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
@@ -621,6 +623,7 @@ export class Matrix {
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
       const raw: unknown = JSON.parse(event.frame);

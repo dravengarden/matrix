@@ -6,7 +6,7 @@ import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
-import { documents } from "./documents.ts";
+import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
@@ -15,7 +15,6 @@ import { accountActionForPerson, settings, settingsOffers } from "./settings.ts"
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
-import { pins } from "./pins.ts";
 import { side } from "./side.ts";
 import { activity } from "./activity.ts";
 import { reviews } from "./reviews.ts";
@@ -246,7 +245,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (req.method === "GET")
     switch (path) {
       case "/api/pinned-docs":
-        return documents(call, req);
+        if (choice === undefined) await readChoice(req.signal).catch(() => false);
+        return record(choice) && choice["documents"] === true ? documents(call, req) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -444,6 +444,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
+  if (document) return document;
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -513,7 +515,6 @@ Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
 Object.assign(globalThis, { matrixActivity: activity(call) });
 Object.assign(globalThis, { matrixSide: side(call) });
-Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
