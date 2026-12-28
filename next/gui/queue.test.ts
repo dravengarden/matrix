@@ -367,7 +367,7 @@ test("a cut followed by replay only looks up the queue mutation", async () => {
 
 test("queue commands cannot drop attachments, target call rows or invent offers", async () => {
   const items = [waiting("a", { origin: { call: "o-1", child: "n-child" } }), waiting("b")];
-  const { line, sent, messages, ready } = open(items, { prompts: ["a","b"] }, accept, {queue_control:true});
+  const { line, sent, messages, ready } = open(items, { prompts: ["a","b"] }, accept, {});
   await ready;
   for (const message of [
     { type: "request_send_queued", id: "b" },
