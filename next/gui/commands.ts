@@ -87,7 +87,11 @@ export class Commands {
     }
     if (open && kept.position !== position) {
       kept.position = position;
-      void this.#read(session, kept, position);
+      const current = kept;
+      this.#read(session, current, position).catch(() => {
+        // A closing page may reject the notification. Permit a fresh read.
+        if (current.position === position) current.position = 0;
+      });
     }
     return { next_commands: kept.shown };
   }

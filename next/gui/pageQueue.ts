@@ -28,16 +28,17 @@ export async function pageEdit(
   const text = message["text"];
   if (type === "remove_draft" || type === "activate_draft") {
     const source = drafts.find((item) => item.id === id);
-    if (!source || !offers.drafts) return;
+    if (source === undefined || !offers.drafts) return;
     const draft = { id: source.id, revision: source.revision };
     if (type === "remove_draft") return { kind: "drop_draft", draft };
     const front = message["front"] === true;
     if ((front && !offers.sendFirst) || message["wrap_up"] === true) return;
     return { kind: "send_draft", draft, text: source.text, ...(front ? { front } : {}) };
   }
-  const expected = history?.queue?.prompts;
-  if (!expected || !history) return;
-  const fixed = new Set<string>(history.items.filter((item) => item.origin).map((item) => item.prompt));
+  if (history === undefined) return;
+  const expected = history.queue?.prompts;
+  if (expected === undefined) return;
+  const fixed = new Set<string>(history.items.filter((item) => item.origin !== undefined).map((item) => item.prompt));
   if (type === "clear_queue")
     return offers.queueControl && !expected.some((item) => fixed.has(item))
       ? { kind: "clear", expected } : undefined;
@@ -54,7 +55,7 @@ export async function pageEdit(
     return { kind: "reorder", expected, prompts };
   }
   const row = history.items.find((item) => item.prompt === id);
-  if (!row || row.origin || !expected.includes(row.prompt)) return;
+  if (row === undefined || row.origin !== undefined || !expected.includes(row.prompt)) return;
   const prompt = row.prompt;
   switch (type) {
     case "remove_queued": return { kind: "withdraw", prompt };

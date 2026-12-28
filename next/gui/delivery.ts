@@ -20,7 +20,8 @@ async function receipt(service: Service, session: string, operation: string): Pr
     case "not_delivered": return Response.json({ status: "not_delivered" });
     case "waiting":
     case "sending": return Response.json({ status: "pending" });
-    default: return unknown();
+    case "unclear":
+    case undefined: return unknown();
   }
 }
 
@@ -29,8 +30,8 @@ export async function delivery(
   id: string | undefined, req: Request, posted: Set<string>,
   receipts?: Pick<Storage, "getItem" | "setItem">,
 ): Promise<Response> {
-  if (!row) return new Response(null, { status: 404 });
-  if (path === "delivery" && id) return receipt(service, row.session, id);
+  if (row === undefined) return new Response(null, { status: 404 });
+  if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
   const target = row.steer?.target;
   const hold = row.holds?.[0] ?? row.issue?.reason ?? null;
   if (path === "delivery-options") {
@@ -42,18 +43,18 @@ export async function delivery(
   }
   const body: unknown = await req.json().catch(() => undefined);
   const reject = () => Response.json({ status: "not_delivered" });
-  if (!record(body) || typeof body["operation"] !== "string" || !body["operation"]) return reject();
+  if (!record(body) || typeof body["operation"] !== "string" || body["operation"] === "") return reject();
   const { text, operation, content } = body;
   const key = "matrix.steer." + JSON.stringify([row.session, operation]);
   try {
     const storage = receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     // Check before checking the current turn. A replay can arrive after it ended.
-    if (posted.has(key) || storage?.getItem(key)) return receipt(service, row.session, operation);
-    if (hold || typeof text !== "string" || !text.trim() || text.trimStart().startsWith("/") ||
+    if (posted.has(key) || storage?.getItem(key) === "1") return receipt(service, row.session, operation);
+    if (hold !== null || typeof text !== "string" || text.trim() === "" || text.trimStart().startsWith("/") ||
         body["consume_source"] !== undefined || !array(content) || content.length > 1 ||
         content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
       return reject();
-    if (!row.steer || !target || !record(body["target"]) ||
+    if (row.steer === undefined || target === undefined || !record(body["target"]) ||
         target.worker_epoch !== body["target"]["worker_epoch"] ||
         target.turn_id !== body["target"]["turn_id"]) return unavailable();
     if (body["delivery"] !== "current_turn" &&

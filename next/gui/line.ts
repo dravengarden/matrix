@@ -670,7 +670,9 @@ export class Matrix {
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "available_commands_update") {
       const position = this.#known(session).record?.summary.commands;
-      const update = completionUpdate(result.envelope.update, position === event.position);
+      // Live frames arrive before changed() refreshes the summary. An older
+      // advertised position (including zero) still permits the newer report.
+      const update = completionUpdate(result.envelope.update, position !== undefined && event.position >= position);
       return { ...result, envelope: { ...result.envelope, update } };
     }
     if (result.tag === "envelope") this.replies.observe(result.envelope);
