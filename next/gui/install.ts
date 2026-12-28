@@ -483,6 +483,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      // The signed-in HTTP route resolves the child even while the list reconnects.
+      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const called = callRead(decodeURIComponent(url.pathname));
       // A restored tab can poll before the list arrives. A failed first read
       // leaves the panel empty for the entire 20 second idle polling interval.
@@ -494,7 +496,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read?.what === "checks") {
         if (choice === undefined) await readChoice(req.signal);

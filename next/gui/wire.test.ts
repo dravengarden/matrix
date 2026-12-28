@@ -939,3 +939,29 @@ test("a refused lookup cannot prove the original write was refused", async () =>
   }, {status:409}));
   expect((await service.command({tag:"lookup",session,operation:"op"})).tag).toBe("unknown");
 });
+
+test("Stop on an old idle page reads the current prompt without an offer", async () => {
+  const stops: Json[] = [];
+  let running = false;
+  const line = client((q) => {
+    switch (q["tag"]) {
+      case "list": return listing;
+      case "history": return running
+        ? { ...history, summary: { ...summary, activity: "busy" }, items: [
+          { prompt: "current", text: "work", state: { tag: "running" } },
+        ] }
+        : history;
+      case "stop":
+        stops.push(q);
+        return {tag:"accepted", session, operation:q["operation"]};
+      default: return page([], 0);
+    }
+  });
+  await line.connect(() => {});
+  await line.bootstrap(session);
+  running = true;
+  await line.receive({ type: "cancel", session_id: session });
+  expect(stops).toHaveLength(1);
+  expect(stops[0]).toMatchObject({ session, prompt: "current" });
+  line.close();
+});

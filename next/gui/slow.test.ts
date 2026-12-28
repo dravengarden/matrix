@@ -41,6 +41,7 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
     if (path !== silent) setTimeout(resolve, path === late ? 4000 : delay);
   });
   if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
+  if (path === "/v1/calls/stop") return new Response(null, { status: 202 });
   if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
   if (path === "/v1/watch")
     return new Response(
@@ -130,6 +131,9 @@ test("a slow answer to each request still connects, a missing one does not", asy
     expect(start).toThrow("Missing GUI entry.");
     while (Reflect.get(globalThis, "matrixNewAccess") !== "ready")
       await new Promise((resolve) => wait(resolve, 5));
+    const result = await fetch("https://fixture.invalid/api/sessions/n-1/calls/c-one/cancel", { method: "POST" });
+    expect(result.status).toBe(202);
+    expect(asked.filter((path) => path === "/v1/calls/stop")).toHaveLength(1);
     for (const [ms, count, slowest] of [
       [1500, 1, undefined],
       [3000, 1, undefined],
