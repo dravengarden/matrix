@@ -53,6 +53,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_reload: bool,
     #[serde(default)]
+    pub(super) session_provider_update: bool,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]

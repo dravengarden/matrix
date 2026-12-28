@@ -46,6 +46,7 @@ pub use provider::ProviderKind;
 mod clearing;
 mod drafts;
 mod pausing;
+mod provider_update;
 mod queue;
 mod receipt;
 mod recovery;
@@ -109,6 +110,7 @@ pub struct Joined {
     session_options: bool,
     access_modes: bool,
     offers: manage::Offers,
+    pub(crate) installed_update: Option<(String, String)>,
     steering: bool,
     uploads: bool,
     idle_delay: Option<std::time::Duration>,
@@ -232,6 +234,7 @@ impl Joined {
             session_options: false,
             access_modes: false,
             offers: Default::default(),
+            installed_update: None,
             steering: false,
             uploads: false,
             idle_delay: None,

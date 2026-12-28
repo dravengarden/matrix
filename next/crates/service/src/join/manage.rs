@@ -76,6 +76,10 @@ pub(super) fn muted(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 
 /// A newer command of anyone takes the wish to hibernate back.
 pub(super) fn wanted(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM service_provider_updates WHERE session=? AND started=1",
+        [session],
+    )?;
     tx.execute("DELETE FROM service_reloads WHERE session=?", [session])?;
     tx.execute("DELETE FROM service_rest WHERE session=?", [session])?;
     Ok(())
@@ -280,6 +284,9 @@ impl Joined {
     /// Only marks this worker. The dispatcher ends it the way it ends one that
     /// was idle for long enough, so the next prompt starts it again.
     pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        if let Some(wish) = &q.update {
+            return self.request_update(caller, q, wish);
+        }
         let s = &q.session;
         self.check_person(caller, s)?;
         ensure!(
@@ -296,6 +303,10 @@ impl Joined {
         let admitted = q.reload != Some(true) || matches!((self.gate)(s), StartGate::Open);
         self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
+            ensure!(
+                q.reload != Some(true) || self.update_plan(tx, s, &reg)?.is_none(),
+                "not accepted: confirm the installed release"
+            );
             self.check_rest(tx, s, cursor)?;
             ensure!(!resting(tx, s)?, "not accepted: session unavailable");
             let epoch = machine::view(tx, s)?
@@ -355,6 +366,7 @@ impl Joined {
                 self.check_rest(tx, s, &state["cursor"])?;
             }
             again::drop_wish(tx, s)?;
+            tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
             tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
             tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",

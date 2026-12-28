@@ -378,6 +378,7 @@ impl Response {
                         (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
                             login_scope: None,
+                            update: None,
                             parent: None,
                             call: None,
                             calls_open: None,

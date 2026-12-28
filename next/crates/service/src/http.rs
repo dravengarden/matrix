@@ -158,6 +158,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("update") {
+            row.update = None;
+        }
         if !reads("login_scope") {
             row.login_scope = None;
         }

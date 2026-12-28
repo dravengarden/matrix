@@ -408,6 +408,9 @@ fn choices(
     }
     if cfg.session_reload {
         list["session_reload"] = json!(true);
+        if cfg.session_provider_update {
+            list["session_provider_update"] = json!(true);
+        }
     }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
@@ -673,6 +676,17 @@ pub(super) fn connect(
         };
         if cfg.uploads {
             service = service.with_uploads();
+        }
+        if cfg.session_provider_update && cfg.session_reload {
+            service.installed_update = account
+                .as_ref()
+                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                .map(|a| {
+                    (
+                        a.provider_version.clone(),
+                        a.provider_generation_digest.clone(),
+                    )
+                });
         }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution

@@ -139,3 +139,86 @@ async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
+
+// Install the next synthetic release while the prior worker keeps its turn.
+fn install_next(l: &Lab) -> Result<String> {
+    let version = json!("99.0.0");
+    let hash = |b: &[u8]| format!("sha256:{:x}", Sha256::digest(b));
+    let target = hash(b"new release");
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    let read = |name: &str| -> Result<Value> {
+        Ok(serde_json::from_slice(&fs::read(l.root().join(name))?)?)
+    };
+    let save = |name: &str, row: &Value| -> Result<String> {
+        let bytes = serde_json::to_vec(row)?;
+        fs::write(l.root().join(name), &bytes)?;
+        Ok(hash(&bytes))
+    };
+    let mut grant = read("grant")?;
+    let mut manifest = read("manifest.json")?;
+    manifest["version"] = version.clone();
+    grant["manifest_sha256"] = json!(save("manifest.json", &manifest)?);
+    let mut release = read("release.json")?;
+    release["release"]["plugin_version"] = version.clone();
+    release["release"]["artifact_digest"] = json!(target);
+    grant["release_sha256"] = json!(save("release.json", &release)?);
+    save("grant", &grant)?;
+    let mut plugin = read("provider/manifest.json")?;
+    plugin["version"] = version.clone();
+    save("provider/manifest.json", &plugin)?;
+    let digest = Directory::read(&l.root().join("provider"))?
+        .digest()
+        .to_owned();
+    cfg["plugins"][1]["digest"] = json!(digest);
+    cfg["provider_kinds"][&digest] = json!("codex");
+    cfg["account"]["provider_generation_digest"] = json!(target);
+    cfg["account"]["provider_version"] = version;
+    cfg["session_provider_update"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    Ok(target)
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    until_running(&l.host).await?;
+    let target = install_next(&l)?;
+    let alive = vec![worker(&l.start, 3)];
+    again(&mut l, true, alive).await?;
+    let q = json!({"tag":"history","session":"n-a"});
+    assert!(api(&l.host, &q).await?["summary"]["update"].is_null());
+    let plan = api_reading(&l.host, &q, "update").await?["summary"]["update"].clone();
+    assert_eq!(plan["target"], target);
+    let ask = |op: &str, wait: bool| {
+        json!({"tag":"hibernate","session":"n-a","operation":op,"reload":true,
+        "update":{"source":plan["source"],"target":target,"epoch":plan["epoch"],"when_idle":wait}})
+    };
+    let mut wrong = ask("wrong", true);
+    wrong["update"]["target"] = json!("other");
+    assert_ne!(
+        api(&l.host, &wrong).await.ok().map(|r| r["tag"].clone()),
+        Some(json!("stored"))
+    );
+    api(&l.host, &ask("later", true)).await?;
+    assert_eq!(
+        api_reading(&l.host, &q, "update").await?["summary"]["update"]["scheduled"],
+        true
+    );
+    api(&l.host, &ask("cancel", false)).await?;
+    assert_eq!(
+        api_reading(&l.host, &q, "update").await?["summary"]["update"]["scheduled"],
+        false
+    );
+    api(&l.host, &ask("next", true)).await?;
+    quiet(&mut l.ws).await?;
+    finish(&mut l).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    let gone = vec![slept(&l.start, 4)];
+    again(&mut l, true, gone).await?;
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    assert_eq!(next["session"]["provider_generation_digest"], target);
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}

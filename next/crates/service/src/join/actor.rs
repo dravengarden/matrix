@@ -402,6 +402,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 }
                 service.direct_send(tx,session,i,link.as_ref())?;
                 reload::guard(tx,session,&i.id)?;
+                service.guard_update(tx,session,&i.id)?;
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });

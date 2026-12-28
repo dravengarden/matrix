@@ -40,6 +40,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
     ...(alone && on("session_login") ? { session_login: true } : {}),
     ...(alone && on("session_tools") ? { session_tools: true } : {}),
+    ...(alone && on("session_provider_update") && on("session_reload") ? { session_provider_update:true } : {}),
     ...(alone && on("create_context") ? { create_context: true } : {}),
     fork: alone && on("fork"),
     folder_defaults: alone && on("folders") && on("folder_defaults"),

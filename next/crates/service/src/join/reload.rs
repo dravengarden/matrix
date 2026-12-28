@@ -5,6 +5,7 @@ use rusqlite::Transaction;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_reloads(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL,operation TEXT NOT NULL,caller BLOB NOT NULL) STRICT;")?;
+    super::provider_update::install(tx)?;
     Ok(())
 }
 
@@ -19,6 +20,7 @@ pub(super) fn guard(tx: &Transaction<'_>, session: &str, id: &str) -> Result<()>
 
 impl Joined {
     pub(super) async fn reload_ready(&self) -> Result<()> {
+        self.updates_ready()?;
         let wishes = self.db.read_with(|tx| {
             let mut q = tx.prepare("SELECT session,operation,caller FROM service_reloads")?;
             Ok(q.query_map([], |r| {
@@ -63,6 +65,7 @@ impl Joined {
                 }
             }
             self.db.write_with(|tx| {
+                tx.execute("DELETE FROM service_provider_updates WHERE session=? AND operation=? AND started=1",(&s,&op))?;
                 tx.execute(
                     "DELETE FROM service_reloads WHERE session=? AND operation=?",
                     (&s, &op),

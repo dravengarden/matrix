@@ -328,6 +328,7 @@ impl Session {
             .count() as u64;
         Summary {
             login_scope: None,
+            update: None,
             parent: None,
             call: None,
             calls_open: None,

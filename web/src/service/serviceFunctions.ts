@@ -17,6 +17,7 @@ type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "
 type SettingsOffer =
   | "session_login"
   | "session_tools"
+  | "session_provider_update"
   | "create_context"
   | "settings_about"
   | "settings_agents"
@@ -80,7 +81,7 @@ export const SERVICE_RULES = {
     reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
   },
   "session.signIn": { scope: "session", offer: "session_login" },
-  "session.providerUpdate": session,
+  "session.providerUpdate": { scope: "session", offer: "session_provider_update" },
   // The calls of the session: each one opens, none can be stopped or cleared.
   "session.subagents": { scope: "session", offer: "calls" },
   "call.stop": session,
@@ -158,6 +159,7 @@ export function newServiceOnly(): boolean {
 function isPageOffer(key: Offer): key is PageOffer {
   if (key === "session_login") return true;
   if (key === "session_tools") return true;
+  if (key === "session_provider_update") return true;
   if (key === "create_context") return true;
   return key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }

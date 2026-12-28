@@ -136,6 +136,9 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
     if (/^\/api\/sessions\/n-[^/]+\/sidebar-detach$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/reload$/.test(path)) {
+      if (req.method === "PUT" && !url.search) return "new";
+      if (req.method === "POST" && query.length === 2 && url.searchParams.get("upgrade_provider") === "true" &&
+        url.searchParams.get("expected_generation_digest")) return "new";
       if (req.method === "GET" && query.length === 0) return "new";
       if (req.method === "POST" && (query.length === 0 || url.search === "?confirm_active_turn=true")) return "new";
       return "refused";

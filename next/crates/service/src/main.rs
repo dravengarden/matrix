@@ -192,6 +192,14 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         &[],
     )?;
     // The older reader would send what a person paused.
+    let updates = if db.table_exists(None, "service_provider_updates")? {
+        named(
+            "SELECT session FROM service_provider_updates ORDER BY 1",
+            &[],
+        )?
+    } else {
+        vec![]
+    };
     let tools = if db.table_exists(None, "service_session_tools")? {
         named(
             "SELECT session FROM service_session_tools WHERE json_extract(policy,'$.rules') IS NOT NULL ORDER BY 1",
@@ -230,6 +238,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
             "Wait until the worker with a cleared conversation has ended before rollback",
             cleared,
         ),
+        ("Resolve scheduled provider updates before rollback",updates),
         ("Reset session tool restrictions before rollback", tools),
         ("Deliver linked context before rollback", links),
         ("Continue the paused queues before rollback", paused),

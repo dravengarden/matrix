@@ -4019,6 +4019,8 @@ impl TryFrom<String> for HeldTag {
 pub struct Hibernate {
     pub tag: HibernateTag,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateWish>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reload: Option<CallFlag>,
     pub operation: Id,
     pub session: Id,
@@ -4029,6 +4031,8 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: HibernateTag,
+            #[serde(default, deserialize_with = "present")]
+            update: Option<UpdateWish>,
             #[serde(default, deserialize_with = "present")]
             reload: Option<CallFlag>,
             operation: Id,
@@ -4064,6 +4068,7 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         }
         Ok(Self {
             tag: wire.tag,
+            update: wire.update,
             reload: wire.reload,
             operation: wire.operation,
             session: wire.session,
@@ -7668,6 +7673,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdatePlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub login_scope: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
@@ -7735,6 +7742,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            update: Option<UpdatePlan>,
+            #[serde(default, deserialize_with = "present")]
             login_scope: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             parent: Option<Id>,
@@ -7797,6 +7806,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+
         for value in wire.login_scope.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -8007,6 +8017,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            update: wire.update,
             login_scope: wire.login_scope,
             parent: wire.parent,
             call: wire.call,
@@ -8446,6 +8457,116 @@ impl TryFrom<String> for UnknownTag {
             "unknown" => Ok(Self::Unknown),
             _ => Err(format!("expected UnknownTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UpdatePlan {
+    pub source: Detail,
+    pub target: Detail,
+    pub epoch: Count,
+    pub current: Detail,
+    pub version: Detail,
+    pub scheduled: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for UpdatePlan {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            source: Detail,
+            target: Detail,
+            epoch: Count,
+            current: Detail,
+            version: Detail,
+            scheduled: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.source.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.source: expected length <= 512, got {:?}",
+                wire.source.chars().count()
+            )));
+        }
+        if wire.target.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.target: expected length <= 512, got {:?}",
+                wire.target.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.epoch) {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.epoch: expected 0..=9007199254740991, got {:?}",
+                wire.epoch
+            )));
+        }
+        if wire.current.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.current: expected length <= 512, got {:?}",
+                wire.current.chars().count()
+            )));
+        }
+        if wire.version.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.version: expected length <= 512, got {:?}",
+                wire.version.chars().count()
+            )));
+        }
+        Ok(Self {
+            source: wire.source,
+            target: wire.target,
+            epoch: wire.epoch,
+            current: wire.current,
+            version: wire.version,
+            scheduled: wire.scheduled,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UpdateWish {
+    pub source: Detail,
+    pub target: Detail,
+    pub epoch: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when_idle: Option<CallFlag>,
+}
+impl<'de> serde::Deserialize<'de> for UpdateWish {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            source: Detail,
+            target: Detail,
+            epoch: Count,
+            #[serde(default, deserialize_with = "present")]
+            when_idle: Option<CallFlag>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.source.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdateWish.source: expected length <= 512, got {:?}",
+                wire.source.chars().count()
+            )));
+        }
+        if wire.target.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdateWish.target: expected length <= 512, got {:?}",
+                wire.target.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.epoch) {
+            return Err(serde::de::Error::custom(format!(
+                "UpdateWish.epoch: expected 0..=9007199254740991, got {:?}",
+                wire.epoch
+            )));
+        }
+        Ok(Self {
+            source: wire.source,
+            target: wire.target,
+            epoch: wire.epoch,
+            when_idle: wire.when_idle,
+        })
     }
 }
 

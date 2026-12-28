@@ -459,7 +459,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
-        return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"));
+        return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "fork") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined));
         return copied.state === "done"

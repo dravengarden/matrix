@@ -108,6 +108,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
@@ -383,6 +384,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
@@ -639,6 +641,17 @@ const cases: Readonly<
     await page.reload();
     await reading.waitFor();
     assert.equal(prompts().length, 1);
+  },
+  async sessionUpdate(context,url,phone){
+    const page=await opened(context,url,phone,["session_provider_update"]);
+    if(phone) await settings(page,phone);
+    await page.locator(phone?"[data-provider-update-card] button":"[data-desktop-topbar-action=update], [data-dock-action=provider-update] button").filter({visible:true}).first().click();
+    await page.locator("[data-provider-update-confirm]").click({trial:true});
+    if (results) await page.screenshot({path:join(results,phone?"update-confirm-phone.png":"update-confirm-desktop.png")});
+    await page.locator("[data-provider-update-confirm]").click();
+    await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
+    await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
+    assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
   },
   async sessionTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools"]);
