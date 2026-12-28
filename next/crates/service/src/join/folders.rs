@@ -19,6 +19,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE TABLE IF NOT EXISTS service_orders(name TEXT PRIMARY KEY,keys TEXT NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS service_folder_ops(revision INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL UNIQUE,intent TEXT NOT NULL) STRICT;",
     )?;
+    folder_defaults::install(tx)?;
     Ok(())
 }
 
@@ -33,11 +34,12 @@ fn order(tx: &Transaction<'_>, name: &str) -> Result<Vec<String>> {
     Ok(keys.map_or(Ok(vec![]), |keys| serde_json::from_str(&keys))?)
 }
 
-fn read(tx: &Transaction<'_>) -> Result<Folders> {
-    let folders = tx
+fn read(tx: &Transaction<'_>, enabled: bool) -> Result<Folders> {
+    let mut folders: Vec<Folder> = tx
         .prepare("SELECT id,name,parent,project FROM service_folders ORDER BY position,id")?
         .query_map([], |r| {
             Ok(Folder {
+                defaults: None,
                 id: r.get(0)?,
                 name: r.get(1)?,
                 parent: r.get(2)?,
@@ -45,6 +47,11 @@ fn read(tx: &Transaction<'_>) -> Result<Folders> {
             })
         })?
         .collect::<rusqlite::Result<_>>()?;
+    if enabled {
+        for f in &mut folders {
+            f.defaults = folder_defaults::read(tx, &f.id)?;
+        }
+    }
     let places = tx
         .prepare("SELECT session,nullif(folder,'') FROM service_places ORDER BY session")?
         .query_map([], |r| {
@@ -115,7 +122,7 @@ fn unbound(tx: &Transaction<'_>, id: &str, project: Option<&str>) -> Result<()> 
     Ok(())
 }
 
-fn apply(tx: &Transaction<'_>, change: &FolderChange) -> Result<()> {
+fn apply(tx: &Transaction<'_>, change: &FolderChange, enabled: bool) -> Result<()> {
     let trimmed = |project: &Option<String>| project.as_deref().map(|p| p.trim().to_owned());
     match change {
         FolderChange::FolderCreate(q) => {
@@ -136,6 +143,17 @@ fn apply(tx: &Transaction<'_>, change: &FolderChange) -> Result<()> {
                 ),
             )?;
             ensure!(added == 1, "not accepted: this folder exists already");
+            tx.execute(
+                "DELETE FROM service_folder_defaults WHERE folder=?",
+                [&q.id],
+            )?;
+            if let Some(values) = &q.defaults {
+                folder_defaults::update(tx, &q.id, values, &[], enabled)?;
+            }
+        }
+        FolderChange::FolderDefaults(q) => {
+            exists(tx, Some(&q.id))?;
+            folder_defaults::update(tx, &q.id, &q.values, &q.inherit, enabled)?;
         }
         FolderChange::FolderRename(q) => {
             exists(tx, Some(&q.id))?;
@@ -235,6 +253,10 @@ fn apply(tx: &Transaction<'_>, change: &FolderChange) -> Result<()> {
                 "UPDATE service_places SET folder=? WHERE folder=?",
                 (TOP, &q.id),
             )?;
+            tx.execute(
+                "DELETE FROM service_folder_defaults WHERE folder=?",
+                [&q.id],
+            )?;
             tx.execute("DELETE FROM service_folders WHERE id=?", [&q.id])?;
         }
         FolderChange::SortSessions(q) => sort(tx, "sessions", &q.order)?,
@@ -279,7 +301,8 @@ impl Joined {
 
     pub(crate) fn folders(&self, caller: &Caller) -> Result<Folders> {
         ensure!(self.arranges(caller), "not accepted: person required");
-        self.db.read_with(read)
+        self.db
+            .read_with(|tx| read(tx, self.offers.folder_defaults))
     }
 
     /// The receipt and the change are one write. The same operation with the
@@ -305,13 +328,13 @@ impl Joined {
                     "not accepted: this operation was another change"
                 );
             } else {
-                apply(tx, &q.change)?;
+                apply(tx, &q.change, self.offers.folder_defaults)?;
                 tx.execute(
                     "INSERT INTO service_folder_ops(operation,intent) VALUES(?,?)",
                     (&q.operation, &intent),
                 )?;
             }
-            read(tx)
+            read(tx, self.offers.folder_defaults)
         })?;
         // Names no session: every open page reads its list again.
         self.changed("");

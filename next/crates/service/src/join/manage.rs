@@ -11,6 +11,7 @@ pub(crate) struct Offers {
     pub hibernate: bool,
     pub mute: bool,
     pub folders: bool,
+    pub folder_defaults: bool,
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,

@@ -56,6 +56,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) folders: bool,
     #[serde(default)]
+    pub(super) folder_defaults: bool,
+    #[serde(default)]
     pub(super) fork: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
@@ -175,6 +177,7 @@ impl Config {
             hibernate: self.hibernate,
             mute: self.mute,
             folders: self.folders,
+            folder_defaults: self.folder_defaults,
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,

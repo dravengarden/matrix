@@ -159,3 +159,15 @@ test("only a page without the old server arranges here", () => {
   expect(route(message, new Set(), true)).toMatchObject({ reason: expect.stringContaining("is kept") });
   expect(route(sync("title", "rename", {}), new Set(["new"]), true).tag).toBe("refused");
 });
+
+test("folder preferences distinguish inherited and blocked values", async () => {
+  const defaults = [{ field: "project" }, { field: "machine", value: "one" }];
+  const state = now(1, { folders: [{ id: "f1", name: "First", defaults }] });
+  const { it, asked, sent } = await line(() => now(0), [() => Response.json(state), () => Response.json(now(2))],
+    { folders: true, folder_defaults: true });
+  await it.receive(sync("folders", "create", { id: "f1", name: "First", defaults: { project: null, machine: "one" } }));
+  expect(asked[0]?.["change"]).toMatchObject({ tag: "create", defaults });
+  expect(patch(sent, "folders")?.["value"]).toMatchObject({ folders: [{ defaults: { project: null, machine: "one" } }] });
+  await it.receive(sync("folders", "defaults", { id: "f1", values: { machine: null }, inherit: ["project"] }, "c-2"));
+  expect(asked[1]?.["change"]).toEqual({ tag: "defaults", id: "f1", values: [{ field: "machine" }], inherit: ["project"] });
+});

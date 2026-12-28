@@ -39,6 +39,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
     ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
     fork: alone && on("fork"),
+    folder_defaults: alone && on("folders") && on("folder_defaults"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),
   };

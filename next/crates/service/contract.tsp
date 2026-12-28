@@ -141,7 +141,14 @@ model FileDiff { text: FileText; limited: CallFlag; mark: Id; }
 // Folders of the session list. One person has one arrangement on all devices.
 alias FolderName = NonBlankText<320>;
 alias FolderProject = NonBlankText<255>;
-model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+enum DefaultField { project, machine, runtime_machine, default_agent_id, provider, preset, review_directory, language_servers }
+alias DefaultText = NonBlankText<1024>;
+model FolderSetting { field: DefaultField; value?: DefaultText; }
+alias FolderSettings = List<FolderSetting, 8>;
+alias InheritedFields = List<DefaultField, 8>;
+alias FolderDefaultsTag = "defaults";
+model FolderDefaults { tag: FolderDefaultsTag; id: Id; values: FolderSettings; inherit: InheritedFields; }
+model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderList = List<Folder, 256>;
 alias FolderIds = List<Id, 256>;
 model FolderPlace { session: Id; folder?: Id; }
@@ -151,7 +158,7 @@ alias RowKeys = List<RowKey, 4096>;
 alias PlacedSessions = List<Id, 4096>;
 model Folders { revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
 alias FolderCreateTag = "create";
-model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderRenameTag = "rename";
 model FolderRename { tag: FolderRenameTag; id: Id; name: FolderName; }
 alias FolderMoveTag = "move";
@@ -168,7 +175,7 @@ alias SortSessionsTag = "sort_sessions";
 model SortSessions { tag: SortSessionsTag; order: RowKeys; }
 alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
-union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+union FolderChange { FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
