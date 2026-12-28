@@ -242,6 +242,14 @@ export class Matrix {
       () => this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage),
     );
     this.#service = service;
+    // The watch can be waiting behind this session's serial read. Real
+    // incoming bytes also prove liveness, without another network request.
+    let heard = performance.now();
+    service.progress = () => {
+      if (performance.now() - heard < 5000) return;
+      heard = performance.now();
+      this.#send?.({ type: "ping" });
+    };
     this.#actions = new Actions(service);
     this.checkout = new Checkout(
       service,
@@ -858,7 +866,12 @@ export class Matrix {
     return [{ type: "error", message: summary.memory_notice }];
   }
 
-  async bootstrap(session: string): Promise<Json | undefined> {
+  async bootstrap(session: string, signal?: AbortSignal): Promise<Json | undefined> {
+    const generation = this.#generation;
+    const start = performance.now();
+    let expired = false;
+    const ended = () => { expired = performance.now() - start >= 29_000; };
+    signal?.addEventListener("abort", ended, { once: true });
     return this.#serial(session, async () => {
       const history = await this.#history(session);
       const { pages, reached, projection } = await this.#window(session, undefined, true);
@@ -872,7 +885,7 @@ export class Matrix {
         known.options = history.summary.options;
       const row = this.#meta(history.summary);
       const options = this.#told(session);
-      return {
+      const result = {
         // The window can omit children. Ask for any still active in the
         // browser cache and leave stream reconciliation to the live line.
         ...(this.#observeChildren ? {
@@ -891,7 +904,13 @@ export class Matrix {
           ...this.#memoryNotice(known, history.summary),
         ],
       };
-    });
+      // The original page discards the HTTP result after 30 s. Deliver
+      // the completed read over its live line before any later changes.
+      if (expired && this.#service.adaptive && generation === this.#generation) {
+        for (const message of result.messages) this.#send?.(message);
+      }
+      return result;
+    }).finally(() => signal?.removeEventListener("abort", ended));
   }
 
   /** The details the page shows beside the row of a session. */

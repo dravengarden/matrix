@@ -5,7 +5,7 @@ pub(super) fn pair(root: &Path, separate: bool) -> Result<PathBuf> {
     // Successful routing needs two usable accounts without a Google floor.
     placements(root, separate, "codex")
 }
-fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
+pub(super) fn placements(root: &Path, separate: bool, provider: &str) -> Result<PathBuf> {
     let path = prepare(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
     add_placement(root, &mut cfg, separate, provider)?;

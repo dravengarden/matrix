@@ -130,6 +130,25 @@ pub(super) async fn configured_lab(
         json!({"event":"turn_started","command_id":id,"turn_id":id}),
     )
     .await?;
+    // History already shows "running" once the write succeeds. Wait for
+    // the actor to consume turn_started too, or the test's next request
+    // can race that revision and get a legitimate busy refusal.
+    let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+    timeout(Duration::from_secs(5), async {
+        while !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_begin b
+             JOIN log l ON l.input_id='result:written:' || b.attempt
+             WHERE b.session='n-a' AND b.worker='w' AND b.attempt=?)",
+            [id.as_str().context("missing first prompt attempt")?],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for turn_started")??;
+    drop(db);
     let mut start = start;
     start["turn"] = id.clone();
     Ok(Lab {
@@ -241,34 +260,111 @@ async fn missing_after_kill() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn brake_expires_without_restart() -> Result<()> {
+    brake_wake(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn brake_covers_a_prompt_queued_during_hibernation() -> Result<()> {
+    brake_wake(true).await
+}
+
+// A snapshot can arrive at the link before the Pack has applied the exit.
+// Wait for both pieces of evidence for this worker, even on a busy host.
+async fn confirmed_sleep(root: &Path) -> Result<()> {
+    let db = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+    timeout(Duration::from_secs(4), async {
+        while !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_runs JOIN service_hibernated USING(session,worker)
+             WHERE session='n-a' AND worker='w' AND exited=1 AND restart=1)",
+            [],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for the committed idle exit")?
+}
+
+fn account_snapshot(root: &Path) -> Result<account_authority::State> {
+    let db = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
+    let bytes: Vec<u8> = db.query_row(
+        "SELECT state FROM snapshots WHERE scope='fixture'",
+        [],
+        |r| r.get(0),
+    )?;
+    account_authority::State::read(&bytes).map_err(anyhow::Error::msg)
+}
+
+async fn brake_wake(deferred: bool) -> Result<()> {
     let mut l = lab(100).await?;
     workers::next(&mut l.ws, "hibernate_session").await?;
-    send(
-        &mut l.ws,
-        json!({"type":"snapshot","worker":slept(&l.start,4)}),
-    )
-    .await?;
-    tokio::time::sleep(Duration::from_millis(500)).await;
-    drop(l.ws);
-    api(&l.host, &more("later")).await?;
+    let asleep = slept(&l.start, 4);
+    if deferred {
+        api(&l.host, &more("later")).await?;
+    } else {
+        send(&mut l.ws, json!({"type":"snapshot","worker":asleep})).await?;
+        confirmed_sleep(l.root()).await?;
+    }
     let mut host = l.host;
-    for _ in 0..3 {
+    for crash in 1..=3 {
         host.child.kill().await?;
         host = Process::start(&l.cfg).await?;
+        // With no Machine connected, the next start cannot race the disconnect.
+        if crash == 1 && !deferred {
+            api(&host, &more("later")).await?;
+        }
     }
-    let mut ws = line(&host, &l.key, &l.enc, vec![]).await?;
-    quiet(&mut ws).await?;
+    let root = l._root.path();
+    let state = account_snapshot(root)?;
+    assert!(state.looping);
+    let deadline = state.opened.context("missing brake origin")?.up_ms + policy().brake_window_ms;
+    let mut ws = line(
+        &host,
+        &l.key,
+        &l.enc,
+        deferred.then_some(asleep).into_iter().collect(),
+    )
+    .await?;
+    if deferred {
+        confirmed_sleep(root).await?;
+    }
     let page = history(&host, "n-a").await?;
     let start = &page["summary"]["start"];
-    assert!(frames(&mut ws, 8000).await?.is_empty());
+    let remaining = deadline
+        .checked_sub(Time.now().up_ms)
+        .context("missed brake window")?;
+    assert!(
+        frames(&mut ws, remaining.saturating_sub(1000))
+            .await?
+            .is_empty()
+    );
     let mut changes = watch(&host).await?;
-    let f = frames(&mut ws, 4000).await?;
+    let next = workers::next(&mut ws, "ensure_session").await?;
     assert!(
         heard(&mut changes, 300)
             .await
             .contains(&json!({"session":"n-a"}).to_string())
     );
-    assert_eq!(start["tag"], "waiting", "{page}, commands {:?}", kinds(&f));
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    let prompt = workers::ready(&mut ws, &next, "w2").await?;
+    assert_eq!(prompt["content"][0]["text"], "later");
+    quiet(&mut ws).await?;
+    // A slow reader can see an early command late. Check the authority's
+    // durable timestamp for the one new start, independent of socket timing.
+    let after = account_snapshot(root)?;
+    assert_eq!(after.starts.len(), state.starts.len() + 1);
+    let admitted = after.starts.last().context("missing start")?.up_ms;
+    assert!(
+        admitted >= deadline,
+        "admitted {admitted} before {deadline}"
+    );
+    assert_eq!(
+        start["tag"], "waiting",
+        "{page}, admitted {admitted}, deadline {deadline}"
+    );
     assert!(
         start["reason"]
             .as_str()
@@ -276,7 +372,13 @@ async fn brake_expires_without_restart() -> Result<()> {
             .contains("waiting after crashes until "),
         "{start}"
     );
-    assert_eq!(kinds(&f), ["ensure_session"]);
+    assert_eq!(page["items"][1]["state"]["tag"], "waiting", "{page}");
+    assert!(
+        !page["items"][1]["state"]
+            .to_string()
+            .contains("person to resume"),
+        "{page}"
+    );
     host.stop().await
 }
 
@@ -432,6 +534,26 @@ async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()> {
+    held_wake(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_held_prompt_after_confirmed_sleep_runs_after_release() -> Result<()> {
+    held_wake(true).await
+}
+
+async fn hibernate_held(l: &mut Lab) -> Result<()> {
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    confirmed_sleep(l.root()).await
+}
+
+async fn held_wake(asleep: bool) -> Result<()> {
     let mut l = lab_with(1500, false, false).await?;
     let id = &l.start["turn"];
     event(&mut l.ws,4,json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
@@ -444,19 +566,17 @@ async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()>
         Ok::<_, anyhow::Error>(())
     })
     .await??;
+    if asleep {
+        hibernate_held(&mut l).await?;
+    }
     api(&l.host, &more("later")).await?;
     let page = history(&l.host, "n-a").await?;
     assert_eq!(page["items"][1]["state"]["tag"], "waiting", "{page}");
     let reason = page["items"][1]["state"]["reason"]["reason"].as_str();
-    assert!(reason.is_some_and(|r| r.contains("on hold")), "{page}");
-    // No prompt command comes before the end of the idle worker.
-    let seen = frames(&mut l.ws, 2500).await?;
-    assert_eq!(kinds(&seen), ["hibernate_session"]);
-    send(
-        &mut l.ws,
-        json!({"type":"snapshot","worker":slept(&l.start,4)}),
-    )
-    .await?;
+
+    if !asleep {
+        hibernate_held(&mut l).await?;
+    }
     quiet(&mut l.ws).await?;
     l.host.child.kill().await?;
     l.host = Process::start(&l.cfg).await?;
@@ -474,6 +594,7 @@ async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()>
     let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
     assert_eq!(prompt["content"][0]["text"], "later");
     quiet(&mut l.ws).await?;
+    assert!(reason.is_some_and(|r| r.contains("on hold")), "{page}");
     l.host.stop().await
 }
 
@@ -789,3 +910,6 @@ async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()
     assert!(api(&host, &changed).await.is_err());
     host.stop().await
 }
+
+#[path = "checkpoint_probes.rs"]
+mod checkpoint_probes;

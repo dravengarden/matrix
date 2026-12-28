@@ -241,7 +241,9 @@ async fn read(socket: &mut Socket) -> Result<Value> {
             matches!(
                 frame["command"]["command"].as_str(),
                 Some(
-                    "begin_native_login"
+                    "execution"
+                        | "managed_call_reply"
+                        | "begin_native_login"
                         | "query_native_profile"
                         | "cancel_login_request"
                         | "adapter_request"

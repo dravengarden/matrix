@@ -604,3 +604,30 @@ async fn linked_once() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn only_an_authorized_background_read_can_accept_an_absent_report() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, _) = start(root.path(), "activity").await?;
+    drop(ws);
+    let path = "/v1/activity";
+    let list = json!({"session":"n-a"});
+    timeout(Duration::from_secs(5), async {
+        while post(&host, path, list.clone()).await.unwrap().0 != 409 {
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    let headers = format!(
+        "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: activity_absent\r\n"
+    );
+    let (status, body) = host
+        .request(path, Some(&list.to_string()), &headers)
+        .await?;
+    assert_eq!(status, 204);
+    assert!(body.is_empty());
+    let other = json!({"session":"n-foreign"}).to_string();
+    assert_eq!(host.request(path, Some(&other), &headers).await?.0, 403);
+    host.stop().await
+}

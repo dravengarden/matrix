@@ -180,7 +180,14 @@ test("what keeps one of them keeps all that go with it, also for the page", asyn
   const { line, shown, connect } = world(rows);
   await connect();
   expect(shown("n-a")).toMatchObject({ trash_kept: true, trash_kept_reason: "Kept in Trash: an outcome is unknown." });
+  expect(shown("n-child")).toMatchObject({ trash_kept: true });
   expect(shown("n-b")).not.toHaveProperty("trash_kept");
+  // The other way round too: a kept parent keeps its child.
+  rows.splice(0, 2, trashed("n-a", 1, { trash_waited_ms: 9, trash_kept: true }), trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9 }));
+  const above = world([...rows]);
+  await above.connect();
+  expect(above.shown("n-child")).toMatchObject({ trash_kept: true });
+  rows.splice(0, 1, trashed("n-a", 1, { trash_waited_ms: 9 }));
   // Without its offer nothing is deleted, so nothing counts down.
   const off = world(rows, [], { trash: true });
   await off.connect();

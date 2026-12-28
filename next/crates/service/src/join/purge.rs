@@ -71,6 +71,7 @@ const TABLES: &[(&str, Rule)] = &[
             "session=?1 OR session IN (SELECT source FROM service_continuations WHERE session=?1)",
         ),
     ),
+    ("service_handoff_receipts", Own(&["session", "destination"])),
     ("service_continuations", Own(&["session", "source"])),
     ("service_links", Own(&["session", "source"])),
     ("child_positions", Own(&["session", "child"])),
@@ -2190,6 +2191,7 @@ pub(crate) mod tests {
             "INSERT INTO hidden_calls VALUES('a-b'),('c-b');
              INSERT INTO service_continuations VALUES('b','c'),('x','a');
              INSERT INTO service_handoffs VALUES('c',1,x'',NULL),('a',1,x'',NULL),('x',1,x'',NULL);
+             INSERT INTO service_handoff_receipts VALUES('b','1','x',x'',x''),('c','2','b',x'',x''),('c','3','x',x'',x'');
              INSERT INTO service_links VALUES('c','b',1,NULL),('b','c',1,NULL),('c','x',1,NULL);
              INSERT INTO child_positions VALUES('c','b',1,1),('b','x',1,1),('c','x',1,1);
              INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');
@@ -2204,6 +2206,7 @@ pub(crate) mod tests {
                     "SELECT 'call '||call FROM agent_calls UNION ALL SELECT 'hidden '||call FROM hidden_calls
                      UNION ALL SELECT session||' '||source FROM service_continuations
                      UNION ALL SELECT 'handoff '||session FROM service_handoffs
+                     UNION ALL SELECT 'receipt '||operation FROM service_handoff_receipts
                      UNION ALL SELECT session||' '||source FROM service_links
                      UNION ALL SELECT session||' '||child FROM child_positions
                      UNION ALL SELECT 'review '||call FROM selection_reviews
@@ -2214,7 +2217,15 @@ pub(crate) mod tests {
         })?;
         assert_eq!(
             left,
-            ["x a", "handoff a", "handoff x", "c x", "c x", "other k"]
+            [
+                "x a",
+                "handoff a",
+                "handoff x",
+                "receipt 3",
+                "c x",
+                "c x",
+                "other k"
+            ]
         );
         assert_eq!(shelf.left()?, ["a", "c"]);
         Ok(())

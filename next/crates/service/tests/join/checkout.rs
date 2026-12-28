@@ -121,6 +121,7 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
         ("the file has changed", 409),
         ("the file is too large", 413),
         ("too many file searches", 429),
+        ("Code adapter is not configured on this Machine", 503),
         ("no socket at /private/place", 502),
     ] {
         let refusal = (false, json!(detail));

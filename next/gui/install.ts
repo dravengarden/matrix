@@ -634,7 +634,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
             ? infoOffered ? await matrix.info(session) : undefined
             : parts[2] === "history"
             ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
-            : await matrix.bootstrap(session);
+            : await matrix.bootstrap(session, req.signal);
         return body === undefined ? no("Conversation unavailable.", 404) : Response.json(body);
       } catch {
         return no(away("new"));
