@@ -967,12 +967,16 @@ const cases: Readonly<
     await page.locator("[data-new-session-editor]").waitFor();
     loseFork = true;
     await page.getByRole("dialog").getByRole("button", { name: /^Fork( to new session)?(?! with)/ }).last().click();
-    await until("fork retry", () => commands.filter(q => q["tag"] === "fork").length === 2);
+    await until("fork receipt", () => commands.some(q => q["tag"] === "lookup" && copies.has(String(q["session"]))));
+    await page.locator("[data-new-session-editor]").waitFor({ state: "hidden" });
     assert.equal(copies.size, 1);
+    const [session] = copies.keys();
     const forks = commands.filter(q => q["tag"] === "fork");
-    assert.equal(forks.length, 2);
-    assert.deepEqual(forks[0], forks[1]);
+    assert.equal(forks.length, 1);
     assert.equal(forks[0]?.["source"], "n-second");
+    assert.equal(forks[0]?.["session"], session);
+    assert.deepEqual(commands.filter(q => q["tag"] === "lookup" && q["session"] === session),
+      [{ tag: "lookup", session, operation: forks[0]?.["operation"] }]);
     assert.equal(prompts().length, 0);
   },
   async legacyList(context, url, phone) {
