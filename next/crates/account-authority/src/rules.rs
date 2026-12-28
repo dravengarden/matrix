@@ -295,9 +295,9 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
     }
 }
 
-/// What changes by itself: holds that end, a crash loop that is over.
-fn pass(state: &mut State, policy: &Policy, now: &Now) {
-    let ended = |hold: &Hold| {
+/// The holds whose time is over.
+pub(crate) fn over(state: &State, now: &Now) -> BTreeSet<u64> {
+    let ended = |hold: &&Hold| {
         if hold.lift != Lift::Time {
             return false;
         }
@@ -309,12 +309,13 @@ fn pass(state: &mut State, policy: &Policy, now: &Now) {
             now.day_ms >= hold.until_day_ms
         }
     };
-    let gone: BTreeSet<u64> = state
-        .holds
-        .iter()
-        .filter(|hold| ended(hold))
-        .map(|hold| hold.id)
-        .collect();
+    let gone = state.holds.iter().filter(ended);
+    gone.map(|hold| hold.id).collect()
+}
+
+/// What changes by itself: holds that end, a crash loop that is over.
+fn pass(state: &mut State, policy: &Policy, now: &Now) {
+    let gone = over(state, now);
     if !gone.is_empty() {
         state.holds.retain(|hold| !gone.contains(&hold.id));
         recover(state, now);
