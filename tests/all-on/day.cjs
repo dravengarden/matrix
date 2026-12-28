@@ -405,11 +405,14 @@ module.exports = async ({
     await visit("account");
     if (!m)
       await p
-        .getByText(/^Devices$/)
+        .getByText(/^Session capacity$/)
         .filter({ visible: true })
         .first()
         .click();
-    await check(/^This browser · Expires/);
+    await check(/places in use/);
+    const grants = await page("/api/auth/sessions");
+    assert.equal(grants.sessions.length, 2);
+    assert.equal(grants.sessions.filter((s) => s.current).length, 1);
     await shot("settings");
   });
   await step("agents", async () => {
@@ -482,6 +485,7 @@ module.exports = async ({
     results,
     errors,
     http: e.bad,
+    activityConflicts: e.conflicts,
     direct: N.refusals,
     timings,
     samples,
@@ -496,8 +500,12 @@ module.exports = async ({
       direct: N.refusals,
     }),
   );
+  const conflicts = e.bad.filter(([code, , path]) => code === 409 && path === "/v1/activity");
+  const stale = conflicts.length === e.conflicts.length &&
+    e.conflicts.every((state) => state === "ended" || state === "ending");
   const unexpected = e.bad.filter(
     ([code, , path]) =>
+      !(stale && code === 409 && path === "/v1/activity") &&
       !(code === 428 && path === "/auth/sign-out-all") &&
       !(code === 401 && path === "/v1/me" && approve),
   );
