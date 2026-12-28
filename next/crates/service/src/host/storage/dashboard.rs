@@ -1,5 +1,6 @@
 use super::*;
 use crate::{account_contract::*, http::Caller};
+use anyhow::Context;
 use axum::{
     Extension, Json, Router,
     http::{StatusCode, header},
@@ -56,10 +57,99 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal) -> Router {
                     turn: text.map(|s| serde_json::from_str(&s)).transpose()?,
                 });
             }
-            Ok(SettingsSnapshot { usage: Some(usage) })
+            Ok(SettingsSnapshot {
+                providers: None,
+                usage: Some(usage),
+            })
+        }));
+    }
+    if cfg.settings_providers {
+        let accounts = all.clone();
+        let primary = cfg.scope.clone();
+        let sign_in = cfg.settings_login;
+        api = api.merge(read("/v1/settings/providers", move || {
+            let providers = accounts
+                .values()
+                .filter(|r| {
+                    r.account
+                        .as_ref()
+                        .is_some_and(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                })
+                .map(|r| provider(r, &primary, sign_in))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(SettingsSnapshot {
+                providers: Some(providers),
+                usage: None,
+            })
         }));
     }
     api
+}
+
+fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
+    let a = r.account.as_ref().context("missing account")?;
+    let login = r.login().context("missing login")?;
+    let (installed, pending, uncertain) = login.status()?;
+    let state = r
+        .authority
+        .state(&r.scope)
+        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+    let generation = a.generation().unwrap_or_default();
+    let signed_in = state
+        .logins
+        .get(&r.machine)
+        .is_some_and(|l| l.usable && l.generation == generation);
+    let available = installed && !uncertain && state.owner == ac::Owner::New;
+    let mut holds: Vec<String> = state
+        .holds
+        .iter()
+        .map(|h| {
+            match h.reason.as_str() {
+                "usageLimitExceeded" | "usage_limit" | "quota" | "rate_limited" => "Usage limit",
+                "serverOverloaded" => "Provider overloaded",
+                "verification_required" => "Verification required",
+                "suspended" => "Account suspended",
+                "location_unsupported" => "Location unsupported",
+                "policy_violation" => "Provider policy",
+                "login_rejected" => "Sign-in refused",
+                "end_account_workers" => "Workers stopped",
+                _ if h.lift == ac::Lift::Login => "New sign-in required",
+                _ => "Provider refusal",
+            }
+            .into()
+        })
+        .collect();
+    if state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true) {
+        holds.push("Account not admitted".into());
+    }
+    if state.brake_unseen || state.looping {
+        holds.push("Repeated restarts".into());
+    }
+    if r.service.workspace_hold().is_some() {
+        holds.push("Workspace unavailable".into());
+    }
+    if !installed {
+        holds.push("Machine or provider unavailable".into());
+    }
+    Ok(ProviderRow {
+        label: r.scope.clone(),
+        provider: a.provider.clone(),
+        primary: primary == r.scope,
+        signed_in,
+        generation,
+        holds,
+        pending,
+        uncertain,
+        can_login: available
+            && sign_in
+            && (!signed_in || pending || state.holds.iter().any(|h| h.lift == ac::Lift::Login)),
+        can_logout: available
+            && !pending
+            && signed_in
+            && a.provider == "codex"
+            && login.can_logout()?
+            && state.sessions.values().all(|s| s.start.is_none()),
+    })
 }
 
 #[cfg(test)]
@@ -85,6 +175,7 @@ mod tests {
         ] {
             let response = read("/test", || {
                 Ok(SettingsSnapshot {
+                    providers: None,
                     usage: Some(Vec::new()),
                 })
             })

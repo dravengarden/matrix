@@ -41,6 +41,12 @@ pub struct Config {
     #[serde(default)]
     pub(super) slash_commands: bool,
     #[serde(default)]
+    pub(super) settings_providers: bool,
+    #[serde(default)]
+    pub(super) settings_login: bool,
+    #[serde(default)]
+    pub(super) settings_logout: BTreeSet<String>,
+    #[serde(default)]
     pub(super) settings_usage: bool,
     /// Machines which have the file search program.
     #[serde(default)]

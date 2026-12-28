@@ -10,3 +10,13 @@ test("settings require explicit offers and usage only carries counters", () => {
   expect(decodeSettingsSnapshot(data)).not.toBeInstanceOf(Refusal);
   expect(decodeSettingsSnapshot({ usage: [{ label: "demo", turn: { ...turn, raw: "private" } }] })).toBeInstanceOf(Refusal);
 });
+
+import { accountActionForPerson } from "./settings.ts";
+
+test("only offered account actions reach the line", async () => {
+  const account = { label: "demo", primary: false, provider: "codex", generation: 3, signed_in: true,
+    pending: false, uncertain: false, can_login: false, can_logout: true, holds: [] };
+  for (const command of [{tag:"logout", operation:"test", generation: 1}, {tag:"begin_login",operation:"test"}, {tag:"brake_seen"}]) {
+    await expect(accountActionForPerson(account, command)).rejects.toThrow("Unavailable");
+  }
+});

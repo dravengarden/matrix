@@ -1,4 +1,4 @@
-import { settings, settingsOffers } from "./settings.ts";
+import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
 import { record } from "../crates/service/contract.generated.ts";
@@ -39,6 +39,7 @@ Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
   matrixSettings: settings,
+  matrixAccountAction: accountActionForPerson,
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>

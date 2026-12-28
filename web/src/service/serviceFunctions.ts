@@ -15,6 +15,7 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "settings_providers"
   | "settings_usage"
   | never;
 type PageOffer = "rename" | "trash" | SettingsOffer;
@@ -95,7 +96,7 @@ export const SERVICE_RULES = {
   "page.undo": page,
   "page.evals": page,
   "settings.agents": page,
-  "settings.providers": page,
+  "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": page,
   "settings.usage": { scope: "page", offer: "settings_usage" },
   "settings.integration": page,

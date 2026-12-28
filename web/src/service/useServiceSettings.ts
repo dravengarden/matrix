@@ -10,6 +10,7 @@ interface Turn {
   reasoning?: number;
 }
 interface Settings {
+  providers: ProviderRow[];
   usage: { label: string; turn?: Turn }[];
 }
 
@@ -44,11 +45,13 @@ export function useServiceSettings<K extends keyof Settings>(key: K) {
       void refresh();
     };
     document.addEventListener("visibilitychange", visible);
+    window.addEventListener("matrix-settings-change", visible);
     void refresh();
     return () => {
       controller.abort();
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", visible);
+      window.removeEventListener("matrix-settings-change", visible);
     };
   }, [key, enabled]);
   return enabled ? data : undefined;
@@ -67,4 +70,17 @@ export function useWorkerUsage() {
         ]
       : [],
   );
+}
+
+export interface ProviderRow {
+  label: string;
+  provider: string;
+  primary: boolean;
+  signed_in: boolean;
+  generation: number;
+  pending: boolean;
+  uncertain: boolean;
+  can_login: boolean;
+  can_logout: boolean;
+  holds: string[];
 }

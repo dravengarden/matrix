@@ -1,3 +1,5 @@
+import { ServiceAccounts } from "./ServiceAccounts";
+import { newServiceOnly } from "../service/serviceFunctions";
 import { ChevronRightRounded, DeleteOutline, Refresh as RefreshIcon } from "@mui/icons-material";
 import {
   Alert,
@@ -39,6 +41,7 @@ export function ProvidersContent({
   embedded?: boolean;
   providerIntent?: ProviderSettingsIntent | undefined;
 } = {}): React.JSX.Element {
+  if (newServiceOnly()) return <ServiceAccounts />;
   return (
     <Stack spacing={2}>
       {!embedded && (

@@ -1,9 +1,9 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod dashboard;
 #[path = "login.rs"]
 pub(super) mod login;
-mod dashboard;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -283,6 +283,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.settings_providers {
+        list["settings_providers"] = json!(true);
+    }
     if cfg.settings_usage {
         list["settings_usage"] = json!(true);
     }
@@ -618,7 +621,9 @@ fn prepare(
         "unavailable provider"
     );
     a.policy = a.effective()?;
-    login::Login::open(a, db.clone(), scope)
+    let mut login = login::Login::open(a, db.clone(), scope)?;
+    login.allow_logout = cfg.settings_providers && cfg.settings_logout.contains(&a.place.machine);
+    Ok(login)
 }
 fn pin_routes(
     db: &Journal,

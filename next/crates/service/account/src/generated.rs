@@ -24,6 +24,7 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum AccountCommand {
+    Logout(Logout),
     AccountStatus(AccountStatus),
     OpenAccount(OpenAccount),
     AdoptLogin(AdoptLogin),
@@ -669,6 +670,66 @@ impl<'de> serde::Deserialize<'de> for LoginView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Logout {
+    pub tag: LogoutTag,
+    pub operation: Id,
+    pub generation: Count,
+}
+impl<'de> serde::Deserialize<'de> for Logout {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: LogoutTag,
+            operation: Id,
+            generation: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Logout.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.generation) {
+            return Err(serde::de::Error::custom(format!(
+                "Logout.generation: expected 0..=9007199254740991, got {:?}",
+                wire.generation
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            generation: wire.generation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum LogoutTag {
+    #[serde(rename = "logout")]
+    Logout,
+}
+impl TryFrom<String> for LogoutTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "logout" => Ok(Self::Logout),
+            _ => Err(format!("expected LogoutTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OpenAccount {
     pub tag: OpenTag,
     pub number: Count,
@@ -721,6 +782,101 @@ impl TryFrom<String> for OpenTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ProviderRow {
+    pub label: Id,
+    pub provider: Id,
+    pub primary: Flag,
+    pub signed_in: Flag,
+    pub generation: Count,
+    pub holds: Reasons,
+    pub pending: Flag,
+    pub can_login: Flag,
+    pub can_logout: Flag,
+    pub uncertain: Flag,
+}
+impl<'de> serde::Deserialize<'de> for ProviderRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            label: Id,
+            provider: Id,
+            primary: Flag,
+            signed_in: Flag,
+            generation: Count,
+            holds: Reasons,
+            pending: Flag,
+            can_login: Flag,
+            can_logout: Flag,
+            uncertain: Flag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.label.len() > 128
+            || !wire.label.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.label.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ProviderRow.label: expected Id token up to 128, got {:?}",
+                wire.label
+            )));
+        }
+        if wire.provider.len() > 128
+            || !wire.provider.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.provider.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ProviderRow.provider: expected Id token up to 128, got {:?}",
+                wire.provider
+            )));
+        }
+
+        if !(0..=9007199254740991).contains(&wire.generation) {
+            return Err(serde::de::Error::custom(format!(
+                "ProviderRow.generation: expected 0..=9007199254740991, got {:?}",
+                wire.generation
+            )));
+        }
+        if wire.holds.len() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "ProviderRow.holds: expected length <= 1024, got {:?}",
+                wire.holds.len()
+            )));
+        }
+        for item in &wire.holds {
+            if item.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "ProviderRow.holds[]: expected length <= 512, got {:?}",
+                    item.chars().count()
+                )));
+            }
+        }
+
+        Ok(Self {
+            label: wire.label,
+            provider: wire.provider,
+            primary: wire.primary,
+            signed_in: wire.signed_in,
+            generation: wire.generation,
+            holds: wire.holds,
+            pending: wire.pending,
+            can_login: wire.can_login,
+            can_logout: wire.can_logout,
+            uncertain: wire.uncertain,
+        })
+    }
+}
+
+pub type ProviderRows = Vec<ProviderRow>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum QueryTag {
@@ -738,6 +894,8 @@ impl TryFrom<String> for QueryTag {
 }
 
 pub type Readings = Vec<AccountReading>;
+
+pub type Reasons = Vec<Detail>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReleaseHold {
@@ -802,6 +960,8 @@ impl TryFrom<String> for ReleaseTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SettingsSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub providers: Option<ProviderRows>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Readings>,
 }
 impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
@@ -810,9 +970,19 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            providers: Option<ProviderRows>,
+            #[serde(default, deserialize_with = "present")]
             usage: Option<Readings>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.providers.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SettingsSnapshot.providers: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         for value in wire.usage.as_slice() {
             if value.len() > 1024 {
                 return Err(serde::de::Error::custom(format!(
@@ -821,7 +991,10 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
                 )));
             }
         }
-        Ok(Self { usage: wire.usage })
+        Ok(Self {
+            providers: wire.providers,
+            usage: wire.usage,
+        })
     }
 }
 
