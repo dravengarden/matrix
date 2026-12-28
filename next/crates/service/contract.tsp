@@ -262,3 +262,6 @@ model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDi
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }
+
+model DocumentRead { trashed: CallFlag; before?: Count; }
+model DocumentList { docs: PinRows; before?: Count; }

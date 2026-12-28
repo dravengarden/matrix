@@ -385,6 +385,9 @@ fn choices(
     if cfg.work_tabs {
         list["work_tabs"] = json!(true);
     }
+    if cfg.documents && cfg.message_pins {
+        list["documents"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }

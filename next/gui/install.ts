@@ -1,3 +1,4 @@
+import { documents } from "./documents.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -238,6 +239,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
   if (req.method === "GET")
     switch (path) {
+      case "/api/pinned-docs":
+        return documents(call, req);
       case "/api/auth/me":
         return Response.json(person());
       case dataset:

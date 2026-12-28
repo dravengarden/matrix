@@ -1846,6 +1846,75 @@ impl TryFrom<String> for DismissTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DocumentList {
+    pub docs: PinRows,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for DocumentList {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            docs: PinRows,
+            #[serde(default, deserialize_with = "present")]
+            before: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.docs.len() > 128 {
+            return Err(serde::de::Error::custom(format!(
+                "DocumentList.docs: expected length <= 128, got {:?}",
+                wire.docs.len()
+            )));
+        }
+        for value in wire.before.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "DocumentList.before: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            docs: wire.docs,
+            before: wire.before,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DocumentRead {
+    pub trashed: CallFlag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for DocumentRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            trashed: CallFlag,
+            #[serde(default, deserialize_with = "present")]
+            before: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+
+        for value in wire.before.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "DocumentRead.before: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            trashed: wire.trashed,
+            before: wire.before,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Draft {
     pub id: Id,
     pub revision: Count,

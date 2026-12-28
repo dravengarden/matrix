@@ -37,6 +37,8 @@ pub struct Config {
     pub(super) conversation_branches: bool,
     #[serde(default)]
     pub(super) work_tabs: bool,
+    #[serde(default)]
+    pub(super) documents: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,

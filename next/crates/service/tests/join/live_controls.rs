@@ -4,6 +4,9 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v[feature] = json!(true);
+    if feature == "message_pins" {
+        v["documents"] = json!(true);
+    }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;
@@ -175,6 +178,11 @@ async fn pin_completed_reply_once() -> Result<()> {
     assert_eq!(post(&host, "/v1/pins", req).await?.1, detail);
     let key = json!({"id":serde_json::from_str::<Value>(&detail)?["doc"]["id"]});
     assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, detail);
+    let (_, list) = post(&host, "/v1/documents", json!({"trashed":false})).await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&list)?["docs"][0]["id"],
+        key["id"]
+    );
     assert_eq!(post(&host, "/v1/pins/remove", key.clone()).await?.0, 200);
     assert_eq!(post(&host, "/v1/pins/read", key).await?.0, 409);
     host.stop().await

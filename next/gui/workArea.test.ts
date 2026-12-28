@@ -2,6 +2,7 @@ import { expect, test } from "bun:test";
 import { offered } from "./manage.ts";
 
 for (const key of [
+  "documents",
   "work_tabs",
   "conversation_branches",
   "conversation_pages",
