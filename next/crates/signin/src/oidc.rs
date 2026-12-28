@@ -53,6 +53,7 @@ struct Starts {
     /// By digest of the browser's cookie. Lost in a restart: start again.
     pending: HashMap<String, Pending>,
     recent: Vec<u64>,
+    push: std::collections::HashSet<String>,
 }
 
 pub struct Inner {
@@ -62,6 +63,7 @@ pub struct Inner {
     issuer: Issuer,
     clock: Clock,
     starts: Mutex<Starts>,
+    sign_out: Arc<tokio::sync::Semaphore>,
 }
 
 impl Inner {
@@ -80,6 +82,7 @@ impl Inner {
             config,
             clock,
             starts: Mutex::default(),
+            sign_out: Arc::new(tokio::sync::Semaphore::new(1)),
         })
     }
 
@@ -380,11 +383,53 @@ impl SignIn {
         Router::new().route(
             "/auth/sign-out-all",
             post(move |headers: HeaderMap| async move {
-                tokio::task::spawn_blocking(move || auth.end_all(headers, clear))
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                // Only a verified request can close admission. Give it priority
+                // before queueing, then recheck under the exclusive file lock.
+                auth.recent_browser(&headers)?;
+                let priority = auth
+                    .0
+                    .sign_out
+                    .clone()
+                    .try_acquire_owned()
+                    .map_err(|_| StatusCode::CONFLICT)?;
+                tokio::task::spawn_blocking(move || {
+                    let _priority = priority;
+                    auth.end_all(headers, clear)
+                })
+                .await
+                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
             }),
         )
+    }
+
+    /// Same proof as all-browser sign-out. Returns its exclusive Unix deadline.
+    /// Hold browser_registration through dispatch to serialize with revocation.
+    pub fn recent_browser(&self, headers: &HeaderMap) -> Result<u64, StatusCode> {
+        let denied = StatusCode::FORBIDDEN;
+        if !matches!(
+            self.identify(&axum::http::Method::POST, headers),
+            Ok(crate::Who::Person { .. })
+        ) {
+            return Err(denied);
+        }
+        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
+        self.approval_deadline(&browser_key(scope, token))
+    }
+
+    fn approval_deadline(&self, key: &str) -> Result<u64, StatusCode> {
+        let now = (self.0.clock)();
+        self.0
+            .starts()
+            .approvals
+            .get(key)
+            .copied()
+            .filter(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+            .map(|at| at.saturating_add(300))
+            .ok_or(StatusCode::PRECONDITION_REQUIRED)
     }
 
     fn end_all(
@@ -406,15 +451,7 @@ impl SignIn {
         };
         let scope = inner.scope(self.address(&headers).map_err(|_| denied)?);
         let key = browser_key(scope, token);
-        let now = (inner.clock)();
-        if !inner
-            .starts()
-            .approvals
-            .get(&key)
-            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
-        {
-            return Err(StatusCode::PRECONDITION_REQUIRED);
-        }
+        self.approval_deadline(&key)?;
         let others = inner
             .persons
             .remove_others(&key, &inner.config.issuer, &subject, (inner.clock)())
@@ -457,7 +494,11 @@ impl SignIn {
     /// Hold across a browser registration, including a fresh identity check.
     /// A concurrent revocation means the caller cannot register.
     pub fn browser_registration(&self) -> io::Result<std::fs::File> {
-        self.0.persons.shared()
+        let guard = self.0.persons.shared()?;
+        if self.0.sign_out.available_permits() == 0 {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        Ok(guard)
     }
 }
 
@@ -497,5 +538,39 @@ impl SignIn {
             .inventory(&current, &self.1, &self.0.config, (self.0.clock)())
             .map_err(|_| unavailable)?;
         Ok(private(axum::Json(data).into_response()))
+    }
+}
+
+struct PushSlot(Arc<Inner>, String);
+
+impl Drop for PushSlot {
+    fn drop(&mut self) {
+        self.0.starts().push.remove(&self.1);
+    }
+}
+
+impl SignIn {
+    /// Limit admitted push work before spawning. The caller already identified
+    /// the person and must still recheck under browser_registration at write time.
+    pub fn reserve_push(
+        &self,
+        headers: &HeaderMap,
+    ) -> Result<impl Drop + Send + use<>, StatusCode> {
+        let denied = StatusCode::FORBIDDEN;
+        let cookies = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = cookies.as_slice() else {
+            return Err(denied);
+        };
+        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
+        let key = browser_key(scope, token);
+        let mut starts = self.0.starts();
+        if self.0.sign_out.available_permits() == 0 {
+            return Err(StatusCode::CONFLICT);
+        }
+        // At most one outstanding operation per browser and eight overall.
+        if starts.push.len() >= 8 || !starts.push.insert(key.clone()) {
+            return Err(StatusCode::TOO_MANY_REQUESTS);
+        }
+        Ok(PushSlot(self.0.clone(), key))
     }
 }

@@ -183,3 +183,57 @@ async fn rv_end_while_the_issuer_answer_is_in_flight() {
     assert_eq!(callback.await.status(), 401);
     assert_eq!(w.sessions(), 0);
 }
+
+#[test]
+fn rv_end_has_priority_before_the_blocking_task_runs() {
+    tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap()
+        .block_on(async {
+            let w = World::new();
+            let browser = w.sign_in().await;
+            let (release, hold) = std::sync::mpsc::channel::<()>();
+            let busy = tokio::task::spawn_blocking(move || hold.recv());
+            let ask = Ask::default().session(&browser).origin(ORIGIN);
+            let end = call(
+                w.signin.all_browsers(|| true),
+                Method::POST,
+                "/auth/sign-out-all",
+                ask,
+            );
+            tokio::pin!(end);
+            tokio::select! {
+                biased;
+                _ = &mut end => panic!("sign-out did not queue"),
+                () = tokio::task::yield_now() => {}
+            }
+            assert!(
+                w.signin.browser_registration().is_err(),
+                "a registration passed a waiting sign-out"
+            );
+            assert!(matches!(
+                w.signin
+                    .reserve_push(&Ask::default().session(&browser).headers()),
+                Err(StatusCode::CONFLICT)
+            ));
+            release.send(()).unwrap();
+            busy.await.unwrap().unwrap();
+            assert_eq!(end.await.status(), 204);
+            assert!(w.signin.browser_registration().is_ok());
+        });
+}
+
+#[test]
+fn rv_push_slots_are_bounded_and_released() {
+    let w = World::new();
+    let reserve = |n: usize| {
+        w.signin
+            .reserve_push(&Ask::default().session(&format!("browser-{n}")).headers())
+    };
+    let mut slots = (0..8).map(|n| reserve(n).unwrap()).collect::<Vec<_>>();
+    assert!(matches!(reserve(8), Err(StatusCode::TOO_MANY_REQUESTS)));
+    drop(slots.pop());
+    assert!(reserve(7).is_ok());
+    assert!(reserve(8).is_ok());
+}

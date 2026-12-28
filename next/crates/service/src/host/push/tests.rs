@@ -69,6 +69,20 @@ fn rv_end_everywhere() -> Result<()> {
     })
     .unwrap();
     assert_eq!(devices()?, 1);
+    let retry = |token: &str| {
+        Request::post("/v1/push")
+            .header("host", "service.test")
+            .header("origin", "https://service.test")
+            .header("cookie", format!("ordinary=x; __Host-session={token}"))
+            .body(Body::from(subscribe("other-operation").to_string()))
+            .unwrap()
+    };
+    let duplicate = retry("synthetic");
+    let other = retry("another");
+    fs::copy(
+        &grant,
+        persons.join(format!("{:x}", Sha256::digest(b"another"))),
+    )?;
     let app = routes(push, false, auth).layer(Extension(Caller::Person {
         subject: "person".into(),
     }));
@@ -79,18 +93,29 @@ fn rv_end_everywhere() -> Result<()> {
             let (release, hold) = std::sync::mpsc::channel::<()>();
             let busy = tokio::task::spawn_blocking(move || hold.recv());
             {
-                let mut request = Box::pin(app.oneshot(request));
+                let mut request = Box::pin(app.clone().oneshot(request));
                 assert!(futures_util::poll!(&mut request).is_pending());
             }
+            // A disconnected request still owns its browser slot. Another
+            // browser of the same person can proceed without waiting for it.
+            let mut duplicate = Box::pin(app.clone().oneshot(duplicate));
+            let std::task::Poll::Ready(reply) = futures_util::poll!(&mut duplicate) else {
+                panic!("second write queued for the same browser");
+            };
+            assert_eq!(reply?.status(), StatusCode::TOO_MANY_REQUESTS);
+            let mut separate = Box::pin(app.oneshot(other));
+            assert!(futures_util::poll!(&mut separate).is_pending());
             {
-                let exclusive = fs::File::open(persons)?;
+                let exclusive = fs::File::open(&persons)?;
                 exclusive.try_lock()?;
                 fs::remove_file(grant)?;
+                fs::remove_file(persons.join(format!("{:x}", Sha256::digest(b"another"))))?;
                 assert!(super::super::clear_push(&db));
                 assert_eq!(devices()?, 0);
             }
             release.send(())?;
             busy.await??;
+            assert_eq!(separate.await?.status(), StatusCode::FORBIDDEN);
             tokio::task::spawn_blocking(|| ()).await?;
             assert_eq!(devices()?, 0);
             Ok(())
