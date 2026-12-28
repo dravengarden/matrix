@@ -73,7 +73,7 @@ function conversation(position: () => number | undefined) {
       const at = Number(body["after"] ?? 0) + 1;
       if (body["limit"] !== 1) {
         const events = [];
-        for (let n = at; n <= last; n++) events.push({ position: n, frame: frame(update("plan")) });
+        for (let n = at; n <= last; n++) events.push({ position: n, frame: frame(update("plan", "status")) });
         return Response.json({ events, first: Math.min(1, last), last });
       }
       asked.push(at);
@@ -170,4 +170,17 @@ test("legacy completions preserve worker inputs and exclude held or unoffered ac
   expect(completionUpdate(event, false)["availableCommands"]).toEqual([]);
   expect(completionUpdate(event, true)["availableCommands"]).toEqual([review, { name: "$mine" }]);
   expect(event.availableCommands).toHaveLength(5);
+});
+
+test("live slash report precedes its history refresh and still reaches the original picker", async () => {
+  let position = 0;
+  const it = conversation(() => position);
+  await it.line.connect(message => it.sent.push(message));
+  await it.line.bootstrap(SESSION);
+  position = 1;
+  await it.line.changed(SESSION);
+  expect(it.sent.find(m => m["type"] === "event")).toMatchObject({
+    envelope: { update: { availableCommands: [{ name: "status" }] } },
+  });
+  await it.answer();
 });
