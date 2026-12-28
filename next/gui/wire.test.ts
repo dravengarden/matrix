@@ -295,6 +295,43 @@ test("an ambiguous submit only looks up its receipt and a mixed attachment never
   await line.receive({ ...msg, cmid: "img", content: [{ type: "image", data: "x" }] });
   expect(calls).toEqual(["list", "prompt", "lookup"]);
 });
+test("a prompt that never arrived goes back to its person after the service said so twice", async () => {
+  for (const [answers, tags, outcome] of [
+    [["never", "never"], ["prompt", "lookup", "lookup"], ["rejected"]],
+    [["never", "cut", "never", "never"], ["prompt", ...Array<string>(4).fill("lookup")], ["rejected"]],
+    [["never", "cut", "never"], ["prompt", "lookup", "lookup", "lookup"], []],
+  ] as const) {
+    const sent: unknown[] = [];
+    const messages: Json[] = [];
+    const left: string[] = [...answers];
+    let last = (): void => undefined;
+    const done = new Promise<void>((resolve) => (last = resolve));
+    const line = new Matrix(
+      new Service(async (_, init) => {
+        const request = parse(init.body);
+        if (request["tag"] === "list") return Response.json(listing);
+        sent.push(request["tag"]);
+        const answer = request["tag"] === "lookup" ? left.shift() : "cut";
+        if (left.length === 0) setTimeout(last, 0);
+        if (answer !== "never") throw new Error("cut");
+        return Response.json(
+          { tag: "error", field: "operation", rule: "never accepted", value: "" },
+          { status: 422 },
+        );
+      }),
+      { getItem: () => null, setItem: () => undefined },
+      1,
+    );
+    await line.connect((message) => messages.push(message));
+    await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
+    await done;
+    line.close();
+    expect(sent).toEqual([...tags]);
+    expect(
+      messages.filter((m) => m["type"] === "command_result").map((m) => m["outcome"]),
+    ).toEqual([...outcome]);
+  }
+});
 test("only a definitive write refusal rejects an outbox item", async () => {
   for (const rule of [
     "outcome unknown, look up the same operation ID before acting",
@@ -802,4 +839,30 @@ test("composer text blocks accompany inline images and files but never replace m
       { type: "file", name: "two words.txt" },
     ],
   });
+});
+
+test("only an accepted form carries the service's recorded answer", () => {
+  const answer = JSON.stringify({ pick: "red" });
+  for (const option of ["accept", "decline"]) {
+    const row = frame(2, { event: "permission_resolved", request_id: "q", option_id: option });
+    const result = shown(session, stored({ ...row, answer }));
+    if (result.tag !== "envelope" || result.envelope.kind !== "permission_resolved")
+      throw new Error("missing resolution");
+    expect(result.envelope.answer).toBe(option === "accept" ? answer : undefined);
+  }
+});
+
+test("a silent watch ends so a reconnect can read the complete list", async () => {
+  const wait = globalThis.setTimeout;
+  const service = new Service(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode("{}\n")); },
+  })));
+  const stream = service.watch(new AbortController().signal);
+  expect((await stream.next()).value).toBeNull();
+  try {
+    Object.assign(globalThis, { setTimeout: (run: () => void) => wait(run, 2) });
+    expect((await stream.next()).done).toBe(true);
+  } finally {
+    Object.assign(globalThis, { setTimeout: wait });
+  }
 });

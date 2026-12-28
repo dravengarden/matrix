@@ -604,6 +604,7 @@ export const queuePreviews = new Map<string, Map<string, {
   project: (value: QValue) => QValue;
   row?: QueuedMessage;
   admitted: boolean;
+  deciding?: boolean;
 }>>();
 
 // --- Delivery stall watchdogs ----------------------------------------------

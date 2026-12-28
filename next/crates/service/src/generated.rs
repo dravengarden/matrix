@@ -2422,6 +2422,8 @@ pub struct Event {
     pub position: Count,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub prompt: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<AnswerInput>,
     pub frame: FrameText,
 }
 impl<'de> serde::Deserialize<'de> for Event {
@@ -2432,6 +2434,8 @@ impl<'de> serde::Deserialize<'de> for Event {
             position: Count,
             #[serde(default, deserialize_with = "present")]
             prompt: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            answer: Option<AnswerInput>,
             frame: FrameText,
         }
         let wire: Wire = object(d)?;
@@ -2456,6 +2460,14 @@ impl<'de> serde::Deserialize<'de> for Event {
                 )));
             }
         }
+        for value in wire.answer.as_slice() {
+            if value.chars().count() > 65536 {
+                return Err(serde::de::Error::custom(format!(
+                    "Event.answer: expected length <= 65536, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         if wire.frame.chars().count() > 33554432 {
             return Err(serde::de::Error::custom(format!(
                 "Event.frame: expected length <= 33554432, got {:?}",
@@ -2465,6 +2477,7 @@ impl<'de> serde::Deserialize<'de> for Event {
         Ok(Self {
             position: wire.position,
             prompt: wire.prompt,
+            answer: wire.answer,
             frame: wire.frame,
         })
     }

@@ -96,6 +96,8 @@ pub struct Config {
     /// The calls of a session are shown beside it.
     #[serde(default)]
     pub(super) call_view: bool,
+    #[serde(default)]
+    pub(super) answer_history: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
@@ -180,6 +182,7 @@ impl Config {
             commands: self.slash_commands,
             usage: self.settings_usage,
             calls: self.call_view,
+            answer_history: self.answer_history,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),

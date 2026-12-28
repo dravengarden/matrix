@@ -13,7 +13,7 @@ import {
 import { ExpandMore } from "@mui/icons-material";
 import { SessionToolsSection } from "./AgentToolsPanel";
 import { SessionContextSettings } from "./SessionContextSettings";
-import { OptionGate } from "./service/OptionGate";
+import { heldOption, OptionGate } from "./service/OptionGate";
 import { ServiceGate } from "./service/ServiceGate";
 import { desktopSize } from "./surface/desktopSize";
 import { useNetworkActionState } from "./NetworkActionFeedback";
@@ -183,7 +183,7 @@ export function SessionStartSettings(
   const waiting = !session || !connected || action.pending;
   const dimmed = !session || !connected || action.progress;
   const optionDisabled = (option: ConfigOption): boolean =>
-    !session || providerConfigOptionDisabled(session.status, presentations.get(option.id));
+    !session || heldOption(sessionId, session, option) !== undefined || providerConfigOptionDisabled(session.status, presentations.get(option.id));
   const presetDisabled = (preset: (typeof presets)[number]): boolean =>
     isPresetDisabled(preset, options, optionDisabled);
   const renderOption = (

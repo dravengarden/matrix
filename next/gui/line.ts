@@ -152,13 +152,21 @@ export class Matrix {
   readonly #opened = new Set<string>();
   readonly #pending = new Map<string, string>();
   readonly #posted = new Set<string>();
+  /** Prompts whose fate is asked a second time, see `#settle`. */
+  readonly #settling = new Set<string>();
   #generation = 0;
   #revision = 0;
   #places: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
   #send: Send | undefined;
+  readonly settleMs: number;
 
-  constructor(service: Service, receipts?: Receipts) {
+  constructor(
+    service: Service,
+    receipts?: Receipts,
+    settleMs = 10_000,
+  ) {
+    this.settleMs = settleMs;
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
@@ -450,22 +458,28 @@ export class Matrix {
       if (signal.aborted) return;
       if (initial && notice !== null) throw new Error("Missing watch greeting.");
       if (!initial && notice === null) {
-        const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
+        await this.refresh(signal);
         if (signal.aborted) return;
-        this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-        for (const row of rows) {
-          if (signal.aborted) return;
-          if (!this.#opened.has(row.session)) continue;
-          const known = this.#known(row.session);
-          if (
-            row.last > known.position ||
-            JSON.stringify(row) !== JSON.stringify(known.record?.summary)
-          )
-            await this.changed(row.session);
-        }
       }
       initial = false;
       yield notice;
+    }
+  }
+
+  /** The list of now, and what is new in the conversations that are open. */
+  async refresh(signal: AbortSignal): Promise<void> {
+    const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
+    if (signal.aborted) return;
+    this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    for (const row of rows) {
+      if (signal.aborted) return;
+      if (!this.#opened.has(row.session)) continue;
+      const known = this.#known(row.session);
+      if (
+        row.last > known.position ||
+        JSON.stringify(row) !== JSON.stringify(known.record?.summary)
+      )
+        await this.changed(row.session);
     }
   }
 
@@ -982,10 +996,14 @@ export class Matrix {
             ...(front ? { front } : {}),
           },
     );
-    if (!already && answer.tag === "signed_out") {
+    // What the service never accepted may be sent under the same ID, by a person.
+    const release = (): void => {
       this.#posted.delete(key);
       if (storage?.removeItem !== undefined) storage.removeItem(key);
       else storage?.setItem(key, "");
+    };
+    if (!already && answer.tag === "signed_out") {
+      release();
       return reject("Sign in again. Your prompt was not sent.");
     }
     if (!already && answer.tag === "refused") return reject(answer.reason);
@@ -1003,12 +1021,49 @@ export class Matrix {
       : response?.tag === "accepted" &&
         response.operation === operation &&
         response.session === session;
-    if (!confirmed)
-      return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+    if (!confirmed) {
+      this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+      const back = (reason: string): void => {
+        release();
+        reject(reason);
+      };
+      this.#settle(session, operation, key, back, message).catch(() => undefined);
+      return;
+    }
     await this.#serial(session, async () => {
       const history = await this.#history(session);
       this.#send?.(await this.#queue(history, [operation]));
     });
+  }
+
+  /** A prompt that never reached the service goes back to its person. Only the
+   *  service can say so. It is asked twice, long after the cut connection ended,
+   *  so the request can no longer arrive. Nothing is sent again here. */
+  async #settle(
+    session: string,
+    operation: string,
+    key: string,
+    reject: (reason: string) => void,
+    message: Json,
+  ): Promise<void> {
+    if (this.#settling.has(key)) return;
+    this.#settling.add(key);
+    const generation = this.#generation;
+    try {
+      for (let never = 0; never < 2; ) {
+        await new Promise((resolve) => setTimeout(resolve, this.settleMs));
+        if (generation !== this.#generation) return;
+        const answer = await this.#service.command({ tag: "lookup", operation, session });
+        if (generation !== this.#generation) return;
+        if (answer.tag === "ok") break;
+        never = answer.tag === "refused" && answer.reason === "never accepted" ? never + 1 : 0;
+        if (never === 2) return reject("Your message did not arrive. Nothing was sent.");
+      }
+      // It is there: the ordinary way compares and confirms it.
+      await this.#submit(session, message);
+    } finally {
+      this.#settling.delete(key);
+    }
   }
 
   async #act(session: string, request: Json): Promise<void> {

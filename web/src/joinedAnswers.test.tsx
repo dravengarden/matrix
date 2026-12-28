@@ -101,3 +101,90 @@ test("an answer over the limit is said before it is sent", () => {
   expect(joinedAnswerProblem("n-1", fields, of(8193))).toContain("too long");
   expect(joinedAnswerProblem("sess-1", fields, of(8193))).toBeNull();
 });
+
+import { derive } from "./derive";
+import { questionKey, restoreQuestion, saveQuestion } from "./questionDraft";
+
+test("form answers follow the recorded request across replay, with markup as text", () => {
+  const request = requests[0]?.request;
+  if (!request) throw new Error("missing question");
+  const session_id = "n-example";
+  const rows = derive([
+    { ...request, session_id, seq: 1, kind: "permission_request", options: [] },
+    {
+      session_id,
+      seq: 2,
+      kind: "permission_resolved",
+      request_id: request.request_id,
+      option_id: "accept",
+      answer: JSON.stringify({ db: "東京\n<choice>" }),
+    },
+    { session_id, seq: 3, kind: "turn_end", stop_reason: "end_turn" },
+  ]);
+  expect(rows[0]).toMatchObject({
+    kind: "permission",
+    resolved: true,
+    answer: "Which db?\n東京\n<choice>",
+  });
+});
+
+test("answer drafts survive reload in this tab and never seed another request or secret", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "sessionStorage");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "sessionStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, v: string) => data.set(key, v),
+    },
+  });
+  try {
+    const fields = fieldsOf(requests[0]?.request.tool_call);
+    const key = questionKey("n-test", "q", 4, fields);
+    saveQuestion(key, { db: "SQLite" });
+    expect(restoreQuestion(key, fields)).toEqual({ db: "SQLite" });
+    expect(restoreQuestion(questionKey("n-test", "q", 10, fields), fields)).toEqual({});
+    expect(restoreQuestion(questionKey("n-other", "q", 4, fields), fields)).toEqual({});
+    const secret = fields.map((f) => ({ ...f, secret: true }));
+    saveQuestion(questionKey("n-test", "q", 4, secret), { db: "hidden" });
+    expect(restoreQuestion(key, secret)).toEqual({});
+    expect([...data.values()].join("")).not.toContain("hidden");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "sessionStorage", previous);
+    else Reflect.deleteProperty(globalThis, "sessionStorage");
+  }
+});
+
+import { bindCourse, confirmCourses, courseKey, courseText, keepCourse, trackCourse } from "./courseDraft";
+
+test("a cut after decline keeps the follow-up until its exact service receipt", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, v: string) => data.set(key, v),
+      removeItem: (key: string) => data.delete(key),
+    },
+  });
+  try {
+    const key = courseKey("n-test", "q:4");
+    if (!key) throw new Error("missing draft key");
+    expect(keepCourse(key, "follow-up")).toBe(true);
+    trackCourse("n-test", key, "follow-up", "capture");
+    bindCourse("n-test", "capture", "submission");
+    confirmCourses("n-test", ["capture", "another"]);
+    confirmCourses("n-other", ["submission"]);
+    expect(courseText(key)).toBe("follow-up");
+    confirmCourses("n-test", ["submission"]);
+    expect(courseText(key)).toBe("");
+    keepCourse(key, "newer");
+    trackCourse("n-test", key, "older", "queued");
+    confirmCourses("n-test", ["queued"]);
+    expect(courseText(key)).toBe("newer");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});

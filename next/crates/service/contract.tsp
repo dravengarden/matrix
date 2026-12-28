@@ -115,7 +115,7 @@ model WorkerView { attempt_id: Id; state: WorkerState; reason?: Detail; }
 alias TranscriptLimit = Int<1, 128>;
 model TranscriptAsk { session: Id; before?: Count; after?: Count; limit?: TranscriptLimit; }
 alias FrameText = Text<33554432>;
-model Event { position: Count; prompt?: Id; frame: FrameText; }
+model Event { position: Count; prompt?: Id; answer?: AnswerInput; frame: FrameText; }
 alias Events = List<Event, 128>;
 model Transcript { events: Events; first: Count; last: Count; }
 alias FileQuery = Text<256>;

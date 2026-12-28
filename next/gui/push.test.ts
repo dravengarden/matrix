@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { choices, choose, sender, updateSubscription } from "./push.ts";
+import { choices, choose, sender, Subscription, updateSubscription } from "./push.ts";
 test("no answer about push is a lost connection, not a missing function", async () => {
   expect(await sender(async () => new Response("", { status: 404 }))).toBeUndefined();
   for (const status of [401, 502, 503])
@@ -73,4 +73,38 @@ test("a browser chooses its kinds, and only a receipt confirms them", async () =
   expect(asked[1]).toEqual(asked[0]);
   expect(asked[0]).toMatchObject({ tag: "choose", endpoint, choices: { completed: false } });
   expect(await answer([])).toBe(false);
+});
+
+test("a sign-out forgets this device and never waits for a failed removal", async () => {
+  for (const reply of ["stored", "lost", "refused"]) {
+    const sent: unknown[] = [];
+    let gone = 0;
+    const sub = {
+      toJSON: () => ({ endpoint: "https://push.invalid/device", keys: { auth: "a", p256dh: "b" } }),
+      unsubscribe: async () => ++gone > 0,
+    };
+    const before = Object.getOwnPropertyDescriptor(globalThis, "navigator");
+    Object.defineProperty(globalThis, "navigator", {
+      configurable: true,
+      value: {
+        serviceWorker: {
+          getRegistration: async () => ({ pushManager: { getSubscription: async () => sub } }),
+        },
+      },
+    });
+    try {
+      await new Subscription(async (_, init) => {
+        const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+        sent.push(body);
+        if (reply === "lost") throw new Error("cut");
+        return reply === "stored"
+          ? Response.json({ tag: "stored", operation: Reflect.get(Object(body), "operation") })
+          : new Response(null, { status: 409 });
+      }).forget();
+    } finally {
+      if (before !== undefined) Object.defineProperty(globalThis, "navigator", before);
+    }
+    expect(sent).toMatchObject([{ tag: "remove", endpoint: "https://push.invalid/device" }]);
+    expect(gone).toBe(1);
+  }
 });

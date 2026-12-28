@@ -411,6 +411,15 @@ impl<L: Ledger> Inner<L> {
         self.evidence.ended(id);
     }
 
+    fn obsolete_questions(&self, v: &crate::View, w: &WorkerSnapshot) -> Result<bool, Error> {
+        Ok(!w.pending_permissions.is_empty()
+            && v.accepts(w)
+            && w.last_runtime_seq == v.cursor()
+            && v.permissions.is_empty()
+            && v.turn.is_none()
+            && self.ledger.questions_ended(v, &w.pending_permissions)?)
+    }
+
     fn snapshot(&mut self, worker: WorkerSnapshot, initial: bool) -> Result<(), Error> {
         self.evidence.snapshot(&worker);
         let id = worker.session_id.clone();
@@ -519,7 +528,8 @@ impl<L: Ledger> Inner<L> {
         {
             bound.thread(native, worker.native_thread_materialized != Some(false));
         }
-        bound.observe_controls(&worker);
+        let ended = self.obsolete_questions(&old, &worker)?;
+        bound.observe_controls(&worker, ended);
         bound.retired_through = (!wire::live(&worker)).then_some(worker.last_runtime_seq);
         bound.worker_fault = false;
         bound.unreachable = !bound.exited && !wire::live(&worker);
@@ -967,7 +977,6 @@ impl<L: Ledger> Drop for Link<L> {
 fn idle(w: &WorkerSnapshot) -> bool {
     w.state == machine_wire::WorkerState::Running
         && w.current_turn_id.is_none()
-        && w.pending_permissions.is_empty()
         && w.pending_prompt_count == 0
         && !w.drain_requested
         && !w.native_cycle_active
@@ -985,11 +994,29 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online {
                 return Ok(Vec::new());
             }
-            Ok(i.workers
-                .iter()
-                .filter(|(_, w)| idle(w))
-                .map(|(s, w)| (s.clone(), w.worker_epoch.clone()))
-                .collect())
+            let mut result = Vec::new();
+            for (session, worker) in &i.workers {
+                if !idle(worker) {
+                    continue;
+                }
+                if !worker.pending_permissions.is_empty() {
+                    let Some(view) = i.ledger.view(session)? else {
+                        continue;
+                    };
+                    if !i.obsolete_questions(&view, worker)? {
+                        continue;
+                    }
+                    // A reconnect may have preceded the follower's commit of
+                    // service_end. Refresh the stored guard once proof exists.
+                    let mut next = view.clone();
+                    next.observe_controls(worker, true);
+                    if next != view {
+                        i.ledger.bind(&next, Some(&view), None)?;
+                    }
+                }
+                result.push((session.clone(), worker.worker_epoch.clone()));
+            }
+            Ok(result)
         })
         .unwrap_or_default()
     }

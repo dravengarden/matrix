@@ -544,6 +544,35 @@ async fn a_sign_in_works_once_and_only_for_five_minutes() {
     assert_eq!(w.token_requests(), 1);
 }
 
+/// An installed app has no address bar: a refusal leads back into it, with a
+/// word it knows, and never to the issuer.
+#[tokio::test]
+async fn a_refused_sign_in_returns_to_the_app() {
+    async fn word(response: Response) -> String {
+        let body = axum::body::to_bytes(response.into_body(), 4096)
+            .await
+            .unwrap();
+        let body = String::from_utf8(body.to_vec()).unwrap();
+        let after = body.split("content=\"0;url=").nth(1).unwrap();
+        after.split('"').next().unwrap().to_owned()
+    }
+    let w = World::new();
+    let started = w.start().await;
+    let back = w.approve(&started, Token::default());
+    let state = back.split("state=").nth(1).unwrap();
+    let state = state.split('&').next().unwrap();
+    let cancel = format!("{CALLBACK}?error=access_denied&state={state}");
+    let cancelled = w.come_back(&cancel, &started.cookie).await;
+    assert_eq!(word(cancelled).await, "/?sign-in=cancelled");
+    let again = w.come_back(&back, &started.cookie).await;
+    assert_eq!(word(again).await, "/?sign-in=expired");
+    for _ in 0..3 {
+        w.start().await;
+    }
+    let full = call(w.signin.routes(), Method::GET, SIGN_IN, Ask::default()).await;
+    assert_eq!(word(full).await, "/?sign-in=busy");
+}
+
 #[tokio::test]
 async fn only_a_correct_id_token_of_the_owner_counts() {
     let w = World::new();

@@ -29,6 +29,7 @@ export type Envelope = {
       readonly kind: "permission_resolved";
       readonly request_id: string;
       readonly option_id: string | null;
+      readonly answer?: string;
     }
   | { readonly kind: "turn_end"; readonly stop_reason: string; readonly usage?: unknown }
 );
@@ -201,6 +202,7 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
           kind: "permission_resolved",
           request_id: text(event["request_id"]),
           option_id: typeof option === "string" ? option : null,
+          ...(option === "accept" && stored.answer !== undefined ? { answer: stored.answer } : {}),
         },
       };
     }

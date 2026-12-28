@@ -3209,6 +3209,7 @@ pub machine_wire::CoreCommand::EnsureSession
 pub machine_wire::CoreCommand::EnsureSession::session: machine_wire::StartSession
 pub machine_wire::CoreCommand::HibernateSession
 pub machine_wire::CoreCommand::HibernateSession::command_id: alloc::string::String
+pub machine_wire::CoreCommand::HibernateSession::ended_questions: core::option::Option<(u64, alloc::vec::Vec<alloc::string::String>)>
 pub machine_wire::CoreCommand::HibernateSession::expected_worker_epoch: core::option::Option<alloc::string::String>
 pub machine_wire::CoreCommand::HibernateSession::session_id: alloc::string::String
 pub machine_wire::CoreCommand::Permission
