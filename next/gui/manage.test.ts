@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { inspect } from "./paths.ts";
 import { change, offered } from "./manage.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -42,8 +43,8 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
 const cut = (): Response => new Response("", { status: 502 });
 
 test("an older service offers nothing", () => {
-  expect(offered(undefined)).toEqual({ rename: false, trash: false });
-  expect(offered({ accounts: [], rename: true })).toEqual({ rename: true, trash: false });
+  expect(Object.values(offered(undefined))).not.toContain(true);
+  expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });
 
 test("a lost answer is asked for again under the same operation", async () => {
@@ -112,4 +113,32 @@ test("a session moves to Trash and back under its own receipts", async () => {
   expect((await line.manage(SESSION, { kind: "trash" })).state).toBe("refused");
   expect(await line.manage(SESSION, { kind: "restore" })).toEqual({ state: "done" });
   expect(shown()).not.toHaveProperty("trashed_at_ms");
+});
+
+test("the details of a session come from its row and its place", async () => {
+  const get = (path: string) => inspect(new Request(`https://matrix.test/api/sessions/${path}/info`));
+  expect(await get(SESSION)).toBe("new");
+  expect(await get("sess-old")).toBe("old");
+  const place = { tag: "info", session: SESSION, account: "main" };
+  const { it, asked } = service([
+    () => Response.json({ ...place, machine: "one", source: "/src/demo", directory: "/tree/n-one" }),
+    () => Response.json({ ...place, source: "/src/demo" }),
+    cut,
+  ], () => ({ ...summary, last: 7 }));
+  const line = new Matrix(it);
+  expect(await line.info(SESSION)).toMatchObject({
+    id: SESSION,
+    event_count: 7,
+    queue_count: 0,
+    drafts_count: 0,
+    next_info: {
+      account: "main",
+      machine_id: "one",
+      cwd: "/tree/n-one",
+      workspace_source_path: "/src/demo",
+    },
+  });
+  expect(asked).toEqual([{ tag: "info", session: SESSION }]);
+  expect(await line.info(SESSION)).toMatchObject({ next_info: { cwd: "Not prepared yet" } });
+  expect(await line.info(SESSION)).toBeUndefined();
 });

@@ -63,7 +63,10 @@ model Trash { tag: TrashTag; operation: Id; session: Id; }
 alias RestoreTag = "restore";
 model Restore { tag: RestoreTag; operation: Id; session: Id; }
 model Rename { tag: RenameTag; operation: Id; session: Id; title: Title; }
-union Request { Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+alias InfoTag = "info";
+model Info { tag: InfoTag; session: Id; }
+model SessionInfo { tag: InfoTag; session: Id; machine?: Id; account: Id; source?: Body; directory?: Body; }
+union Request { Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -161,5 +164,5 @@ alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 alias StoredTag = "stored";
 model Stored { tag: StoredTag; session: Id; operation: Id; }
-union Response { Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
+union Response { SessionInfo, Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, Transaction};
 /// What the service offers a person for every session.
 #[derive(Clone, Default)]
 pub(crate) struct Offers {
+    pub info: bool,
     pub rename: bool,
     pub trash: bool,
     /// The commands a worker names.
@@ -132,6 +133,34 @@ impl Joined {
         )?;
         let offered = self.offers.files.contains(&machine);
         Ok(offered.then_some(Place { machine, root }))
+    }
+
+    /// Where the session runs. The rest of its details are in its row.
+    pub(super) fn info(&self, caller: &Principal, q: &Info) -> Result<Response> {
+        self.check_person(caller, &q.session)?;
+        ensure!(
+            self.offers.info,
+            "not accepted: session info is not available"
+        );
+        let reg = self.registration(&q.session)?;
+        self.db.read_with(|tx| {
+            let place = tx
+                .query_row(
+                    "SELECT machine,root,cwd FROM service_projects WHERE session=?",
+                    [&q.session],
+                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                )
+                .optional()?;
+            let (machine, source, directory) = place.unwrap_or_default();
+            Ok(Response::SessionInfo(SessionInfo {
+                tag: InfoTag::Info,
+                session: q.session.clone(),
+                machine,
+                account: reg.account().unwrap_or(&self.original).into(),
+                source,
+                directory,
+            }))
+        })
     }
 
     pub(super) fn rename(&self, caller: &Principal, q: &Rename) -> Result<Response> {

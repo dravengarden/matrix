@@ -87,6 +87,8 @@ function matches(q: T_Request, r: T_Response): boolean {
   switch (r.tag) {
     case "error":
       return r.rule.trim() !== "" && r.field.trim() !== "";
+    case "info":
+      return q.tag === "info" && q.session === r.session;
     case "reply":
       return (
         q.tag === "reply" &&
@@ -115,6 +117,7 @@ function matches(q: T_Request, r: T_Response): boolean {
     case "accepted":
       if (
         q.tag === "set_option" ||
+        q.tag === "info" ||
         q.tag === "list" ||
         q.tag === "lookup" ||
         q.tag === "history" ||

@@ -19,6 +19,7 @@ test("HTTP paths, queries and payloads must agree on a single destination", asyn
     "unknown?session_id=%256e-x",
     "unknown?session=sess-b&session=n-x",
     "sessions/n-a/files",
+    "sessions/n-a/info?all=1",
     "sessions/n-a/bootstrap?session=sess-a",
     "sessions/sess-b/info?target=n-x",
     "history/n-x%2Fy",

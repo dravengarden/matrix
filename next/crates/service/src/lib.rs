@@ -125,7 +125,8 @@ impl Request {
             Self::Steer(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
-            Self::ReadReply(_)
+            Self::Info(_)
+            | Self::ReadReply(_)
             | Self::Lookup(_)
             | Self::ListSessions(_)
             | Self::History(_)
@@ -223,6 +224,7 @@ impl Request {
                 }
                 Ok(())
             }
+            Self::Info(x) => id("session", &x.session),
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
             Self::ListSessions(_) | Self::Trash(_) | Self::Restore(_) => Ok(()),
@@ -295,6 +297,7 @@ impl Response {
             Self::Stored(x) => {
                 request.is_stored() && request.key() == Some((&x.operation, &x.session))
             }
+            Self::SessionInfo(x) => matches!(request, Request::Info(q) if x.session == q.session),
             Self::ReplyPage(x) => {
                 matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
             }

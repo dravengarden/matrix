@@ -314,7 +314,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
       try {
         const body =
-          parts[2] === "history"
+          parts[4] === "info"
+            ? await matrix.info(session)
+            : parts[2] === "history"
             ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
             : await matrix.bootstrap(session);
         return body === undefined ? json("Conversation unavailable.", 404) : Response.json(body);

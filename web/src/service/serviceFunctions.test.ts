@@ -102,6 +102,8 @@ describe("in the page of the new service", () => {
     expect(heldRow("rename", "n-1")).toBeUndefined();
     expect(commandHeld("item.rename", null)).toBeUndefined();
     expect(heldRow("rename", undefined)).toBe(SERVICE_LATER);
+    offer({ info: true });
+    expect(heldReason("session.info", "n-1")).toBeUndefined();
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

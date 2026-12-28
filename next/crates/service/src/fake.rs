@@ -515,6 +515,7 @@ impl Memory {
                     record: session.page(self, false),
                 }));
             }
+            Request::Info(Info { session, .. }) => return Err(missing(session)),
             Request::ReadReply(x) => return Err(missing(&x.session)),
             Request::History(x) => &x.session,
             Request::Reasons(x) => &x.session,

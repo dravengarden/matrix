@@ -1924,6 +1924,57 @@ impl TryFrom<String> for HistoryTag {
 pub type Id = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Info {
+    pub tag: InfoTag,
+    pub session: Id,
+}
+impl<'de> serde::Deserialize<'de> for Info {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: InfoTag,
+            session: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Info.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum InfoTag {
+    #[serde(rename = "info")]
+    Info,
+}
+impl TryFrom<String> for InfoTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "info" => Ok(Self::Info),
+            _ => Err(format!("expected InfoTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InputIssue {
     pub input_id: Detail,
     pub state: IssueState,
@@ -3350,6 +3401,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Info(Info),
     Trash(Trash),
     Restore(Restore),
     Rename(Rename),
@@ -3377,6 +3429,7 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Response {
+    SessionInfo(SessionInfo),
     Stored(Stored),
     ReplyPage(ReplyPage),
     Accepted(Accepted),
@@ -3608,6 +3661,103 @@ impl TryFrom<String> for SendingTag {
             "sending" => Ok(Self::Sending),
             _ => Err(format!("expected SendingTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SessionInfo {
+    pub tag: InfoTag,
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Id>,
+    pub account: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Body>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<Body>,
+}
+impl<'de> serde::Deserialize<'de> for SessionInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: InfoTag,
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            machine: Option<Id>,
+            account: Id,
+            #[serde(default, deserialize_with = "present")]
+            source: Option<Body>,
+            #[serde(default, deserialize_with = "present")]
+            directory: Option<Body>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SessionInfo.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        for value in wire.machine.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionInfo.machine: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.account.len() > 128
+            || !wire.account.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.account.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SessionInfo.account: expected Id token up to 128, got {:?}",
+                wire.account
+            )));
+        }
+        for value in wire.source.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionInfo.source: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.directory.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionInfo.directory: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            machine: wire.machine,
+            account: wire.account,
+            source: wire.source,
+            directory: wire.directory,
+        })
     }
 }
 

@@ -201,6 +201,13 @@ modes is refused in that case.
 An earlier release ignores the choice and runs with the widest mode.
 `--check-call-rollback` names each session with a narrower one.
 
+## Session info
+
+The optional top-level `session_info` flag defaults to false and is reported as
+`info` by `GET /v1/projects`. A person's `info` reads the Machine, the account,
+the project folder and the worktree of a session. It changes nothing. A session
+without a project names no folder.
+
 ## Renaming
 
 The optional top-level `rename` flag defaults to false and is reported by

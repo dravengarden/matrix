@@ -42,6 +42,8 @@ const modes = [
   { value: "agent", name: "Auto review" },
   { value: "agent-full-access", name: "Full access", default: true },
 ];
+/** Offers for every session alike which the page reads by the same name. */
+const wide = ["info"];
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
@@ -164,6 +166,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       chosenModes.set(id, String(asked["value"]));
       changed();
       return [200, { tag: "stored", session: id, operation }];
+    case "info":
+      return [200, { tag: "info", session: id, account: "main", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
     case "rename":
       titles.set(id, String(asked["title"]));
       changed();
@@ -218,6 +222,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
       ...(offers.has("trash") ? { trash: true } : {}),
       ...(offers.has("options") ? { session_options: true } : {}),
@@ -426,6 +431,18 @@ const cases: Readonly<
     await page.getByRole("button", { name: "Done" }).click();
   },
   // Menu, key and tab. An older service shows the function disabled.
+  // The desktop has no such row in its menu, with either server.
+  async info(context, url, phone) {
+    if (!phone) return;
+    let page = await opened(context, url, phone);
+    let row = (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ });
+    assert.equal(await row.getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["info"]);
+    row = (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ });
+    await row.click();
+    for (const text of ["/tree/n-second", "/src/demo", "main", "fixture"])
+      await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+  },
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);
     let menu = await rowMenu(page, phone, "n-second");
