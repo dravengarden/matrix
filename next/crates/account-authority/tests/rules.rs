@@ -855,6 +855,31 @@ fn an_account_goes_back_only_when_nothing_is_open() {
 }
 
 #[test]
+fn an_account_goes_back_only_when_the_old_owners_items_are_settled() {
+    let world = World::empty(policy());
+    let mut all = steps(carried());
+    let (session, id) = ("s".to_owned(), "old-1".to_owned());
+    all[2] = Step::Uncertain {
+        items: vec![Item { session, id }],
+    };
+    for step in all {
+        world.hand(1, step).unwrap();
+    }
+    assert!(world.hand(1, Step::GivenBack).is_err());
+    assert_eq!(world.state().owner, Owner::New);
+    let report = Report {
+        session: "s".into(),
+        id: "old-1".into(),
+        number: 0,
+        what: Reported::Ended,
+    };
+    let done = world.accounts.report(ACCOUNT, report);
+    assert_eq!(done, Ok(Answer::Done));
+    world.hand(1, Step::GivenBack).unwrap();
+    assert_eq!(world.state().owner, Owner::Old);
+}
+
+#[test]
 fn a_sign_in_of_its_own_needs_the_policy() {
     let step = Step::OwnLogin {
         approval: "written down".into(),

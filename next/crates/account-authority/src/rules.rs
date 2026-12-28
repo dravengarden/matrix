@@ -1179,7 +1179,7 @@ fn handover(
             policy.own_login_allowed && state.handover == 0
         }
         Step::GivenBack => {
-            if state.leaving.is_some() || !state.sessions.values().all(Session::empty) {
+            if state.leaving.is_some() || !state.sessions.values().all(Session::idle) {
                 return Err(Reason::Open.into());
             }
             if same && taken == 0 && state.owner == Owner::Old {

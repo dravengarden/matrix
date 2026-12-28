@@ -343,6 +343,10 @@ class World:
     def account(self, **body):
         return self.request("/v1/account", body or dict(tag="status"))
 
+    def holds(self):
+        """What stops the account, without the open prompts of the first service."""
+        return [hold for hold in self.account()["holds"] if not hold["id"].startswith("earlier-")]
+
     def local(self, *args):
         result = subprocess.run([*USER, str(install / "bin/service"), "account", str(root / "config"), *map(str, args)],
                                 env=ENV, capture_output=True, text=True)
@@ -484,14 +488,14 @@ def closed(world, why):
 
 def release(world):
     """Only the signed-in person lifts what stops the account."""
-    for hold in world.account()["holds"]:
+    for hold in world.holds():
         code, text = world.local("release", hold["id"], hold["reason"])
         assert code and "signed-in person" in text, text
         world.account(tag="release", id=hold["id"], reason=hold["reason"])
     if world.account()["brake_unseen"]:
         assert world.local("brake-seen")[0]
         world.account(tag="brake_seen")
-    assert not world.account()["holds"]
+    assert not world.holds()
 
 
 def adopt(world):
@@ -640,13 +644,13 @@ def crash(world, count):
     for unit in world.units():
         user("systemctl", "--user", "kill", "--signal=KILL", unit)
     (messages / "wait").unlink()
-    until(lambda: world.account()["holds"], 30, "no hold after a lost worker")
+    until(lambda: world.holds(), 30, "no hold after a lost worker")
     world.quiet(count, 8)
     until(lambda: not world.units(), 20, world.units)
     world.restart(FRESH)
     held, = world.items("n-worker")
     assert held["state"]["tag"] in ("held", "unknown"), held
-    for hold in world.account()["holds"]:
+    for hold in world.holds():
         world.account(tag="release", id=hold["id"], reason=hold["reason"])
     worker = until(lambda: world.page("n-worker")["summary"].get("worker"), 20, lambda: world.page("n-worker"))
     world.do("end_worker", "n-worker", attempt_id=worker["attempt_id"])
@@ -660,7 +664,7 @@ def crash(world, count):
 
 
 def finish(world, session):
-    for hold in world.account()["holds"]:
+    for hold in world.holds():
         if hold["releasable"]:
             world.account(tag="release", id=hold["id"], reason=hold["reason"])
     leave(world, session)
@@ -677,7 +681,7 @@ def refusals(world, count):
         create(world, session, mode)
         count += 1
         until(lambda: world.requests() == count, 60, lambda: world.view(session))
-        holds = until(lambda: world.account()["holds"], 20, "no hold")
+        holds = until(lambda: world.holds(), 20, "no hold")
         assert reason in [h["reason"] for h in holds], (mode, holds)
         world.mode("normal")
         for _ in range(2):
@@ -686,11 +690,11 @@ def refusals(world, count):
                 body = world.command(text.pop("tag"), text.pop("session"), **text)
                 world.refused("/v1/commands", body)
             world.restart(FRESH)
-            assert reason in [h["reason"] for h in world.account()["holds"]], "a hold ended by itself"
+            assert reason in [h["reason"] for h in world.holds()], "a hold ended by itself"
         world.quiet(count, 3)
         done(f"T1 T2 T3 {mode}: one request, held as {reason} until a person acts")
         if reason == "login_rejected":
-            hold, = [h for h in world.account()["holds"] if h["reason"] == reason]
+            hold, = [h for h in world.holds() if h["reason"] == reason]
             assert not hold["releasable"]
             leave(world, session)
             break
@@ -737,6 +741,17 @@ def back(world, count):
     machine.wait(20)
     until(lambda: world.request("/healthz")["machine_away_since_ms"]["worker"], 20, "Machine still connected")
     assert not world.units() and not subprocess.run(["pgrep", "-f", str(content)]).stdout
+    # What the first service left open. Only a person settles it.
+    items = [hold for hold in world.account()["holds"] if hold["id"].startswith("earlier-")]
+    assert any("flight:turn-one" in item["reason"] for item in items), items
+    for item in items:
+        assert give()[0], "given back with an unsettled prompt of the first service"
+        code, text = world.local("release", item["id"], item["reason"])
+        assert code and "signed-in person" in text, text
+        assert give()[0], "a program settled it"
+        world.account(tag="release", id=item["id"], reason=item["reason"])
+    world.quiet(count, 3)
+    done("T12 an imported prompt with an unknown outcome waits for a person")
     code, text = give()
     assert not code, text
     done("T12 back only after the close, the stop of the Machine and the end of each worker")

@@ -1079,7 +1079,8 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     let proof = format!("cutover:{}", "a".repeat(64));
     hand(json!({"step":"disabled","proof":proof})).unwrap();
     hand(json!({"step":"turns_ended","proof":"reviewed"})).unwrap();
-    hand(json!({"step":"uncertain","items":[]})).unwrap();
+    let items = json!([{"session":"s","id":"flight:turn-one"}]);
+    hand(json!({"step":"uncertain","items":items})).unwrap();
     assert_eq!(
         hand(json!({"step":"recorded","carried":{"holds":[]}})),
         Err(Code::BAD_REQUEST)
@@ -1135,7 +1136,11 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     let view = tell("local", json!({"tag":"status"})).unwrap();
     assert!(view.login_confirmed && !view.holds.is_empty());
     assert!(!open());
-    for hold in view.holds {
+    let (earlier, holds): (Vec<_>, Vec<_>) = view
+        .holds
+        .into_iter()
+        .partition(|hold| hold.id.starts_with("earlier-"));
+    for hold in holds {
         let release = json!({"tag":"release","id":hold.id,"reason":hold.reason});
         assert_eq!(
             tell("local", release.clone()).err(),
@@ -1176,6 +1181,22 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     run("INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-a',1,1,'w')")?;
     assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "no proven exit");
     run("UPDATE service_runs SET exited=1")?;
+    // Nor while nobody looked at what the first service left open.
+    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "unsettled import");
+    let [open] = &earlier[..] else {
+        panic!("one earlier prompt")
+    };
+    assert!(open.releasable && open.reason.contains("flight:turn-one"));
+    let settle = json!({"tag":"release","id":open.id,"reason":open.reason});
+    assert_eq!(
+        tell("local", settle.clone()).err(),
+        Some(Code::FORBIDDEN),
+        "only a signed-in person"
+    );
+    assert_eq!(hand(back.clone()), Err(Code::CONFLICT));
+    let view = tell(person, settle.clone()).unwrap();
+    assert!(!view.holds.iter().any(|hold| hold.id == open.id));
+    assert_eq!(tell(person, settle).err(), Some(Code::CONFLICT), "once");
     hand(back).unwrap();
     let state = route.borrow().authority.state("scope").unwrap();
     assert_eq!(state.imported, None);

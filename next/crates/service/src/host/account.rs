@@ -6,6 +6,7 @@ use crate::{
 };
 use axum::{Extension, Json, Router, http::StatusCode as Code, routing::post};
 use machine_link::Gate;
+use sha2::{Digest, Sha256};
 use std::sync::Arc;
 use std::{
     fs,
@@ -23,6 +24,28 @@ fn checked(result: Result<ac::Answer, ac::Failed>) -> Result<(), Code> {
         Err(ac::Failed::Refused(_)) | Ok(_) => Err(Code::CONFLICT),
         Err(_) => Err(Code::SERVICE_UNAVAILABLE),
     }
+}
+
+/// Work of the first service whose outcome nobody knows. Each is shown as a
+/// restriction of its session, so a person settles it like any other one.
+/// Nothing is sent. The first few are shown, the others follow.
+fn earlier(state: &ac::State) -> impl Iterator<Item = (String, &str, &str)> {
+    state
+        .sessions
+        .iter()
+        .flat_map(|(session, it)| it.carried.iter().map(move |id| (session, id)))
+        .take(64)
+        .map(|(session, id)| {
+            let name = serde_json::json!([session, id]).to_string();
+            let name = format!("earlier-{:x}", Sha256::digest(name));
+            (name, session.as_str(), id.as_str())
+        })
+}
+
+fn earlier_reason(session: &str, id: &str) -> String {
+    format!(
+        "outcome of earlier work unknown, session {session}, item {id}. A release settles it and sends nothing"
+    )
 }
 
 impl Route {
@@ -72,16 +95,29 @@ impl Route {
             }
             Command::ReleaseHold(q) => {
                 let state = read()?;
-                let h = state
-                    .holds
-                    .iter()
-                    .find(|h| {
-                        h.id.to_string() == q.id
-                            && h.reason == q.reason
-                            && h.lift != ac::Lift::Login
-                    })
-                    .ok_or(Code::CONFLICT)?;
-                checked(auth.release(key, h.id, ac::By::Person))?;
+                if let Some((_, session, id)) = earlier(&state)
+                    .find(|(name, s, id)| *name == q.id && earlier_reason(s, id) == q.reason)
+                {
+                    // Number 0 is the first service. No attempt of this one has it.
+                    let report = ac::Report {
+                        session: session.into(),
+                        id: id.into(),
+                        number: 0,
+                        what: ac::Reported::Ended,
+                    };
+                    checked(auth.report(key, report))?;
+                } else {
+                    let h = state
+                        .holds
+                        .iter()
+                        .find(|h| {
+                            h.id.to_string() == q.id
+                                && h.reason == q.reason
+                                && h.lift != ac::Lift::Login
+                        })
+                        .ok_or(Code::CONFLICT)?;
+                    checked(auth.release(key, h.id, ac::By::Person))?;
+                }
             }
             Command::Handover(q) => {
                 let step: ac::Step =
@@ -113,6 +149,14 @@ impl Route {
             Command::BrakeSeen(_) => checked(auth.brake_seen(key, ac::By::Person))?,
         }
         let state = read()?;
+        let open: Vec<_> = earlier(&state)
+            .map(|(id, session, item)| AccountHold {
+                id,
+                reason: earlier_reason(session, item),
+                releasable: true,
+                group: None,
+            })
+            .collect();
         Ok(AccountView {
             login,
             owner: match state.owner {
@@ -142,6 +186,7 @@ impl Route {
                     releasable: false,
                     group: None,
                 }))
+                .chain(open)
                 .collect(),
         })
     }

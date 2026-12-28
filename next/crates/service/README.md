@@ -536,7 +536,10 @@ exactly its own record. `recorded` and `enabled` are refused without it, and
 `adopt` accepts only the imported login. The package of that login must stay
 installed on the Machine beside the present one. `given_back` is refused
 while the account is admitted, its Machine is connected, a worker has no
-recorded end or an outcome is unknown.
+recorded end or an outcome is unknown. That includes each imported item
+with an unknown outcome. It is listed with the restrictions of the account
+as `earlier-…`, and only the signed-in person settles it with **Release**.
+Nothing is sent again.
 
 **Before signing in again**, old Codex conversations remain readable but
 cannot resume with a changed login. Start a new session after changing it.
