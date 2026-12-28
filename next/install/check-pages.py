@@ -13,7 +13,7 @@ def check(root, joined):
     assert f'name="cowboy-web-build" content="cowboy-v{generation}"' in html
     assets, = re.findall(r'<script type="application/json" id="cowboy-boot-assets">(.*?)</script>', html)
     boot = json.loads(assets)
-    adapter, = re.findall(r'<script data-old="(?:on|off)"[^>]* src="(/assets/adapter-[a-f0-9]+.js)"></script>', html)
+    adapter, = re.findall(r'<script data-old="(?:on|off)"[^>]* src="(/assets/adapter-[a-f0-9]+.js)"[^>]*></script>', html)
     main, = set(re.findall(r'(?:src|data-main)="(/assets/main-[^"]+.js)"', html))
     assert main in boot and adapter in boot and (root / main[1:]).is_file()
     digest = hashlib.sha256((root / adapter[1:]).read_bytes()).hexdigest()

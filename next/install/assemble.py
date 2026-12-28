@@ -38,7 +38,20 @@ def assemble(base, adapter, output, generation, guard=None, earlier=()):
         # tag. A template never runs it.
         start = (Path(__file__).parent / "start-guard.js").read_text()
         startup = f"<template>{module}</template><script>{start}</script>"
-        startup += f'<script data-old="off" data-main="{main}" src="{path}"></script>'
+        # Nothing may hold back the first paint: no file of its own is waited for
+        # before the body. The guard asks for the large modules after this one.
+        startup += f'<script data-old="off" data-main="{main}" src="{path}" defer fetchpriority="high"></script>'
+        # WebKit can keep a page without text or picture blank while scripts are
+        # on their way. This picture is part of the page and shows nothing.
+        splash = '<div id="app-splash" class="boot-shell" aria-label="Loading" role="status">'
+        if html.count(splash) != 1:
+            raise ValueError("expected one loading screen")
+        blank = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'/%3E"
+        html = html.replace(splash, splash + f'<img alt="" src="{blank}" style="position:absolute;pointer-events:none">')
+        preloads = re.findall(r'<link rel="modulepreload"[^>]*>', html)
+        for link in preloads:
+            html = html.replace(link, "")
+        startup += f'<template id="start-modules">{"".join(preloads)}</template>'
         # The adapter waits for /v1/me. The main module's load listener can
         # therefore arrive too late to register the old-off fetch guard.
         startup += (
