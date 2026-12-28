@@ -241,6 +241,9 @@ class World:
         first = not (state / "enrolled").exists()
         if not (state / "state").exists():
             directory(state / "state")
+        # The user manager removes the runtime folder of a program that ended.
+        for left in ("broker", "usage"):
+            (state / left).unlink(missing_ok=True)
         args = [paths["machine"], "--no-browser", "--machine-id", name,
                 "--service-id", FIRST if name == "worker" else SERVICE,
                 "--socket", state / "broker", "--provider-usage-socket", state / "usage",
