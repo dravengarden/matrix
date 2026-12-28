@@ -30,7 +30,10 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
       : typeof state === "string" && state.includes(":")
         ? state.slice(state.indexOf(":") + 1)
         : undefined;
-  const refs = sessionRefs(message);
+  // The worker assigns this child name. Only the parent is a Matrix address.
+  const refs = message["type"] === "cancel_subagent" && session?.startsWith("n-")
+    ? sessionRefs({ ...message, subagent_session_id: undefined })
+    : sessionRefs(message);
   const side = session === undefined ? "old" : owner(session);
   const type = message["type"];
   // Without an old side the list is arranged here. The page keeps a change it could

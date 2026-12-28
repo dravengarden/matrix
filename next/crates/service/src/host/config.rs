@@ -27,9 +27,25 @@ pub struct Config {
     #[serde(default)]
     pub(super) activity: bool,
     #[serde(default)]
+    pub(super) worker_subagents: bool,
+    #[serde(default)]
     pub(super) side_questions: bool,
     #[serde(default)]
     pub(super) message_pins: bool,
+    #[serde(default)]
+    pub(super) message_document: bool,
+    #[serde(default)]
+    pub(super) conversation_pages: bool,
+    #[serde(default)]
+    pub(super) conversation_branches: bool,
+    #[serde(default)]
+    pub(super) work_tabs: bool,
+    #[serde(default)]
+    pub(super) documents: bool,
+    #[serde(default)]
+    pub(super) call_stop: bool,
+    #[serde(default)]
+    pub(super) call_clear: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,
@@ -211,6 +227,7 @@ impl Config {
             commands: self.slash_commands,
             usage: self.settings_usage,
             calls: self.call_view,
+            subagents: self.worker_subagents,
             answer_history: self.answer_history,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),

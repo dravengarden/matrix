@@ -1,3 +1,4 @@
+import { branches } from "./branches.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
@@ -148,9 +149,12 @@ type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "re
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
   readonly #actions: Actions;
+  #branches = false;
+  #observeChildren = false;
   readonly checkout: Checkout;
   readonly #folders: Folders;
   readonly #commands: Commands;
@@ -446,6 +450,8 @@ export class Matrix {
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
     this.#actions.reset(offered);
+    this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
+    this.#branches = record(offered) && offered["conversation_branches"] === true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
@@ -570,13 +576,23 @@ export class Matrix {
       event.prompt === undefined
         ? undefined
         : this.#sessions.get(session)?.notices.get(event.prompt);
-    return shown(
+    const result = shown(
       session,
       event,
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope" && result.envelope.kind === "update" &&
+        result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
+      const raw: unknown = JSON.parse(event.frame);
+      const frame = record(raw) ? raw["frame"] : undefined;
+      if (record(frame) && typeof frame["worker_epoch"] === "string" && typeof frame["runtime_seq"] === "number")
+        this.children.remember(session, result.envelope.update, {
+          worker: frame["worker_epoch"], sequence: frame["runtime_seq"], position: event.position,
+        });
+    }
+    return result;
   }
 
   async bootstrap(session: string): Promise<Json | undefined> {
@@ -593,6 +609,14 @@ export class Matrix {
       const row = this.#meta(history.summary);
       const options = this.#told(session);
       return {
+        // The window can omit children. Ask for any still active in the
+        // browser cache and leave stream reconciliation to the live line.
+        ...(this.#observeChildren ? {
+          subagent_state: {
+            session_id: session, epoch: history.summary.worker?.attempt_id ?? session,
+            incarnation: null, complete: false, watermark_seq: 0, items: [],
+          },
+        } : {}),
         messages: [
           { type: "snapshot", session_id: session, events, reached_start: reached },
           ...(options === undefined
@@ -641,7 +665,7 @@ export class Matrix {
     return {
       session_id: session,
       hops: lineage((id) => this.#actions.row(id), session),
-      branches: [],
+      branches: this.#branches ? branches(this.#actions.rows, session) : [],
     };
   }
   /** A page of the conversation before this session began, or undefined if it is not its own. */
@@ -797,6 +821,8 @@ export class Matrix {
 
   async #receive(session: string, message: Json): Promise<void> {
     switch (message["type"]) {
+      case "cancel_subagent":
+        return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
         return this.#submit(session, message);
       case "schedule_draft":

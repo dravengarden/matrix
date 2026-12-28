@@ -40,6 +40,7 @@ const hidden: ReadonlySet<string> = new Set([
   "cowboy_background_tasks",
   "cowboy_steering_result",
   "cowboy_worker_task_report",
+  "cowboy_subagent_event",
   "cowboy_native_cycle",
   "cowboy_uncertain_effect",
   "cowboy_cache_request_observed",
@@ -156,6 +157,7 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
         };
       }
       const update = { ...rawUpdate };
+      if (update["sessionUpdate"] === "cowboy_subagent") update["observedSeq"] = stored.position;
       // Store transcript/projection.rs strips Controller-only document
       // cards and stamps user echoes from the dispatch, never the worker.
       const own = update["_cowboy"];

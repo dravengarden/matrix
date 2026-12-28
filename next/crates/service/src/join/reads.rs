@@ -57,6 +57,7 @@ pub(super) fn index(
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
     activity::index(tx, session, worker, seq)?;
+    observations::index(tx, session, worker, seq)?;
     Ok(())
 }
 pub(super) fn advance(

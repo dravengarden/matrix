@@ -85,6 +85,9 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn observe_subagents(&self, _session: &Session) -> bool {
+        false
+    }
     fn side_result(
         &self,
         _session: &str,

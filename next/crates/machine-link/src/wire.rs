@@ -130,7 +130,7 @@ pub fn command(
                     expected_worker_epoch: Some(worker_epoch),
                     trace: None,
                     echo_artifacts: false,
-                    observe_subagents: false,
+                    observe_subagents: ledger.observe_subagents(&stream.binding),
                     acknowledged_uncertain_sequence: None,
                 }
             }

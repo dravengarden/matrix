@@ -52,6 +52,7 @@ const modes = [
 ];
 /** Offers for every session alike which the page reads by the same name. */
 const wide = ["info", "hibernate", "mute", "folders", "fork"];
+const area = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -410,6 +411,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
+      ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -723,6 +725,28 @@ const cases: Readonly<
     await page.reload();
     await until("draft restored", async () => (await body()).includes("packed"));
     assert.deepEqual(prompts(), []);
+  },
+  async workArea(context, url, phone) {
+    const keys = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
+    const page = await opened(context, url, phone, [...keys, "tree", "fork"]);
+    await page.waitForFunction(keys => keys.every(key => Reflect.get(globalThis, "matrixOffers")?.[key] === true), keys);
+    if (phone) {
+      await settings(page, true);
+      await page.getByRole("button", { name: "Expand queue and view" }).click();
+      const toggle = page.getByText("Page view", { exact: true }).locator("../..").locator("input");
+      await toggle.click();
+      assert(await toggle.isChecked());
+    } else {
+      await page.getByRole("button", { name: "Switch to Explore view" }).first().click();
+      await page.getByRole("button", { name: "Switch to History view" }).first().click();
+      await page.locator("[data-desktop-branch-switcher]").first().click();
+      await page.getByLabel("Branches & lineage").first().waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: /^New work tab/ }).first().click();
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: /^Plan/ }).first().click();
+      await page.getByText("README.md", { exact: true }).filter({ visible: true }).first().waitFor();
+    }
+    if (results) await page.screenshot({ path: join(results, phone ? "work-phone.png" : "work-desktop.png") });
   },
   async settings(context, url, phone) {
     const page = await opened(context, url, phone, ["settings"]);

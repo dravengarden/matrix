@@ -3,7 +3,12 @@ use super::*;
 async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
-    v[feature] = json!(true);
+    for flag in feature.split(',') {
+        v[flag] = json!(true);
+    }
+    if feature == "message_pins" {
+        v["documents"] = json!(true);
+    }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;
@@ -13,6 +18,10 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     reply(&mut ws, id, "/worktrees/n-a", true).await?;
     let mut start = workers::next(&mut ws, "ensure_session").await?;
     let prompt = workers::ready(&mut ws, &start, "w").await?;
+    assert_eq!(
+        prompt["observe_subagents"] == true,
+        v["worker_subagents"] == true
+    );
     start["prompt_id"] = prompt["command_id"].clone();
     Ok((host, ws, start))
 }
@@ -175,7 +184,119 @@ async fn pin_completed_reply_once() -> Result<()> {
     assert_eq!(post(&host, "/v1/pins", req).await?.1, detail);
     let key = json!({"id":serde_json::from_str::<Value>(&detail)?["doc"]["id"]});
     assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, detail);
+    let (_, list) = post(&host, "/v1/documents", json!({"trashed":false})).await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&list)?["docs"][0]["id"],
+        key["id"]
+    );
     assert_eq!(post(&host, "/v1/pins/remove", key.clone()).await?.0, 200);
     assert_eq!(post(&host, "/v1/pins/read", key).await?.0, 409);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, _) = start(root.path(), "worker_subagents,activity").await?;
+    for (seq, state) in [(2, "running"), (3, "completed")] {
+        event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Check files","state":state}})).await?;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, body) = post(&host, "/v1/activity", json!({"session":"n-a"}))
+                    .await
+                    .unwrap();
+                if let Ok(v) = serde_json::from_str::<Value>(&body)
+                    && v["position"] == seq
+                {
+                    let (code, answer) = post(
+                        &host,
+                        "/v1/children/lookup",
+                        json!({"session":"n-a","ids":["child"]}),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(code, 200);
+                    if !answer.contains(state)
+                        || body.contains("Check files") != (state == "running")
+                    {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        continue;
+                    }
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await?;
+    }
+    event(&mut ws, 4, json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent_event","childSessionId":"child","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child only"}}}})).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (code, page) = post(
+                &host,
+                "/v1/children/read",
+                json!({"session":"n-a","child":"child"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200);
+            if page.contains("child only") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    let (code, _) = post(
+        &host,
+        "/v1/children/read",
+        json!({"session":"n-foreign","child":"child"}),
+    )
+    .await?;
+    assert_eq!(code, 409);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn observing_children_alone_never_authorizes_terminal_control() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, _) = start(root.path(), "worker_subagents").await?;
+    event(&mut ws,2,json!({"event":"update","update":{"sessionUpdate":"cowboy_worker_task_report","report":{"owner":"owner","source":"native_acp","fresh":true,"tasks":[{"task_id":"t","entity_type":"terminal","status":"running","title":"Compile","assignment_generation":42,"can_cancel_terminal":true}]}}})).await?;
+    event(&mut ws,3,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Read","state":"running"}})).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (code, page) = post(
+                &host,
+                "/v1/children/lookup",
+                json!({"session":"n-a","ids":["child"]}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200);
+            if page.contains("Read") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        post(&host, "/v1/activity", json!({"session":"n-a"}))
+            .await?
+            .0,
+        404
+    );
+    let req = json!({"session":"n-a","operation":"stop-1","worker":"w","position":2,"slot":0});
+    assert_eq!(post(&host, "/v1/activity/stop", req).await?.0, 409);
+    assert!(
+        timeout(
+            Duration::from_millis(300),
+            workers::next(&mut ws, "cancel_acp_terminal")
+        )
+        .await
+        .is_err()
+    );
     host.stop().await
 }

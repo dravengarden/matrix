@@ -391,11 +391,40 @@ fn choices(
     if cfg.settings_usage {
         list["settings_usage"] = json!(true);
     }
+    if cfg.message_document {
+        list["message_document"] = json!(true);
+    }
+    if cfg.conversation_pages {
+        list["conversation_pages"] = json!(true);
+    }
+    if cfg.conversation_branches {
+        list["conversation_branches"] = json!(true);
+    }
+    if cfg.work_tabs {
+        list["work_tabs"] = json!(true);
+    }
+    if cfg.documents && cfg.message_pins {
+        list["documents"] = json!(true);
+    }
+    if cfg.call_stop
+        && cfg.call_view
+        && cfg
+            .agent_calls
+            .is_some_and(|p| p.mode != super::calls::Mode::List)
+    {
+        list["call_stop"] = json!(true);
+    }
+    if cfg.call_clear && cfg.call_view {
+        list["call_clear"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }
     if cfg.side_questions {
         list["side_questions"] = json!(true);
+    }
+    if cfg.worker_subagents {
+        list["worker_subagents"] = json!(true);
     }
     if cfg.activity {
         list["activity"] = json!(true);

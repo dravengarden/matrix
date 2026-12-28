@@ -1,3 +1,6 @@
+import { dismissPath, dismissInput } from "./callVisibility.ts";
+import { stopPath } from "./callStop.ts";
+import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
 // family's policy. Only two exact conversation reads, the file names, the
 // reads of a checkout and those of calls have a translation.
@@ -120,6 +123,12 @@ export async function inspect(req: Request): Promise<Destination> {
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (dismissPath(path))
+      return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
+    if (stopPath(path))
+      return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
+    const child = childPath(path);
+    if (child !== undefined) return child === req.method ? "new" : "refused";
     if (checkoutRead(path) !== undefined || callRead(path) !== undefined)
       return req.method === "GET" ? "new" : "refused";
     const kind = classify(path);

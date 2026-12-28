@@ -291,3 +291,17 @@ model LinkTable {
   weak: LinkStep; ordinary: LinkStep; fast: LinkStep;
   weak_ms: Count; fast_ms: Count; weak_bps: Count; fast_bps: Count;
 }
+model DocumentRead { trashed: CallFlag; before?: Count; }
+model DocumentList { docs: PinRows; before?: Count; }
+
+alias ChildNames = List<Detail, 200>;
+model ChildLookup { session: Id; ids: ChildNames; }
+model ChildRead { session: Id; child: Detail; before?: Count; after?: Count; }
+model ChildEvent { position: Count; changed: Count; worker: Detail; sequence: Count; data: FrameText; }
+alias ChildEvents = List<ChildEvent, 200>;
+model ChildPage { events: ChildEvents; more: CallFlag; }
+model PersonStop { session: Id; call: Id; operation: Id; }
+alias VisibilityIds = List<Id, 100>;
+model VisibilityRead { session: Id; call_ids: VisibilityIds; }
+model PersonDismiss { session: Id; operation: Id; call_ids: VisibilityIds; dismissed: CallFlag; }
+model VisibilityResult { call_ids: VisibilityIds; }

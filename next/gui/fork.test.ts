@@ -142,3 +142,19 @@ test("forking follows its offer and only the paths of a new session", async () =
   expect(await ask("n-a/lineage/n-b/history?before_seq=x")).toBe("refused");
   expect(await ask("sess-a/lineage")).toBe("old");
 });
+
+test("lineage names children before siblings and excludes unrelated sessions", async () => {
+  const copied = (id: string, session: string) => row(id, { forked: { session, before: 2 } });
+  const { it } = service([
+    row("n-a"), copied("n-b", "n-a"), { ...copied("n-c", "n-a"), trashed_ms: 7 },
+    copied("n-d", "n-b"), row("n-other"),
+  ]);
+  const line = new Matrix(it);
+  await line.connect(() => {});
+  expect(line.lineage("n-b")["branches"]).toEqual([]);
+  await line.connect(() => {}, { conversation_branches: true });
+  expect(line.lineage("n-b")["branches"]).toMatchObject([
+    { session_id: "n-d", relation: "child", trashed: false },
+    { session_id: "n-c", relation: "sibling", trashed: true },
+  ]);
+});

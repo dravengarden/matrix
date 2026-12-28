@@ -21,7 +21,17 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type WorkAreaOffer =
+  | "message_document"
+  | "conversation_pages"
+  | "conversation_branches"
+  | "work_tabs"
+  | "documents"
+  | "worker_subagents"
+  | "call_stop"
+  | "call_clear"
+  | never;
+type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer | WorkAreaOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -77,26 +87,27 @@ export const SERVICE_RULES = {
   },
   "session.signIn": session,
   "session.providerUpdate": session,
-  // The calls of the session: each one opens, none can be stopped or cleared.
+  // Call actions have separate offers from the read-only list.
   "session.subagents": { scope: "session", offer: "calls" },
-  "call.stop": session,
-  "call.clear": session,
+  "call.stop": { scope: "session", offer: "call_stop" },
+  "call.clear": { scope: "session", offer: "call_clear" },
   // Beside the conversation: files and changes, the other kinds of tab are held.
   "session.workTabs": { scope: "session", offer: "workTabs" },
   // The code screen of a phone, which shows files and changes but no calls.
   "session.code": { scope: "session", offer: "code" },
   "session.files": { scope: "session", offer: "tree" },
   "session.changes": { scope: "session", offer: "changes" },
-  "session.otherTabs": session,
+  "session.otherTabs": { scope: "session", offer: "work_tabs" },
+  "session.terminal": session,
   "session.review": session,
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
   "message.fork": { scope: "session", offer: "fork" },
-  "message.document": session,
+  "message.document": { scope: "session", offer: "message_document" },
   "message.pin": { scope: "session", offer: "message_pins" },
-  "conversation.branches": session,
-  "conversation.pages": session,
+  "conversation.branches": { scope: "session", offer: "conversation_branches" },
+  "conversation.pages": { scope: "session", offer: "conversation_pages" },
   // One row of the session list
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
@@ -115,7 +126,7 @@ export const SERVICE_RULES = {
   "page.trash": { scope: "page", offer: "trash" },
   "page.emptyTrash": page,
   "page.browsers": page,
-  "page.documents": page,
+  "page.documents": { scope: "page", offer: "documents" },
   "page.drafts": page,
   "page.undo": page,
   "page.evals": page,
@@ -139,6 +150,9 @@ export type ServiceFunction = keyof typeof SERVICE_RULES;
 
 /** The function behind one kind of tab beside the conversation. */
 export function tabFunction(surface: { readonly kind: string; readonly itemId?: string }): ServiceFunction {
+  if (surface.kind === "terminal") return "session.terminal";
+  if (surface.kind === "draft") return "composer.drafts";
+  if (surface.kind === "pinned_doc") return "page.documents";
   if (surface.kind === "review")
     return surface.itemId?.startsWith("file:") ? "session.files" : "session.changes";
   if (surface.kind === "doc" && surface.itemId?.startsWith("message:")) return "message.document";
@@ -152,7 +166,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key === "work_tabs" || key === "documents" || key === "worker_subagents" || key === "call_stop" || key === "call_clear" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -186,7 +200,9 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (fn === "composer.activity" && offers?.next_calls) return undefined;
+  if (fn === "session.otherTabs" && !offers?.next_tree) return SERVICE_LATER;
+  if (fn === "session.subagents" && pageOffered("worker_subagents")) return undefined;
+  if (fn === "composer.activity" && offers && (offers.next_calls || pageOffered("worker_subagents") || pageOffered("conversation_branches"))) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
     if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;

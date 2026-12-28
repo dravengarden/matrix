@@ -1,6 +1,7 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod activity;
+mod call_stop;
 mod calls;
 mod checkout;
 mod config;
@@ -129,10 +130,14 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.upload_routes())
         .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
+        .merge(call_stop::routes(cfg, service.clone()))
+        .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
         .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))
         .merge(service.library_routes(cfg.draft_library))
+        .merge(service.child_routes(cfg.worker_subagents))
+        .merge(service.document_routes(cfg.documents && cfg.message_pins))
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)
