@@ -2,6 +2,7 @@
 // A session belongs to one side for good, and its ID says which.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { namesNew, sessionRefs } from "./paths.ts";
+import { listMessage } from "./sessionList.ts";
 import { arranges } from "./folders.ts";
 import { LATER } from "./held.ts";
 import type { Json } from "./wire.ts";
@@ -40,7 +41,7 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
   // not send and offers it again under the same ID on its next line.
   if (type === "sync" && typeof state === "string" && state.startsWith("mobile-review:n-") &&
       named === undefined && up.has("new")) return {tag:"to",side:"new"};
-  if (alone && arranges(message))
+  if (alone && (arranges(message) || listMessage(message)))
     return up.has("new")
       ? { tag: "to", side: "new" }
       : {

@@ -191,7 +191,12 @@ export function machines(raw: unknown): Json[] {
     }],
     plugins: [],
     ...extensionInventory(raw, name),
-    ...(record(raw) && raw["fork"] === true ? { capabilities: { native_fork: true } } : {}),
+    ...(record(raw) && (raw["fork"] === true || raw["hibernate"] === true)
+      ? { capabilities: {
+          ...(raw["fork"] === true ? { native_fork: true } : {}),
+          ...(raw["hibernate"] === true ? { hibernation: true } : {}),
+        } }
+      : {}),
     capacity: { max_sessions: row?.maximum ?? 0, draining: false },
     active_sessions: row?.used ?? 0,
   });});

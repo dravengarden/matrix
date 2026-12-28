@@ -1,3 +1,4 @@
+import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
 import { projectChecks } from "./checks.ts";
@@ -21,8 +22,7 @@ import { accountActionForPerson, settings, settingsOffers } from "./settings.ts"
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
-import { side } from "./side.ts";
-import { activity } from "./activity.ts";
+import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
@@ -486,6 +486,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "new": {
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (taskMethod(decodeURIComponent(url.pathname))) {
+        if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
+        const report = await tasks(req, call, matrix.children);
+        if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
+          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+        return report;
+      }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
@@ -504,6 +511,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "hibernate") {
+        if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
+        const result = await matrix.manage(session, { kind: "hibernate" });
+        return result.state === "done"
+          ? new Response(null, { status: 204 })
+          : no(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+      }
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
@@ -517,6 +531,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
       }
       try {
+        const page = pageRequest(parts.join("/"), url.searchParams);
+        if (page) {
+          if (!record(choice) || choice["conversation_pages"] !== true) return no("Pages unavailable", 409);
+          const answer = await matrix.pages(page, req.signal);
+          return answer ? Response.json(answer) : no("Question unavailable", 404);
+        }
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
@@ -536,8 +556,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixActivity: activity(call) });
-Object.assign(globalThis, { matrixSide: side(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
