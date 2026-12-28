@@ -33,3 +33,13 @@ test("the picker binds an exact revision to the advertised account and options",
   ).toBeUndefined();
   expect(JSON.stringify(options(raw, []))).toContain('"accounts":[{"id":"a"');
 });
+
+test("profile placement matches the account scope independently of sign-in aliases", () => {
+  const login = { ...raw, session_login: true };
+  const q = { agent_id: agent.id, agent_revision: 3, cwd: "p", machine_id: "m" };
+  expect(placement(login, JSON.stringify(q))["ready"]).toBe(true);
+  expect(agents(login)[0]?.["account_id"]).toBe("a");
+  const alias = { ...agent, account_id: "bound-a" };
+  expect(agents({ ...login, agent_profiles: [alias] })[0]?.["usable"]).toBe(false);
+  expect(agents({ ...login, agent_profiles: undefined })[0]?.["account_id"]).toBe("bound-a");
+});
