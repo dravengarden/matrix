@@ -92,6 +92,8 @@ let rate: number | undefined;
 let free = 0;
 /** The connection is cut when the page asks for one of these files. */
 let cutAt: { readonly file: RegExp; times: number; readonly after: number } | undefined;
+/** These files get no answer, or an error, for a number of times. */
+let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" } | undefined;
 let unreachable = false;
 /** The line is cut, and what is asked over it never gets an answer. */
 let hanging = false;
@@ -455,6 +457,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   const file = path === "/" ? "/index.html" : normalize(path);
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
+  if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
+    gap.times--;
+    if (gap.how === "refused") reply.writeHead(503).end();
+    return;
+  }
   if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
     cutAt.times--;
     pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
@@ -542,8 +549,8 @@ async function send(page: Page, phone: boolean, timeout: number): Promise<void> 
 /** The button of the form, with its keys on a desktop. */
 const START = /^Start/;
 const prompts = (): Json[] => commands.filter((row) => row["tag"] === "prompt");
-async function until(what: string, check: () => boolean | Promise<boolean>): Promise<void> {
-  const end = Date.now() + (slow === undefined ? 15_000 : 45_000);
+async function until(what: string, check: () => boolean | Promise<boolean>, within = slow === undefined ? 15_000 : 45_000): Promise<void> {
+  const end = Date.now() + within;
   while (!(await check())) {
     if (Date.now() > end) throw new Error("timeout: " + what);
     await pause(50);
@@ -820,6 +827,50 @@ const cases: Readonly<
   thinPart: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 1, after: 2500 }),
   thinAway: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 3, after: 0 }),
   thinStart: (...it) => install(...it, { file: /^\/assets\/(main|adapter)-/, times: 2, after: 0 }, true),
+  // The files that draw Markdown are late. The conversation keeps its bubbles,
+  // wraps and has the reading font from its first moment, and the files are
+  // asked for again without a reload.
+  textLate: (...it) => reads(...it, undefined),
+  textStyle: (...it) => reads(...it, { file: /MarkdownImpl-.*css$/, times: 1, how: "silent" }),
+  textSilent: (...it) => reads(...it, { file: /MarkdownImpl-.*js$/, times: 1, how: "silent" }),
+  textRefused: (...it) => reads(...it, { file: /\/markdown-/, times: 7, how: "refused" }),
+  // The first opening after an update has the files already.
+  async textUpdate(context, url, phone) {
+    if (before === undefined) return;
+    const page = await old(context, url, phone);
+    sessions.set("n-second", [spoken]);
+    rate = 100_000;
+    renew();
+    const build = await version();
+    await until("the new page is stored", () => page.evaluate(async (build) => {
+      // The worker of the release before stores it under its own name.
+      for (const name of await caches.keys())
+        if (name.endsWith("-shell") && (await (await (await caches.open(name)).match("/"))?.text())?.includes(build)) return true;
+      return false;
+    }, build).catch(() => false), 120_000);
+    gap = { file: /^\/assets\//, times: 1000, how: "silent" };
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    assert(await looks(page, 20_000) < 3000, "plain text for too long");
+    assert(await runs(page, newest));
+  },
+  // A picture of the last screen is not taken from a conversation without its look.
+  async textPicture(context, url, phone) {
+    // The editor of a desktop has the focus, and no picture is taken then.
+    if (!phone) return;
+    start([]);
+    sessions.set("n-second", [spoken]);
+    gap = { file: /\/(MarkdownImpl|markdown)-.*js$/, times: 1000, how: "silent" };
+    const page = context.pages()[0] ?? (await context.newPage());
+    const picture = () => page.evaluate(async () =>
+      (await (await caches.open("cowboy-boot-snapshot-v1")).match("/__boot/snapshot.json"))?.text());
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    await page.locator("[data-markdown-fallback]", { hasText: "Reply with" }).first().waitFor();
+    await pause(9000);
+    assert.doesNotMatch(String(await picture()), /data-markdown-fallback/, "a picture of plain text");
+    gap = undefined;
+    await until("a picture of the conversation", async () => (await picture())?.includes("Reply with one short") === true, 90_000);
+    assert.doesNotMatch(String(await picture()), /data-markdown-fallback/);
+  },
   // A stored app keeps its text over a new release, reloads and cuts.
   async thinUpdate(context, url, phone) {
     if (before === undefined) return;
@@ -1674,6 +1725,63 @@ function renew(): void {
   for (const watcher of pages) watcher.end();
 }
 
+const spoken: Prompt = {
+  operation: "c-spoken",
+  text: "Reply with one short sentence: say hello and remember the **word** cobalt, please.",
+};
+const version = async (): Promise<string> =>
+  /name="cowboy-web-build" content="([^"]+)"/.exec(await readFile(join(newest, "index.html"), "utf8"))?.[1] ?? "";
+/** Watches the prompt until it is Markdown. It never loses its bubble, its wrap
+ *  or the reading font meanwhile. Tells how long it was source text. */
+async function looks(page: Page, within: number): Promise<number> {
+  let since: number | undefined;
+  const fonts = new Set<string>();
+  const end = Date.now() + within;
+  for (;;) {
+    const seen = await page.evaluate(() => {
+      const root = document.getElementById("root");
+      if (!root) return undefined;
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      while (walk.nextNode()) {
+        const at = walk.currentNode.parentElement;
+        if (!at || !walk.currentNode.textContent?.startsWith("Reply with one short")) continue;
+        const { whiteSpace, fontFamily } = getComputedStyle(at);
+        let bubble = false;
+        for (let up: Element | null = at; up && up !== root; up = up.parentElement)
+          bubble ||= parseFloat(getComputedStyle(up).borderTopLeftRadius) > 0;
+        const plain = at.closest("[data-markdown-fallback]") !== null;
+        return { plain, fontFamily, look: { bubble, wraps: whiteSpace !== "pre" } };
+      }
+      return undefined;
+    }).catch(() => undefined);
+    if (seen) {
+      since ??= Date.now();
+      assert.deepEqual(seen.look, { bubble: true, wraps: true }, "the look of the conversation");
+      fonts.add(seen.fontFamily);
+      if (!seen.plain) {
+        assert.equal(fonts.size, 1, "the reading font: " + [...fonts].join(" | "));
+        return Date.now() - since;
+      }
+    }
+    assert(Date.now() < end, "still plain text");
+    await pause(40);
+  }
+}
+/** A new installation on a thin line, with a conversation that is shown first. */
+async function reads(context: BrowserContext, url: string, phone: boolean, missing: typeof gap): Promise<void> {
+  start([]);
+  sessions.set("n-second", [spoken]);
+  rate = 100_000;
+  gap = missing && { ...missing };
+  const page = context.pages()[0] ?? (await context.newPage());
+  let loads = 0;
+  page.on("domcontentloaded", () => loads++);
+  await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+  const plain = await looks(page, 150_000);
+  console.log(`   plain text for ${String(plain)} ms`);
+  assert.equal(gap?.times ?? 0, 0, "the file was missed");
+  assert.equal(loads, 1, "no reload");
+}
 async function install(
   context: BrowserContext,
   url: string,
@@ -1879,6 +1987,7 @@ async function opened(
 function start(offered: readonly string[]): void {
   rate = undefined;
   cutAt = undefined;
+  gap = undefined;
   offers = new Set(offered);
   chosenModes.clear();
   titles.clear();
