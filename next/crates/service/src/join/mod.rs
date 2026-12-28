@@ -484,6 +484,12 @@ impl Joined {
                         {
                             body["defer"] = json!(epoch);
                             None
+                        } else if notice.is_none()
+                            && c.after_stop.is_none()
+                            && let Some(epoch) = self.held_epoch(session, reg)?
+                        {
+                            body["defer"] = json!(epoch);
+                            None
                         } else {
                             self.restart_gate(session, reg)?
                         }

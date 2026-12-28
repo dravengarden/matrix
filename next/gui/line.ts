@@ -45,6 +45,16 @@ const waitingApproval = (item: T_Entry): T_Approval | undefined => {
     ? item.state.reason
     : undefined;
 };
+/**
+ * The service names a question by a token. An ID that is no token, such as one
+ * in JSON quotes, is named by its digest: the same rule as `question_key` there.
+ */
+export const questionKey = async (raw: unknown): Promise<string | undefined> => {
+  if (typeof raw !== "string") return undefined;
+  if (/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$/.test(raw) && !raw.startsWith("acp-")) return raw;
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
+  return "acp-" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+};
 /** The most characters the service takes as the content of a form. */
 const ANSWER_LIMIT = 8192;
 /** The GUI puts the content of a form behind its option, the service takes it apart. */
@@ -603,8 +613,9 @@ export class Matrix {
         return;
       }
       case "permission": {
+        const key = await questionKey(message["request_id"]);
         const matches = this.#known(session).record?.items.filter(
-          (entry) => waitingApproval(entry)?.request === message["request_id"],
+          (entry) => waitingApproval(entry)?.request === key,
         );
         const item = matches?.length === 1 ? matches[0] : undefined;
         const question = item === undefined ? undefined : waitingApproval(item);

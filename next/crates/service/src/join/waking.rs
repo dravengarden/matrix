@@ -48,6 +48,33 @@ pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
 }
 
 impl Joined {
+    /// While its account or usage group is on hold, a prompt stays in the
+    /// queue. Handed to the worker's writer, it would keep the worker, and
+    /// with it the place another group could use.
+    pub(super) fn held_epoch(&self, s: &str, reg: &Registration) -> Result<Option<u64>> {
+        if !matches!((self.gate)(s), StartGate::AccountHold) || !self.host_idle(reg) {
+            return Ok(None);
+        }
+        let Some(turn) = self.db.read(&key(s), None)? else {
+            return Ok(None);
+        };
+        let state: Value = serde_json::from_str(&turn.proposal.state)?;
+        let c = &state["cursor"];
+        let idle = c["phase"] == "ready"
+            || (c["phase"] == "cold"
+                && state["normal_idle"] == true
+                && self.db.read_with(|tx| Self::confirmed_idle(tx, s))?);
+        Ok(
+            (idle && c["stopped"] != true && c["current"].is_null() && state["restored"] != true)
+                .then(|| c["epoch"].as_u64())
+                .flatten(),
+        )
+    }
+    /// The queue waits for the release only, and its wake is stored.
+    pub(super) fn parked(&self, s: &str) -> Result<bool> {
+        Ok(matches!((self.gate)(s), StartGate::AccountHold)
+            && self.db.read_with(|tx| pending(tx, s))?.is_some())
+    }
     pub(super) async fn wake_queues(&self) -> Result<()> {
         let queues = self.db.read_with(|tx| {
             let mut stmt = tx.prepare("SELECT session,epoch FROM service_idle_queue")?;
