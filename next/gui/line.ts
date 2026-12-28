@@ -48,6 +48,7 @@ import {
   priorEdges,
 } from "./wire.ts";
 
+const WRONG_TARGET = "Check the open conversation. Nothing was sent.";
 type Send = (message: Json) => void;
 /** The drafts at one count of their changes, with the rows the GUI has of them. */
 interface Drafts {
@@ -1310,6 +1311,7 @@ export class Matrix {
         text,
         operation,
         this.#receipts ?? window.localStorage,
+        this.canSubmit,
       );
     } catch {
       return { state: "unclear", reason: "Could not confirm Steer. Keep the text." };
@@ -1319,6 +1321,8 @@ export class Matrix {
   async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const { record, drafts } = this.#known(session);
+    if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
+      return { state: "refused", reason: WRONG_TARGET };
     const result = await editQueue(this.#service, session, record, edit, drafts.items);
     await this.changed(session).catch(() => undefined);
     return result;
@@ -1328,7 +1332,7 @@ export class Matrix {
     const known = this.#known(session);
     return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
       this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
-      known.record?.queue?.editing, this.#actions.deliveryPolicy);
+      known.record?.queue?.editing, this.#actions.deliveryPolicy, this.canSubmit);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
@@ -1459,6 +1463,8 @@ export class Matrix {
         return reject("Account on hold. Check the account before retrying.");
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
+      if ((edit?.kind === "send_draft" || edit?.kind === "send_now") && this.canSubmit?.(session) === false)
+        return reject(WRONG_TARGET);
       if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
       const result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
         if (typeof cmid === "string") {
@@ -1505,6 +1511,8 @@ export class Matrix {
     });
   }
 
+  canSubmit?: (session: string) => boolean;
+
   async #submit(session: string, message: Json): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
@@ -1527,6 +1535,8 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    if (!sent() && this.canSubmit?.(session) === false)
+      return reject(WRONG_TARGET);
     if (!sent() && this.#actions.row(session)?.holds?.length)
       return reject("Account on hold. Check the account before retrying.");
     if (!sent() && front && !this.#actions.sendFirst)
@@ -1575,6 +1585,8 @@ export class Matrix {
         }
     }
     const already = sent();
+    // The conversation may have changed while preparing attachments.
+    if (!already && this.canSubmit?.(session) === false) return reject(WRONG_TARGET);
     if (!already) {
       storage?.setItem(key, "1");
       this.#posted.add(key);

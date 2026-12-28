@@ -182,6 +182,7 @@ export class Actions {
     text: string,
     operation: string,
     storage: Receipts,
+    canSubmit?: (session: string) => boolean,
   ): Promise<Outcome> {
     const key = "matrix.steer." + JSON.stringify([session, operation]);
     const unclear = {
@@ -192,6 +193,7 @@ export class Actions {
     if (!seen) {
       if (
         !session.startsWith("n-") ||
+        canSubmit?.(session) === false ||
         this.#rows.get(session)?.steer?.prompt !== prompt ||
         text.trim() === "" ||
         text.trimStart().startsWith("/")

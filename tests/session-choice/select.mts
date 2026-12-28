@@ -2,6 +2,7 @@
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
 import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
+import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -39,6 +40,8 @@ let commands: Json[] = [];
 const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
+// Release the list only after the attempted press, even on a slow browser.
+let listGate: PromiseWithResolvers<void> | undefined;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
@@ -244,6 +247,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   if (asked["tag"] === "list") {
     // Read before the wait: a held answer is also an old one.
     const rows = [...sessions.keys()].map(summary);
+    await listGate?.promise;
     await pause(held);
     return [200, { tag: "listing", sessions: rows }];
   }
@@ -1537,11 +1541,111 @@ const cases: Readonly<
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id);
   },
+  async notificationTarget(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-notified";
+    sessions.set(id, []);
+    listGate = Promise.withResolvers<void>();
+    commands = [];
+    // Let the installed notification handler choose the address of an existing tab.
+    let click: ((event: unknown) => void) | undefined;
+    let navigation: Promise<void> | undefined;
+    const client = {
+      navigate: async (target: string) => {
+        await page.goto(target);
+        return { focus: () => page.bringToFront() };
+      },
+    };
+    runInNewContext(await readFile(new URL("../../next/gui/push-worker.js", import.meta.url), "utf8"), {
+      URL,
+      self: {
+        location: new URL(url),
+        clients: { matchAll: () => [client] },
+        addEventListener(type: string, handler: (event: unknown) => void) {
+          if (type === "notificationclick") click = handler;
+        },
+      },
+    });
+    assert(click);
+    click({
+      notification: { data: { sessionId: id }, close() {} },
+      stopImmediatePropagation() {},
+      waitUntil(work: Promise<void>) { navigation = work; },
+    });
+    assert(navigation);
+    await navigation;
+    await settle(page, phone, id);
+  },
+  async quickTarget(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const pick = async (id: string) => {
+      if (phone) await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+      await rowOf(page, id).click();
+    };
+    const first = await open(page);
+    await type(page, phone, "first draft");
+    const other = first === "n-second" ? "n-first" : "n-second";
+    await pick(other);
+    await pick("n-third");
+    await destination(page, phone, "n-third");
+    assert(!(await read(page, phone))?.includes("first draft"));
+    await type(page, phone, "third only");
+    await said(page, phone, "third only");
+    await pick(first);
+    await destination(page, phone, first);
+    await until("first draft", async () => await read(page, phone) === "first draft");
+    assert.deepEqual(prompts().map(row => row["session"]), ["n-third"]);
+  },
+  async trashedTarget(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash"]);
+    const id = await open(page);
+    const draft = "written before Trash";
+    await type(page, phone, draft);
+    move(id);
+    const update = () => {
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    };
+    update();
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor({ state: "hidden" });
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    assert(!(await read(page, phone))?.includes(draft));
+    await send(page, phone, 400);
+    assert.deepEqual(prompts(), []);
+    trashed.delete(id);
+    update();
+    if (phone) await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+    await rowOf(page, id).click();
+    await destination(page, phone, id);
+    await until("draft after restore", async () => await read(page, phone) === draft);
+    await said(page, phone, draft);
+    assert.deepEqual(prompts().map(row => row["session"]), [id]);
+  },
+  async removedTarget(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = await open(page);
+    const text = "draft after removal";
+    await type(page, phone, text);
+    sessions.delete(id);
+    for (const watcher of pages) watcher.write("{}\n");
+    const button = sendControl(page, phone);
+    await until("Send off after removal", () => button.isDisabled());
+    await send(page, phone, 500);
+    await page.keyboard.press("Control+Enter");
+    await pause(400);
+    assert.deepEqual(prompts(), []);
+    assert.equal(await read(page, phone), text);
+    sessions.set(id, []);
+    for (const watcher of pages) watcher.write("{}\n");
+    await destination(page, phone, id);
+    await until("Send after recovery", () => button.isEnabled());
+    await said(page, phone, text);
+    assert.equal(prompts()[0]?.["session"], id);
+  },
   async link(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = "n-elsewhere";
     sessions.set(id, []);
-    held = 2500;
+    listGate = Promise.withResolvers<void>();
     commands = [];
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
@@ -1778,7 +1882,7 @@ const cases: Readonly<
     const page = await opened(context, url, phone);
     const id = "n-elsewhere";
     sessions.set(id, []);
-    held = 2500;
+    listGate = Promise.withResolvers<void>();
     await page.goto(url + "?session=" + id);
     await editorOf(page, phone).waitFor();
     await pause(500);
@@ -2936,7 +3040,9 @@ const cases: Readonly<
     await page.getByText("Conversation not found", { exact: false }).first().waitFor();
     if ((await editorOf(page, phone).count()) > 0) {
       await type(page, phone, "to nobody");
+      assert(await sendControl(page, phone).isDisabled());
       await send(page, phone, 700);
+      assert.equal(await read(page, phone), "to nobody");
     }
     await pause(700);
     assert.deepEqual(prompts(), []);
@@ -3292,6 +3398,8 @@ function start(offered: readonly string[]): void {
   commandFailure = undefined;
   clearInterval(beats);
   devices = [];
+  listGate?.resolve();
+  listGate = undefined;
   held = 0;
   slow = undefined;
   lost = false;
@@ -3331,25 +3439,42 @@ const saved = (page: Page): Promise<boolean> =>
     }
     return false;
   });
+const sendControl = (page: Page, phone: boolean) =>
+  page.locator(phone ? '[data-mobile-primary-composer] button:is([aria-label="send"],[aria-label="Choose delivery"],[aria-label="Enqueue message"])' : '[data-composer-action="send"]').first();
+
+/** Assert the rendered title and the transcript before pressing Send. */
+async function destination(page: Page, phone: boolean, id: string): Promise<void> {
+  const title = phone
+    ? `[data-rename-surface="title"][data-rename-key="${id}"]`
+    : `[data-desktop-tab="${id}"][aria-selected="true"]`;
+  await page.locator(title).filter({ visible: true, hasText: "Title " + id }).first().waitFor();
+  await page.locator(`[data-transcript-session="${id}"]`).getByText(history(id)).filter({visible:true}).first().waitFor();
+}
 /** Type and send at once, then again once the list is there. */
 async function settle(page: Page, phone: boolean, id: string): Promise<void> {
   const early = "early " + id;
-  const waiting = held > 0 || slow !== undefined;
+  const waiting = !!listGate || held > 0 || slow !== undefined;
   if (waiting) {
     await editorOf(page, phone).waitFor();
     await type(page, phone, early);
+    if (listGate) {
+      assert(await sendControl(page, phone).isDisabled(), "Send is on before the live list");
+      assert.equal(await page.locator("[data-transcript-session]").filter({visible:true}).first().getAttribute("data-transcript-session"), id);
+      await page.keyboard.press("Control+Enter");
+    }
     await send(page, phone, 500);
     assert.deepEqual(prompts(), [], "sent before the live list");
+    listGate?.resolve();
+    listGate = undefined;
   }
   await until(
     "history of " + id,
     async () => (await page.getByText(history(id)).filter({ visible: true }).count()) > 0,
   ).catch(async (error: unknown) => {
-    // Another conversation is open: show in the failure where a prompt goes.
-    await send(page, phone, 2000);
-    await pause(500);
+    console.error("Expected", id, "saw", await page.locator("[data-transcript-session]").first().getAttribute("data-transcript-session", { timeout: 500 }).catch(() => null));
     throw error;
   });
+  await destination(page, phone, id);
   await pause(600);
   held = 0;
   if (waiting) {
@@ -3449,6 +3574,8 @@ try {
             if (results !== undefined)
               await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) }).catch(() => undefined);
           } finally {
+            listGate?.resolve();
+            listGate = undefined;
             await context.close();
           }
         }
