@@ -1,5 +1,7 @@
 import { HeldAccountPanels } from "../service/HeldAccountPanels";
-import { heldReason, heldSettings } from "../service/serviceFunctions";
+import { CardeaSecurity, SignedInBrowsers } from "./v4/Section8Account";
+import { ServiceCapacity } from "./ServiceCapacity";
+import { heldReason, heldSettings, newServiceOnly } from "../service/serviceFunctions";
 import {CardAccess,resources} from "./ResourceCards";
 import {useContext as useAccessContext} from "react";
 import { FleetHandoff, UsageQuotas } from "./v4/OperationalSections";
@@ -463,7 +465,11 @@ function MobileSettingsSecondaryRoutes({
         onChange={changeMobileSettingsSection}
       >
         <Stack data-mobile-account-sections spacing={2}>
-          {heldReason("settings.security") ? <HeldAccountPanels /> : <>
+          {heldReason("settings.security") ? <HeldAccountPanels /> : newServiceOnly() ? <>
+            {!heldReason("settings.capacity") && <ServiceCapacity />}
+            <CardeaSecurity />
+            <SignedInBrowsers />
+          </> : <>
             <ProductSessionCapacityPanel />
             <ProductAccountSecurity />
             <ProductDevicesPanel hideWhenEmpty />

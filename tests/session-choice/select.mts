@@ -347,6 +347,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("security") && path === "/v1/settings/security") {
+    return json({ sessions: [{ current: true, expires_ms: at + 600000 }, { current: false, expires_ms: at + 720000 }] });
+  }
   if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
   if (offers.has("maintain") && path === "/v1/settings/maintenance") {
@@ -381,6 +384,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("security") ? { settings_security: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
@@ -597,6 +601,23 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async securityGrants(context, url, phone) {
+    const page = await opened(context, url, phone, ["settings", "security"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    const text = (name: RegExp) => page.getByText(name).filter({ visible: true }).first();
+    if (!phone) await text(/^Session capacity$/).click();
+    await text(/^n-first$/).waitFor();
+    if (!phone) await text(/^Devices$/).click();
+    await text(/^This browser · Expires/).waitFor();
+    await text(/^Other browser · Expires/).waitFor();
+    if (!phone) await text(/^Passkeys & periodic verification$/).click();
+    await text(/^Continue to Cardea$/).click();
+    await until("Cardea", () => requests.includes("/auth/sign-in"));
+    assert(requests.includes("/v1/settings/security"));
+    assert(!requests.some(path => path.includes("passkeys")));
+  },
   async evaluate(context, url, phone) {
     const page = await opened(context, url, phone, ["evaluate"]);
     if (phone) await page.evaluate(() => {

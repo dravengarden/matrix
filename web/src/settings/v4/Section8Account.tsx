@@ -1,6 +1,6 @@
 import { ServiceCapacity } from "../ServiceCapacity";
 import { ServiceGate } from "../../service/ServiceGate";
-import { heldReason } from "../../service/serviceFunctions";
+import { heldReason, newServiceOnly } from "../../service/serviceFunctions";
 import {
   DevicesOutlined,
   LogoutRounded,
@@ -22,7 +22,7 @@ import {
 } from "react";
 import FocusTrap from "@mui/material/Unstable_TrapFocus";
 import { createPortal } from "react-dom";
-import type { ProductLogoutScope } from "../../auth/authApi";
+import { authApi, type ProductBrowserSession, type ProductLogoutScope } from "../../auth/authApi";
 import { corePasskeysEnabled } from "../../auth/coreSecurity";
 import { ProductAccountSecurity } from "../../auth/ProductAccountSecurity";
 import { personName } from "../../auth/authTypes";
@@ -185,6 +185,10 @@ function AccountIdentityCardBody(): React.JSX.Element {
 
   const handleVerifyNow = (): void => {
     if (verifying || held) return;
+    if (newServiceOnly()) {
+      window.location.assign("/auth/sign-in");
+      return;
+    }
     setVerifying(true);
     setVerifyError(null);
     void reauthenticate({ resumeLabel: "Verify this browser" })
@@ -389,6 +393,48 @@ function SignOutCardBody(): React.JSX.Element {
   );
 }
 
+export function CardeaSecurity() {
+  return (
+    <Stack spacing={1} alignItems="flex-start">
+      <Typography variant="body2">Cardea manages passkeys and verifies your sign-in.</Typography>
+      <Action variant="secondary" onClick={() => window.location.assign("/auth/sign-in")}>
+        Continue to Cardea
+      </Action>
+    </Stack>
+  );
+}
+
+export function SignedInBrowsers() {
+  const [grants, setGrants] = useState<ProductBrowserSession[] | null>();
+  const [revision, setRevision] = useState(0);
+  useEffect(() => {
+    let current = true;
+    setGrants(undefined);
+    void authApi.listSessions().then(
+      ({ sessions }) => { if (current) setGrants(sessions); },
+      () => { if (current) setGrants(null); },
+    );
+    return () => { current = false; };
+  }, [revision]);
+  return (
+    <Stack spacing={1}>
+      <Stack direction="row" alignItems="center" justifyContent="space-between">
+        <Typography variant="subtitle2">Signed-in browsers</Typography>
+        <Action variant="subtle" disabled={grants === undefined} onClick={() => setRevision(n => n + 1)}>
+          Refresh
+        </Action>
+      </Stack>
+      {grants === undefined && <Typography variant="body2">Loading…</Typography>}
+      {grants === null && <Notice tone="neutral" compact>Could not load signed-in browsers.</Notice>}
+      {grants?.map((grant, index) => (
+        <Typography key={index} variant="body2">
+          {grant.current ? "This browser" : "Other browser"} · Expires {new Date(grant.expires_at_ms).toLocaleString()}
+        </Typography>
+      ))}
+    </Stack>
+  );
+}
+
 export function Section8Account(): React.JSX.Element {
   const { me, passkeys } = useProductAuth();
   if (me.auth_enabled === false) {
@@ -430,7 +476,7 @@ export function Section8Account(): React.JSX.Element {
           description="Passkeys and session protection policy"
           icon={<KeyOutlined />}
         >
-          {passkeysEnabled ? (
+          {newServiceOnly() ? <CardeaSecurity /> : passkeysEnabled ? (
             <ProductAccountSecurity />
           ) : (
             <Notice tone="neutral" compact>
@@ -442,19 +488,19 @@ export function Section8Account(): React.JSX.Element {
           title="Session capacity"
           shortcut="S"
           held={heldReason("settings.capacity")}
-          description={held && !heldReason("settings.capacity") ? "Places in use by session" : "Manage signed-in browsers and limits"}
+          description={newServiceOnly() ? "Places in use by session" : "Manage signed-in browsers and limits"}
           icon={<LockClockOutlined />}
         >
-          {held ? <ServiceCapacity /> : <ProductSessionCapacityPanel />}
+          {newServiceOnly() ? <ServiceCapacity /> : <ProductSessionCapacityPanel />}
         </SettingsCard>
         <SettingsCard
-          title="CLI & ACP devices"
+          title={newServiceOnly() ? "Devices" : "CLI & ACP devices"}
           shortcut="D"
           held={held}
-          description="Client credentials and connected devices"
+          description={newServiceOnly() ? "Browsers signed in to Matrix" : "Client credentials and connected devices"}
           icon={<DevicesOutlined />}
         >
-          <ProductDevicesPanel />
+          {newServiceOnly() ? <SignedInBrowsers /> : <ProductDevicesPanel />}
         </SettingsCard>
         <SettingsCard
           title="Sign out"
