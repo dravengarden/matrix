@@ -1,3 +1,4 @@
+import { showMute, watchMute } from "./sessionMute.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -54,6 +55,15 @@ const Native = globalThis.WebSocket;
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
+if (!migrating) watchMute((id, muted) => {
+  const line = active;
+  const matrix = line?.connected();
+  if (!matrix || !record(choice) || choice["mute"] !== true) return;
+  if (!matrix.reviewSessions().some(row => row.session === id)) return;
+  void matrix.manage(id, { kind: "mute", muted }).then(result => {
+    if (line === active && result.state !== "done") line?.tell(result.reason ?? LATER);
+  }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
+});
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
 const library = new Library(call);
@@ -644,6 +654,7 @@ class Line extends EventTarget {
       this.onopen?.(new Event("open"));
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
+    if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }
