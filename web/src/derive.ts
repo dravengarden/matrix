@@ -635,7 +635,7 @@ function closePermissions(
   for (const [id, index] of permIndex) {
     const row = items[index];
     if (row?.kind !== "permission" || (!workerGone && row.subagent !== undefined)) continue;
-    if (!row.resolved) {
+    if (!row.resolved || row.chosen === null) {
       row.resolved = true;
       row.endedUnanswered = true;
     }

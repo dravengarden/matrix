@@ -76,3 +76,15 @@ test("turn and worker endings close unanswered requests across replay", () => {
     assertEquals(rows[1]?.resolved, false);
   }
 });
+
+test("Stop may cancel the waiter without a choice before the turn ends", () => {
+  const base = { session_id: "n-example", request_id: "q" };
+  const rows = derive([
+    { ...base, seq: 1, kind: "permission_request", tool_call: { title: "Read" }, options: [] },
+    { ...base, seq: 2, kind: "permission_resolved", option_id: null },
+    { ...base, seq: 3, kind: "turn_end", stop_reason: "cancelled" },
+  ]);
+  const item = rows[0];
+  if (item?.kind !== "permission" || !item.resolved) throw new Error("still waiting");
+  assertEquals(permissionVerdict(item, base.session_id), "Ended without an answer");
+});
