@@ -511,9 +511,8 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   });
   if (typeof navigator === "undefined" || !("locks" in navigator))
     return refuse("Cannot safely save the creation. Open in a secure browser.");
-  return navigator.locks.request(
-    "matrix.create." + String(req.headers.get("idempotency-key")),
-    () => writer.handle(req),
+  return writer.handle(req, (run) =>
+    navigator.locks.request("matrix.create." + String(req.headers.get("idempotency-key")), run),
   );
 }
 
@@ -563,6 +562,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     const receipt = record(body) && typeof body["receipt_id"] === "string" ? body["receipt_id"] : undefined;
     return matrix.folderOnly(folderOnly[1] ?? "", undo, receipt);
   }
+  // For a form POST, inspect an independent copy of the string. Teeing
+  // the body stream can defer the send past the next navigation.
+  const probe = !migrating && url.pathname === "/api/sessions" && req.method === "POST" &&
+    typeof init?.body === "string" && !(input instanceof Request)
+    ? new Request(url, { method: req.method, headers: req.headers, body: init.body }) : undefined;
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) {
     if (translates()) await origins.observe(document);
@@ -577,7 +581,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
-  switch (await inspect(req.clone(), allowLinks)) {
+  switch (await inspect(probe ?? req.clone(), allowLinks)) {
     case "old":
       return old(req);
     case "refused":

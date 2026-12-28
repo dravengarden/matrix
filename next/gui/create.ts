@@ -72,9 +72,24 @@ export class Creation {
     this.#ports = ports;
   }
 
-  async handle(req: Request): Promise<Response> {
+  // Start the body read and digest while acquiring the cross-tab lock.
+  // Only the lock holder may inspect a receipt or send the command.
+  static async #prepare(req: Request) {
+    const text = await req.text();
+    const hash = await digest(
+      JSON.stringify([new URL(req.url).pathname, req.headers.get("matrix-provider"), text]),
+    );
+    return { text, hash };
+  }
+
+  async handle(req: Request, lock?: (run: () => Promise<Response>) => Promise<Response>): Promise<Response> {
     try {
-      return await this.#handle(req);
+      const prepared = Creation.#prepare(this.#ports.alone ? req : req.clone()).catch(() => undefined);
+      const run = async () => {
+        const body = await prepared;
+        return body ? this.#handle(req, body) : pending();
+      };
+      return await (lock ? lock(run) : run());
     } catch {
       return pending();
     }
@@ -89,17 +104,13 @@ export class Creation {
     return {...wanted(picked),profile:{id:raw["agent_id"],revision:raw["agent_revision"]}};
   }
 
-  async #handle(req: Request): Promise<Response> {
+  async #handle(req: Request, { text, hash }: { text: string; hash: string }): Promise<Response> {
     const operation = req.headers.get("idempotency-key");
     if (operation === null || decodeId(operation) instanceof Refusal)
       return refuse("Missing creation key.");
     const read = req.headers.get("matrix-receipt-only") === "1";
     const key = "create:" + operation;
     const saved = this.#ports.read(key);
-    const text = await req.clone().text();
-    const hash = await digest(
-      JSON.stringify([new URL(req.url).pathname, req.headers.get("matrix-provider"), text]),
-    );
     if (saved !== null) {
       const entry: unknown = JSON.parse(saved);
       if (!record(entry) || entry["operation"] !== operation) return pending();
