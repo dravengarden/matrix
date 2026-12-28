@@ -1,5 +1,6 @@
 import { Notice } from "../../ui/primitives";
-import { heldSection } from "../../service/serviceFunctions";
+import { ServiceAccounts } from "../ServiceAccounts";
+import { newServiceOnly, heldSection } from "../../service/serviceFunctions";
 import { Box } from "@mui/material";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { CardAccess, ResourceCards, resources } from "../ResourceCards";
@@ -104,6 +105,7 @@ function SettingsPanel(props: CenterProps & { section: number; onInspectUpgrades
         />
       );
     case SETTINGS_V4_INDEX.providers:
+      if (newServiceOnly()) return <ServiceAccounts />;
       return (
         <Section5ProvidersAccounts
           providerIntent={providerIntent}

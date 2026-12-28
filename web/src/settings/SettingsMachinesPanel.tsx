@@ -1,4 +1,7 @@
-import { ServiceMachines } from "./ServiceMachines";
+import { useServiceSettings } from "../service/useServiceSettings";
+import { ServiceGate } from "../service/ServiceGate";
+import { HeldSection } from "../service/HeldSection";
+import { heldReason } from "../service/serviceFunctions";
 import { ServiceAccounts } from "./ServiceAccounts";
 import { newServiceOnly } from "../service/serviceFunctions";
 import { ChevronRightRounded, DeleteOutline, Refresh as RefreshIcon } from "@mui/icons-material";
@@ -62,11 +65,7 @@ export function ProvidersContent({
   );
 }
 
-export function MachinesContent(props: Parameters<typeof ManagedMachines>[0] = {}) {
-  return newServiceOnly() ? <ServiceMachines /> : <ManagedMachines {...props} />;
-}
-
-function ManagedMachines({
+export function MachinesContent({
   embedded = false,
   showHeading,
   onInspectUpgrades = openUpgradesSettings,
@@ -77,6 +76,7 @@ function ManagedMachines({
 } = {}): React.JSX.Element {
   const coarse = useMediaQuery("(pointer: coarse)");
   const c = useSettingsMachinesController();
+  const readings = useServiceSettings("machines");
   const handoff = useUpgradeHandoff();
   const {
     machines,
@@ -89,6 +89,10 @@ function ManagedMachines({
   } = c;
   const compact = embedded || coarse;
   const displayHeading = showHeading ?? !embedded;
+  const maintenance = heldReason("settings.maintenance");
+  if (newServiceOnly() && !readings?.length) {
+    return <Text role="body">{readings === null ? "Connection problem" : readings ? "No Machines" : "Loading Machines…"}</Text>;
+  }
   return (
     <Stack spacing={1.5}>
       {displayHeading && (
@@ -99,7 +103,38 @@ function ManagedMachines({
           </Typography>
         </Box>
       )}
-      {machines.map((machine) => (
+      {readings ? readings.map((row) => {
+        const machine = machines.find((item) => item.id === row.machine);
+        return (
+          <Paper variant="outlined" key={row.machine} sx={{ p: uiSize(12), overflowWrap: "anywhere" }}>
+            <Stack spacing={1}>
+              {machine && (
+                <MachineCardHeader
+                  machine={machine}
+                  presence={machinePresencePresentation(row.connected ? "online" : "offline")}
+                  projectWorkspaces={machine.workspaces}
+                  zedComponent={undefined}
+                  compact={compact}
+                  handoff={handoff}
+                  onInspectUpgrades={onInspectUpgrades}
+                  onDelete={undefined}
+                  reading={row}
+                />
+              )}
+              <Text role="body">
+                {row.machine} · {row.connected ? "Connected" : "Away"} since{" "}
+                {new Date(row.since_ms).toLocaleString()}
+              </Text>
+              <Text role="body">
+                {row.used}{row.maximum !== undefined && ` of ${row.maximum}`} places in use
+              </Text>
+              <Text role="micro" tone="muted">
+                {row.connected ? "Program" : "Last reported program"} · {row.version ?? "Not reported"}
+              </Text>
+            </Stack>
+          </Paper>
+        );
+      }) : machines.map((machine) => (
         <MachineCardItem
           key={machine.id}
           machine={machine}
@@ -110,7 +145,9 @@ function ManagedMachines({
           onInspectUpgrades={onInspectUpgrades}
         />
       ))}
-      <ProjectEnvironmentsSection />
+      {maintenance ? (
+        <HeldSection title={<Text role="section">Project environments</Text>} reason={maintenance} />
+      ) : <ProjectEnvironmentsSection />}
       <ConfirmSheet
         open={deleteTarget !== null}
         onClose={() => !deleting && setDeleteTarget(null)}
@@ -465,6 +502,7 @@ function MachineCardHeader({
   compact,
   onInspectUpgrades,
   onDelete,
+  reading,
 }: {
   machine: MachineItem;
   presence: ReturnType<typeof machinePresencePresentation>;
@@ -473,7 +511,8 @@ function MachineCardHeader({
   handoff: UpgradeHandoff;
   compact: boolean;
   onInspectUpgrades: () => void;
-  onDelete: () => void;
+  onDelete: (() => void) | undefined;
+  reading?: { used: number; maximum?: number; connected: boolean };
 }): React.JSX.Element {
   const tokens = useUiTokens();
   const zedTone =
@@ -501,24 +540,25 @@ function MachineCardHeader({
               <Text role="section" truncate>
                 {machine.display_name}
               </Text>
-              <Text role="mono" tone="muted">
+              {!reading && <Text role="mono" tone="muted">
                 {machine.platform} · {machine.architecture}
                 {machine.local ? " · Local server" : ""}
-              </Text>
+              </Text>}
               <Text role="micro" tone="muted" tabular>
                 {machine.workspaces.length} workspace{machine.workspaces.length === 1 ? "" : "s"} ·{" "}
-                {machine.active_sessions}/{machine.capacity.max_sessions} sessions
+                {reading?.used ?? machine.active_sessions}/{reading ? reading.maximum ?? "–" : machine.capacity.max_sessions} sessions
               </Text>
             </Stack>
           </Box>
         </Box>
         <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
           <StatusBadge
-            tone={machine.schedulable ? "success" : machine.capacity.draining ? "warning" : "neutral"}
+            tone={reading ? (reading.connected ? "success" : "neutral") : machine.schedulable ? "success" : machine.capacity.draining ? "warning" : "neutral"}
             label={
-              machine.schedulable ? "Ready" : machine.capacity.draining ? "Draining" : presence.label
+              reading ? presence.label : machine.schedulable ? "Ready" : machine.capacity.draining ? "Draining" : presence.label
             }
           />
+          <ServiceGate fn="settings.maintenance">
           <Tooltip title="Delete from this Matrix Service">
             <IconButton
               size="small"
@@ -528,6 +568,7 @@ function MachineCardHeader({
               <DeleteOutline fontSize="small" />
             </IconButton>
           </Tooltip>
+          </ServiceGate>
         </Stack>
       </Stack>
       <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
@@ -562,6 +603,7 @@ function MachineCardHeader({
         </HintTooltip>
         <StatusBadge tone={zedTone} label={`Code intelligence · ${zedLabel}`} />
         <Box sx={{ flex: 1, minWidth: uiSize(8) }} />
+        <ServiceGate fn="settings.upgrades">
         <Action
           variant="subtle"
           density={compact ? "touch" : "compact"}
@@ -579,6 +621,7 @@ function MachineCardHeader({
           handoff={handoff}
           compact={compact}
         />
+        </ServiceGate>
       </Stack>
     </Stack>
   );

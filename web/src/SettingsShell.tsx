@@ -28,7 +28,7 @@ import { useComposerDebugSetting } from "./composerDebugSetting";
 import { useReadingSettings } from "./readingSettings";
 import { getFontPreset } from "./fonts";
 import { Sheet } from "./Sheet";
-import { InfoContent } from "./InfoSheet";
+import { InfoContent } from "./settings/ServiceAbout";
 import { ExperimentsPanel } from "./ExperimentsPanel";
 import { type Mode as ThemeMode } from "./theme";
 import { isInputVimNormal } from "./desktop/vim/inputVim";

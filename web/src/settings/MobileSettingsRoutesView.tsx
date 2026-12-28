@@ -18,7 +18,7 @@ import {
 import { useEffect, useState, type RefObject } from "react";
 import { AgentToolsSettings } from "../AgentToolsPanel";
 import { ClientUpdateSettings } from "../ClientUpdateSettings";
-import { InfoContent } from "../InfoSheet";
+import { InfoContent } from "./ServiceAbout";
 import { ExperimentsPanel } from "../ExperimentsPanel";
 import { UpgradesDashboard } from "../upgrades/UpgradesDashboard";
 import { Action } from "../ui/primitives";

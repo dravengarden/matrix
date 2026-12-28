@@ -1,3 +1,5 @@
+import { InfoContent as OriginalInfo } from "../InfoSheet";
+import { newServiceOnly } from "../service/serviceFunctions";
 import { Stack } from "@mui/material";
 import { useServiceSettings } from "../service/useServiceSettings";
 import { Text } from "../ui/primitives";
@@ -13,4 +15,8 @@ export function ServiceAbout() {
       </Text>
     </Stack>
   );
+}
+
+export function InfoContent() {
+  return newServiceOnly() ? <ServiceAbout /> : <OriginalInfo />;
 }
