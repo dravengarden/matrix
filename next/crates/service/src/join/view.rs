@@ -19,6 +19,31 @@ fn starting(id: &str) -> Start {
 }
 const STOPPED: &str = "stopped, waiting for a person to resume";
 
+pub(super) fn gated_start(gate: StartGate) -> Option<Start> {
+    Some(match gate {
+        StartGate::CrashUntil(ms) => Start::Pending(Pending {
+            tag: PendingTag::Waiting,
+            reason: format!(
+                "waiting after crashes until {:02}:{:02} UTC",
+                ms / 3_600_000 % 24,
+                ms / 60_000 % 60
+            ),
+        }),
+        StartGate::Brake => Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: "Crash brake needs a person to review it.".into(),
+        }),
+        StartGate::LoginPending => Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: "Waiting for login confirmation before starting.".into(),
+        }),
+        StartGate::AccountHold => Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: "Account is on hold.".into(),
+        }),
+        _ => return None,
+    })
+}
 fn waiting(reason: Wait) -> Visible {
     Visible::Waiting(Waiting {
         tag: WaitingTag::Waiting,
@@ -94,31 +119,9 @@ impl Joined {
                         tag: HeldTag::Held,
                         reason: floor.clone().unwrap_or_default(),
                     }),
-                    None => match (self.gate)(session) {
-                        StartGate::CrashUntil(ms) => Start::Pending(Pending {
-                            tag: PendingTag::Waiting,
-                            reason: format!(
-                                "waiting after crashes until {:02}:{:02} UTC",
-                                ms / 3_600_000 % 24,
-                                ms / 60_000 % 60
-                            ),
-                        }),
-                        StartGate::Brake => Start::Held(Held {
-                            tag: HeldTag::Held,
-                            reason: "Crash brake needs a person to review it.".into(),
-                        }),
-                        StartGate::LoginPending => Start::Held(Held {
-                            tag: HeldTag::Held,
-                            reason: "Waiting for login confirmation before starting.".into(),
-                        }),
-                        StartGate::AccountHold => Start::Held(Held {
-                            tag: HeldTag::Held,
-                            reason: "Account is on hold.".into(),
-                        }),
-                        _ => self
-                            .waiting_start(session, &e.effect_id)
-                            .unwrap_or_else(|| starting(&e.effect_id)),
-                    },
+                    None => gated_start((self.gate)(session))
+                        .or_else(|| self.waiting_start(session, &e.effect_id))
+                        .unwrap_or_else(|| starting(&e.effect_id)),
                     Some((_, _, None)) => starting(&e.effect_id),
                 },
             },
@@ -489,6 +492,14 @@ impl Joined {
                     waiting(Wait::Unavailable(Unavailable {
                         tag: UnavailableTag::Unavailable,
                         reason: "the queue is paused".into(),
+                    }))
+                }
+                (Start::Pending(p), Status::Waiting | Status::Evaluated(_))
+                    if state["normal_idle"] == true =>
+                {
+                    waiting(Wait::Unavailable(Unavailable {
+                        tag: UnavailableTag::Unavailable,
+                        reason: p.reason.clone(),
                     }))
                 }
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {

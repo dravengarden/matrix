@@ -332,6 +332,27 @@ impl Joined {
             && matches!(row.start, Start::Ready(_));
         let asks = stopped || (dead(&v) && !ends);
         let gate = (asks || row.queued > 0 || !v.exited).then(|| (self.gate)(s));
+        // A prompt queued before the idle exit has no new start effect yet.
+        // The old worker's written start does not describe this pending wake.
+        if v.exited
+            && row.queued > 0
+            && row.paused.is_none()
+            && state["normal_idle"] == true
+            && matches!(row.start, Start::Ready(_))
+            && self.db.read_with(|tx| {
+                Ok(
+                    Self::confirmed_idle(tx, s)?
+                        && waking::pending(tx, s)? == Some(v.binding.epoch),
+                )
+            })?
+        {
+            row.start = gate.and_then(view::gated_start).unwrap_or_else(|| {
+                Start::Pending(Pending {
+                    tag: PendingTag::Waiting,
+                    reason: "Waiting to restart after hibernation.".into(),
+                })
+            });
+        }
         if matches!(gate, Some(StartGate::AccountHold)) {
             let reasons = self
                 .db

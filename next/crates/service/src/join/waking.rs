@@ -60,12 +60,14 @@ impl Joined {
         };
         let state: Value = serde_json::from_str(&turn.proposal.state)?;
         let c = &state["cursor"];
-        let idle = c["phase"] == "ready"
+        // A normal idle exit itself sets stopped on the cold cursor. A
+        // person's Stop never sets normal_idle and must still require Resume.
+        let idle = (c["phase"] == "ready" && c["stopped"] != true)
             || (c["phase"] == "cold"
                 && state["normal_idle"] == true
                 && self.db.read_with(|tx| Self::confirmed_idle(tx, s))?);
         Ok(
-            (idle && c["stopped"] != true && c["current"].is_null() && state["restored"] != true)
+            (idle && c["current"].is_null() && state["restored"] != true)
                 .then(|| c["epoch"].as_u64())
                 .flatten(),
         )
