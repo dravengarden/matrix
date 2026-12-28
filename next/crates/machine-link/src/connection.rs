@@ -836,6 +836,9 @@ impl<L: Ledger> Inner<L> {
             E::ConfigOptions { options } => Some(options),
             _ => None,
         };
+        // Keep context counters for the ledger without letting them
+        // establish an execution binding or alter the worker snapshot.
+        let context = matches!(event, E::ContextUsage { .. }).then_some(event);
         let event = match event {
             E::ConfigOptions { .. }
             | E::ContextUsage { .. }
@@ -885,7 +888,7 @@ impl<L: Ledger> Inner<L> {
             epoch: &worker_epoch,
             position: runtime_seq,
             raw: text,
-            event,
+            event: event.or(context),
         };
         if runtime_seq <= cursor {
             if !self.ledger.duplicate(&source)? {
