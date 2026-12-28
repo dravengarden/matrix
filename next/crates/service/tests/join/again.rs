@@ -86,11 +86,14 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
     }
     // The final worker frame and the HTTP history read travel independently.
     // Wait for the turn result, then check the socket for any extra command.
-    let page = timeout(Duration::from_secs(5), async {
+    // Before turn_started is committed, the issued command can still
+    // have unknown delivery. Only an observed result settles this check.
+    timeout(Duration::from_secs(5), async {
         loop {
             let page = history(&l.host, "n-a").await?;
-            if page["items"][2]["state"]["tag"] != "running" {
-                return Ok::<_, anyhow::Error>(page);
+            let state = page["items"][2]["state"]["tag"].as_str();
+            if matches!(state, Some("ended" | "delivered")) {
+                return Ok::<_, anyhow::Error>(());
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
@@ -98,6 +101,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
     .await
     .context("waiting for the resumed third prompt to finish")??;
     quiet(&mut l.ws).await?;
+    let page = history(&l.host, "n-a").await?;
     assert_eq!(page["items"].as_array().context("items")?.len(), 3);
     assert!(page["summary"]["again"].is_null(), "{page}");
     for item in page["items"].as_array().context("items")? {
