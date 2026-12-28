@@ -12,6 +12,8 @@ kind=strict
 [ "$SCENARIO" = shared ] && kind=shared
 python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/package" "$kind"
 export CONTENT=$work/package/content
+python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/earlier" earlier
+export EARLIER=$work/earlier/content
 CUTOVER=$(cd next/tools/cutover && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/cutover
 export CUTOVER
 code=0
@@ -23,6 +25,7 @@ nix build --impure --no-link --print-out-paths -L --expr '
   in import (builtins.toPath (env "PWD" + "/next/tests/claude/whole/guest.nix")) (inputs // {
     installation = builtins.storePath (env "INSTALLATION");
     content = file "claude-content" "CONTENT";
+    earlier = file "claude-earlier" "EARLIER";
     cutover = file "cutover" "CUTOVER";
     scenario = env "SCENARIO";
   })' 2>&1 | tee "$work/log" || code=$?

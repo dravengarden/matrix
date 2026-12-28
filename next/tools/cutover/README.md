@@ -37,7 +37,8 @@ target/debug/cutover import FILE SHA256 SCOPE NUMBER JOURNAL WITNESS POLICY
    the approved private mapping. Use a fresh output path. Record the first
    stdout word (SHA-256 of the exact bytes) independently in the decision
    record. Keep the file private. It contains full prompt text, which may
-   itself be sensitive. No vault, login identity, token or profile is needed.
+   itself be sensitive. No vault, token or profile is needed.
+   The identity of the login appears only as a digest.
 2. Check against that independent digest. A checksum alone proves no origin
    or freshness. Read the reviewed JSON privately. Match IDs, counts, order,
    text, reasons, absolute limit ends and last known generations to the
@@ -56,8 +57,13 @@ target/debug/cutover import FILE SHA256 SCOPE NUMBER JOURNAL WITNESS POLICY
 4. Import while isolated. Journal checks the exclusive lock, generation
    witness and pending restore review. The authority computes person holds
    at frozen time. One conditional snapshot save appends only missing
-   account-wide person holds and advances their ID counter. Any other
-   state difference aborts. Review the same scope again after restart.
+   account-wide person holds, advances their ID counter and leaves one mark
+   of what was taken over: the digest of this review, the number, provider,
+   account and Machine, and of the one completed current login there its
+   generation, request, package and the digest of its identity. Without
+   exactly one such login, or with a POLICY for another Machine, nothing is
+   imported. Any other state difference aborts. The service accepts the last
+   steps, a start and the adoption only for the same values. Review the same scope again after restart.
    Repeat only with identical evidence after an uncertain result. A failed
    import leaves the handover closed. Never reset a witness or lower a number.
 5. Missing required sections, damaged inputs and unsupported moves stop

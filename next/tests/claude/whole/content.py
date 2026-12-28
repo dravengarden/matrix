@@ -2,7 +2,8 @@
 
 The manifest is the reviewed one of this service. Only the programs behind it
 and the signing key are synthetic. `shared` keeps both repeats of the shared
-package, as the control which the request counter must catch.
+package, as the control which the request counter must catch. `earlier` is the
+package of the sign-in, which stays installed beside the present one.
 """
 import gzip
 import hashlib
@@ -19,6 +20,7 @@ sys.path.insert(0, str(here.parents[2] / "plugins/claude-code"))
 import source
 
 URL = "https://fixture.invalid/"
+EARLIER = "3.20.0"
 
 
 def digest(data):
@@ -42,6 +44,11 @@ def build(pack, target, kind):
     if kind == "shared":
         source.strict = lambda provider: provider
     source.write(work / "source")
+    if kind == "earlier":
+        for name in ("plugin.json", "provider.json"):
+            data = json.loads((work / "source" / name).read_text())
+            data["version"] = EARLIER
+            (work / "source" / name).write_text(json.dumps(data))
     provider = json.loads((work / "source/provider.json").read_text())
     content = target / "content"
     content.mkdir()

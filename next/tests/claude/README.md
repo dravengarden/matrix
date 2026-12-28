@@ -82,7 +82,7 @@ broken variants of the service rules run with
 | T8 | `repeat` and `cut` cover operation identity, foreign session, wrong epoch, interrupted command, visible hold and no local execution. |
 | T9 | Compare the launch to the frozen signed package, including environment, arguments and update settings. |
 | T10 | Check eight absent command tags. `agent` requires person creation to work and agent creation to leave no registration or attempt. |
-| T11 | Exercise the transfer with copied synthetic state, competing owners, the exclusive lock and adoption without another login. |
+| T11 | Exercise the transfer with copied synthetic state, competing owners, the exclusive lock and adoption without another login. The guest exports the account, Machine and login that it adopts later. Nothing is recorded without the import. |
 | T12 | Exercise both return paths with a hold and the previous release on the transferred state. |
 | T13 | Omit each serialized account and session field independently. Check the strict state through the authority handover. |
 | T14 | Empty reply, 429 and 529 fixtures are available. Only the official CLI in the isolated guest can prove request counts. |

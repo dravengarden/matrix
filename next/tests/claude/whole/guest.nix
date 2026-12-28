@@ -1,6 +1,6 @@
 # One disposable VM without a network card. Every program that belongs to the
 # account is a fake, everything of this repository is the built release.
-{ pkgs, installation, previous, machine, worker, cutover, content, executor, scenario ? "whole" }:
+{ pkgs, installation, previous, machine, worker, cutover, content, earlier, executor, scenario ? "whole" }:
 assert builtins.elem scenario [ "whole" "cuts" "crash" "shared" ];
 let
   python = pkgs.python3.withPackages (ps: [ ps.websockets ]);
@@ -42,6 +42,7 @@ in pkgs.testers.runNixOSTest {
         worker = "${worker}/bin/matrix-acp-worker";
         cutover = "${tool}";
         content = "${content}";
+        earlier = "${earlier}";
         inherit scenario;
       };
     };

@@ -217,6 +217,12 @@ class World:
         user("mkdir", "-p", package / "generations" / digest)
         user("ln", "-s", content, package / "generations" / digest / "content")
         user("ln", "-s", "generations/" + digest, package / "active")
+        # The package of the sign-in stays beside it, as after an update.
+        old = Path(paths["earlier"])
+        before = json.loads((old / "plugin-release.json").read_text())
+        folder = package / "generations" / before["artifact_digest"].removeprefix("sha256:")
+        user("mkdir", "-p", folder)
+        user("ln", "-s", old, folder / "content")
         contract = json.loads((content / "package.cowboy-provider").read_text())["manifest"]
         native = state / "provider-auth/accounts" / ACCOUNT / "providers/claude-code/native"
         home = native / "generations/1"
@@ -227,7 +233,8 @@ class World:
         # The sign-in is older than this package, so its receipt names another.
         self.receipt = dict(
             account_id=ACCOUNT, provider_id="claude-code", request_id=LOGIN, generation=1, identity=identity,
-            method="claude-subscription", provider_version="3.0.0", generation_digest="sha256:" + "0" * 64,
+            method="claude-subscription", provider_version=before["plugin_version"],
+            generation_digest=before["artifact_digest"],
             auth_contract_fingerprint=contract["compatibility"]["auth_contract_fingerprint"])
         write(home / "profile.json", dict(
             schema=1, account=ACCOUNT, provider="claude-code", generation=1, request=LOGIN, identity=identity,
