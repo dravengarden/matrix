@@ -228,6 +228,7 @@ async fn return_with_all_offers() -> Result<()> {
         "socket":l.root().join("reader.sock"), "model_name":"fixture", "daily_token_budget":100
     });
     cfg["agent_calls"] = json!({"mode":"reviews"});
+    cfg["memory_home"] = json!("fixture");
     cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
     fs::write(&l.cfg, cfg.to_string())?;
     let alive = vec![worker(&l.start, 4)];

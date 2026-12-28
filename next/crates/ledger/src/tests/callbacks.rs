@@ -143,3 +143,34 @@ fn ignored_callback_refusals_abort_both_operations() {
     assert_eq!(db.attempt("e").unwrap().unwrap().2, None);
     assert!(db.item("a", "result:written:e").unwrap().is_none());
 }
+
+#[test]
+fn secure_writes_restore_the_connection_mode_even_after_refusal() {
+    let (_dir, _, db) = fixture();
+    install(&db);
+    let mode = || {
+        db.lock()
+            .unwrap()
+            .db
+            .pragma_query_value(None, "secure_delete", |r| r.get::<_, i64>(0))
+            .unwrap()
+    };
+    for (setting, expected) in [("OFF", 0), ("FAST", 2), ("ON", 1)] {
+        db.lock()
+            .unwrap()
+            .db
+            .pragma_update(None, "secure_delete", setting)
+            .unwrap();
+        db.secure_write_with(|tx| Ok(tx.execute("INSERT INTO evidence VALUES(1)", [])?))
+            .unwrap();
+        assert_eq!(mode(), expected);
+        let result = db.secure_write_with(|tx| {
+            tx.execute("DELETE FROM evidence", [])?;
+            let _ = tx.pragma_update(None, "secure_delete", false);
+            Ok(())
+        });
+        assert!(result.is_err());
+        assert_eq!(mode(), expected);
+    }
+    assert_eq!(rows(&db), 3);
+}

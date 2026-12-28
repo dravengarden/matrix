@@ -6,7 +6,7 @@ use super::{
 use crate::{
     generated::PersonStop,
     http::Caller,
-    join::{Joined, calls::invoke},
+    join::{Joined, calls::person_stop},
 };
 use axum::{Extension, Json, Router, http::StatusCode as Code, routing::post};
 use serde_json::json;
@@ -22,23 +22,16 @@ pub(super) fn routes(cfg: &Config, root: Joined) -> Router {
         "/v1/calls/stop",
         post(
             move |Extension(who): Extension<Caller>, Json(q): Json<PersonStop>| async move {
-                if !root.owns_session(who, &q.session) {
+                if !root.owns_session(who.clone(), &q.session) {
                     return Err(Code::FORBIDDEN);
                 }
                 let args = json!({"call": q.call});
                 calls::check(policy.mode, "calls.cancel", &args, Some(&q.operation))
                     .map_err(|_| Code::UNPROCESSABLE_ENTITY)?;
-                invoke(
-                    &root,
-                    Caller::AgentSession { session: q.session },
-                    "calls.cancel",
-                    args,
-                    Some(q.operation),
-                    policy.limits,
-                )
-                .await
-                .map(|_| Code::ACCEPTED)
-                .map_err(|_| Code::CONFLICT)
+                person_stop(&root, who, q, policy.limits)
+                    .await
+                    .map(|_| Code::ACCEPTED)
+                    .map_err(|_| Code::CONFLICT)
             },
         ),
     )

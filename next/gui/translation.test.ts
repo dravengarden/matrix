@@ -75,3 +75,34 @@ test("enabling translation reports the missing confirmation without retrying", a
   expect(await response?.json()).toEqual({ error: { code: "step_up_required" } });
   expect(writes).toBe(1);
 });
+
+test("only an explicit retry of a translation forwards its action ID", async () => {
+  const body = {
+    target_lang: "zh-CN",
+    blocks: [{ id: "b1", block_hash: "abc", en_markdown: "Text" }],
+  };
+  const sent: unknown[] = [];
+  const run = async (path: string, retry?: string, data: unknown = body) => {
+    const request = new Request("https://example.test" + path, {
+      method: "POST",
+      headers: retry ? { "X-Matrix-Translation-Retry": retry } : {},
+      body: JSON.stringify(data),
+    });
+    return translationRequest(
+      request,
+      path,
+      { settings_translation: true },
+      async (_, init) => {
+        sent.push(JSON.parse(String(init.body)));
+        return Response.json({ provider_model: "fixture", results: [] });
+      },
+      {},
+    );
+  };
+  const path = "/api/doc-translation/blocks";
+  await run(path);
+  await run(path, "one");
+  expect((await run("/api/doc-translation/cached", "one"))?.status).toBe(422);
+  expect((await run(path, undefined, { ...body, retry: "one" }))?.status).toBe(422);
+  expect(sent).toEqual([body, { ...body, retry: "one" }]);
+});

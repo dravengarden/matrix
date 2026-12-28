@@ -327,3 +327,46 @@ async fn person_passes_spent_notice_points() -> Result<()> {
     .await?;
     person_after(r, last, false).await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut rig = ready(root.path(), |v| {
+        v["agent_calls"]["limits"] = json!({"hourly":1})
+    })
+    .await?;
+    let first = rig
+        .ask("n-a", "first-call", "calls.start", job("one"))
+        .await?;
+    assert_eq!(first["state"], "ok", "{first}");
+    // Startup changes the account fence. Wait for the first child to be
+    // running so the second request reaches the hourly budget.
+    let child = first["value"]["child"].as_str().context("child")?;
+    timeout(Duration::from_secs(8), async {
+        while rig.texts(child).is_empty() {
+            rig.pump(100).await?;
+        }
+        Result::<()>::Ok(())
+    })
+    .await??;
+    assert_eq!(rig.texts(child), ["one"]);
+    tool_refusal(
+        &rig.ask("n-a", "second-call", "calls.start", job("two"))
+            .await?,
+    );
+    let conflict = rig
+        .ask("n-a", "first-call", "calls.start", job("different"))
+        .await?;
+    assert_eq!(
+        conflict["error"],
+        json!({"admission":"unknown","code":"check_original_receipt"})
+    );
+    let replay = rig
+        .ask("n-a", "first-call", "calls.start", job("one"))
+        .await?;
+    assert_eq!(replay["value"]["call"], first["value"]["call"]);
+    let list = rig.ask("n-a", "list", "calls.list", json!({})).await?;
+    assert_eq!(list["value"]["calls"], json!([first["value"]]), "{list}");
+    rig.host.stop().await
+}

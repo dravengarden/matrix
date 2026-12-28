@@ -387,34 +387,6 @@ impl SignIn {
         )
     }
 
-    pub fn recent_browser(&self, headers: &HeaderMap) -> Result<u64, StatusCode> {
-        let denied = StatusCode::FORBIDDEN;
-        if !matches!(
-            self.identify(&axum::http::Method::POST, headers),
-            Ok(crate::Who::Person { .. })
-        ) {
-            return Err(denied);
-        }
-        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
-        let [token] = tokens.as_slice() else {
-            return Err(denied);
-        };
-        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
-        self.approval_deadline(&browser_key(scope, token))
-    }
-
-    fn approval_deadline(&self, key: &str) -> Result<u64, StatusCode> {
-        let now = (self.0.clock)();
-        self.0
-            .starts()
-            .approvals
-            .get(key)
-            .copied()
-            .filter(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
-            .map(|at| at.saturating_add(300))
-            .ok_or(StatusCode::PRECONDITION_REQUIRED)
-    }
-
     fn end_all(
         &self,
         headers: HeaderMap,
@@ -518,9 +490,35 @@ impl SignIn {
             .map_err(|_| unavailable)?;
         Ok(private(axum::Json(data).into_response()))
     }
-}
 
-impl SignIn {
+    pub fn recent_browser(&self, headers: &HeaderMap) -> Result<u64, StatusCode> {
+        let denied = StatusCode::FORBIDDEN;
+        if !matches!(
+            self.identify(&axum::http::Method::POST, headers),
+            Ok(crate::Who::Person { .. })
+        ) {
+            return Err(denied);
+        }
+        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
+        self.approval_deadline(&browser_key(scope, token))
+    }
+
+    fn approval_deadline(&self, key: &str) -> Result<u64, StatusCode> {
+        let now = (self.0.clock)();
+        self.0
+            .starts()
+            .approvals
+            .get(key)
+            .copied()
+            .filter(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+            .map(|at| at.saturating_add(300))
+            .ok_or(StatusCode::PRECONDITION_REQUIRED)
+    }
+
     /// Check the same browser as all-browser sign-out. Keep revocation
     /// serialized through the write and check the clock inside its transaction.
     pub fn browser_edit<T>(

@@ -13,10 +13,10 @@ const LARGE: &str = "the file is too large";
 const PAGE: usize = 64;
 const LIST: usize = 4 * 1024 * 1024;
 
-fn complete(git: &Repository, args: &[&str], bytes: usize) -> Result<String> {
+fn complete(git: &Repository, args: &[&str], bytes: usize) -> Result<Vec<u8>> {
     let out = git.run(args, b"", bytes)?;
     ensure!(!out.cut, LARGE);
-    Ok(String::from_utf8(out.data)?)
+    Ok(out.data)
 }
 
 fn position(git: &Repository, head: &str, oid: &str) -> Result<usize> {
@@ -57,6 +57,9 @@ pub fn log(root: &Path, roots: &[PathBuf], after: Option<&str>) -> Result<Value>
         ],
         LIST,
     )?;
+    // Git can emit legacy author and message bytes. Only display records
+    // allow replacement characters. Path names below must stay exact.
+    let data = String::from_utf8_lossy(&data);
     let fields: Vec<_> = data.split_terminator('\0').collect();
     ensure!(fields.len().is_multiple_of(5), NO_GIT);
     let rows: Vec<_> = fields
@@ -97,7 +100,7 @@ fn comparison<'a>(git: &Repository, oid: &'a str) -> Result<Vec<&'a str>> {
         "--relative",
         "--ignore-submodules=all",
     ];
-    if !parents.trim().is_empty() {
+    if !std::str::from_utf8(&parents)?.trim().is_empty() {
         args.push("--first-parent");
         args.push("--diff-merges=first-parent");
     }
@@ -109,6 +112,7 @@ fn paths(git: &Repository, root: &Path, oid: &str, path: &str) -> Result<Vec<Val
     let mut args = comparison(git, oid)?;
     args.extend(["--name-status", "-z", "--", path]);
     let names = complete(git, &args, LIST)?;
+    let names = std::str::from_utf8(&names)?;
     let fields: Vec<_> = names.split_terminator('\0').collect();
     ensure!(fields.len().is_multiple_of(2), ABSENT);
     let pairs = fields.as_chunks::<2>().0.iter();
@@ -144,6 +148,7 @@ pub fn commit(root: &Path, roots: &[PathBuf], oid: &str) -> Result<Value> {
         ],
         256 * 1024,
     )?;
+    let data = String::from_utf8_lossy(&data);
     let mut fields = data.splitn(5, '\0');
     let parents: Vec<_> = fields.next().context(ABSENT)?.split_whitespace().collect();
     let author = fields.next().context(ABSENT)?;
