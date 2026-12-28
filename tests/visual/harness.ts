@@ -39,6 +39,12 @@ export const test = base.extend<{ backend: Backend }>({
         if (url.pathname === "/healthz") return route.fulfill({ body: "ok" });
         return route.continue();
       });
+      // Playwright blocks registration in this suite. Expose the browser's
+      // unsupported case so the app cannot wait for a controller that will
+      // never arrive. The production replay exercises real service workers.
+      await context.addInitScript(() => {
+        Reflect.deleteProperty(Navigator.prototype, "serviceWorker");
+      });
       await page.clock.setFixedTime(NOW);
       await use(backend);
       expect(blocked, "no request may leave the mock").toEqual([]);
