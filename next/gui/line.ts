@@ -271,6 +271,7 @@ export class Matrix {
             next_title: named,
           }),
       created_at_ms: summary.created_ms,
+      ...(summary.paused === true ? { paused: true } : {}),
       ...(summary.trashed_ms === undefined ? {} : { trashed_at_ms: summary.trashed_ms }),
       status: status(summary),
       origin: "web",
@@ -640,6 +641,12 @@ export class Matrix {
           session,
           prompt: item.prompt,
         });
+        return;
+      }
+      case "set_paused": {
+        const paused = message["paused"] === true;
+        const { reason } = await this.edit(session, { kind: "pause", paused });
+        if (reason !== undefined) this.#error(session, reason);
         return;
       }
       case "open_session":

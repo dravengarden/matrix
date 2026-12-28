@@ -10,11 +10,25 @@ pub(super) fn validate(edit: &Request, prior: &str, proposal: &a::Proposal) -> R
         .edited_order(order)
         .context("not accepted: queue changed")?;
     state["cursor"]["queue"] = json!(next);
-    if let Request::Withdraw(x) = edit {
-        state["prompts"]
-            .as_array_mut()
-            .context("missing prompts")?
-            .retain(|p| p["id"] != x.prompt);
+    let dropped = match edit {
+        Request::Withdraw(x) => std::slice::from_ref(&x.prompt),
+        Request::Clear(x) => &x.expected,
+        _ => &[],
+    };
+    state["prompts"]
+        .as_array_mut()
+        .context("missing prompts")?
+        .retain(|p| !dropped.iter().any(|id| p["id"] == *id));
+    if let (Request::SendNow(x), Some(effect)) = (edit, proposal.effects.first()) {
+        let sent: Value = serde_json::from_str(&effect.payload)?;
+        ensure!(
+            effect.kind == "write_prompt"
+                && sent["prompt"]["prompt"] == x.prompt
+                && serde_json::from_str::<Value>(&proposal.state)?["cursor"]["queue"]
+                    == json!(next[1..]),
+            "invalid queue edit"
+        );
+        return Ok(());
     }
     ensure!(
         proposal.effects.is_empty() && serde_json::from_str::<Value>(&proposal.state)? == state,
@@ -33,6 +47,8 @@ pub(super) fn save(
     let targets = match edit {
         Request::Withdraw(x) => std::slice::from_ref(&x.prompt),
         Request::Replace(x) => std::slice::from_ref(&x.prompt),
+        Request::SendNow(x) => std::slice::from_ref(&x.prompt),
+        Request::Clear(x) => x.expected.as_slice(),
         Request::Reorder(x) => x.expected.as_slice(),
         _ => bail!("invalid queue edit"),
     };
@@ -42,7 +58,7 @@ pub(super) fn save(
             AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?1 AND id=?2))",
             (session,&id),|r|r.get::<_,bool>(0))?,"not accepted: prompt already dispatched");
         match edit {
-            Request::Withdraw(_) => {
+            Request::Withdraw(_) | Request::Clear(_) => {
                 tx.execute(
                     "INSERT INTO service_dropped(session,id,decision) VALUES(?,?,?)",
                     (session, &id, decision),

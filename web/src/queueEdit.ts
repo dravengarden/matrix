@@ -6,6 +6,10 @@ export type QueueEdit =
   | { readonly kind: "withdraw"; readonly prompt: string }
   | { readonly kind: "replace"; readonly prompt: string; readonly text: string }
   | { readonly kind: "reorder"; readonly expected: readonly string[]; readonly prompts: readonly string[] }
+  /** Goes before every other one, also while the queue is paused. */
+  | { readonly kind: "send_now"; readonly prompt: string }
+  | { readonly kind: "clear"; readonly expected: readonly string[] }
+  | { readonly kind: "pause"; readonly paused: boolean }
   /** Looks an unclear change up. It never sends the change again. */
   | { readonly kind: "check"; readonly operation: string };
 export interface QueueResult {

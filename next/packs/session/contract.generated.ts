@@ -1,7 +1,62 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Operation, decodeOperation, type T_Key, decodeKey, type T_Source, decodeSource, type T_Cursor, decodeCursor, type T_Admission, decodeAdmission, type T_Code, decodeCode, type T_Action, decodeAction, type T_Flag, decodeFlag, type T_ReplyRef, decodeReplyRef, brand, array, type T_Body, decodeBody, type T_Accepted, decodeAccepted, type T_Decisions, decodeDecisions, type T_Count, decodeCount, type T_Provider, decodeProvider, type T_Question, decodeQuestion } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Key, decodeKey, type T_Provider, decodeProvider, type T_Cursor, decodeCursor, type T_Prompts, decodePrompts, type T_Decisions, decodeDecisions, type T_Body, decodeBody, type T_Flag, decodeFlag, type T_Command, decodeCommand, type T_Source, decodeSource, type T_Admission, decodeAdmission, type T_Code, decodeCode, type T_Action, decodeAction, type T_ReplyRef, decodeReplyRef, brand, array, type T_Accepted, decodeAccepted, type T_Count, decodeCount, type T_Question, decodeQuestion } from "./contract.part1.generated.ts";
 
+
+export type T_State = { readonly session: T_Key; readonly provider: T_Provider; readonly cursor: T_Cursor; readonly prompts: T_Prompts; readonly decisions: T_Decisions; readonly reason: T_Body; readonly restored: T_Flag; readonly normal_idle?: T_Flag; readonly paused_by_stop?: T_Flag };
+
+export function decodeState(raw: unknown): T_State | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "provider", "cursor", "prompts", "decisions", "reason", "restored", "normal_idle", "paused_by_stop"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeKey(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
+  const v_provider = decodeProvider(raw["provider"]);
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  if (!Object.hasOwn(raw, "cursor")) return new Refusal("cursor", "required");
+  const v_cursor = decodeCursor(raw["cursor"]);
+  if (v_cursor instanceof Refusal) return v_cursor.at("cursor");
+  if (!Object.hasOwn(raw, "prompts")) return new Refusal("prompts", "required");
+  const v_prompts = decodePrompts(raw["prompts"]);
+  if (v_prompts instanceof Refusal) return v_prompts.at("prompts");
+  if (!Object.hasOwn(raw, "decisions")) return new Refusal("decisions", "required");
+  const v_decisions = decodeDecisions(raw["decisions"]);
+  if (v_decisions instanceof Refusal) return v_decisions.at("decisions");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeBody(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  if (!Object.hasOwn(raw, "restored")) return new Refusal("restored", "required");
+  const v_restored = decodeFlag(raw["restored"]);
+  if (v_restored instanceof Refusal) return v_restored.at("restored");
+  const v_normal_idle = Object.hasOwn(raw, "normal_idle") ? decodeFlag(raw["normal_idle"]) : undefined;
+  if (v_normal_idle instanceof Refusal) return v_normal_idle.at("normal_idle");
+  const v_paused_by_stop = Object.hasOwn(raw, "paused_by_stop") ? decodeFlag(raw["paused_by_stop"]) : undefined;
+  if (v_paused_by_stop instanceof Refusal) return v_paused_by_stop.at("paused_by_stop");
+  return { session: v_session, provider: v_provider, cursor: v_cursor, prompts: v_prompts, decisions: v_decisions, reason: v_reason, restored: v_restored, ...(v_normal_idle === undefined ? {} : { normal_idle: v_normal_idle }), ...(v_paused_by_stop === undefined ? {} : { paused_by_stop: v_paused_by_stop }) };
+}
+
+export type T_Contract = { readonly state: T_State; readonly command: T_Command };
+
+export function decodeContract(raw: unknown): T_Contract | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["state", "command"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
+  const v_state = decodeState(raw["state"]);
+  if (v_state instanceof Refusal) return v_state.at("state");
+  if (!Object.hasOwn(raw, "command")) return new Refusal("command", "required");
+  const v_command = decodeCommand(raw["command"]);
+  if (v_command instanceof Refusal) return v_command.at("command");
+  return { state: v_state, command: v_command };
+}
+
+export type T_Operation = "submit" | "start" | "stop" | "resume" | "written" | "not_written" | "uncertain" | "echo" | "finished" | "question" | "exit" | "restart" | "timeout";
+
+export function decodeOperation(raw: unknown): T_Operation | Refusal {
+  return raw === "submit" || raw === "start" || raw === "stop" || raw === "resume" || raw === "written" || raw === "not_written" || raw === "uncertain" || raw === "echo" || raw === "finished" || raw === "question" || raw === "exit" || raw === "restart" || raw === "timeout" ? raw : new Refusal("", "submit | start | stop | resume | written | not_written | uncertain | echo | finished | question | exit | restart | timeout", raw);
+}
 
 export type T_Step = { readonly operation: T_Operation; readonly attempt_id: T_Key; readonly item?: T_Key; readonly source?: T_Source };
 

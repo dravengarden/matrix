@@ -1,5 +1,4 @@
-import { JoinedQueueActions, JoinedQueueEditor, useOpenEdit } from "./JoinedQueueRow";
-import { serviceMark } from "./service/serviceFunctions";
+import { JoinedQueueActions, JoinedQueueEditor, JoinedQueueHeader, useOpenEdit } from "./JoinedQueueRow";
 import { useSessionMeta } from "./service/sessionOffers";
 import { Box, Button, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
@@ -34,15 +33,6 @@ export function CopyPrompt({ text }: { text: string }) {
   );
 }
 
-function QueueHeaderActions({ session }: { session: string }) {
-  return (
-    <>
-      <Button size="small" color="inherit" {...serviceMark("queue.pause", session)}>Pause</Button>
-      <Button size="small" color="inherit" {...serviceMark("queue.clear", session)}>Clear</Button>
-    </>
-  );
-}
-
 /** Recovery drafts stay beside the editor on both layouts, even with no panel open.
  * Their local sync status says nothing about delivery of the original prompt. */
 export function JoinedQueue({ session, items, retained = false }: {
@@ -51,16 +41,20 @@ export function JoinedQueue({ session, items, retained = false }: {
   retained?: boolean;
 }) {
   const edit = useOpenEdit(session);
-  const offer = useSessionMeta(session)?.next_queue;
+  const row = useSessionMeta(session);
+  const offer = row?.next_queue;
   const waits = edit !== undefined && items.some((item) => item.id === edit.prompt);
   // The always mounted list keeps an edit whose message has left the queue.
   const gone = retained && edit !== undefined && offer?.prompts.includes(edit.prompt) === false;
-  if (!items.length && !gone) return null;
+  // An empty queue has no list, and a pause must still be seen and ended.
+  const idle = retained && row?.paused === true && offer?.prompts.length === 0;
+  if (!items.length && !gone && !idle) return null;
   const title = retained ? "Kept messages" : "Queued messages";
   return (
     <Box aria-label={title} role="region" sx={{ flexShrink: 0, maxHeight: "20vh", overflow: "auto", px: 1 }}>
-      <Typography variant="caption" color="text.secondary">{title} ({items.length})</Typography>
-      {!retained && <QueueHeaderActions session={session} />}
+      {idle && <Box><Typography variant="caption" color="text.secondary">Queue paused</Typography><JoinedQueueHeader session={session} /></Box>}
+      {(items.length > 0 || gone) && <Typography variant="caption" color="text.secondary">{title} ({items.length}){!retained && row?.paused ? " · Queue paused" : ""}</Typography>}
+      {!retained && <JoinedQueueHeader session={session} />}
       {gone && <><JoinedQueueEditor session={session} gone /><CopyPrompt text={edit.text} /></>}
       {items.map((item) => (
         <Box key={item.id} sx={{ overflowWrap: "anywhere" }}>

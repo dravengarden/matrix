@@ -102,6 +102,11 @@ describe("in the page of the new service", () => {
     expect(heldRow("rename", "n-1")).toBeUndefined();
     expect(commandHeld("item.rename", null)).toBeUndefined();
     expect(heldRow("rename", undefined)).toBe(SERVICE_LATER);
+    offer({ queue_control: true });
+    for (const id of ["prompt.pauseQueue", "pending.queued.clear-all"])
+      expect(commandHeld(id, "n-1")).toBeUndefined();
+    expect(heldReason("queue.sendNow", "n-1")).toBeUndefined();
+    expect(heldReason("queue.toDraft", "n-1")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

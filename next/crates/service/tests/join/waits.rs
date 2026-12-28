@@ -241,3 +241,5 @@ mod commands;
 mod idle_recovery;
 #[path = "trash.rs"]
 mod trash;
+#[path = "pausing.rs"]
+mod pausing;

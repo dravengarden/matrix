@@ -175,6 +175,19 @@ queue even if the Machine has yet to acknowledge it. Before returning
 to a release without queue editing, finish or withdraw pending replacements
 and resolve outstanding writes. Earlier releases read the original text.
 
+The optional top-level `queue_control` flag defaults to false and is
+reported by `GET /v1/projects`. It adds three commands of a signed-in
+person. `send_now` puts one prompt before the others. A ready worker
+gets it at once, a running turn is never cut, and a cold session starts its
+worker for it. `clear` takes the observed order in `expected` and keeps every
+text as `kept`. `pause` with `paused` true holds the queue after the running
+turn, false lets it go on, and so does `resume`. A paused session has
+`paused` in its summary. New prompts wait too, call notices stay owed and a
+question of the running turn can still be answered. A prompt sent now goes in
+spite of the pause. When it leaves others behind which a stop had held, these
+stay paused. `--check-call-rollback` names paused sessions, because an
+earlier release would send what waits in them.
+
 ## Access modes
 
 The optional top-level `access_modes` flag defaults to false. When enabled,

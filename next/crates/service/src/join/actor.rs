@@ -10,9 +10,13 @@ struct Host {
     input: String,
     pin: Pinned,
     prepared: Arc<AtomicBool>,
-    event: Option<events::Position>,
+    event: Option<Arc<events::Position>>,
     intake: Option<Intake>,
     staged: bool,
+    /// The pause this turn was decided with.
+    mark: Option<pausing::Mark>,
+    /// The prompts behind the one sent now waited for a person.
+    others: bool,
 }
 
 impl TurnHost for Host {
@@ -121,6 +125,20 @@ impl TurnHost for Host {
                     && current["cursor"]["queue"] == json!(choice.prompts),
                 "not accepted: the queue changed, review it again"
             );
+        }
+        self.mark = db.read_with(|tx| pausing::mark(tx, &self.session))?;
+        let mut current: Value = serde_json::from_str(&state).unwrap_or_default();
+        self.others = pausing::others(&current);
+        if let Some(mark) = &self.mark {
+            ensure!(
+                self.intake
+                    .as_ref()
+                    .is_none_or(|i| i.choice.is_none() && !(i.restart.is_some() && i.submits())),
+                CHANGED
+            );
+            if mark.holds(&mut current, &input)? {
+                state = serde_json::to_string(&current)?;
+            }
         }
         // Bind the person's target to the exact revision supplied to the Pack.
         if let Some(prompt) = self.intake.as_ref().and_then(|i| i.stop.as_deref()) {
@@ -245,7 +263,12 @@ impl Ledger for Host {
         let link = binding
             .as_ref()
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
+        let (mark, others) = (&self.mark, self.others);
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
+            if let Some(i) = &self.intake {
+                i.save_pause(tx, session, mark.is_some() || others, self.now)?;
+            }
             summary::record(tx, session, self.now, self.intake.as_ref())?;
             if let Some(i) = &self.intake
                 && let Some(record) = &i.call
@@ -274,7 +297,7 @@ impl Ledger for Host {
                         .context("missing start epoch")
                 })
                 .transpose()?;
-            let emptied = matches!(i.edit, Some(Request::Withdraw(_)))
+            let emptied = matches!(i.edit, Some(Request::Withdraw(_) | Request::Clear(_)))
                 && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
             let service = self.service.clone();
@@ -316,7 +339,10 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 if let Some(epoch)=i.id.strip_prefix("command:idle-wake/") {
                     ensure!((start.is_some() || link.is_some()) && waking::unconfirmed(tx,session)?.is_none()
                         && tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.split('/').next().context("missing wake epoch")?.parse::<u64>()?))?==1,CHANGED);
-                } else if start.is_some() || emptied {
+                } else if start.is_some()
+                    || emptied
+                    || (matches!(i.edit, Some(Request::SendNow(_))) && link.is_some())
+                {
                     tx.execute("DELETE FROM service_idle_queue WHERE session=?",[session])?;
                 }
                 if let Some(n)=&i.notice{
@@ -418,7 +444,14 @@ impl Joined {
                 None
             };
             return self
-                .evaluate(session, now, event, Some(i), String::new(), Arc::default())
+                .evaluate(
+                    session,
+                    now,
+                    event.map(Arc::new),
+                    Some(i),
+                    String::new(),
+                    Arc::default(),
+                )
                 .await;
         }
         // Durably select an input even when plugin lookup or preparation fails.
@@ -498,9 +531,25 @@ impl Joined {
             }
         }
         let prepared = Arc::new(AtomicBool::new(false));
-        let result = self
-            .evaluate(session, now, event, None, id.clone(), prepared.clone())
-            .await;
+        // A person can pause or continue the queue while the turn is decided.
+        let event = event.map(Arc::new);
+        let mut tries = 0;
+        let result = loop {
+            let result = self
+                .evaluate(
+                    session,
+                    now,
+                    event.clone(),
+                    None,
+                    id.clone(),
+                    prepared.clone(),
+                )
+                .await;
+            tries += 1;
+            if tries == 8 || !matches!(&result, Err(e) if e.to_string() == CHANGED) {
+                break result;
+            }
+        };
         if let Err(error) = &result
             && !prepared.load(Ordering::Acquire)
         {
@@ -520,7 +569,7 @@ impl Joined {
         &self,
         session: &str,
         now: u64,
-        event: Option<events::Position>,
+        event: Option<Arc<events::Position>>,
         intake: Option<Intake>,
         input: String,
         prepared: Arc<AtomicBool>,
@@ -534,6 +583,8 @@ impl Joined {
             .transpose()?;
         let host = Host {
             staged: false,
+            mark: None,
+            others: false,
             service: self.clone(),
             session: session.into(),
             now,

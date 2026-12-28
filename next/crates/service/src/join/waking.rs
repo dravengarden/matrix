@@ -71,7 +71,7 @@ impl Joined {
         }
         let Some(cold) =
             self.db.read_with(|tx| {
-                if unconfirmed(tx, s)?.is_some() {
+                if unconfirmed(tx, s)?.is_some() || pausing::mark(tx, s)?.is_some() {
                     return Ok(None);
                 }
                 let Some(v) = machine::view(tx, s)? else {

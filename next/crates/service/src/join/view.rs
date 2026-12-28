@@ -173,6 +173,7 @@ impl Joined {
             trashed_ms: None,
             files: None,
             commands: None,
+            paused: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -413,6 +414,12 @@ impl Joined {
                 status = Status::Held(reason.clone());
             }
             let mut visible = match (&summary.start, &status) {
+                (_, Status::Waiting) if summary.paused.is_some() => {
+                    waiting(Wait::Unavailable(Unavailable {
+                        tag: UnavailableTag::Unavailable,
+                        reason: "the queue is paused".into(),
+                    }))
+                }
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
                     tag: KeptTag::Kept,
                     reason: r.reason.clone(),
@@ -457,7 +464,10 @@ impl Joined {
                 state: visible,
             });
         }
-        let stopped_queue = if state["paused_by_stop"] == true && state["cursor"]["stopped"] == true
+        // A pause holds everything, so the Stop asks for no decision yet.
+        let stopped_queue = if summary.paused.is_none()
+            && state["paused_by_stop"] == true
+            && state["cursor"]["stopped"] == true
         {
             Some(QueueView {
                 prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
@@ -524,10 +534,10 @@ impl Joined {
 
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
-            Request::Withdraw(_) | Request::Reorder(_) => return Ok(()),
+            Request::Withdraw(_) | Request::Reorder(_) | Request::Clear(_) => return Ok(()),
             Request::Replace(x) => return self.check_prompt(session, &x.text),
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
-            Request::Resume(_) => {
+            Request::Resume(_) | Request::SendNow(_) => {
                 ensure!(
                     !self.db.read_with(|tx| Ok(
                         machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited)
@@ -668,7 +678,10 @@ impl Joined {
                     && let a::Input::Message(m) = item.input
                 {
                     let body: Value = serde_json::from_str(&m.payload)?;
-                    if matches!(body["tag"].as_str(), Some("replace" | "withdraw")) {
+                    if matches!(
+                        body["tag"].as_str(),
+                        Some("replace" | "withdraw" | "send_now")
+                    ) {
                         target = command(body["prompt"].as_str().context("missing prompt")?);
                     }
                 }

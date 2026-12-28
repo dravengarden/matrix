@@ -334,6 +334,7 @@ impl Session {
             options: None,
             mode: None,
             trashed_ms: None,
+            paused: None,
             files: None,
             commands: None,
             title: self
@@ -609,6 +610,9 @@ impl Memory {
                 });
             }
             Request::EndAnyway(_)
+            | Request::SendNow(_)
+            | Request::Clear(_)
+            | Request::Pause(_)
             | Request::Steer(_)
             | Request::EndWorker(_)
             | Request::Dismiss(_)

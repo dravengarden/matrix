@@ -14,6 +14,10 @@ export type Edit =
       readonly expected: readonly string[];
       readonly prompts: readonly string[];
     }
+  /** Goes before every other one, also while the queue is paused. */
+  | { readonly kind: "send_now"; readonly prompt: string }
+  | { readonly kind: "clear"; readonly expected: readonly string[] }
+  | { readonly kind: "pause"; readonly paused: boolean }
   | { readonly kind: "check"; readonly operation: string };
 export interface Edited {
   readonly state: "done" | "refused" | "unclear";
@@ -52,6 +56,22 @@ export function inOrder<T extends { readonly prompt: string }>(
   return items.toSorted((a, b) => (place.get(a.prompt) ?? -1) - (place.get(b.prompt) ?? -1));
 }
 
+/** The waiting prompts a change counts on. */
+function named(edit: Exclude<Edit, { kind: "check" }>): readonly string[] {
+  switch (edit.kind) {
+    case "pause":
+      return [];
+    case "clear":
+      return edit.expected;
+    case "reorder":
+      return edit.prompts;
+    case "withdraw":
+    case "replace":
+    case "send_now":
+      return [edit.prompt];
+  }
+}
+
 export async function editQueue(
   service: Service,
   session: string,
@@ -61,7 +81,7 @@ export async function editQueue(
   if (edit.kind === "check") return check(service, session, edit.operation);
   const waiting: readonly string[] | undefined = record?.queue?.prompts;
   if (waiting === undefined) return refused(LATER);
-  const prompts = edit.kind === "reorder" ? edit.prompts : [edit.prompt];
+  const prompts = named(edit);
   if (prompts.some((prompt) => !waiting.includes(prompt)))
     return refused("This message is already on its way. Nothing was changed.");
   if (edit.kind === "replace") {
@@ -76,7 +96,7 @@ export async function editQueue(
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
   return answer.tag === "ok" &&
-    answer.response.tag === "accepted" &&
+    answer.response.tag === (kind === "pause" ? "stored" : "accepted") &&
     answer.response.operation === operation &&
     answer.response.session === session
     ? { state: "done" }

@@ -50,6 +50,13 @@ fn id(field: &str, value: &str) -> Result<(), Problem> {
     }
 }
 
+fn ids(field: &str, values: &[Id]) -> Result<(), Problem> {
+    if values.len() > 128 {
+        return Err(problem(field, "queue too long", ""));
+    }
+    values.iter().try_for_each(|value| id(field, value))
+}
+
 const MAX_COUNT: u64 = 9_007_199_254_740_991;
 
 fn text(field: &str, value: &str) -> Result<(), Problem> {
@@ -84,6 +91,11 @@ impl Request {
                 order.remove(order.iter().position(|id| id == &x.prompt)?);
             }
             Self::Replace(x) if order.contains(&x.prompt) => {}
+            Self::SendNow(x) => {
+                let at = order.iter().position(|id| id == &x.prompt)?;
+                order[..=at].rotate_right(1);
+            }
+            Self::Clear(x) if !order.is_empty() && order == x.expected => order.clear(),
             Self::Reorder(x) if order == x.expected => {
                 order.sort_unstable();
                 let mut sorted = x.prompts.clone();
@@ -102,12 +114,19 @@ impl Request {
     pub(crate) fn is_stored(&self) -> bool {
         matches!(
             self,
-            Self::Trash(_) | Self::Restore(_) | Self::Rename(_) | Self::SetOption(_)
+            Self::Pause(_)
+                | Self::Trash(_)
+                | Self::Restore(_)
+                | Self::Rename(_)
+                | Self::SetOption(_)
         )
     }
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::SendNow(x) => Some((&x.operation, &x.session)),
+            Self::Clear(x) => Some((&x.operation, &x.session)),
+            Self::Pause(x) => Some((&x.operation, &x.session)),
             Self::Trash(x) => Some((&x.operation, &x.session)),
             Self::Restore(x) => Some((&x.operation, &x.session)),
             Self::Rename(x) => Some((&x.operation, &x.session)),
@@ -170,20 +189,15 @@ impl Request {
             Self::SetOption(x) => id("option", &x.option),
             Self::Resume(_) => Ok(()),
             Self::Withdraw(x) => id("prompt", &x.prompt),
+            Self::SendNow(x) => id("prompt", &x.prompt),
+            Self::Clear(x) => ids("expected", &x.expected),
             Self::Replace(x) => {
                 id("prompt", &x.prompt)?;
                 text("text", &x.text)
             }
             Self::Reorder(x) => {
-                for (name, ids) in [("expected", &x.expected), ("prompts", &x.prompts)] {
-                    if ids.len() > 128 {
-                        return Err(problem(name, "queue too long", ""));
-                    }
-                    for value in ids {
-                        id(name, value)?;
-                    }
-                }
-                Ok(())
+                ids("expected", &x.expected)?;
+                ids("prompts", &x.prompts)
             }
             Self::Steer(x) => {
                 id("prompt", &x.prompt)?;
@@ -225,7 +239,7 @@ impl Request {
             }
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
-            Self::ListSessions(_) | Self::Trash(_) | Self::Restore(_) => Ok(()),
+            Self::ListSessions(_) | Self::Pause(_) | Self::Trash(_) | Self::Restore(_) => Ok(()),
         }
     }
 }
@@ -314,6 +328,7 @@ impl Response {
                             trashed_ms: None,
                             files: None,
                             commands: None,
+                            paused: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

@@ -181,7 +181,10 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         ORDER BY 1",
         &[],
     )?;
+    // The older reader would send what a person paused.
+    let paused = named("SELECT session FROM service_paused ORDER BY 1", &[])?;
     let blocked: Vec<_> = [
+        ("Continue the paused queues before rollback", paused),
         (
             "Let the answer to a question reach its worker before rollback",
             answers,

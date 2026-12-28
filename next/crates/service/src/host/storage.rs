@@ -294,6 +294,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.trash {
         list["trash"] = json!(true);
     }
+    if cfg.queue_control {
+        list["queue_control"] = json!(true);
+    }
     axum::Router::new().route(
         "/v1/projects",
         get(

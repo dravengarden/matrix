@@ -133,3 +133,33 @@ test("a refusal is final, a lost answer is only looked up", async () => {
     ["lookup", operation],
   ]);
 });
+
+test("pause, clear and send now are one command each", async () => {
+  const stored: Reply = (body) =>
+    body["tag"] === "pause"
+      ? Response.json({ tag: "stored", session, operation: body["operation"] })
+      : accept(body);
+  const { line, sent, messages, ready, history } = open(three, { prompts: ["a", "b"] }, stored);
+  await ready;
+  for (const edit of [
+    { kind: "send_now", prompt: "b" },
+    { kind: "clear", expected: ["a", "b"] },
+    { kind: "pause", paused: false },
+  ] as const)
+    expect(await line.edit(session, edit)).toEqual({ state: "done" });
+  history.summary = { ...summary, paused: true } as typeof summary;
+  // Send and pause waits until the row itself says so.
+  await line.receive({ type: "set_paused", session_id: session, paused: true });
+  expect(messages.findLast((m) => m["type"] === "session_updated")).toMatchObject({
+    session: { paused: true },
+  });
+  expect(sent.map((body): Json => ({ ...body, operation: "" }))).toEqual([
+    { tag: "send_now", operation: "", session, prompt: "b" },
+    { tag: "clear", operation: "", session, expected: ["a", "b"] },
+    { tag: "pause", operation: "", session, paused: false },
+    { tag: "pause", operation: "", session, paused: true },
+  ]);
+  // Of what has already left the queue nothing is asked at all.
+  expect((await line.edit(session, { kind: "clear", expected: ["c"] })).state).toBe("refused");
+  expect(sent).toHaveLength(4);
+});

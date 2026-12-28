@@ -37,6 +37,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) trash: bool,
     #[serde(default)]
+    pub(super) queue_control: bool,
+    #[serde(default)]
     pub(super) steer: bool,
     #[serde(default)]
     pub(super) slash_commands: bool,
@@ -100,6 +102,7 @@ impl Config {
         crate::join::manage::Offers {
             rename: self.rename,
             trash: self.trash,
+            queue_control: self.queue_control,
             commands: self.slash_commands,
             files: self.file_search.clone(),
         }

@@ -4,13 +4,13 @@ use idle_recovery::*;
 fn change(tag: &str, operation: &str) -> Value {
     json!({"tag":tag,"session":"n-a","operation":operation})
 }
-async fn refused(host: &Process, request: &Value, why: &str) -> Result<()> {
+pub(super) async fn refused(host: &Process, request: &Value, why: &str) -> Result<()> {
     let error = format!("{:?}", api(host, request).await.unwrap_err());
     ensure!(error.contains(why), "{error}");
     Ok(())
 }
 /// Accepted as soon as the evidence before it was processed.
-async fn soon(host: &Process, request: &Value) -> Result<Value> {
+pub(super) async fn soon(host: &Process, request: &Value) -> Result<Value> {
     timeout(Duration::from_secs(5), async {
         loop {
             match api(host, request).await {
@@ -22,7 +22,7 @@ async fn soon(host: &Process, request: &Value) -> Result<Value> {
     .await
     .with_context(|| request.to_string())
 }
-fn older(root: &Path) -> Result<String> {
+pub(super) fn older(root: &Path) -> Result<String> {
     // Of a copy, the service still runs.
     let copy = tempfile::tempdir()?;
     for file in fs::read_dir(root.join("ledger"))? {
@@ -39,7 +39,7 @@ fn older(root: &Path) -> Result<String> {
 }
 /// Every step can be the last one before a kill. The worker's own state
 /// survives it, as it does on a Machine.
-async fn again(l: &mut Lab, now: bool, inventory: Vec<Value>) -> Result<()> {
+pub(super) async fn again(l: &mut Lab, now: bool, inventory: Vec<Value>) -> Result<()> {
     if now {
         l.host.child.kill().await?;
         l.host = Process::start(&l.cfg).await?;

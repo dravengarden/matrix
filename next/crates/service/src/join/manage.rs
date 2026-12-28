@@ -8,6 +8,8 @@ use rusqlite::{OptionalExtension, Transaction};
 pub(crate) struct Offers {
     pub rename: bool,
     pub trash: bool,
+    /// Send one queued prompt now, pause and clear the queue.
+    pub queue_control: bool,
     /// The commands a worker names.
     pub commands: bool,
     /// Machines which can search file names.
@@ -100,7 +102,7 @@ impl Joined {
     }
 
     /// Also a session created by another one: it has no person of its own.
-    fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
+    pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
         let reg = self.registration(session)?;
         ensure!(
             caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in()),

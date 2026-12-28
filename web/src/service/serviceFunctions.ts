@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash";
+type PageOffer = "rename" | "trash" | "queue_control";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -52,10 +52,10 @@ export const SERVICE_RULES = {
   "queue.edit": { scope: "session", offer: "queue" },
   "queue.withdraw": { scope: "session", offer: "queue" },
   "queue.reorder": { scope: "session", offer: "queue" },
-  "queue.sendNow": session,
+  "queue.sendNow": { scope: "session", offer: "queue_control" },
   "queue.toDraft": session,
-  "queue.pause": session,
-  "queue.clear": session,
+  "queue.pause": { scope: "session", offer: "queue_control" },
+  "queue.clear": { scope: "session", offer: "queue_control" },
   // The running session
   "session.settings": session,
   "session.context": session,
@@ -113,6 +113,8 @@ export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
 }
 
+const PAGE_OFFERS: readonly string[] = ["rename", "trash", "queue_control"] satisfies PageOffer[];
+const forPage = (offer: Offer): offer is PageOffer => PAGE_OFFERS.includes(offer);
 function pageOffered(offer: PageOffer): boolean {
   return (
     (globalThis as { matrixOffers?: Partial<Record<PageOffer, unknown>> }).matrixOffers?.[offer] ===
@@ -138,7 +140,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "rename" || rule.offer === "trash") {
+  if (rule.offer && forPage(rule.offer)) {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.
