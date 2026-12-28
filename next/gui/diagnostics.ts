@@ -1,0 +1,65 @@
+import type { Located } from "./maintenance.ts";
+
+// A summary gives the time of the last session change, not the start of
+// the incident. Never copy a reason, user title, link or prompt to logs.
+function issues(rows: readonly Located[]) {
+  return rows.flatMap(({ summary: s }) => {
+    const status = s.start.tag === "refused" || s.start.tag === "unknown" || s.start.tag === "held"
+      ? "start_" + s.start.tag : s.worker?.state === "unknown" ? "worker_unknown"
+      : s.issue?.state === "held" ? "input_held" : undefined;
+    if (!status) return [];
+    return [{
+      id: s.session + "." + String(s.changed_ms) + "." + status,
+      occurred_at_ms: s.changed_ms, kind: "session_error", severity: "error",
+      state: "active", title: "Session needs attention", provider: s.provider,
+      agent: s.provider, classification: status, session_ref: s.session,
+      summary: "Last session update · " + status.replaceAll("_", " "),
+    }];
+  }).sort((a,b) => b.occurred_at_ms - a.occurred_at_ms || a.id.localeCompare(b.id));
+}
+
+export function diagnostics(url: URL, rows: readonly Located[], now: number): Response {
+  const q = url.searchParams;
+  const all = issues(rows);
+  const bad = () => new Response("Invalid diagnostics query.", { status: 400 });
+  if (url.pathname.startsWith("/api/logs/")) {
+    const found = all.find(row => row.id === decodeURIComponent(url.pathname.slice(10)));
+    if (!found) return new Response("Session status has changed.", { status: 404 });
+    return Response.json({ ...found, sections: [{ title: "Current session", fields: [
+      { label: "Session", value: found.session_ref, copyable: true },
+      { label: "Provider", value: found.provider, copyable: true },
+    ] }] });
+  }
+  if (url.pathname === "/api/logs") {
+    const from = Number(q.get("from_ms") ?? 0), to = Number(q.get("to_ms") ?? now);
+    const limit = Number(q.get("limit") ?? 25);
+    if (![from,to,limit].every(Number.isSafeInteger) || from > to || limit < 1 || limit > 100) return bad();
+    const filtered = all.filter(row => row.occurred_at_ms >= from && row.occurred_at_ms <= to &&
+      (["severity","state","kind","agent"] as const).every(key => !q.has(key) || q.get(key)?.split(",").includes(row[key])));
+    const start = q.has("cursor") ? filtered.findIndex(row => row.id === q.get("cursor")) : 0;
+    if (start < 0) return bad();
+    return Response.json({ items: filtered.slice(start, start + limit), next_cursor: filtered[start + limit]?.id });
+  }
+  const window = q.get("window");
+  const hours = window === "1h" ? 1 : window === "24h" ? 24 : window === "7d" ? 168 : 0;
+  if (!hours) return bad();
+  const range = { window, from_ms: now - hours * 3600000, to_ms: now };
+  const ui = { oldest_record_ms: null, retention_limited: false, truncated: false,
+    issues: ["UI telemetry is not collected by this service."] };
+  if (url.pathname.endsWith("/ui-anomalies"))
+    return Response.json({ schema: "cowboy.observability.ui-anomalies/v1", ...range, ...ui, items: [], omitted_items: 0 });
+  const unavailable = { available: false, health: { accepted: 0, refused: 0, dropped: 0, errors: 0 } };
+  const active = all.filter(row => row.occurred_at_ms >= range.from_ms && row.occurred_at_ms <= now);
+  return Response.json({
+    schema: "cowboy.observability.overview/v1", ...range,
+    pilot: { enabled: false, scope: "session summaries" },
+    storage: { frontend_performance: unavailable, ui_logs: unavailable, controller_logs: unavailable,
+      runtime: { db_bytes: null, daemon_rss_bytes: null, daemon_rss_peak_bytes: null,
+        cgroup_memory_bytes: null, cgroup_memory_peak_bytes: null } },
+    coverage_status: "incomplete", local_query_complete: false, unobserved_page_tail: "unknown",
+    slo_rows: [], omitted_slo_rows: 0, anomaly_rollups: [], omitted_anomaly_rollups: 0, ui_anomalies: ui,
+    runtime_incidents: active.slice(0,10).map(row => ({ ...row, session_id: row.session_ref, trace_id: null })),
+    omitted_runtime_incidents: Math.max(0, active.length - 10), truncated: active.length > 10,
+    issues: ["Current session issues by last update only.", ...ui.issues],
+  });
+}

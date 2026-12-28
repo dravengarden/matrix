@@ -41,6 +41,21 @@ pub(in crate::host::storage) fn routes(
             })
         })
     };
+    // Let the page aggregate only its own authorized, decoded summaries.
+    let access = |path: &str| {
+        read(path, || {
+            Ok(SettingsSnapshot {
+                about: Some(env!("CARGO_PKG_VERSION").into()),
+                capacity: None,
+                machines: None,
+                providers: None,
+                usage: None,
+            })
+        })
+    };
+    if cfg.settings_observability {
+        api = api.merge(access("/v1/settings/observability"));
+    }
     if cfg.settings_maintenance {
         api = api.merge(add("/v1/settings/maintenance", false));
     }
