@@ -49,10 +49,13 @@ export class SideQuestions {
   readonly #api: ReturnType<typeof side>;
   readonly #workers = new Map<string, string>();
   readonly #checking = new Map<string, number>();
+  readonly #again = new Map<string, ReturnType<typeof setTimeout>>();
   readonly #pending = new Map<string, { operation: string; interrupt: () => void }>();
   #generation = 0;
   #enabled = false;
-  constructor(call: Call) {
+  readonly #interval: number;
+  constructor(call: Call, interval = 10000) {
+    this.#interval = interval;
     this.#api = side(call);
   }
   reset(enabled: boolean): void {
@@ -61,6 +64,8 @@ export class SideQuestions {
     this.#enabled = enabled;
     this.#workers.clear();
     this.#checking.clear();
+    for (const timer of this.#again.values()) clearTimeout(timer);
+    this.#again.clear();
     this.#pending.clear();
   }
   metadata(session: string): Json {
@@ -71,12 +76,27 @@ export class SideQuestions {
   }
   // Probe only opened conversations. Optional worker reads never delay the transcript.
   async probe(session: string, changed: () => void): Promise<void> {
-    if (!this.#enabled || Date.now() < (this.#checking.get(session) ?? 0)) return;
+    if (!this.#enabled) return;
+    const due = this.#checking.get(session) ?? 0;
+    const delay = due - Date.now();
+    // Worker attachment can follow the initial transcript and be the last
+    // change on a quiet session. Coalesce changes without missing that edge.
+    if (delay > 0) {
+      if (!this.#again.has(session)) {
+        this.#again.set(session, setTimeout(() => {
+          this.#again.delete(session);
+          void this.probe(session, changed);
+        }, Number.isFinite(delay) ? delay : this.#interval));
+      }
+      return;
+    }
+    clearTimeout(this.#again.get(session));
+    this.#again.delete(session);
     const generation = this.#generation;
     this.#checking.set(session, Infinity);
     const result = await this.#api.read(session).catch(() => undefined);
     if (generation !== this.#generation) return;
-    this.#checking.set(session, Date.now() + 10000);
+    this.#checking.set(session, Date.now() + this.#interval);
     const before = this.#workers.get(session);
     if (result?.worker) this.#workers.set(session, result.worker);
     else this.#workers.delete(session);

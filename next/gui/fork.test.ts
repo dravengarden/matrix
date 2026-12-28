@@ -171,3 +171,21 @@ test("a fork names its exact agent and settings, a duplicate requests linked con
   expect((await fork(it,"n-a",{...body,include_uncommitted:true},true)).state).toBe("refused");
   expect(asked).toHaveLength(2);
 });
+
+test("only a native copy of the pinned agent inherits its saved revision", async () => {
+  const agent = { id: "agt_0123456789", revision: 3 };
+  const { it, asked } = service([row("n-a", { agent, fork_account: "a" })], [accepted]);
+  const line = new Matrix(it);
+  let shown: unknown;
+  await line.connect((message) => {
+    if (message["type"] === "sessions") shown = message["sessions"];
+  }, { fork: true });
+  expect(shown).toMatchObject([{ id: "n-a", agent_id: agent.id, agent_revision: 3 }]);
+  const body = { operation: "copy-1", agent_id: agent.id };
+  expect((await line.fork("n-a", { ...body, agent_id: "agt_012345678a" })).state).toBe("refused");
+  expect((await line.fork("n-a", body, true)).state).toBe("refused");
+  expect((await line.fork("n-a", { ...body, provider: "codex" })).state).toBe("refused");
+  expect((await line.fork("n-a", body)).state).toBe("done");
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).not.toHaveProperty("target");
+});

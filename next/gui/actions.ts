@@ -77,6 +77,7 @@ export class Actions {
     return {
       ...(reason === undefined ? {} : { next_fork: reason }),
       ...(row.fork_account ? {provider_account_id:row.fork_account,agent_id:agentId(row.provider,row.fork_account)} : {}),
+      ...(row.agent ? { agent_id: row.agent.id, agent_revision: row.agent.revision } : {}),
       ...(row.continued_from ? { continued_from: row.continued_from } : {}),
       ...(row.handoff_resumed ? { handoff_resumed: true } : {}),
       ...(row.forked === undefined ? {} : { forked_from: row.forked.session }),
