@@ -117,6 +117,9 @@ pub struct Config {
     /// Machines with the signed workspace extension adapter.
     #[serde(default)]
     pub(super) extension_view: BTreeSet<String>,
+    /// Pull discovery and revision-bound review reads.
+    #[serde(default)]
+    pub(super) pull_view: BTreeSet<String>,
     /// Include the person's prepared checkouts in the repository snapshot.
     #[serde(default)]
     pub(super) worktree_view: BTreeSet<String>,
@@ -200,6 +203,7 @@ impl Config {
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
+            pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             repository: self.repository_view.clone(),
             worktrees: self.worktree_view.clone(),
@@ -300,6 +304,10 @@ impl Config {
         ensure!(
             cfg.worktree_view.is_subset(&cfg.repository_view),
             "worktrees need repository history"
+        );
+        ensure!(
+            cfg.pull_view.is_subset(&cfg.extension_view),
+            "pull requests require extensions"
         );
         cfg.assets = Some(super::page::index(&cfg.page)?);
         let mut projects = BTreeSet::new();

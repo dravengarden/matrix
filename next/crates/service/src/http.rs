@@ -165,6 +165,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             row.tree = None;
             row.folder = None;
         }
+        if !reads("pulls") {
+            row.pulls = None;
+        }
         if !reads("extensions") {
             row.extensions = None;
         }

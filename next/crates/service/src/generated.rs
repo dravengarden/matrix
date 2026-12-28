@@ -5661,6 +5661,199 @@ impl TryFrom<String> for PromptTag {
 
 pub type PromptText = String;
 
+pub type PullAccount = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PullAsk {
+    pub session: Id,
+    pub resource: ExtensionResource,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub discovery: Option<PullQuery>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub review: Option<PullRead>,
+}
+impl<'de> serde::Deserialize<'de> for PullAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            resource: ExtensionResource,
+            #[serde(default, deserialize_with = "present")]
+            discovery: Option<PullQuery>,
+            #[serde(default, deserialize_with = "present")]
+            review: Option<PullRead>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PullAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+
+        Ok(Self {
+            session: wire.session,
+            resource: wire.resource,
+            discovery: wire.discovery,
+            review: wire.review,
+        })
+    }
+}
+
+pub type PullName = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PullQuery {
+    pub relation: PullRelation,
+    pub state: PullState,
+    pub current: CallFlag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<PullAccount>,
+}
+impl<'de> serde::Deserialize<'de> for PullQuery {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            relation: PullRelation,
+            state: PullState,
+            current: CallFlag,
+            #[serde(default, deserialize_with = "present")]
+            account: Option<PullAccount>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.relation.chars().count() > 32 {
+            return Err(serde::de::Error::custom(format!(
+                "PullQuery.relation: expected length <= 32, got {:?}",
+                wire.relation.chars().count()
+            )));
+        }
+        if wire.relation.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "PullQuery.relation: expected nonblank text, got {:?}",
+                wire.relation.chars().count()
+            )));
+        }
+        if wire.state.chars().count() > 16 {
+            return Err(serde::de::Error::custom(format!(
+                "PullQuery.state: expected length <= 16, got {:?}",
+                wire.state.chars().count()
+            )));
+        }
+        if wire.state.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "PullQuery.state: expected nonblank text, got {:?}",
+                wire.state.chars().count()
+            )));
+        }
+
+        for value in wire.account.as_slice() {
+            if value.chars().count() > 100 {
+                return Err(serde::de::Error::custom(format!(
+                    "PullQuery.account: expected length <= 100, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "PullQuery.account: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            relation: wire.relation,
+            state: wire.state,
+            current: wire.current,
+            account: wire.account,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PullRead {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository_id: Option<ResourceNumber>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<ResourceName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<PullName>,
+}
+impl<'de> serde::Deserialize<'de> for PullRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            repository_id: Option<ResourceNumber>,
+            #[serde(default, deserialize_with = "present")]
+            revision: Option<ResourceName>,
+            #[serde(default, deserialize_with = "present")]
+            repository: Option<PullName>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.repository_id.as_slice() {
+            if value.chars().count() > 24 {
+                return Err(serde::de::Error::custom(format!(
+                    "PullRead.repository_id: expected length <= 24, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "PullRead.repository_id: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.revision.as_slice() {
+            if value.chars().count() > 256 {
+                return Err(serde::de::Error::custom(format!(
+                    "PullRead.revision: expected length <= 256, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "PullRead.revision: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.repository.as_slice() {
+            if value.chars().count() > 201 {
+                return Err(serde::de::Error::custom(format!(
+                    "PullRead.repository: expected length <= 201, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "PullRead.repository: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            repository_id: wire.repository_id,
+            revision: wire.revision,
+            repository: wire.repository,
+        })
+    }
+}
+
+pub type PullRelation = String;
+
+pub type PullState = String;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum QueueAction {
@@ -8066,6 +8259,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub extensions: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub pulls: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<FileName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calls: Option<CallFlag>,
@@ -8136,6 +8331,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             repository: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             extensions: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            pulls: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             worktree: Option<FileName>,
             #[serde(default, deserialize_with = "present")]
@@ -8400,6 +8597,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             changes: wire.changes,
             repository: wire.repository,
             extensions: wire.extensions,
+            pulls: wire.pulls,
             worktree: wire.worktree,
             calls: wire.calls,
             commands: wire.commands,

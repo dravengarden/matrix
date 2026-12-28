@@ -117,6 +117,7 @@ function summary(id: string): Json {
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
     ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
@@ -420,6 +421,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return machine === "silent"
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
+  }
+  if (offers.has("pulls") && path === "/v1/extensions") {
+    return json({type:"inventory",extensions:[{
+      identity:{pluginId:"fixture",pluginVersion:"1",generationDigest:"sha256:"+"a".repeat(64)},
+      label:"Fixture",description:"demo",available:true,
+      views:[{id:"pulls",label:"Pulls",review:"pull_request",discovery:true,filters:[{label:"Open",value:"open"}]}],
+    }],remotes:[{name:"origin",host:"code.invalid",owner:"example",repository:"demo"}]});
+  }
+  if (offers.has("pulls") && path === "/v1/pulls") {
+    const pull = {number:"7",title:"Sample pull",url:"https://code.invalid/example/demo/pull/7",state:"open"};
+    if (asked["discovery"]) return json({type:"pulls",account:"fixture",total:1,incomplete:false,nextPage:null,
+      items:[{...pull,repository:"example/demo",author:"Fixture",draft:false,updatedAt:"2026-01-01T00:00:00Z",
+        headBranch:"review-branch",headRepository:"example/demo",baseBranch:"main"}]});
+    assert(asked["review"]);
+    return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
+      revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
+        additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
@@ -1372,6 +1390,26 @@ const cases: Readonly<
     await shown("Reply of n-done").waitFor();
     if (!phone) await held(clear());
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
+  },
+  async pulls(context, url, phone) {
+    const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) await button("Git changes").click();
+    else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+    }
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    if (phone) {
+      await button("More review actions").click();
+      await button("Associate remote PR").click();
+    } else await page.locator('[data-review-navigator-tab="pulls"]').click();
+    await shown("Sample pull").click();
+    await shown("review.ts").click();
+    await shown("updated").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository"]);

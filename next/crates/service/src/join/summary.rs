@@ -103,6 +103,7 @@ impl Joined {
                 row.folder = place.folder(&row.session);
             }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
+            row.pulls = Self::place_in(tx, &row.session, &self.offers.pulls)?.map(|_| true);
             row.extensions =
                 Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
             row.repository =

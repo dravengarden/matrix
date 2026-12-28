@@ -24,6 +24,7 @@ import type { Found, Read, Service } from "./service.ts";
 export interface Offered {
   readonly tree: boolean;
   readonly changes: boolean;
+  readonly pulls?: boolean;
   readonly extensions?: boolean;
   readonly repository?: boolean;
   readonly worktree?: string;
@@ -167,7 +168,7 @@ export class Checkout {
     try {
       if (what === "extensions" || what === "extensions/resources") {
         if (!this.extensions(session)) return refuse(409, "Extensions are unavailable here");
-        return await extensionRead(this.#service, question);
+        return await extensionRead(this.#service, question, this.#offered(session).pulls === true);
       }
       if (what === "repository" || what === "commit" || what === "commit-diff") {
         if (this.repository(session)) return await this.#history(question);

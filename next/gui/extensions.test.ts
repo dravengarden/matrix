@@ -27,3 +27,27 @@ test("extension reads carry an exact installation and reject other inputs", asyn
     expect(await (await read(session, { ...params, ...extra })).json()).toMatchObject({ code: "invalid_request" });
   expect(requests).toEqual([{session}, {session, resource: {plugin:"fixture",version:"1",digest:"digest",remote:"origin",view:"items",page:1}}]);
 });
+
+test("PR reads require their offer and forward repository and revision together", async () => {
+  const requests: Json[] = [];
+  const service = new Service(async (path, init) => {
+    if (path === "/v1/extensions") return Response.json({type:"inventory", extensions:[{views:[{discovery:true,review:"pull_request"}]}]});
+    expect(path).toBe("/v1/pulls");
+    requests.push(JSON.parse(String(init.body)));
+    return Response.json({type:"unavailable",code:"review_changed"});
+  });
+  const checkout = new Checkout(service, (id) => ({tree:false, changes:false, extensions:true, pulls:id===session}), async () => ({ files: [] }));
+  const read = async (id: string, extra?: Record<string,string>) => (await checkout.answer({
+    session:id, what: extra ? "extensions/resources" : "extensions",
+    query:new URLSearchParams(extra && {...params, ...extra}), signal:new AbortController().signal,
+  })).json();
+  const discover = {discovery:"true", currentRepository:"true", relation:"branches", state:"open"};
+  expect(await read("n-off")).toMatchObject({extensions:[{views:[{discovery:false, review:null}]}]});
+  expect(await read("n-off",discover)).toMatchObject({code:"invalid_request"});
+  expect(await read(session,{...discover,review:"true"})).toMatchObject({code:"invalid_request"});
+  await read(session,discover);
+  await read(session,{review:"true",item:"7",page:"2",repositoryId:"42",revision:"c".repeat(64)});
+  expect(requests).toHaveLength(2);
+  expect(requests[0]).toMatchObject({discovery:{relation:"branches",state:"open",current:true}});
+  expect(requests[1]).toMatchObject({resource:{item:"7",page:2},review:{repository_id:"42",revision:"c".repeat(64)}});
+});

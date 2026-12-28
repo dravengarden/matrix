@@ -298,6 +298,7 @@ async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Resu
     let root = tempfile::tempdir()?;
     let cfg = projects::config(root.path())?;
     let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["pull_view"] = json!(["fixture"]);
     data["extension_view"] = json!(["fixture"]);
     fs::write(&cfg, data.to_string())?;
     let host = Process::start(&cfg).await?;
@@ -338,5 +339,34 @@ async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Resu
     let (status, body) = response?;
     assert_eq!(status, 200, "{body}");
     assert_eq!(serde_json::from_str::<Value>(&body)?, inventory);
+    let path = "/v1/pulls";
+    let mut query = json!({"session":"n-a","resource":{"plugin":"fixture","version":"1","digest":"exact",
+       "remote":"origin","view":"pulls","page":2,"item":"7"},"review":{"repository_id":"42"}});
+    assert_eq!(
+        host.request(path, Some(&query.to_string()), &headers)
+            .await?
+            .0,
+        422
+    );
+    query["review"]["revision"] = json!("a".repeat(64));
+    let question = query.to_string();
+    let changed = json!({"type":"unavailable","code":"review_changed"});
+    let (response, sent) = tokio::join!(host.request(path, Some(&question), &headers), async {
+        let frame = read(&mut ws).await?;
+        let cmd = &frame["command"];
+        assert_eq!(cmd["adapter"], "workspace-extension");
+        assert_eq!(
+            cmd["payload"],
+            json!({"root":"/worktrees/n-a","operation":{"type":"read",
+          "identity":{"pluginId":"fixture","pluginVersion":"1","generationDigest":"exact"},
+          "remote":"origin","view":"pulls","page":2,"item":"7","filter":null,
+          "review":{"repositoryId":"42","revision":"a".repeat(64)}}})
+        );
+        answer(&mut ws, &cmd["request_id"], true, changed.clone()).await
+    });
+    sent?;
+    let (status, body) = response?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body)?, changed);
     host.stop().await
 }
