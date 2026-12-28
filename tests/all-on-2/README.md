@@ -40,3 +40,12 @@ nix develop -c bun tests/all-on-2/reload.mjs "$OLD_DIST" "$ASSEMBLED_PAGE"
 This reuses the parity recordings. It taps the phone composer and reloads
 the page in light and dark WebKit contexts. It records the inherited audio
 and viewport messages and fails on the bundle-probe access-control error.
+
+- worker-progress.cjs probes the installed worker with the scripted Codex
+  app-server. For plan, hold a turn open after turn/plan/updated with Read
+  fixture completed and Check result in progress. Call the probe live and
+  after reload. For stopChild use a fresh phone session with one running
+  From Codex task. Pass the HTTP edge paths and an interrupts reader. Record
+  every turn/interrupt before replying, with s (session), actual and thread
+  from the request, expected and owner from the active turn and thread.
+  Keep collecting after turn end so a second interrupt cannot be missed.
