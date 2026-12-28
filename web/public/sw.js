@@ -330,6 +330,8 @@ async function cachedBootAsset(url, promoteTo) {
 // cut. The limit counts silence, not time, so a slow line gets through.
 const ASSET_QUIET_MS = 15_000;
 const ASSET_TRIES = 5;
+/** A navigation can stay without an answer for good. */
+const START_ANSWER_MS = 25_000;
 const downloads = new Map();
 /** Files a page waits for. The rest of the stored app lets them go first. */
 let wanted = 0;
@@ -377,10 +379,27 @@ function deployedIndex() {
   ]);
 }
 
+/** Opened without a line before the app was stored. An installed app has no
+ *  button of a browser to load again, so this page brings its own. */
+function waitingPage() {
+  const html = `<!doctype html><html lang="en"><meta charset="utf-8"><title>Matrix</title>
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<style>:root{color-scheme:light dark}body{margin:0;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;padding:24px;box-sizing:border-box;text-align:center;font:16px/1.4 system-ui,sans-serif}p{margin:0;max-width:32ch}button{min-height:44px;padding:0 20px;border:1px solid;border-radius:10px;background:none;color:inherit;font:600 14px/1 system-ui,sans-serif}</style>
+<p role="status">Can't reach Matrix. The app is not stored on this device yet and opens once the connection is back.</p>
+<button type="button">Try again</button>
+<script>const open=()=>location.reload();document.querySelector("button").onclick=open;addEventListener("online",open);
+setInterval(()=>fetch("/?start-probe="+Date.now(),{cache:"no-store",signal:AbortSignal.timeout(8000)}).then((page)=>{if(page.ok)open()},()=>{}),10000)</script></html>`;
+  return new Response(html, {
+    status: 503,
+    headers: { "content-type": "text/html; charset=utf-8", "cache-control": "no-store" },
+  });
+}
+
 /** What the page itself has just loaded comes from the browser's cache. */
 function downloadAsset(url, fresh = false) {
-  // Without a network the page must not wait long for a style or a font.
-  const tries = /\.js$/.test(url) ? ASSET_TRIES : 2;
+  // Without a network the page must not wait long for a font. A view without
+  // its stylesheet does not open at all.
+  const tries = /\.(?:js|css)$/.test(url) ? ASSET_TRIES : 2;
   let download = downloads.get(url);
   if (!download) {
     download = (async () => {
@@ -798,7 +817,8 @@ self.addEventListener("fetch", (event) => {
         const answer = fetch(request);
         // A stored app opens instead of a line that does not answer.
         const slow = pause(8_000).then(cachedShell);
-        const resp = await Promise.race([answer, slow.then((stored) => stored ?? answer)]);
+        const never = pause(START_ANSWER_MS).then(() => { throw new TypeError("No answer."); });
+        const resp = await Promise.race([answer, slow.then((stored) => stored ?? answer), never]);
         // Only the app document may become the shell. A shell-network parameter
         // works on any URL, and whatever else answers it (a script, a public
         // file) would otherwise open as the app on the next launch.
@@ -812,7 +832,7 @@ self.addEventListener("fetch", (event) => {
         }
         return resp;
       } catch {
-        return (await cachedShell()) ?? Response.error();
+        return (await cachedShell()) ?? waitingPage();
       }
     })());
     return;
