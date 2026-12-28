@@ -783,10 +783,19 @@ impl Joined {
                     Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
                 )
             {
-                ensure!(
-                    matches!((self.gate)(session), StartGate::Open),
-                    "paid account unavailable"
-                );
+                // No intake yet. A later failure may still need receipt lookup.
+                let gate = (self.gate)(session);
+                if !matches!(gate, StartGate::Open) {
+                    let reason = match gate {
+                        StartGate::Brake => "the crash brake needs a person to review it",
+                        StartGate::CrashUntil(_) => "the crash brake is temporarily active",
+                        StartGate::LoginPending => "login confirmation is pending",
+                        StartGate::AccountHold => "the account is on hold",
+                        StartGate::Spacing => "the account must wait between starts",
+                        _ => "the account is unavailable",
+                    };
+                    anyhow::bail!("not accepted: command not sent because {reason}");
+                }
             }
             if !create {
                 ensure!(

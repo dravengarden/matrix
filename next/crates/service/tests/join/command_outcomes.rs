@@ -159,3 +159,53 @@ async fn poisoned_journal_does_not_prove_absence() -> Result<()> {
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pi_create_brake_refuses_before_intake() -> Result<()> {
+    use service::join::{ProviderKind, StartGate};
+    let root = tempfile::tempdir()?;
+    let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
+    Joined::install_events(&db)?;
+    let provider = "matrix-pi-openai";
+    let cat = catalog_for(provider).await?;
+    let digest = cat.pin(provider)?.digest().to_owned();
+    let s = fixture_service(db.clone(), cat, "fixture".into())
+        .with_provider_kinds([(digest, ProviderKind::PiOpenAi)])
+        .with_login_generation(|| Some(1));
+    let create = json!({"tag":"create","provider":provider,"session":"n-a","operation":"one","first":"first"});
+    for gate in [StartGate::Brake, StartGate::CrashUntil(123_000)] {
+        let blocked = s.clone().with_admission(move |_| gate);
+        let (status, answer) = post(&blocked, create.clone()).await?;
+        assert_eq!(status, 409, "{answer:?}");
+        let Response::Problem(p) = answer else {
+            anyhow::bail!("missing refusal");
+        };
+        assert!(
+            p.rule.starts_with("not accepted: ")
+                && p.rule.contains("not sent")
+                && p.rule.contains("crash brake"),
+            "{p:?}"
+        );
+        let rows: i64 = db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT (SELECT count(*) FROM service_sessions) + (SELECT count(*) FROM service_ops)",
+                [],
+                |row| row.get(0),
+            )?)
+        })?;
+        assert_eq!(rows, 0);
+    }
+    call(&s, create.clone()).await?;
+    // A brake applied after acceptance must never turn its receipt into a refusal.
+    let blocked = s.clone().with_admission(|_| StartGate::Brake);
+    call(&blocked, create).await?;
+    assert_eq!(
+        call(&s, lookup("one")).await?["record"]["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    Ok(())
+}

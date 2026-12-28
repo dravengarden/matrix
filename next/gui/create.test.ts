@@ -402,3 +402,32 @@ test("a new session goes into its folder once, even when the page closed in betw
   expect(await refused.text()).toContain("Folders are unavailable");
   expect(asked).toHaveLength(3);
 });
+
+test("Pi crash brake is a final refusal and a receipt check cannot send Create again", async () => {
+  const store = new Map<string, string>();
+  const provider = "matrix-pi-openai";
+  const rule = "not accepted: command not sent because the crash brake is temporarily active";
+  const writes: string[] = [];
+  const creation = new Creation({
+    read: (key) => store.get(key) ?? null,
+    write: (key, value) => { store.set(key, value); },
+    side: () => "new",
+    old: async () => { throw new Error("wrong server"); },
+    call: async (path) => {
+      if (path === "/v1/projects")
+        return Response.json({
+          projects: [{ name: "demo", machine: "m" }],
+          accounts: [{ scope: "a", provider, machine: "m", ready: true }],
+        });
+      writes.push(path);
+      return Response.json({ tag: "error", field: "operation", rule, value: "" }, { status: 409 });
+    },
+  });
+  for (const request of [post(payload.replace("codex", provider)), post("", true)]) {
+    const reply = await creation.handle(request);
+    expect(reply.status).toBe(409);
+    expect(reply.headers.get("matrix-creation-final")).toBe("1");
+    expect(await reply.text()).toBe(rule);
+  }
+  expect(writes).toEqual(["/accounts/a/v1/commands"]);
+});
