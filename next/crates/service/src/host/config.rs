@@ -83,6 +83,16 @@ pub struct Config {
     #[serde(default)]
     pub(super) slash_commands: bool,
     #[serde(default)]
+    pub(super) settings_sign_out_all: bool,
+    #[serde(default)]
+    pub(super) settings_upgrades: bool,
+    #[serde(default)]
+    pub(super) settings_maintenance: bool,
+    #[serde(default)]
+    pub(super) settings_observability: bool,
+    #[serde(default)]
+    pub(super) settings_evals: bool,
+    #[serde(default)]
     pub(super) settings_about: bool,
     #[serde(default)]
     pub(super) settings_capacity: bool,

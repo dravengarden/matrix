@@ -361,6 +361,21 @@ fn choices(
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }
+    if cfg.settings_sign_out_all {
+        list["settings_sign_out_all"] = json!(true);
+    }
+    if cfg.settings_upgrades {
+        list["settings_upgrades"] = json!(true);
+    }
+    if cfg.settings_maintenance {
+        list["settings_maintenance"] = json!(true);
+    }
+    if cfg.settings_observability {
+        list["settings_observability"] = json!(true);
+    }
+    if cfg.settings_evals {
+        list["settings_evals"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
@@ -712,6 +727,7 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, db.clone(), &routes);
+    controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

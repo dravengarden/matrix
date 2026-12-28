@@ -1,3 +1,6 @@
+import { operationalRead } from "./operations.ts";
+import { endEverywhere } from "./address.ts";
+let allBrowsers = false;
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -228,6 +231,14 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
+    const all = await endEverywhere(network, req, allBrowsers);
+    if (all !== undefined) {
+      if (!all.ok) return all;
+      notices.signedOut();
+      waiting.clear().catch(() => undefined);
+      signedOut();
+      return Response.json({ ok: true });
+    }
     // Its address can be taken back only with the sign-in that is still there.
     await notices.forget();
     if (!(await endHere(network)) && state !== "signed-out") {
@@ -255,6 +266,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  const report = await operationalRead(req, network, () => active?.connected()?.located()).catch(() => no("Settings could not be read."));
+  if (report) return report;
   return form(req, path);
 }
 
@@ -669,6 +682,7 @@ class Line extends EventTarget {
           if (this.#end.signal.aborted) return list;
           const told = offered(list, !migrating);
           infoOffered = told["info"] === true;
+          allBrowsers = !migrating && settingsOffers(list)["settings_sign_out_all"] === true;
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           offerRead(list);
           return list;

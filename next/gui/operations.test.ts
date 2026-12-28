@@ -1,0 +1,31 @@
+import { expect, test } from "bun:test";
+import { operationalRead } from "./operations.ts";
+
+test("release evidence comes from the running programs only", async () => {
+  const request = new Request("https://example.test/api/upgrades/overview?compact=false");
+  const row = { machine: "test", connected: true, used: 1, since_ms: 42, version: "2.3" };
+  const snapshot = { machines: [row], about: "1.0 " + "a".repeat(64) };
+  const response = await operationalRead(request, async path => {
+    expect(path).toBe("/v1/settings/upgrades");
+    return Response.json(snapshot);
+  });
+  expect(await response?.json()).toMatchObject({
+    machines: [{ components: [{ version: "2.3" }], active_sessions: 1 }],
+    summary: { machines_online: 1 },
+  });
+  await expect(operationalRead(request, async () => Response.json({}))).rejects.toThrow();
+  await expect(operationalRead(request, async () => new Response(null, { status: 403 }))).rejects.toThrow();
+});
+
+test("maintenance keeps policies read-only, shows real occupancy and fails closed offline", async () => {
+  const request = new Request("https://example.test/api/session-maintenance");
+  const read = async () => Response.json({ machines: [
+    { machine: "demo", connected: true, maximum: 3, used: 2, since_ms: 1 },
+  ] });
+  await expect(operationalRead(request, read)).rejects.toThrow();
+  const response = await operationalRead(request, read, async () => []);
+  expect(await response?.json()).toMatchObject([{
+    can_configure: false, machine: { active_sessions: 2, capacity: { max_sessions: 3 } },
+  }]);
+  expect(await operationalRead(new Request(request, { method: "PUT" }), read)).toBeUndefined();
+});

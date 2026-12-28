@@ -1,0 +1,45 @@
+import { evaluateSessions } from "./evals.ts";
+import { diagnostics } from "./diagnostics.ts";
+import { maintenance, type Located } from "./maintenance.ts";
+import { decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
+import { upgrades } from "./upgrades.ts";
+import type { Call } from "./service.ts";
+
+export async function operationalRead(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined): Promise<Response | undefined> {
+  if (request.method !== "GET") return undefined;
+  const url = new URL(request.url);
+  const path = url.pathname;
+  const read = async (name: string) => {
+    const response = await call("/v1/settings/" + name, {
+      signal: request.signal, redirect: "error", cache: "no-store",
+    });
+    if (!response.ok) throw new Error("Unavailable");
+    const data = decodeSettingsSnapshot(await response.json());
+    if (data instanceof Refusal) throw new Error("Invalid snapshot");
+    return data;
+  };
+  if (path.startsWith("/api/evals/")) {
+    if (!(await read("evals")).about) throw new Error("Unavailable");
+    const sessions = await list?.();
+    if (!sessions) throw new Error("Disconnected");
+    return evaluateSessions(url, sessions, Date.now());
+  }
+  if (path === "/api/logs" || path.startsWith("/api/logs/") ||
+    path === "/api/observability/overview" || path === "/api/observability/ui-anomalies") {
+    if (!(await read("observability")).about) throw new Error("Unavailable");
+    const sessions = await list?.();
+    if (!sessions) throw new Error("Disconnected");
+    return diagnostics(url, sessions, Date.now());
+  }
+  if (path === "/api/session-maintenance" || path === "/api/telemetry/binding") {
+    const data = await read("maintenance");
+    if (path === "/api/telemetry/binding") {
+      return Response.json({ schema: 1, resolution_admission: "closed", journal: { state: "absent" } });
+    }
+    const sessions = await list?.();
+    if (!sessions) throw new Error("Disconnected");
+    return maintenance(data, sessions);
+  }
+  if (path === "/api/upgrades/overview") return upgrades(await read("upgrades"), Date.now());
+  return undefined;
+}

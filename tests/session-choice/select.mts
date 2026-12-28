@@ -115,6 +115,7 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
+    ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
@@ -337,6 +338,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         .end('<meta http-equiv=refresh content="0;url=/?sign-in=cancelled">');
     return;
   }
+  if (path === "/auth/sign-out-all" && offers.has("endAll")) {
+    signedIn = false;
+    reply.writeHead(204).end();
+    return;
+  }
   if (path === "/auth/sign-out") {
     signedIn = false;
     reply.writeHead(204).end();
@@ -344,6 +350,16 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
+  if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
+  if (offers.has("maintain") && path === "/v1/settings/maintenance") {
+    return json({ machines: [{ machine: "fixture", connected: true, since_ms: 1, maximum: 4, used: 1 }] });
+  }
+  if (offers.has("fleet") && path === "/v1/settings/upgrades") {
+    return json({ about: "3.2.1 " + "a".repeat(64), machines: [
+      { machine: "fixture", connected: true, since_ms: 1, version: "2.1", maximum: 4, used: 1 },
+    ] });
+  }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
     const machine = "fixture", label = "demo";
     const settings: Json = {
@@ -368,6 +384,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("evaluate") ? { settings_evals: true } : {}),
+      ...(offers.has("observe") ? { settings_observability: true } : {}),
+      ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
+      ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
+      ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -597,6 +618,55 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async evaluate(context, url, phone) {
+    const page = await opened(context, url, phone, ["evaluate"]);
+    if (phone) await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "evals" } }));
+    });
+    else await page.evaluate(() => { location.hash = "evals"; });
+    await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/evals"));
+  },
+  async observeSessions(context, url, phone) {
+    const page = await opened(context, url, phone, ["observe"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
+    });
+    await page.getByText(/Last session update/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/observability"));
+  },
+  async maintain(context, url, phone) {
+    const page = await opened(context, url, phone, ["maintain"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    if (!phone) {
+      await page.getByText(/^Session maintenance$/).filter({ visible: true }).first().click();
+      await page.locator("[data-machine-resources=fixture]").waitFor();
+      assert.equal(await page.locator("[data-session-maintenance] input:enabled").count(), 0);
+    }
+    assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
+  },
+  async fleetRelease(context, url, phone) {
+    const page = await opened(context, url, phone, ["fleet"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
+    });
+    await page.getByText(/Controller 3.2.1/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/upgrades"));
+  },
+  async endAll(context, url, phone) {
+    const page = await opened(context, url, phone, ["endAll"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    if (!phone) await page.getByText(/^Sign out$/).filter({ visible: true }).first().click();
+    await page.getByText(/^Sign out all Matrix sessions/).filter({ visible: true }).first().click();
+    if (!phone) await page.getByRole("button", { name: "Sign out everywhere" }).click();
+    await until("all sessions", () => requests.includes("/auth/sign-out-all"));
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).first().waitFor();
+    assert.equal(requests.filter(path => path.startsWith("/auth/sign-out")).length, 1);
+  },
   async settings(context, url, phone) {
     const page = await opened(context, url, phone, ["settings"]);
     const visit = async (tab: string) => {

@@ -49,6 +49,7 @@ struct Pending {
 
 #[derive(Default)]
 struct Starts {
+    approvals: HashMap<String, u64>,
     /// By digest of the browser's cookie. Lost in a restart: start again.
     pending: HashMap<String, Pending>,
     recent: Vec<u64>,
@@ -160,7 +161,8 @@ impl Inner {
         };
 
         let clock = &self.clock;
-        let subject = self.issuer.exchange(code, started, || clock()).await?;
+        let (subject, approved) = self.issuer.exchange(code, started, || clock()).await?;
+        let namespace = scope.clone();
         let earlier = cookies(headers, SESSION_COOKIE)?;
         let this = Arc::clone(self);
         let secret =
@@ -169,6 +171,16 @@ impl Inner {
                 .map_err(io::Error::other)
                 .flatten()
                 .map_err(|_| Refusal::Unavailable("session store"))?;
+        {
+            let mut starts = self.starts();
+            let now = (self.clock)();
+            starts
+                .approvals
+                .retain(|_, at| at.saturating_add(300) > now);
+            starts
+                .approvals
+                .insert(browser_key(&namespace, secret.expose()), approved);
+        }
         redirect(
             "/",
             [
@@ -180,6 +192,7 @@ impl Inner {
 
     fn open_session(&self, scope: &str, subject: String, earlier: &[String]) -> io::Result<Secret> {
         let now = (self.clock)();
+        let _lock = self.persons.exclusive()?;
         self.persons.sweep(now)?;
         for token in earlier {
             self.persons.remove(scope, token)?;
@@ -339,4 +352,66 @@ fn private(mut response: Response) -> Response {
         headers.insert(name, HeaderValue::from_static(value));
     }
     response
+}
+
+impl SignIn {
+    /// Optional, owner-only. A restart requires fresh issuer approval.
+    pub fn all_browsers(&self, clear: impl Fn() -> bool + Clone + Send + Sync + 'static) -> Router {
+        let auth = self.clone();
+        Router::new().route(
+            "/auth/sign-out-all",
+            post(move |headers: HeaderMap| async move {
+                tokio::task::spawn_blocking(move || auth.end_all(headers, clear))
+                    .await
+                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+            }),
+        )
+    }
+
+    fn end_all(
+        &self,
+        headers: HeaderMap,
+        clear: impl Fn() -> bool,
+    ) -> Result<Response, StatusCode> {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let denied = StatusCode::FORBIDDEN;
+        let inner = &self.0;
+        let _lock = inner.persons.exclusive().map_err(|_| unavailable)?;
+        let Ok(crate::Who::Person { subject }) = self.identify(&axum::http::Method::POST, &headers)
+        else {
+            return Err(denied);
+        };
+        let tokens = cookies(&headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let scope = inner.scope(self.address(&headers).map_err(|_| denied)?);
+        let key = browser_key(scope, token);
+        let now = (inner.clock)();
+        if !inner
+            .starts()
+            .approvals
+            .get(&key)
+            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+        {
+            return Err(StatusCode::PRECONDITION_REQUIRED);
+        }
+        inner
+            .persons
+            .remove_others(&key, &inner.config.issuer, &subject)
+            .map_err(|_| unavailable)?;
+        if !clear() {
+            return Err(unavailable);
+        }
+        inner
+            .persons
+            .remove(scope, token)
+            .map_err(|_| unavailable)?;
+        let mut response = StatusCode::NO_CONTENT.into_response();
+        response.headers_mut().append(
+            header::SET_COOKIE,
+            set_cookie(SESSION_COOKIE, "", 0).map_err(|_| unavailable)?,
+        );
+        Ok(response)
+    }
 }

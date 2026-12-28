@@ -15,6 +15,11 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "settings_sign_out_all"
+  | "settings_upgrades"
+  | "settings_maintenance"
+  | "settings_observability"
+  | "settings_evals"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -118,20 +123,20 @@ export const SERVICE_RULES = {
   "page.documents": page,
   "page.drafts": page,
   "page.undo": page,
-  "page.evals": page,
+  "page.evals": { scope: "page", offer: "settings_evals" },
   "settings.agents": page,
   "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": { scope: "page", offer: "settings_machines" },
   "settings.usage": { scope: "page", offer: "settings_usage" },
   "settings.integration": page,
   "settings.automations": page,
-  "settings.observability": page,
-  "settings.upgrades": page,
+  "settings.observability": { scope: "page", offer: "settings_observability" },
+  "settings.upgrades": { scope: "page", offer: "settings_upgrades" },
   "settings.experiments": page,
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
-  "account.signOutAll": page,
-  "settings.maintenance": page,
+  "account.signOutAll": { scope: "page", offer: "settings_sign_out_all" },
+  "settings.maintenance": { scope: "page", offer: "settings_maintenance" },
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,
 } satisfies Record<string, Rule>;
