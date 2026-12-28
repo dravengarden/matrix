@@ -165,6 +165,8 @@ impl Joined {
         }
         let mut summary = Summary {
             trash_kept: None,
+            trash_version: None,
+            trash_waited_ms: None,
             login_scope: None,
             update: None,
             parent: None,

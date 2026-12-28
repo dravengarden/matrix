@@ -186,6 +186,7 @@ impl Joined {
             tag: StoredTag::Stored,
             operation: operation.clone(),
             session: session.clone(),
+            trash_version: None,
         }))
     }
 
@@ -419,22 +420,46 @@ impl Joined {
             again::drop_wish(tx, s)?;
             tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
             tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
-            tx.execute(
+            let since = (self.now)();
+            if tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
-                (s, (self.now)()),
-            )?;
+                (s, since),
+            )? > 0
+            {
+                purge::moved(tx, s, since, &q.operation)?;
+            }
             Ok(())
         })?;
         self.trash_dead(caller, q)?;
-        Ok(stored)
+        let version = self
+            .db
+            .read_with(|tx| purge::version_of(tx, s, &q.operation))?;
+        Ok(match stored {
+            Response::Stored(stored) => Response::Stored(Stored {
+                trash_version: version,
+                ..stored
+            }),
+            other => other,
+        })
     }
 
     pub(super) fn restore(&self, caller: &Principal, q: &Restore) -> Result<Response> {
         self.check_person(caller, &q.session)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
-        self.store_once(caller, ("restore", &q.operation, &q.session), q, |tx| {
+        // The number is not part of the receipt, which an older release reads too.
+        let plain = Restore {
+            version: None,
+            ..q.clone()
+        };
+        self.store_once(caller, ("restore", &q.operation, &q.session), &plain, |tx| {
+            if let (Some(wanted), Some(now)) = (q.version, purge::version(tx, &q.session)?) {
+                ensure!(
+                    wanted == now,
+                    "not accepted: it was moved to Trash again since then, restore it from there"
+                );
+            }
             tx.execute("DELETE FROM service_trash WHERE session=?", [&q.session])?;
-            Ok(())
+            purge::back(tx, &q.session)
         })
     }
 

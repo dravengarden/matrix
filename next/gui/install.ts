@@ -223,7 +223,7 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       return Response.json(options(choice, active?.connected()?.told() ?? []));
     case "POST /api/trash/purge-plan": {
       const matrix = active?.connected();
-      return matrix === undefined ? no(away("new")) : purge(req, matrix);
+      return matrix === undefined ? no(away("new")) : matrix.purge(await req.json());
     }
     case "GET /api/preferences/trash":
       return active?.connected()?.trashWaits(descriptor?.["dataset_id"]);
@@ -238,22 +238,6 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
     default:
       return undefined;
   }
-}
-
-/** A plan can name drafts of the library too. Those have an address of their own. */
-async function purge(req: Request, matrix: Matrix): Promise<Response> {
-  const path = "/api/drafts/purge";
-  return matrix.purge(await req.json(), (drafts) =>
-    local(
-      new Request(new URL(path, req.url), {
-        method: "POST",
-        headers: req.headers,
-        signal: req.signal,
-        body: JSON.stringify({ targets: drafts }),
-      }),
-      path,
-    ),
-  );
 }
 
 /** The answers of this page alone. */
@@ -507,7 +491,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
-      if (parts[2] === "trash") return purge(req, matrix);
+      if (parts[2] === "trash") return matrix.purge(await req.json());
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")

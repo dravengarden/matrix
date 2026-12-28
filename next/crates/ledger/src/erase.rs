@@ -16,7 +16,7 @@ pub struct Table {
 }
 
 /// Rows that only the journal itself changes.
-pub(crate) const OWN: [&str; 9] = [
+pub const OWN: [&str; 9] = [
     "home",
     "log",
     "effects",

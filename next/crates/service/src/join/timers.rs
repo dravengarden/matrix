@@ -125,6 +125,7 @@ impl Joined {
         self.changed(s);
         self.wake_dispatch();
         Ok(Stored {
+            trash_version: None,
             tag: StoredTag::Stored,
             session: s.clone(),
             operation: q.operation,

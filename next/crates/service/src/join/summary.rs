@@ -172,10 +172,12 @@ impl Joined {
             .unwrap_or_default();
         let cursor = &state["cursor"];
         if row.trashed_ms.is_some() {
-            row.trash_kept = self
+            let (kept, version, waited) = self
                 .db
-                .read_with(|tx| self.trash_kept(tx, session, cursor))?
-                .then_some(true);
+                .read_with(|tx| self.describe_trash(tx, session, cursor))?;
+            row.trash_kept = kept.then_some(true);
+            row.trash_version = version;
+            row.trash_waited_ms = waited;
         }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
         row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {

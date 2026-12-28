@@ -157,6 +157,11 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             item.moved = None;
         }
     }
+    if !reads("trash_kept")
+        && let Response::Stored(stored) = response
+    {
+        stored.trash_version = None;
+    }
     let rows = match response {
         Response::Listing(list) => list.sessions.as_mut_slice(),
         Response::RecordPage(page) => std::slice::from_mut(&mut page.summary),
@@ -215,6 +220,8 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         }
         if !reads("trash_kept") {
             row.trash_kept = None;
+            row.trash_version = None;
+            row.trash_waited_ms = None;
         }
         if !reads("handoff") {
             row.continued_from = None;

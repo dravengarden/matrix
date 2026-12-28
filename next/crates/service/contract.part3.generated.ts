@@ -727,11 +727,11 @@ export function decodeStoredTag(raw: unknown): T_StoredTag | Refusal {
   return raw === "stored" ? raw : refusal;
 }
 
-export type T_Stored = { readonly tag: T_StoredTag; readonly session: T_Id; readonly operation: T_Id };
+export type T_Stored = { readonly tag: T_StoredTag; readonly session: T_Id; readonly operation: T_Id; readonly trash_version?: T_Count };
 
 export function decodeStored(raw: unknown): T_Stored | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "session", "operation"];
+  const keys: readonly string[] = ["tag", "session", "operation", "trash_version"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStoredTag(raw["tag"]);
@@ -742,7 +742,9 @@ export function decodeStored(raw: unknown): T_Stored | Refusal {
   if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
   const v_operation = decodeId(raw["operation"]);
   if (v_operation instanceof Refusal) return v_operation.at("operation");
-  return { tag: v_tag, session: v_session, operation: v_operation };
+  const v_trash_version = Object.hasOwn(raw, "trash_version") ? decodeCount(raw["trash_version"]) : undefined;
+  if (v_trash_version instanceof Refusal) return v_trash_version.at("trash_version");
+  return { tag: v_tag, session: v_session, operation: v_operation, ...(v_trash_version === undefined ? {} : { trash_version: v_trash_version }) };
 }
 
 export type T_ReplyPage = { readonly tag: T_ReplyTag; readonly session: T_Id; readonly reference: T_Detail; readonly offset: T_Count; readonly text: T_Body; readonly next: T_Count };

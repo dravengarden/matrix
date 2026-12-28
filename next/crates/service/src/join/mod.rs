@@ -142,6 +142,7 @@ pub struct Joined {
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     erased: purge::Fresh,
+    observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
 }
 
@@ -235,6 +236,7 @@ impl Joined {
             recovered: None,
             active: Arc::default(),
             erased: Default::default(),
+            observed: Default::default(),
             execution: None,
             db,
             catalog,

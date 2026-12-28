@@ -105,6 +105,8 @@ pub(super) fn run(
             if sweep {
                 next = Instant::now() + SWEEP;
             }
+            // Stands still while the system sleeps, and never jumps.
+            let steady = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
             let (service, peers, auth, id) =
                 (service.clone(), peers.clone(), auth.clone(), id.clone());
             let done = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
@@ -118,7 +120,7 @@ pub(super) fn run(
                 }
                 peers.reclaim(&service, &id)?;
                 if sweep {
-                    service.expire_trash()?;
+                    service.expire_trash(steady)?;
                 }
                 Ok(())
             })

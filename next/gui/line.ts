@@ -17,7 +17,7 @@ import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.
 import { arranges, Folders } from "./folders.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
-import { gone, keepFor, purge, waits, type Rows } from "./trash.ts";
+import { gone, keepFor, purge, TrashView, waits } from "./trash.ts";
 import type {
   T_Approval,
   T_Draft,
@@ -169,6 +169,8 @@ export class Matrix {
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
   #deletes = false;
+  #library = false;
+  readonly #trash: TrashView;
   readonly #deleted = new Map<string, T_GoneItem>();
   readonly #pending = new Map<string, string>();
   readonly #posted = new Set<string>();
@@ -201,6 +203,9 @@ export class Matrix {
     this.settleMs = settleMs;
     this.busyMs = busyMs;
     this.#receipts = receipts;
+    this.#trash = new TrashView(
+      () => this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage),
+    );
     this.#service = service;
     this.#actions = new Actions(service);
     this.checkout = new Checkout(
@@ -353,8 +358,7 @@ export class Matrix {
       created_at_ms: summary.created_ms,
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true ? { paused: true } : {}),
-      ...(summary.trashed_ms === undefined ? {} : { trashed_at_ms: summary.trashed_ms }),
-      ...(summary.trash_kept === true ? { next_trash_kept: true } : {}),
+      ...this.#trash.show(summary),
       status: status(summary),
       origin: "web",
       ...(needsPerson
@@ -481,11 +485,13 @@ export class Matrix {
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
     this.#places = places(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
+    this.#library = record(offered) && offered["draft_library"] === true;
     const arranged = await this.#folders.open(offered);
     const lost = await this.#lost(shelf, rows);
     if (generation !== this.#generation) return;
     // First, so that the list does not count them as a failed read.
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
+    this.#trash.learn(rows);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
@@ -508,14 +514,16 @@ export class Matrix {
     for (const item of items) {
       this.#deleted.set(item.session, item);
       this.#actions.forget(item.session);
+      this.#trash.forget(item.session);
       this.#sessions.delete(item.session);
       this.#opened.delete(item.session);
       this.#send?.({ type: "session_removed", session_id: item.session });
     }
   }
-  purge(body: unknown, drafts: Rows["drafts"]): Promise<Response> {
+  purge(body: unknown): Promise<Response> {
     return purge(this.#service, body, {
-      drafts,
+      library: this.#library,
+      view: this.#trash,
       title: (session) => this.#actions.row(session)?.title || session,
       removed: (items) => this.#removed(items),
     });
@@ -574,6 +582,7 @@ export class Matrix {
     if (signal.aborted) return;
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
     if (signal.aborted) return;
+    this.#trash.learn(rows);
     this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, this.#send);
     for (const row of rows) {
@@ -902,6 +911,10 @@ export class Matrix {
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
+      for (const other of this.#trash.stale()) {
+        const found = this.#actions.row(other);
+        if (found !== undefined) this.#send?.({ type: "session_updated", session: this.#meta(found) });
+      }
       this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
     });
@@ -1062,7 +1075,10 @@ export class Matrix {
 
   async manage(session: string, wish: Change): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const result = await change(this.#service, session, wish);
+    const move = wish.kind === "restore" ? this.#trash.restores(session) : {};
+    if (typeof move === "string") return { state: "refused", reason: move };
+    const { trashed, ...result } = await change(this.#service, session, { ...wish, ...move });
+    if (wish.kind === "trash" && result.state === "done") this.#trash.moved(session, trashed);
     await this.changed(session).catch(() => undefined);
     return result;
   }

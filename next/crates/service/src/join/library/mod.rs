@@ -190,18 +190,19 @@ fn invalid(reason: &str) -> (Code, Value) {
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Purge {
-    targets: Vec<Target>,
+pub(super) struct Purge {
+    pub(super) targets: Vec<Target>,
 }
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Target {
-    id: String,
-    expected_revision: i64,
-    expected_trashed_at_ms: i64,
+pub(super) struct Target {
+    pub(super) id: String,
+    pub(super) expected_revision: i64,
+    pub(super) expected_trashed_at_ms: i64,
 }
 
-fn purge(tx: &Transaction<'_>, owner: &str, p: Purge) -> Result<(Code, Value)> {
+/// Also part of a deletion of sessions, in the same commit.
+pub(super) fn purge(tx: &Transaction<'_>, owner: &str, p: Purge) -> Result<(Code, Value)> {
     ensure!(
         !p.targets.is_empty() && p.targets.len() <= 500,
         "invalid batch"

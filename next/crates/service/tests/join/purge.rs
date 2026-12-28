@@ -14,16 +14,22 @@ async fn trash_api(host: &Process, ask: &Value) -> Result<(u16, Value)> {
         .await?;
     Ok((status, serde_json::from_str(&body)?))
 }
-async fn erase(host: &Process, s: &str, since: &Value) -> Result<Value> {
-    let ask = json!({"tag":"erase","sessions":[{"session":s,"since":since}]});
+fn plan(operation: &str, s: &str, version: &Value) -> Value {
+    json!({"tag":"erase","operation":operation,"sessions":[{"session":s,"version":version}]})
+}
+async fn erase(host: &Process, s: &str, version: &Value) -> Result<Value> {
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let ask = plan(&format!("erase-{n}"), s, version);
     let (status, body) = trash_api(host, &ask).await?;
     ensure!(status == 200, "{status} {body}");
     Ok(body)
 }
-async fn kept(host: &Process, s: &str, since: &Value, why: &str) -> Result<()> {
-    let answer = erase(host, s, since).await?;
+async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()> {
+    let answer = erase(host, s, version).await?;
     ensure!(
-        answer["gone"] == json!([])
+        answer["done"] == false
+            && answer["gone"] == json!([])
             && answer["kept"][0]["session"] == s
             && answer["kept"][0]["reason"]
                 .as_str()
@@ -32,12 +38,14 @@ async fn kept(host: &Process, s: &str, since: &Value, why: &str) -> Result<()> {
     );
     Ok(())
 }
-async fn since(host: &Process, s: &str) -> Result<Value> {
-    Ok(history(host, s).await?["summary"]["trashed_ms"].clone())
+async fn version(host: &Process, s: &str) -> Result<Value> {
+    let ask = json!({"tag":"history","session":s});
+    let page = api_reading(host, &ask, "trash_kept").await?;
+    Ok(page["summary"]["trash_version"].clone())
 }
 /// Gone as soon as its worker has ended.
 async fn erased(host: &Process, s: &str) -> Result<Value> {
-    let at = since(host, s).await?;
+    let at = version(host, s).await?;
     timeout(Duration::from_secs(5), async {
         loop {
             let answer = erase(host, s, &at).await?;
@@ -211,7 +219,7 @@ async fn two(l: &mut Lab) -> Result<(String, String)> {
 async fn rest(l: &mut Lab, seq: u64) -> Result<()> {
     soon(&l.host, &change("trash", "away")).await?;
     workers::next(&mut l.ws, "hibernate_session").await?;
-    let at = since(&l.host, "n-a").await?;
+    let at = version(&l.host, "n-a").await?;
     kept(&l.host, "n-a", &at, "still ending").await?;
     send(
         &mut l.ws,
@@ -239,12 +247,12 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     let token = admin(&l.cfg, "issue", "session", "n-a").await?;
     let agent = format!("Authorization: Bearer {token}\r\n");
     kept(&l.host, "n-a", &json!(1), "no longer in Trash").await?;
-    kept(&l.host, "n-none", &json!(1), "unknown session").await?;
+    kept(&l.host, "n-none", &json!(1), "already deleted").await?;
     rest(&mut l, 7).await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(next["session"]["session_id"], "n-b");
-    let at = since(&l.host, "n-a").await?;
-    let ask = json!({"tag":"erase","sessions":[{"session":"n-a","since":at}]}).to_string();
+    let at = version(&l.host, "n-a").await?;
+    let ask = plan("one", "n-a", &at).to_string();
     for headers in [agent.as_str(), ""] {
         let (status, body) = l.host.request("/v1/trash", Some(&ask), headers).await?;
         assert!(status == 403 || status == 401, "{status} {body}");
@@ -252,7 +260,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     kept(
         &l.host,
         "n-a",
-        &json!(at.as_u64().context("since")? + 1),
+        &json!(at.as_u64().context("version")? + 1),
         "as it was shown",
     )
     .await?;
@@ -264,11 +272,10 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     assert_eq!(answer["gone"], json!([{"session":"n-a","archived":false}]));
     assert_eq!(answer["kept"], json!([]));
     assert_eq!(answer["retention"], json!({"revision":0,"days":30}));
-    // The same question again, also with an old time, finds it deleted.
-    assert_eq!(
-        erase(&l.host, "n-a", &json!(1)).await?["gone"],
-        answer["gone"]
-    );
+    // The same question again gives the same answer, another one finds nothing.
+    kept(&l.host, "n-a", &at, "already deleted").await?;
+    let gone = json!({"tag":"gone","sessions":["n-a","n-b"]});
+    assert_eq!(trash_api(&l.host, &gone).await?.1["gone"], answer["gone"]);
 
     let mut after = others(l.root(), "n-a")?;
     let mut expected = before;
@@ -302,6 +309,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
         "deliveries",
         "effects",
         "log",
+        "service_trash_plans",
         "service_tree_names",
         "snapshots",
     ];
@@ -348,8 +356,8 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
         two(&mut l).await?;
         rest(&mut l, 7).await?;
         workers::next(&mut l.ws, "ensure_session").await?;
-        let at = since(&l.host, "n-a").await?;
-        let ask = json!({"tag":"erase","sessions":[{"session":"n-a","since":at}]}).to_string();
+        let at = version(&l.host, "n-a").await?;
+        let ask = plan("one", "n-a", &at).to_string();
         let mut stream = TcpStream::connect(l.host.addr).await?;
         let request = format!(
             "POST /v1/trash HTTP/1.1\r\nHost: {NAME}\r\n{}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{ask}",
@@ -369,8 +377,25 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
             assert_eq!(left.1["gone"], json!([{"session":"n-a","archived":false}]));
             assert!(!mentions(l.root(), SECRET)?, "after {wait} ms");
         }
-        let answer = erase(&l.host, "n-a", &at).await?;
-        assert_eq!(answer["gone"][0]["session"], "n-a", "{answer}");
+        // The receipt says the same, and closes a plan that is still on its way.
+        let receipt = trash_api(&l.host, &json!({"tag":"erased","operation":"one"})).await?;
+        assert_eq!(
+            receipt.1["done"],
+            left.1["gone"] != json!([]),
+            "{receipt:?}"
+        );
+        assert_eq!(receipt.1["gone"], left.1["gone"]);
+        let late = trash_api(&l.host, &plan("one", "n-a", &at)).await?;
+        if receipt.1["done"] == true {
+            assert_eq!(late.1, receipt.1);
+        } else {
+            assert!(
+                late.0 == 409 && late.1.to_string().contains("too late"),
+                "{late:?}"
+            );
+            let answer = erase(&l.host, "n-a", &at).await?;
+            assert_eq!(answer["gone"][0]["session"], "n-a", "{answer}");
+        }
         assert!(!mentions(l.root(), SECRET)?);
         // Told by itself after the restart.
         let stop = stopped(&mut l.ws).await?;
@@ -397,7 +422,7 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     workers::next(&mut l.ws, "cancel_turn").await?;
     finish(&mut l).await?;
     rest(&mut l, 4).await?;
-    let at = since(&l.host, "n-a").await?;
+    let at = version(&l.host, "n-a").await?;
     timeout(Duration::from_secs(5), async {
         while kept(&l.host, "n-a", &at, "prompts are waiting")
             .await
@@ -447,7 +472,7 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
     again(&mut l, vec![lost]).await?;
     let away = soon(&l.host, &change("trash", "away")).await;
     if away.is_ok() {
-        let at = since(&l.host, "n-a").await?;
+        let at = version(&l.host, "n-a").await?;
         for _ in 0..20 {
             let answer = erase(&l.host, "n-a", &at).await?;
             assert_eq!(answer["gone"], json!([]), "{answer}");
@@ -570,7 +595,7 @@ async fn a_copy_keeps_its_beginning_and_a_checkout_its_work() -> Result<()> {
     soon(&host, &change("trash", "away")).await?;
     workers::next(&mut ws, "hibernate_session").await?;
     send(&mut ws, json!({"type":"snapshot","worker":slept(&start,6)})).await?;
-    let at = since(&host, "n-a").await?;
+    let at = version(&host, "n-a").await?;
     timeout(Duration::from_secs(5), async {
         while kept(&host, "n-a", &at, "a copy of it has not started")
             .await

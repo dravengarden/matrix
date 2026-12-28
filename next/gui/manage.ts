@@ -11,6 +11,8 @@ export interface Rename {
 /** Neither ends a turn, and Trash keeps the conversation and its worktree. */
 export interface Trash {
   readonly kind: "hibernate" | "trash" | "restore";
+  /** The move that Restore takes back. A later one stays. */
+  readonly version?: number;
 }
 /** Starts the worker again after a refused start. The kept prompt then goes first. */
 export interface Resume {
@@ -29,6 +31,8 @@ export type Change = Rename | Trash | Mute | Resume | Clear;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
+  /** Which move to the Trash it was. */
+  readonly trashed?: number;
 }
 const NAMES = ["info", "mute", "hibernate", "rename", "trash", "queue_control", "send_first", "drafts", "context"] as const;
 
@@ -88,6 +92,6 @@ export async function change(service: Service, session: string, wish: Change): P
     answer.response.tag === (kind === "resume" ? "accepted" : "stored") &&
     answer.response.operation === operation &&
     answer.response.session === session
-    ? { state: "done" }
+    ? { state: "done", ...(answer.response.tag === "stored" && answer.response.trash_version !== undefined ? { trashed: answer.response.trash_version } : {}) }
     : { state: "unclear", reason: "Not confirmed. Look at the session before you try again." };
 }

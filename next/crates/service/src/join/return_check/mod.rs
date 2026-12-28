@@ -39,10 +39,8 @@ pub fn check(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// List recognized tables on a stopped copy. Unknown empty structures can
-/// be left behind on return, but they must not count as recognized.
-pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
-    let mut recognized = std::collections::BTreeSet::new();
+/// A ledger with every table that any configuration of this service installs.
+pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     // Derive the native table shapes from the predecessor's own installers.
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("empty");
@@ -64,6 +62,14 @@ pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
     ] {
         expected.execute_batch(installer)?;
     }
+    Ok((tmp, expected))
+}
+
+/// List recognized tables on a stopped copy. Unknown empty structures can
+/// be left behind on return, but they must not count as recognized.
+pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    let mut recognized = std::collections::BTreeSet::new();
+    let (_tmp, expected) = reference()?;
     let mut stmt = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
