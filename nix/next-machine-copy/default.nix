@@ -12,6 +12,7 @@ let
   checkout = import ./checkout.nix { inherit pkgs; };
   readerGit = import ./checkout.nix { inherit pkgs; reader = true; };
   machine = project.packages.x86_64-linux.cowboy-machine;
+  terminal = import ./terminal.nix { inherit pkgs; };
   select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine";
 in
 machine.overrideAttrs (old: {
@@ -35,6 +36,13 @@ machine.overrideAttrs (old: {
         --replace-fail '@NEXT_GENERATION@' '${registeredWorker.generation}' \
         --replace-fail '@NEXT_WORKER@' '${registeredWorker.package}/bin/matrix-acp-worker'
     ''}
+    substitute ${./terminal.rs} components/machine/src/machine_cli/terminal.rs \
+      --replace-fail '@supervisor@' '${terminal}'
+    substituteInPlace components/machine/src/machine_cli.rs \
+      --replace-fail 'mod isolated;' 'mod isolated; mod terminal;' \
+      --replace-fail 'let payload = if adapter == crate::machine_protocol::session_code::ADAPTER {' \
+        'if adapter == "owner-terminal" { return terminal::handle(payload).await.map_err(|_| anyhow::anyhow!("terminal unavailable")); }
+        let payload = if adapter == crate::machine_protocol::session_code::ADAPTER {'
     cp ${./isolated.rs} components/machine/src/machine_cli/isolated.rs
   '';
   buildPhase = ''

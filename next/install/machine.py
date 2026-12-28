@@ -76,6 +76,8 @@ if floor is not None:
     # A missing file or one for another key closes only the vendors that need
     # it. The resident says so and keeps serving the others.
     args.append("--machine-floor=" + floor)
+if os.environ.get("NEXT_TERMINAL") == "1":
+    env["MATRIX_TERMINAL"] = "1"
 files = os.environ.get("NEXT_FILES")
 if files:
     env["MATRIX_CHECK_BROKER"] = f"{runtime}/matrix-next-01/broker.sock"
