@@ -1,102 +1,278 @@
 // Project only the signed-in person's named accounts. The old quota reader
 // also asks about default accounts. This service has no default credential.
 import { record } from "../crates/service/contract.generated.ts";
-import { decodeSettingsSnapshot, Refusal, type T_SettingsSnapshot, type T_ProviderRow, type T_TurnReading } from "../crates/service/account/contract.generated.ts";
-import {accounts} from "./accounts.ts";
-import type {Call} from "./service.ts";
-import type {Json} from "./wire.ts";
+import {
+  decodeSettingsSnapshot,
+  Refusal,
+  type T_SettingsSnapshot,
+  type T_ProviderRow,
+  type T_TurnReading,
+} from "../crates/service/account/contract.generated.ts";
+import { accountActionForPerson } from "./settings.ts";
+import { accounts } from "./accounts.ts";
+import type { Call } from "./service.ts";
+import type { Json } from "./wire.ts";
 
-export async function snapshot<K extends keyof T_SettingsSnapshot>(key:K, call:Call, signal:AbortSignal) :Promise<NonNullable<T_SettingsSnapshot[K]>> {
- const response=await call("/v1/settings/"+key,{cache:"no-store",redirect:"error",signal});
- if (!response.ok) throw new Error("Unavailable");
- const data=decodeSettingsSnapshot(await response.json());
- if(data instanceof Refusal || data[key]===undefined) throw new Error("Missing reading");
- return data[key];
+export async function snapshot<K extends keyof T_SettingsSnapshot>(
+  key: K,
+  call: Call,
+  signal: AbortSignal,
+): Promise<NonNullable<T_SettingsSnapshot[K]>> {
+  const response = await call("/v1/settings/" + key, {
+    cache: "no-store",
+    redirect: "error",
+    signal,
+  });
+  if (!response.ok) throw new Error("Unavailable");
+  const data = decodeSettingsSnapshot(await response.json());
+  if (data instanceof Refusal || data[key] === undefined) throw new Error("Missing reading");
+  return data[key];
 }
 
-const id=(name:string)=>"bound-"+name;
-const answer=(data:unknown)=>Response.json(data,{headers:{"cache-control":"no-store"}});
-const refusal=()=>Response.json({error:{code:"unavailable"}},{status:409});
-export function hold(row:T_ProviderRow): string | undefined {
- return row.uncertain?"Outcome unconfirmed":row.pending?"Sign-in pending":row.holds.length?"On hold · "+row.holds.join(" · "):undefined;
+const id = (name: string) => "bound-" + name;
+const answer = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
+const refusal = () => Response.json({ error: { code: "unavailable" } }, { status: 409 });
+export function hold(row: T_ProviderRow): string | undefined {
+  return row.uncertain
+    ? "Outcome unconfirmed"
+    : row.pending
+      ? "Sign-in pending"
+      : row.holds.length
+        ? "On hold · " + row.holds.join(" · ")
+        : undefined;
 }
-export function reading(t:T_TurnReading): string {
- const count=t.context_size===undefined?t.total+" tokens":t.total+" of "+t.context_size+" context tokens";
- return [count,...(["input","output","cached","reasoning"] as const).flatMap(k=>t[k]===undefined?[]:[t[k]+" "+k]),"Read "+new Date(t.read_ms).toISOString()].join(" · ");
+export function reading(t: T_TurnReading): string {
+  const count =
+    t.context_size === undefined
+      ? t.total + " tokens"
+      : t.total + " of " + t.context_size + " context tokens";
+  return [
+    count,
+    ...(["input", "output", "cached", "reasoning"] as const).flatMap((k) =>
+      t[k] === undefined ? [] : [t[k] + " " + k],
+    ),
+    "Read " + new Date(t.read_ms).toISOString(),
+  ].join(" · ");
 }
-function registry(dataset:Json,rows:readonly T_ProviderRow[]){
- const defaults=Object.fromEntries(rows.filter(r=>r.primary).map(r=>[r.provider,id(r.label)]));
- return answer({dataset,session_admission:"enabled",registry:{revision:0,defaults,
- accounts:rows.map(r=>({id:id(r.label),label:r.label,provider_id:r.provider,enabled:true}))},
- account_controls:{loaded:true,accounts:rows.map(r=>({
- account_id:id(r.label),provider_id:r.provider,admitted:!r.holds.some(reason=>reason==="Account not admitted"),
- requires_admission:false,supports_logout:r.can_logout,state:hold(r)?"needs_attention":"ok",reason:hold(r),
- revision:r.generation,fences:[],stop_confirmed:false,uncertain_effects:[],
- }))}});
+// A renewed hold has a different number even when its reason is unchanged.
+// A single old Clear action cannot choose among several independent holds.
+function clearable(row: T_ProviderRow) {
+  const item = row.release?.[0];
+  if (
+    row.uncertain ||
+    row.pending ||
+    row.holds.length !== 1 ||
+    row.release?.length !== 1 ||
+    !item?.releasable ||
+    !Number.isSafeInteger(Number(item.id)) ||
+    String(Number(item.id)) !== item.id
+  )
+    return undefined;
+  return item;
 }
-export function dashboardPath(path:string): boolean {
- return ["/api/metrics","/api/provider-accounts","/api/provider-accounts/usage","/api/usage","/api/usage/executors","/api/preferences/about"].includes(path)
- || /^\/api\/provider-accounts\/bound-[\w-]+\/usage$/.test(path);
+
+// Keep the visible hold within its signed-in dataset and consume the offer
+// before sending. A lost reply never causes another release on its own.
+const presented = new WeakMap<Json, Map<string, string>>();
+function identity(row: T_ProviderRow): string {
+  return JSON.stringify([row.provider, row.generation, clearable(row)]);
 }
-export async function dashboard(req:Request,path:string,raw:unknown,dataset:Json,call:Call):Promise<Response | undefined> {
- if(!record(raw)||!dashboardPath(path)) return undefined;
- if(path==="/api/metrics"){
- if(req.method!=="GET"||raw["settings_about"]!==true)return undefined;
- const response=await call("/v1/settings/metrics",{cache:"no-store",signal:req.signal,redirect:"error"});
- if(!response.ok)throw Error("Unavailable");
- const data:unknown=await response.json();
- if(!record(data))throw Error("Invalid metrics");
- // This service has no telemetry batch exporter or backlog.
- const result:Record<string,number>={observability_pending:0,observability_accepted_batches:0,observability_dropped_batches:0,observability_failed_log_batches:0,observability_failed_metric_batches:0};
- for(const key of ["db_bytes","events_rows","sessions_live","sessions_deleted","daemon_rss_bytes"]){
- const n=data[key];
- if(typeof n!=="number"||!Number.isSafeInteger(n)||n<0)throw Error("Invalid metric");
- result[key]=n;
- }
- return answer(result);
- }
- const placed=accounts(raw);
- const machines=[...new Set(placed.map(a=>a.machine))];
- const providers=async()=>{
- const rows=raw["settings_providers"]===true?await snapshot("providers",call,req.signal):[];
- if(new Set(rows.map(r=>r.label)).size!==rows.length) throw new Error("Ambiguous account");
- return rows.filter(r=>r.provider==="codex"||r.provider==="antigravity");
- };
- if(req.method==="GET" && path==="/api/preferences/about" && raw["settings_about"]===true){
- const usage_order=placed.filter(a=>a.provider==="codex").map(a=>({id:id(a.scope),name:a.scope}));
- const machine_order=machines.map(name=>({id:name,name}));
- return answer({dataset,choices:{usage_order,machine_order},preferences:{scope:"about",revision:0,values:{usage_order:usage_order.map(r=>r.id),machine_order:machines,usage_top_bar_hidden:[]}}});
- }
- if(req.method==="GET"&&path==="/api/provider-accounts"){
- if(raw["settings_providers"]!==true)return undefined;
- return registry(dataset,await providers());
- }
- if(req.method==="GET" && path==="/api/provider-accounts/usage" && (raw["settings_usage"]===true||raw["settings_providers"]===true)){
- const rows=await providers();
- const usage=raw["settings_usage"]===true?await snapshot("usage",call,req.signal):[];
- const labels=new Set([...rows.map(r=>r.label),...usage.map(r=>r.label)]);
- return answer({accounts:[...labels].map(label=>{
- const row=rows.find(r=>r.label===label);
- const provider=row?.provider??"codex";
- const t=provider==="codex"?usage.find(r=>r.label===label)?.turn:undefined;
- const machine=placed.find(a=>a.scope===label&&a.provider===provider)?.machine;
- return {account_id:id(label),provider_id:provider,machine_id:machine,refreshing:false,
- signed_in:row && !row.uncertain&&!row.pending?row.signed_in:undefined,
- reason:row?.pending?"native_login_pending":row&&!row.signed_in&&!row.uncertain?"native_login_required":undefined,
- message:[row&&hold(row),t&&reading(t)].filter(Boolean).join(" · ")||undefined};
- })});
- }
- if(raw["settings_usage"]!==true)return undefined;
- if(path==="/api/usage/executors"&&req.method==="GET"){
- const inventory=raw["settings_machines"]===true?await snapshot("machines",call,req.signal):[];
- return answer({providers:{},machines:inventory.map(m=>({id:m.machine,name:m.machine,status:m.connected?"online":"offline"}))});
- }
- if(path==="/api/usage" && req.method==="GET")
- return answer({providers:[],refreshed_at_ms:0,next_refresh_at_ms:0,refresh_interval_ms:0});
- if(req.method==="POST"&&path.endsWith("/usage")&&path.startsWith("/api/provider-accounts/")){
- // Refresh is a read of an existing worker report, never a provider call.
- const usage=await snapshot("usage",call,req.signal);
- return usage.some(r=>path==="/api/provider-accounts/"+id(r.label)+"/usage")?new Response(null,{status:204}):refusal();
- }
- return undefined;
+
+function registry(dataset: Json, rows: readonly T_ProviderRow[]) {
+  presented.set(dataset, new Map(rows.filter(clearable).map((row) => [row.label, identity(row)])));
+  const defaults = Object.fromEntries(
+    rows.filter((r) => r.primary).map((r) => [r.provider, id(r.label)]),
+  );
+  return answer({
+    dataset,
+    session_admission: "enabled",
+    registry: {
+      revision: 0,
+      defaults,
+      accounts: rows.map((r) => ({
+        id: id(r.label),
+        label: r.label,
+        provider_id: r.provider,
+        enabled: true,
+      })),
+    },
+    account_controls: {
+      loaded: true,
+      accounts: rows.map((r) => ({
+        account_id: id(r.label),
+        provider_id: r.provider,
+        admitted: !r.holds.some((reason) => reason === "Account not admitted"),
+        requires_admission: false,
+        supports_logout: r.can_logout,
+        state: hold(r) ? "needs_attention" : "ok",
+        reason: hold(r),
+        revision: Number(clearable(r)?.id ?? 0),
+        fences: [],
+        stop_confirmed: false,
+        uncertain_effects: [],
+      })),
+    },
+  });
+}
+export function dashboardPath(path: string): boolean {
+  return (
+    [
+      "/api/metrics",
+      "/api/provider-accounts",
+      "/api/provider-accounts/usage",
+      "/api/usage",
+      "/api/usage/executors",
+      "/api/preferences/about",
+    ].includes(path) || /^\/api\/provider-accounts\/bound-[\w-]+\/(usage|controls)$/.test(path)
+  );
+}
+export async function dashboard(
+  req: Request,
+  path: string,
+  raw: unknown,
+  dataset: Json,
+  call: Call,
+): Promise<Response | undefined> {
+  if (!record(raw) || !dashboardPath(path)) return undefined;
+  if (path === "/api/metrics") {
+    if (req.method !== "GET" || raw["settings_about"] !== true) return undefined;
+    const response = await call("/v1/settings/metrics", {
+      cache: "no-store",
+      signal: req.signal,
+      redirect: "error",
+    });
+    if (!response.ok) throw Error("Unavailable");
+    const data: unknown = await response.json();
+    if (!record(data)) throw Error("Invalid metrics");
+    // This service has no telemetry batch exporter or backlog.
+    const result: Record<string, number> = {
+      observability_pending: 0,
+      observability_accepted_batches: 0,
+      observability_dropped_batches: 0,
+      observability_failed_log_batches: 0,
+      observability_failed_metric_batches: 0,
+    };
+    for (const key of [
+      "db_bytes",
+      "events_rows",
+      "sessions_live",
+      "sessions_deleted",
+      "daemon_rss_bytes",
+    ]) {
+      const n = data[key];
+      if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 0) throw Error("Invalid metric");
+      result[key] = n;
+    }
+    return answer(result);
+  }
+  const placed = accounts(raw);
+  const machines = [...new Set(placed.map((a) => a.machine))];
+  const providers = async () => {
+    const rows =
+      raw["settings_providers"] === true ? await snapshot("providers", call, req.signal) : [];
+    if (new Set(rows.map((r) => r.label)).size !== rows.length)
+      throw new Error("Ambiguous account");
+    return rows.filter((r) => r.provider === "codex" || r.provider === "antigravity");
+  };
+  if (req.method === "POST" && path.endsWith("/controls")) {
+    const body: unknown = await req.json();
+    if (!record(body) || body["action"] !== "clear" || Object.keys(body).length !== 2)
+      return refusal();
+    const row = (await providers()).find(
+      (r) => path === "/api/provider-accounts/" + id(r.label) + "/controls",
+    );
+    const item = row && clearable(row);
+    if (!row || !item || body["expected_revision"] !== Number(item.id) || req.signal.aborted)
+      return refusal();
+    const visible = presented.get(dataset);
+    if (visible?.get(row.label) !== identity(row)) return refusal();
+    visible.delete(row.label);
+    await accountActionForPerson(row, { tag: "release", id: item.id, reason: item.reason });
+    return new Response(null, { status: 204 });
+  }
+  if (req.method === "GET" && path === "/api/preferences/about" && raw["settings_about"] === true) {
+    const usage_order = placed
+      .filter((a) => a.provider === "codex")
+      .map((a) => ({ id: id(a.scope), name: a.scope }));
+    const machine_order = machines.map((name) => ({ id: name, name }));
+    return answer({
+      dataset,
+      choices: { usage_order, machine_order },
+      preferences: {
+        scope: "about",
+        revision: 0,
+        values: {
+          usage_order: usage_order.map((r) => r.id),
+          machine_order: machines,
+          usage_top_bar_hidden: [],
+        },
+      },
+    });
+  }
+  if (req.method === "GET" && path === "/api/provider-accounts") {
+    if (raw["settings_providers"] !== true) return undefined;
+    return registry(dataset, await providers());
+  }
+  if (
+    req.method === "GET" &&
+    path === "/api/provider-accounts/usage" &&
+    (raw["settings_usage"] === true || raw["settings_providers"] === true)
+  ) {
+    const rows = await providers();
+    const usage = raw["settings_usage"] === true ? await snapshot("usage", call, req.signal) : [];
+    const labels = new Set([...rows.map((r) => r.label), ...usage.map((r) => r.label)]);
+    return answer({
+      accounts: [...labels].map((label) => {
+        const row = rows.find((r) => r.label === label);
+        const provider = row?.provider ?? "codex";
+        const t = provider === "codex" ? usage.find((r) => r.label === label)?.turn : undefined;
+        const machine = placed.find((a) => a.scope === label && a.provider === provider)?.machine;
+        return {
+          account_id: id(label),
+          provider_id: provider,
+          machine_id: machine,
+          refreshing: false,
+          signed_in: row && !row.uncertain && !row.pending ? row.signed_in : undefined,
+          reason: row?.pending
+            ? "native_login_pending"
+            : row && !row.signed_in && !row.uncertain
+              ? "native_login_required"
+              : undefined,
+          message: [row && hold(row), t && reading(t)].filter(Boolean).join(" · ") || undefined,
+        };
+      }),
+    });
+  }
+  if (raw["settings_usage"] !== true) return undefined;
+  if (path === "/api/usage/executors" && req.method === "GET") {
+    const inventory =
+      raw["settings_machines"] === true ? await snapshot("machines", call, req.signal) : [];
+    return answer({
+      providers: {},
+      machines: inventory.map((m) => ({
+        id: m.machine,
+        name: m.machine,
+        status: m.connected ? "online" : "offline",
+      })),
+    });
+  }
+  if (path === "/api/usage" && req.method === "GET")
+    return answer({
+      providers: [],
+      refreshed_at_ms: 0,
+      next_refresh_at_ms: 0,
+      refresh_interval_ms: 0,
+    });
+  if (
+    req.method === "POST" &&
+    path.endsWith("/usage") &&
+    path.startsWith("/api/provider-accounts/")
+  ) {
+    // Refresh is a read of an existing worker report, never a provider call.
+    const usage = await snapshot("usage", call, req.signal);
+    return usage.some((r) => path === "/api/provider-accounts/" + id(r.label) + "/usage")
+      ? new Response(null, { status: 204 })
+      : refusal();
+  }
+  return undefined;
 }

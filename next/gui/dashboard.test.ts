@@ -1,54 +1,183 @@
-import {test,expect} from "bun:test";
-import {dashboard} from "./dashboard.ts";
-import {machines} from "./placements.ts";
-const dataset={user_id:"person",dataset_id:"fixture"};
-const raw={settings_providers:true,settings_usage:true,settings_machines:true,settings_about:true,
- accounts:[{scope:"personal",machine:"work",provider:"codex"}],projects:[{name:"p",machine:"work"}]};
-const row={label:"personal",provider:"codex",primary:true,signed_in:true,generation:3,holds:["Usage limit"],pending:false,uncertain:false,can_login:false,can_logout:false};
-const api="/api/provider-accounts";
-test("only the named worker reading crosses the old account boundary",async()=>{
- const called:string[]=[];
- const call=async(path:string)=>{
- called.push(path);
- if(path==="/v1/settings/providers")return Response.json({providers:[row]});
- if(path==="/v1/settings/usage")return Response.json({usage:[{label:"personal",turn:{read_ms:1000,total:24,cached:12}}]});
- throw Error(path);
- };
- const read=async(path:string)=>dashboard(new Request("https://example.test"+path),path,raw,dataset,call);
- expect(await(await read(api))?.json()).toMatchObject({dataset,registry:{accounts:[{id:"bound-personal",label:"personal"}]},account_controls:{accounts:[{state:"needs_attention",reason:"On hold · Usage limit"}]}});
- expect(await(await read(api+"/usage"))?.json()).toMatchObject({accounts:[{account_id:"bound-personal",signed_in:true,message:"On hold · Usage limit · 24 tokens · 12 cached · Read 1970-01-01T00:00:01.000Z"}]});
- expect(await(await read("/api/usage"))?.json()).toMatchObject({providers:[]});
- expect(called).toEqual(["/v1/settings/providers","/v1/settings/providers","/v1/settings/usage"]);
+import { test, expect } from "bun:test";
+import { dashboard } from "./dashboard.ts";
+import { machines } from "./placements.ts";
+const dataset = { user_id: "person", dataset_id: "fixture" };
+const raw = {
+  settings_providers: true,
+  settings_usage: true,
+  settings_machines: true,
+  settings_about: true,
+  accounts: [{ scope: "personal", machine: "work", provider: "codex" }],
+  projects: [{ name: "p", machine: "work" }],
+};
+const row = {
+  label: "personal",
+  provider: "codex",
+  primary: true,
+  signed_in: true,
+  generation: 3,
+  holds: ["Usage limit"],
+  pending: false,
+  uncertain: false,
+  can_login: false,
+  can_logout: false,
+};
+const api = "/api/provider-accounts";
+test("only the named worker reading crosses the old account boundary", async () => {
+  const called: string[] = [];
+  const call = async (path: string) => {
+    called.push(path);
+    if (path === "/v1/settings/providers") return Response.json({ providers: [row] });
+    if (path === "/v1/settings/usage")
+      return Response.json({
+        usage: [{ label: "personal", turn: { read_ms: 1000, total: 24, cached: 12 } }],
+      });
+    throw Error(path);
+  };
+  const read = async (path: string) =>
+    dashboard(new Request("https://example.test" + path), path, raw, dataset, call);
+  expect(await (await read(api))?.json()).toMatchObject({
+    dataset,
+    registry: { accounts: [{ id: "bound-personal", label: "personal" }] },
+    account_controls: { accounts: [{ state: "needs_attention", reason: "On hold · Usage limit" }] },
+  });
+  expect(await (await read(api + "/usage"))?.json()).toMatchObject({
+    accounts: [
+      {
+        account_id: "bound-personal",
+        signed_in: true,
+        message: "On hold · Usage limit · 24 tokens · 12 cached · Read 1970-01-01T00:00:01.000Z",
+      },
+    ],
+  });
+  expect(await (await read("/api/usage"))?.json()).toMatchObject({ providers: [] });
+  expect(called).toEqual([
+    "/v1/settings/providers",
+    "/v1/settings/providers",
+    "/v1/settings/usage",
+  ]);
 });
-test("machine presence and capacity follow the service without changing projects",()=>{
- const rows=machines({...raw,machine_rows:[{machine:"work",connected:false,used:1,maximum:2,since_ms:100,version:"2.1"}]});
- expect(rows).toMatchObject([{id:"work",connected:false,status:"offline",schedulable:false,active_sessions:1,capacity:{max_sessions:2},components:[{version:"2.1"}],workspaces:[{id:"p"}]}]);
+test("machine presence and capacity follow the service without changing projects", () => {
+  const rows = machines({
+    ...raw,
+    machine_rows: [
+      { machine: "work", connected: false, used: 1, maximum: 2, since_ms: 100, version: "2.1" },
+    ],
+  });
+  expect(rows).toMatchObject([
+    {
+      id: "work",
+      connected: false,
+      status: "offline",
+      schedulable: false,
+      active_sessions: 1,
+      capacity: { max_sessions: 2 },
+      components: [{ version: "2.1" }],
+      workspaces: [{ id: "p" }],
+    },
+  ]);
 });
-test("a closed offer makes no request and an ambiguous registry fails closed",async()=>{
- const request=new Request("https://example.test"+api);
- expect(await dashboard(request,api,{},dataset,async()=>{throw Error("unexpected read")})).toBeUndefined();
- await expect(dashboard(request,api,raw,dataset,async()=>Response.json({providers:[row,row]}))).rejects.toThrow();
+test("a closed offer makes no request and an ambiguous registry fails closed", async () => {
+  const request = new Request("https://example.test" + api);
+  expect(
+    await dashboard(request, api, {}, dataset, async () => {
+      throw Error("unexpected read");
+    }),
+  ).toBeUndefined();
+  await expect(
+    dashboard(request, api, raw, dataset, async () => Response.json({ providers: [row, row] })),
+  ).rejects.toThrow();
 });
-import {resources} from "./resources.ts";
-test("the resource directory pages through real accounts and omits private hold data",async()=>{
- const signal=new AbortController().signal;
- const query=(q:unknown)=>resources(q,raw,async path=>Response.json(path.endsWith("/usage")?{usage:[]}:{providers:[{...row,release:[{id:"1",reason:"internal",releasable:true}]},{...row,label:"other"}]}),signal);
- const list=await query({from:"account",take:1});
- const data=await list.json();
- expect(data).toMatchObject({items:[{ref:"account:personal",state:"On hold · Usage limit"}],next:"1"});
- expect(JSON.stringify(data)).not.toContain("internal");
- expect(await(await query({from:"account",cursor:"1"})).json()).toMatchObject({items:[{ref:"account:other"}]});
- expect(await(await query({ref:"account:other"})).json()).toMatchObject({name:"other"});
- expect(await(await query({ref:"account:unknown"})).json()).toEqual({error:"not_found"});
+import { resources } from "./resources.ts";
+test("the resource directory pages through real accounts and omits private hold data", async () => {
+  const signal = new AbortController().signal;
+  const query = (q: unknown) =>
+    resources(
+      q,
+      raw,
+      async (path) =>
+        Response.json(
+          path.endsWith("/usage")
+            ? { usage: [] }
+            : {
+                providers: [
+                  { ...row, release: [{ id: "1", reason: "internal", releasable: true }] },
+                  { ...row, label: "other" },
+                ],
+              },
+        ),
+      signal,
+    );
+  const list = await query({ from: "account", take: 1 });
+  const data = await list.json();
+  expect(data).toMatchObject({
+    items: [{ ref: "account:personal", state: "On hold · Usage limit" }],
+    next: "1",
+  });
+  expect(JSON.stringify(data)).not.toContain("internal");
+  expect(await (await query({ from: "account", cursor: "1" })).json()).toMatchObject({
+    items: [{ ref: "account:other" }],
+  });
+  expect(await (await query({ ref: "account:other" })).json()).toMatchObject({ name: "other" });
+  expect(await (await query({ ref: "account:unknown" })).json()).toEqual({ error: "not_found" });
 });
-test("about reads only complete nonnegative service counters",async()=>{
- const path="/api/metrics";
- const fetchMetrics=(data:unknown)=>dashboard(new Request("https://example.test"+path),path,raw,dataset,async route=>{
- expect(route).toBe("/v1/settings/metrics");return Response.json(data);
- });
- const counters={events_rows:44,sessions_deleted:1,sessions_live:4,daemon_rss_bytes:99,db_bytes:2000};
- const result=await(await fetchMetrics({...counters,internal:"private"}))?.json();
- expect(result).toMatchObject(counters);expect(result).not.toHaveProperty("internal");
- await expect(fetchMetrics({...counters,db_bytes:-1})).rejects.toThrow();
- await expect(fetchMetrics({})).rejects.toThrow();
+test("about reads only complete nonnegative service counters", async () => {
+  const path = "/api/metrics";
+  const fetchMetrics = (data: unknown) =>
+    dashboard(new Request("https://example.test" + path), path, raw, dataset, async (route) => {
+      expect(route).toBe("/v1/settings/metrics");
+      return Response.json(data);
+    });
+  const counters = {
+    events_rows: 44,
+    sessions_deleted: 1,
+    sessions_live: 4,
+    daemon_rss_bytes: 99,
+    db_bytes: 2000,
+  };
+  const result = await (await fetchMetrics({ ...counters, internal: "private" }))?.json();
+  expect(result).toMatchObject(counters);
+  expect(result).not.toHaveProperty("internal");
+  await expect(fetchMetrics({ ...counters, db_bytes: -1 })).rejects.toThrow();
+  await expect(fetchMetrics({})).rejects.toThrow();
+});
+test("clear only releases the displayed single hold, never a renewed or ambiguous one", async () => {
+  const path = api + "/bound-personal/controls";
+  const release = { id: "71", reason: "usage_limit", releasable: true };
+  const read = async (holds = [release]) =>
+    Response.json({ providers: [{ ...row, release: holds }] });
+  const original = globalThis.fetch;
+  const sent: unknown[] = [];
+  globalThis.fetch = (async (url: string, init: RequestInit) => {
+    sent.push([url, JSON.parse(String(init.body))]);
+    return Response.json({ owner: "new", login_confirmed: true, brake_unseen: false, holds: [] });
+  }) as unknown as typeof fetch;
+  try {
+    const view = await dashboard(new Request("https://example.test" + api), api, raw, dataset, () =>
+      read(),
+    );
+    const revision = (await view?.json()).account_controls.accounts[0].revision;
+    expect(revision).toBe(71);
+    const clear = (items = [release], action = "clear") =>
+      dashboard(
+        new Request("https://example.test" + path, {
+          method: "POST",
+          body: JSON.stringify({ action, expected_revision: revision }),
+        }),
+        path,
+        raw,
+        dataset,
+        () => read(items),
+      );
+    const renewed = { ...release, id: "72" };
+    for (const items of [[renewed], [release, renewed], [{ ...release, releasable: false }], []])
+      expect((await clear(items))?.status).toBe(409);
+    expect((await clear([release], "block"))?.status).toBe(409);
+    expect((await clear([{ ...release, reason: "policy_violation" }]))?.status).toBe(409);
+    expect((await clear())?.status).toBe(204);
+    expect((await clear())?.status).toBe(409);
+    expect(sent).toEqual([["/v1/account", { tag: "release", id: "71", reason: "usage_limit" }]]);
+  } finally {
+    globalThis.fetch = original;
+  }
 });
