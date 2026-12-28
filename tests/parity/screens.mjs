@@ -161,6 +161,10 @@ async function capture(browser, phone, theme, i, screen) {
           break;
         if (n === 2) throw Error("previous shell after update");
       }
+      // Compare a restored conversation on both sides. Keep a separate
+      // immediate image so a loading regression remains inspectable.
+      await page.screenshot({ path: base + "-arrival.png", animations: "disabled", caret: "hide" });
+      await page.getByText("I read the file first.").first().waitFor();
     }
     if (
       ["sessions", "session-menu", "create", "settings"].includes(screen) ||
@@ -168,7 +172,12 @@ async function capture(browser, phone, theme, i, screen) {
     ) {
       if (phone) await btn("Open sessions").tap();
       if (screen === "session-menu") {
-        if (phone) await page.locator('[aria-label="row actions n-markdown"]').tap();
+        if (phone) {
+          // Match the phone drawer timing used by the visual suite.
+          await wait(900);
+          await page.locator('[aria-label="row actions n-markdown"]').tap();
+          await wait(900);
+        }
         else await page.locator("[data-desktop-session-row]").nth(1).click({ button: "right" });
       }
       if (screen === "create") await btn(phone ? "Create" : /^New session/i).click();
