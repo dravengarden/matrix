@@ -597,19 +597,21 @@ export function decodeSourceBlocks(raw: unknown): T_SourceBlocks | Refusal {
   return values;
 }
 
-export type T_Documents = { readonly target_lang: T_Id; readonly blocks: T_SourceBlocks };
+export type T_Documents = { readonly retry?: T_Id; readonly target_lang: T_Id; readonly blocks: T_SourceBlocks };
 
 export function decodeDocuments(raw: unknown): T_Documents | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["target_lang", "blocks"];
+  const keys: readonly string[] = ["retry", "target_lang", "blocks"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_retry = Object.hasOwn(raw, "retry") ? decodeId(raw["retry"]) : undefined;
+  if (v_retry instanceof Refusal) return v_retry.at("retry");
   if (!Object.hasOwn(raw, "target_lang")) return new Refusal("target_lang", "required");
   const v_target_lang = decodeId(raw["target_lang"]);
   if (v_target_lang instanceof Refusal) return v_target_lang.at("target_lang");
   if (!Object.hasOwn(raw, "blocks")) return new Refusal("blocks", "required");
   const v_blocks = decodeSourceBlocks(raw["blocks"]);
   if (v_blocks instanceof Refusal) return v_blocks.at("blocks");
-  return { target_lang: v_target_lang, blocks: v_blocks };
+  return { ...(v_retry === undefined ? {} : { retry: v_retry }), target_lang: v_target_lang, blocks: v_blocks };
 }
 
 export type T_Reader = { readonly enabled: T_Flag; readonly default_mode: T_Id; readonly target_lang: T_Id; readonly reasoning_effort: T_Id; readonly model_name: T_Id };
