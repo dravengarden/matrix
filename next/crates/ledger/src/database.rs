@@ -16,6 +16,7 @@ pub(crate) struct Database {
     witness: Witness,
     owners: crate::snapshots::Owners,
     pub(crate) blocked: bool,
+    pub(crate) watched: crate::watch::Watched,
 }
 
 struct Witness {
@@ -147,7 +148,7 @@ impl Journal {
         }
         let mut db = Connection::open_with_flags(path.join("ledger.sqlite"), flags)?;
         db.execute_batch(
-            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE;",
+            "PRAGMA foreign_keys=ON; PRAGMA synchronous=FULL; PRAGMA journal_mode=DELETE; PRAGMA temp_store=MEMORY; PRAGMA recursive_triggers=ON;",
         )?;
         if create {
             let tx = db.transaction()?;
@@ -168,6 +169,7 @@ impl Journal {
             _dir: dir,
             witness,
             blocked,
+            watched: Default::default(),
         };
         if blocked {
             let tx = inner.db.transaction()?;
@@ -311,6 +313,7 @@ impl Database {
             anyhow::bail!("generation changed");
         }
         let value = change(&tx)?;
+        let watched = self.watched.follow(&tx)?;
         if force || tx.total_changes() != before {
             tx.execute("UPDATE home SET generation=randomblob(32)", [])?;
             let new = generation(&tx)?;
@@ -327,6 +330,9 @@ impl Database {
             #[cfg(test)]
             crate::tests::cut("after");
             self.blocked = false;
+            if let Some(watched) = watched {
+                self.watched = watched;
+            }
         }
         Ok(value)
     }

@@ -14,8 +14,10 @@ async fn trash_api(host: &Process, ask: &Value) -> Result<(u16, Value)> {
         .await?;
     Ok((status, serde_json::from_str(&body)?))
 }
-fn plan(operation: &str, s: &str, version: &Value) -> Value {
-    json!({"tag":"erase","operation":operation,"sessions":[{"session":s,"version":version}]})
+/// `seen` is what the row said of its move and of all that it holds.
+fn plan(operation: &str, s: &str, seen: &Value) -> Value {
+    json!({"tag":"erase","operation":operation,"sessions":[
+        {"session":s,"version":seen["version"],"content":seen["content"]}]})
 }
 async fn erase(host: &Process, s: &str, version: &Value) -> Result<Value> {
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
@@ -38,16 +40,27 @@ async fn kept(host: &Process, s: &str, version: &Value, why: &str) -> Result<()>
     );
     Ok(())
 }
+/// The same once the service has heard of all that goes before it.
+async fn at_last(host: &Process, s: &str, why: &str) -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        while kept(host, s, &version(host, s).await?, why).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    })
+    .await?
+}
 async fn version(host: &Process, s: &str) -> Result<Value> {
     let ask = json!({"tag":"history","session":s});
     let page = api_reading(host, &ask, "trash_kept").await?;
-    Ok(page["summary"]["trash_version"].clone())
+    let row = &page["summary"];
+    Ok(json!({"version":row["trash_version"],"content":row["trash_content"]}))
 }
 /// Gone as soon as its worker has ended.
 async fn erased(host: &Process, s: &str) -> Result<Value> {
-    let at = version(host, s).await?;
     timeout(Duration::from_secs(5), async {
         loop {
+            let at = version(host, s).await?;
             let answer = erase(host, s, &at).await?;
             if answer["gone"] != json!([]) {
                 return Ok(answer);
@@ -246,11 +259,41 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     let (own, shared) = two(&mut l).await?;
     let token = admin(&l.cfg, "issue", "session", "n-a").await?;
     let agent = format!("Authorization: Bearer {token}\r\n");
-    kept(&l.host, "n-a", &json!(1), "no longer in Trash").await?;
-    kept(&l.host, "n-none", &json!(1), "already deleted").await?;
+    kept(
+        &l.host,
+        "n-a",
+        &json!({"version":1,"content":1}),
+        "no longer in Trash",
+    )
+    .await?;
+    kept(
+        &l.host,
+        "n-none",
+        &json!({"version":1,"content":1}),
+        "already deleted",
+    )
+    .await?;
     rest(&mut l, 7).await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(next["session"]["session_id"], "n-b");
+    // A free place does not prove the old exit is in the transcript.
+    // Read the confirmation only after that final content change.
+    confirmed_sleep(l.root()).await?;
+    // Finish the other worker's start before comparing all its rows. Its
+    // own startup writes service_activity independently of deletion.
+    let mut worker = snapshot(&next);
+    worker["worker_epoch"] = json!("other");
+    worker["generation"] = next["session"]["generation"].clone();
+    send(&mut l.ws, json!({"type":"snapshot","worker":worker})).await?;
+    send(&mut l.ws, json!({"type":"worker_event","session_id":"n-b","worker_epoch":"other","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
+    timeout(Duration::from_secs(5), async {
+        while history(&l.host, "n-b").await?["summary"]["last"] != 1 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for the second worker's status")??;
     let at = version(&l.host, "n-a").await?;
     let ask = plan("one", "n-a", &at).to_string();
     for headers in [agent.as_str(), ""] {
@@ -260,7 +303,7 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     kept(
         &l.host,
         "n-a",
-        &json!(at.as_u64().context("version")? + 1),
+        &json!({"version":at["version"].as_u64().context("version")? + 1,"content":at["content"]}),
         "as it was shown",
     )
     .await?;
@@ -269,7 +312,11 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     let before = others(l.root(), "n-a")?;
 
     let answer = erase(&l.host, "n-a", &at).await?;
-    assert_eq!(answer["gone"], json!([{"session":"n-a","archived":false}]));
+    assert_eq!(
+        answer["gone"],
+        json!([{"session":"n-a","archived":false}]),
+        "{answer}"
+    );
     assert_eq!(answer["kept"], json!([]));
     assert_eq!(answer["retention"], json!({"revision":0,"days":30}));
     // The same question again gives the same answer, another one finds nothing.
@@ -345,6 +392,32 @@ async fn again(l: &mut Lab, inventory: Vec<Value>) -> Result<()> {
     trash::again(l, true, inventory).await
 }
 
+/// The person saw it without the draft that another device then left in it.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn what_came_after_the_question_stays() -> Result<()> {
+    let mut l = shelf().await?;
+    two(&mut l).await?;
+    rest(&mut l, 7).await?;
+    workers::next(&mut l.ws, "ensure_session").await?;
+    // At rest the number stays, or nothing could ever be deleted.
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    let at = version(&l.host, "n-a").await?;
+    history(&l.host, "n-a").await?;
+    tokio::time::sleep(Duration::from_secs(5)).await;
+    assert_eq!(version(&l.host, "n-a").await?, at);
+    let late = json!({"tag":"save_draft","session":"n-a","operation":"late","text":"keep me"});
+    api(&l.host, &late).await?;
+    kept(&l.host, "n-a", &at, "changed since").await?;
+    assert_eq!(history(&l.host, "n-a").await?["summary"]["drafts"], 1);
+    assert!(mentions(l.root(), "keep me")?);
+    let now = version(&l.host, "n-a").await?;
+    assert_eq!(now["version"], at["version"]);
+    let answer = erase(&l.host, "n-a", &now).await?;
+    assert_eq!(answer["gone"][0]["session"], "n-a", "{answer}");
+    l.host.stop().await
+}
+
 /// The service can be killed at any moment. Either all of it is still there
 /// or nothing, and asking again finishes the deletion once.
 #[tokio::test]
@@ -393,6 +466,9 @@ async fn a_kill_during_the_deletion_leaves_all_or_nothing() -> Result<()> {
                 late.0 == 409 && late.1.to_string().contains("too late"),
                 "{late:?}"
             );
+            // What was shown before the restart is no longer good.
+            kept(&l.host, "n-a", &at, "changed since").await?;
+            let at = version(&l.host, "n-a").await?;
             let answer = erase(&l.host, "n-a", &at).await?;
             assert_eq!(answer["gone"][0]["session"], "n-a", "{answer}");
         }
@@ -423,15 +499,7 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     finish(&mut l).await?;
     rest(&mut l, 4).await?;
     let at = version(&l.host, "n-a").await?;
-    timeout(Duration::from_secs(5), async {
-        while kept(&l.host, "n-a", &at, "prompts are waiting")
-            .await
-            .is_err()
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
+    at_last(&l.host, "n-a", "prompts are waiting").await?;
     let page = api_reading(
         &l.host,
         &json!({"tag":"history","session":"n-a"}),
@@ -477,12 +545,13 @@ async fn an_unknown_outcome_keeps_a_session() -> Result<()> {
     again(&mut l, vec![lost]).await?;
     let away = soon(&l.host, &change("trash", "away")).await;
     if away.is_ok() {
-        let at = version(&l.host, "n-a").await?;
         for _ in 0..20 {
+            let at = version(&l.host, "n-a").await?;
             let answer = erase(&l.host, "n-a", &at).await?;
             assert_eq!(answer["gone"], json!([]), "{answer}");
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
+        let at = version(&l.host, "n-a").await?;
         kept(&l.host, "n-a", &at, "outcome is unknown").await?;
     } else {
         refused(&l.host, &change("trash", "away"), "unknown").await?;
@@ -600,16 +669,7 @@ async fn a_copy_keeps_its_beginning_and_a_checkout_its_work() -> Result<()> {
     soon(&host, &change("trash", "away")).await?;
     workers::next(&mut ws, "hibernate_session").await?;
     send(&mut ws, json!({"type":"snapshot","worker":slept(&start,6)})).await?;
-    let at = version(&host, "n-a").await?;
-    timeout(Duration::from_secs(5), async {
-        while kept(&host, "n-a", &at, "a copy of it has not started")
-            .await
-            .is_err()
-        {
-            tokio::time::sleep(Duration::from_millis(20)).await;
-        }
-    })
-    .await?;
+    at_last(&host, "n-a", "a copy of it has not started").await?;
     reply(&mut ws, tree, "/worktrees/n-b", true).await?;
     let copy = workers::next(&mut ws, "ensure_session").await?;
     let mut born = snapshot(&copy);

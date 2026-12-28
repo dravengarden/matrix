@@ -1,4 +1,4 @@
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { decodeDraftMark, Refusal, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -496,3 +496,31 @@ test("a lost draft order reply is unconfirmed and never resubmitted", async () =
   expect(result).toBe("unknown");
   expect(writes).toBe(1);
 });
+
+for (const later of ["accepted", "missing", "cut"]) {
+  test("one negative queue lookup waits for a second answer: " + later, async () => {
+    const missing = () => Response.json(
+      { tag: "error", field: "operation", value: "", rule: "never accepted" }, { status: 409 },
+    );
+    let checks = 0;
+    const { line, sent, ready } = open(three, { prompts: ["a"] }, () => {
+      if (++checks === 1 || later === "missing") return missing();
+      if (later === "cut") throw new Error("cut");
+      return Response.json({
+        tag: "lookup_result", operation: "edit", record: { tag: "record", summary, items: three },
+      });
+    });
+    await ready;
+    jest.useFakeTimers();
+    try {
+      const result = line.edit(session, { kind: "check", operation: "edit" });
+      await jest.advanceTimersByTimeAsync(9000);
+      expect(checks).toBe(1);
+      await jest.advanceTimersByTimeAsync(2000);
+      expect((await result).state).toBe(later === "accepted" ? "done" : later === "cut" ? "unclear" : "refused");
+      expect(sent.map(row => [row["tag"], row["operation"]])).toEqual([["lookup", "edit"], ["lookup", "edit"]]);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+}

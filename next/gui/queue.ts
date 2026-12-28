@@ -152,9 +152,16 @@ export async function editQueue(
 }
 
 async function check(service: Service, session: string, operation: string): Promise<Edited> {
-  const answer = await service.command({ tag: "lookup", operation, session });
-  if (answer.tag === "refused" && answer.reason === "never accepted")
-    return refused("The change did not arrive. Nothing was changed.");
+  const lookup = () => service.command({ tag: "lookup", operation, session });
+  let answer = await lookup();
+  if (answer.tag === "refused" && answer.reason === "never accepted") {
+    // The first lookup can overtake the write. Check its receipt again,
+    // without repeating the change or treating a cut as a second refusal.
+    await new Promise(resolve => setTimeout(resolve, 10_000));
+    answer = await lookup();
+    if (answer.tag === "refused" && answer.reason === "never accepted")
+      return refused("The change did not arrive. Nothing was changed.");
+  }
   return answer.tag === "ok" &&
     answer.response.tag === "lookup_result" &&
     answer.response.not_written === undefined &&

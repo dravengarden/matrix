@@ -347,7 +347,9 @@ fn stop(tx: &Transaction<'_>, s: &str, turn: &str) -> Result<()> {
 }
 
 pub(super) fn refused(tx: &Transaction<'_>, id: &str) -> Result<()> {
-    tx.execute("UPDATE service_steers SET state='not_delivered' WHERE effect=? AND state IN ('sending','unclear')",[id])?;
+    if tx.execute("UPDATE service_steers SET state='not_delivered' WHERE effect=? AND state IN ('sending','unclear')",[id])? == 1 {
+        steer_source::settle(tx,id)?;
+    }
     Ok(())
 }
 
@@ -359,8 +361,17 @@ fn finish(tx: &Transaction<'_>, id: &str, state: &str, negative: bool) -> Result
     let Some((scope, session, number, prior)) = row else {
         return Ok(());
     };
-    let actual:String=tx.query_row("UPDATE service_steers SET state=CASE WHEN google AND stopped AND ? THEN 'unclear' ELSE ? END, negative=? WHERE effect=? RETURNING state",
-        (negative,state,negative,id),|r|r.get(0))?;
+    // A later cancellation can invalidate an Antigravity negative.
+    // Never release a reserved source on this provisional evidence.
+    let actual: String = tx.query_row(
+        "UPDATE service_steers SET state=CASE WHEN google AND ?1 AND
+            (stopped OR EXISTS (SELECT 1 FROM steer_reservations r
+                WHERE r.session=service_steers.session AND r.operation=service_steers.operation))
+            THEN 'unclear' ELSE ?2 END, negative=?1 WHERE effect=?3 RETURNING state",
+        (negative, state, id),
+        |r| r.get(0),
+    )?;
+    steer_source::settle(tx, id)?;
     if prior == "sending" {
         let what = match actual.as_str() {
             "unclear" if tx.query_row("SELECT operation GLOB 'wrap/*' AND ended IS NOT NULL FROM service_steers WHERE effect=?",[id],|r|r.get::<_,bool>(0))? => Reported::Ended,
@@ -501,6 +512,7 @@ impl Joined {
         let result=self.db.claim_with(&self.scope,&format!("steer:{s}"),None,&reference,|tx,_|{
             tx.execute("DELETE FROM service_wrap_pending WHERE effect=?",[id])?;
             ensure!(tx.execute("UPDATE service_steers SET state='not_delivered' WHERE effect=? AND state='waiting'",[id])?==1,"already claimed");
+            steer_source::settle(tx,id)?;
             tx.execute("INSERT INTO service_retired VALUES(?,?,?,'steer-not-sent',1)",(id,s,id))?;
             Ok(())
         });
