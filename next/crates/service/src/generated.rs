@@ -2442,6 +2442,56 @@ impl TryFrom<String> for DeliveredTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum DeliveryMode {
+    #[serde(rename = "steer")]
+    Steer,
+    #[serde(rename = "tool_boundary")]
+    ToolBoundary,
+    #[serde(rename = "next_turn")]
+    NextTurn,
+}
+impl TryFrom<String> for DeliveryMode {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "steer" => Ok(Self::Steer),
+            "tool_boundary" => Ok(Self::ToolBoundary),
+            "next_turn" => Ok(Self::NextTurn),
+            _ => Err(format!("expected DeliveryMode, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeliveryPolicy {
+    pub mode: DeliveryMode,
+    pub revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for DeliveryPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            mode: DeliveryMode,
+            revision: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "DeliveryPolicy.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            mode: wire.mode,
+            revision: wire.revision,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DeliveryTarget {
     pub worker_epoch: Detail,
@@ -7307,6 +7357,42 @@ pub type PinRows = Vec<PinMeta>;
 pub type PlacedSessions = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PolicyRequest {
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy: Option<DeliveryPolicy>,
+}
+impl<'de> serde::Deserialize<'de> for PolicyRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            policy: Option<DeliveryPolicy>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PolicyRequest.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            policy: wire.policy,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Problem {
     pub tag: ErrorTag,
     pub field: Detail,
@@ -10455,6 +10541,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub policy_revision: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub memory_notice: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic: Option<AutoPolicy>,
@@ -10548,6 +10636,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            policy_revision: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
             memory_notice: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             automatic: Option<AutoPolicy>,
@@ -10636,6 +10726,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.policy_revision.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.policy_revision: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.memory_notice.as_slice() {
             if value.chars().count() > 512 {
                 return Err(serde::de::Error::custom(format!(
@@ -10909,6 +11007,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            policy_revision: wire.policy_revision,
             memory_notice: wire.memory_notice,
             automatic: wire.automatic,
             agent: wire.agent,

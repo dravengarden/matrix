@@ -7,6 +7,7 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
+mod delivery_policy;
 mod direct;
 mod documents;
 mod handoff;

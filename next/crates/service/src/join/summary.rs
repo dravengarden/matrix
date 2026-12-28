@@ -96,6 +96,9 @@ impl Joined {
             row.trashed_ms = manage::trashed(tx, &row.session)?;
             row.muted = manage::muted(tx, &row.session)?.then_some(true);
             row.paused = pausing::mark(tx, &row.session)?.map(|_| true);
+            if self.offers.delivery_policy {
+                row.policy_revision = Some(delivery_policy::read(tx, &row.session)?.revision);
+            }
             if self.offers.drafts {
                 row.drafts = Some(drafts::changes(tx, &row.session)?);
             }

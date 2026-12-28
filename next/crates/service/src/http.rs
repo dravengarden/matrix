@@ -264,6 +264,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("muted") {
             row.muted = None;
         }
+        if !reads("policy_revision") {
+            row.policy_revision = None;
+        }
         if !reads("paused") {
             row.paused = None;
         }

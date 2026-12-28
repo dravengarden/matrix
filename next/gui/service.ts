@@ -6,6 +6,8 @@ import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
   decodeMoveDraft,
+  decodePolicyRequest,
+  decodeDeliveryPolicy,
   decodeTimeDraft,
   decodeStored,
   decodeNotice,
@@ -47,7 +49,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice,policy_revision";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -108,6 +110,18 @@ export class Service {
       link?.failed();
       throw error;
     }
+  }
+
+  async deliveryPolicy(session: string, change?: unknown): Promise<Response> {
+    const q = decodePolicyRequest({session, ...(change === undefined ? {} : {policy: change})});
+    if (q instanceof Refusal) return new Response(null, {status: 400});
+    const reply = await this.#call("/v1/delivery-policy", post(q, 5000));
+    if (reply.status !== 200 && reply.status !== 409) return new Response(null, {status: 503});
+    const policy = decodeDeliveryPolicy(strictJson(await reply.text(), 1024, 4));
+    if (policy instanceof Refusal || (reply.ok && q.policy &&
+        (q.policy.mode !== policy.mode || q.policy.revision + 1 !== policy.revision)))
+      return new Response(null, {status: 503});
+    return Response.json(policy, {status: reply.status});
   }
 
   async timeDraft(raw: unknown): Promise<Answer> {

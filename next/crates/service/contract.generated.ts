@@ -1,7 +1,39 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_SelectedPaths, decodeSelectedPaths, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_Count, decodeCount, type T_TranscriptLimit, decodeTranscriptLimit, array, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_CallStart, decodeCallStart, array, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_Count, decodeCount, type T_TranscriptLimit, decodeTranscriptLimit, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part6.generated.ts";
 
+
+export type T_ReviewStart = { readonly session: T_Id; readonly operation: T_Id; readonly request: T_CallStart };
+
+export function decodeReviewStart(raw: unknown): T_ReviewStart | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation", "request"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "request")) return new Refusal("request", "required");
+  const v_request = decodeCallStart(raw["request"]);
+  if (v_request instanceof Refusal) return v_request.at("request");
+  return { session: v_session, operation: v_operation, request: v_request };
+}
+
+export type T_SelectedPaths = readonly T_FileName[];
+
+export function decodeSelectedPaths(raw: unknown): T_SelectedPaths | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1) return new Refusal("", "length <= 1", raw.length);
+  const values = new Array<T_FileName>();
+  for (const item of raw) {
+    const value = decodeFileName(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_SelectionRequest = { readonly task?: T_Id; readonly root?: T_FileName; readonly base?: T_UploadDigest; readonly files: T_SelectedPaths; readonly focus?: T_Body; readonly provider?: T_Id; readonly notify?: T_CallFlag; readonly risk?: T_Id; readonly title?: T_Detail };
 

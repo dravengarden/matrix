@@ -557,6 +557,9 @@ fn choices(
     if cfg.draft_library {
         list["draft_library"] = json!(true);
     }
+    if cfg.delivery_policy {
+        list["delivery_policy"] = json!(true);
+    }
     if cfg.drafts {
         list["drafts"] = json!(true);
         if cfg.schedule_draft {

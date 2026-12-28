@@ -1165,7 +1165,7 @@ export class Matrix {
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
   async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
-    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts);
+    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts, this.#actions.deliveryPolicy);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
