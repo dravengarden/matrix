@@ -16,6 +16,7 @@ import { SurfaceProvider, useSurfaceProfile } from "./surface/SurfaceProfile";
 import { readNativeGlobal } from "./nativeBridge";
 import { useThemeMode } from "./theme";
 import { ServiceHint } from "./service/ServiceHint";
+import { ServiceQuestion } from "./service/ServiceQuestion";
 import { installServiceGuard } from "./service/serviceGuard";
 import { useAppLayoutHooks } from "./appLayoutHooks";
 import { installHaptics } from "@cowboy/app-shell";
@@ -123,7 +124,7 @@ function Root(): React.JSX.Element {
           light-themed app on a dark-mode phone got a dark keyboard — mismatched.
           Now the keyboard tracks the in-app theme and flips live when it does. */}
       <CssBaseline enableColorScheme />
-      {newMatrix && <ServiceHint />}
+      {newMatrix && <><ServiceHint /><ServiceQuestion /></>}
       {/* Top-level boundary: a render crash anywhere in <App> degrades to a red
           error card with a reload instead of a blank white screen. */}
       <AppErrorBoundary>

@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash";
+type PageOffer = "rename" | "trash" | "createOptions";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -82,6 +82,9 @@ export const SERVICE_RULES = {
   "session.hibernate": session,
   "session.trash": { scope: "session", offer: "trash" },
   "session.deletePermanently": session,
+  // The form for a new session
+  "create.options": { scope: "page", offer: "createOptions" },
+  "create.context": page,
   // The rest of the page
   "page.folders": page,
   "page.trash": { scope: "page", offer: "trash" },
@@ -138,7 +141,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "rename" || rule.offer === "trash") {
+  if (rule.offer === "rename" || rule.offer === "trash" || rule.offer === "createOptions") {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

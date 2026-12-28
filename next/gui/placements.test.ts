@@ -1,6 +1,7 @@
 import { Creation } from "./create.ts";
 import { test, expect } from "bun:test";
-import { placements } from "./placements.ts";
+import { agents, choices, machines, options, placement, wanted } from "./placements.ts";
+const placements = (raw: unknown) => ["codex", "antigravity"].flatMap((p) => choices(raw, p));
 const projects = [
   { name: "alpha", machine: "one" },
   { name: "beta", machine: "two" },
@@ -65,4 +66,107 @@ test("a project moved after the dialog opened never gets reassigned at submissio
   expect(response.headers.get("matrix-creation-final")).toBe("1");
   expect(response.ok).toBe(false);
   expect(calls).toEqual(["/v1/projects"]);
+});
+
+const offer = { projects, accounts, session_options: true };
+const asked = (change: object = {}) => ({
+  agent_id: "service:codex:first",
+  agent_revision: 1,
+  cwd: "alpha",
+  machine_id: "one",
+  ...change,
+});
+test("the form sees one agent for each account that has a project", () => {
+  expect(agents(offer).map((a) => [a["id"], a["name"], a["account_label"]])).toEqual([
+    ["service:codex:first", "Codex", "first"],
+    ["service:antigravity:second", "Antigravity", "second"],
+  ]);
+  expect(agents({ projects, accounts: [...accounts, accounts[0]] })).toEqual([]);
+  expect(machines(offer).map((m) => [m["id"], m["workspaces"]])).toEqual([
+    ["one", ["alpha", "third"].map((n) => ({ id: n, display_name: n, canonical_path: n }))],
+    ["two", [{ id: "beta", display_name: "beta", canonical_path: "beta" }]],
+    ["absent", []],
+  ]);
+});
+test("an agent is placed only on the Machine of its account", () => {
+  expect(placement(offer, JSON.stringify(asked()))).toMatchObject({
+    ready: true,
+    machine_id: "one",
+    runtime_machine_id: "one",
+    cwd: "alpha",
+  });
+  for (const change of [
+    { cwd: "beta", machine_id: "two" },
+    { cwd: "beta" },
+    { agent_revision: 2 },
+    { agent_id: "service:codex:unknown" },
+    { agent_id: "other" },
+  ])
+    expect(placement(offer, JSON.stringify(asked(change)))["ready"]).toBe(false);
+});
+test("the choices are what the workers named, and none without the offer", () => {
+  const told = [
+    {
+      provider: "codex",
+      options: [
+        {
+          id: "model",
+          currentValue: "a",
+          options: [{ value: "a" }, { options: [{ value: "b" }] }],
+        },
+        { id: "reasoning_effort", currentValue: "low", options: [{ value: "low" }] },
+      ],
+    },
+    { provider: "codex", options: undefined },
+  ];
+  const rows = (raw: unknown) => JSON.stringify(options(raw, told));
+  expect(rows(offer)).toContain(
+    '"choices":[{"model":"a","effort":null},{"model":"b","effort":null},{"model":"a","effort":"low"}]',
+  );
+  expect(rows({ projects, accounts })).not.toContain('"model"');
+});
+test("the request of the form names exactly what the person chose", () => {
+  expect(
+    wanted({
+      ...asked({ overrides: { model: "a" } }),
+      mode: "read-only",
+      context_sources: [],
+      runtime_machine_id: "one",
+      origin: "web",
+    }),
+  ).toEqual({
+    provider: "codex",
+    provider_account_id: "first",
+    project: "alpha",
+    machine_id: "one",
+    model: "a",
+    mode: "read-only",
+    context_sources: [],
+  });
+  const old = { agent_id: "theirs", agent_revision: 3 };
+  expect(wanted(old)).toBe(old);
+});
+test("without an old side an unknown operation was never sent", async () => {
+  const creation = new Creation({
+    alone: true,
+    read: () => null,
+    write: () => undefined,
+    side: () => "new",
+    old: async () => new Response(null, { status: 410 }),
+    call: async () => {
+      throw new Error("sent");
+    },
+  });
+  const reply = await creation.handle(
+    new Request("https://fixture.invalid/api/sessions", {
+      method: "POST",
+      headers: {
+        "idempotency-key": "operation",
+        "matrix-receipt-only": "1",
+        "matrix-creation-receipt": "1",
+      },
+      body: "",
+    }),
+  );
+  expect(reply.headers.has("matrix-creation-final")).toBe(true);
 });

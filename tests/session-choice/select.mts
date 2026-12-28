@@ -270,6 +270,8 @@ const read = (page: Page, phone: boolean) =>
   );
 async function type(page: Page, phone: boolean, text: string): Promise<void> {
   await editorOf(page, phone).click();
+  // A new conversation opens ready for typing, where this key is a letter.
+  if (!phone) await page.keyboard.press("Escape");
   if (!phone) await page.keyboard.press("i");
   await page.keyboard.insertText(text);
 }
@@ -284,6 +286,8 @@ async function send(page: Page, phone: boolean, timeout: number): Promise<void> 
     if (!phone) await page.keyboard.press("Escape");
   }
 }
+/** The button of the form, with its keys on a desktop. */
+const START = /^Start/;
 const prompts = (): Json[] => commands.filter((row) => row["tag"] === "prompt");
 async function until(what: string, check: () => boolean | Promise<boolean>): Promise<void> {
   const end = Date.now() + (slow === undefined ? 15_000 : 45_000);
@@ -299,11 +303,12 @@ const cases: Readonly<
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);
-    held = 2500;
     commands = [];
-    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await form.getByRole("button", { name: START }).click();
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
+    // The page stays loaded, and the first text goes to the new conversation.
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
     await settle(page, phone, id);
   },
   // Opened before the live list: the choices come by themselves once connected.
@@ -313,13 +318,11 @@ const cases: Readonly<
     await page.reload();
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await page.getByRole("button", { name: /new session|create/i }).first().click();
-    const form = page.locator("[data-service-create]");
-    await form.getByText("Cannot load choices", { exact: false }).waitFor();
-    await form.locator('select[aria-label="Project"] option').first().waitFor({ state: "attached" });
-    assert.equal(await form.locator("[role=status]").textContent(), "");
+    const form = page.getByRole("dialog", { name: "Create" });
+    assert.equal(await form.getByRole("button", { name: START }).isDisabled(), true);
     commands = [];
     held = 0;
-    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await form.getByRole("button", { name: START }).click();
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id);
@@ -402,11 +405,12 @@ const cases: Readonly<
     assert.equal(await control.getAttribute("aria-disabled"), "true");
     page = await opened(context, url, phone, ["mode"]);
     const form = await creation(page, phone);
-    const access = form.getByRole("combobox", { name: "Access", exact: true });
-    assert.equal(await access.inputValue(), "agent-full-access");
-    await access.selectOption("read-only");
+    const access = form.getByRole("combobox", { name: /^Access/ });
+    assert.equal(await access.textContent(), "Full access");
+    await access.click();
+    await page.getByRole("option", { name: "Read-only" }).click();
     commands = [];
-    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await form.getByRole("button", { name: START }).click();
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const create = commands.find((row) => row["tag"] === "create");
     assert.equal(create?.["mode"], "read-only");
@@ -699,8 +703,8 @@ async function said(page: Page, phone: boolean, text: string, within = 12_000): 
 async function creation(page: Page, phone: boolean) {
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await page.getByRole("button", { name: /new session|create/i }).first().click();
-  const form = page.locator("[data-service-create]");
-  await form.locator('select[aria-label="Project"] option').first().waitFor({ state: "attached" });
+  const form = page.getByRole("dialog", { name: "Create" });
+  await until("choices", () => form.getByRole("button", { name: START }).isEnabled());
   return form;
 }
 async function opened(
