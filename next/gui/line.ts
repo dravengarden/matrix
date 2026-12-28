@@ -51,6 +51,7 @@ interface Known {
   projection: Projection;
   pending: Promise<void>;
   notices: Map<string, T_Entry>;
+  memoryNotice?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
   /** The last report of the worker, and when a compaction made it history. */
@@ -162,6 +163,7 @@ export class Matrix {
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
+  #automatic=false;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -330,7 +332,7 @@ export class Matrix {
       ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
       provider: summary.provider,
-      ...updateMeta(this.#updates ? summary.update : undefined),
+      ...updateMeta(this.#updates ? summary.update : undefined,this.#automatic && summary.automatic?.enabled===true),
       ...(summary.login_scope === undefined ? {} : {
         provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
       }),
@@ -473,6 +475,7 @@ export class Matrix {
     this.#branches = record(offered) && offered["conversation_branches"] === true;
     this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
+    this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
@@ -631,6 +634,18 @@ export class Matrix {
     return result;
   }
 
+  // Use the page's general notice. A resource wait would incorrectly mark
+  // the session as blocked, and a turn error would sound a failure alert.
+  #memoryNotice(known: Known, summary: T_Summary): Json[] {
+    if (!summary.memory_notice) {
+      delete known.memoryNotice;
+      return [];
+    }
+    if (known.memoryNotice === summary.memory_notice) return [];
+    known.memoryNotice = summary.memory_notice;
+    return [{ type: "error", message: summary.memory_notice }];
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
@@ -660,6 +675,7 @@ export class Matrix {
             : [{ type: "config_options", session_id: session, options }]),
           await this.#queue(history, []),
           { type: "session_updated", session: row },
+          ...this.#memoryNotice(known, history.summary),
         ],
       };
     });
@@ -839,6 +855,9 @@ export class Matrix {
       this.#send?.({ type: "session_updated", session: row });
       this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
+      if (this.#opened.has(session)) {
+        for (const message of this.#memoryNotice(known, summary)) this.#send?.(message);
+      }
     });
   }
 
@@ -980,9 +999,15 @@ export class Matrix {
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
     const plan=this.#updates ? this.#actions.row(session)?.update : undefined;
-    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) return updateProvider(this.#service,session,req,plan);
-    if (method==="GET" && plan) return Response.json({current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
-    if (method === "GET") return Response.json({ current_version: "", upgrade_available: false });
+    const policy=this.#automatic ? this.#actions.row(session)?.automatic : undefined;
+    const automatic_updates=policy?.enabled;
+    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) {
+      const answer=await updateProvider(this.#service,session,req,plan,policy);
+      if(answer.ok) await this.changed(session).catch(()=>undefined);
+      return answer;
+    }
+    if (method==="GET" && plan) return Response.json({automatic_updates,current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
+    if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
     return reload(this.#service, session, confirm, prompt, () => this.#history(session))

@@ -463,6 +463,27 @@ export function decodeAttachments(raw: unknown): T_Attachments | Refusal {
   return values;
 }
 
+export type T_CallFlag = boolean;
+
+export function decodeCallFlag(raw: unknown): T_CallFlag | Refusal {
+  return typeof raw === "boolean" ? raw : refusal;
+}
+
+export type T_AutoPolicy = { readonly enabled: T_CallFlag; readonly revision: T_Count };
+
+export function decodeAutoPolicy(raw: unknown): T_AutoPolicy | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["enabled", "revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
+  const v_enabled = decodeCallFlag(raw["enabled"]);
+  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  return { enabled: v_enabled, revision: v_revision };
+}
+
 export type T_CallPurpose = "task" | "review";
 
 export function decodeCallPurpose(raw: unknown): T_CallPurpose | Refusal {
@@ -473,12 +494,6 @@ export type T_CallState = "open" | "finished" | "failed" | "stopped" | "unclear"
 
 export function decodeCallState(raw: unknown): T_CallState | Refusal {
   return raw === "open" || raw === "finished" || raw === "failed" || raw === "stopped" || raw === "unclear" || raw === "needs_person" ? raw : new Refusal("", "open | finished | failed | stopped | unclear | needs_person", raw);
-}
-
-export type T_CallFlag = boolean;
-
-export function decodeCallFlag(raw: unknown): T_CallFlag | Refusal {
-  return typeof raw === "boolean" ? raw : refusal;
 }
 
 export type T_Call = { readonly call: T_Id; readonly child: T_Id; readonly purpose: T_CallPurpose; readonly state: T_CallState; readonly reason?: T_Detail; readonly approval_waiting: T_CallFlag };

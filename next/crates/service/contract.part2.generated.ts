@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, newer, type T_FileName, decodeFileName, type T_ChangeStatus, decodeChangeStatus, type T_Count, decodeCount, type T_Id, decodeId, array, type T_CallFlag, decodeCallFlag, brand, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_Body, decodeBody, type T_Attachments, decodeAttachments } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, newer, type T_FileName, decodeFileName, type T_ChangeStatus, decodeChangeStatus, type T_Count, decodeCount, type T_Id, decodeId, array, type T_CallFlag, decodeCallFlag, brand, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_Body, decodeBody, type T_Attachments, decodeAttachments, type T_AutoPolicy, decodeAutoPolicy } from "./contract.part1.generated.ts";
 
 
 export type T_Change = { readonly path: T_FileName; readonly old?: T_FileName; readonly status: T_ChangeStatus; readonly added?: T_Count; readonly removed?: T_Count; readonly mark: T_Id };
@@ -685,15 +685,17 @@ export function decodeUpdateWish(raw: unknown): T_UpdateWish | Refusal {
   return { source: v_source, target: v_target, epoch: v_epoch, ...(v_when_idle === undefined ? {} : { when_idle: v_when_idle }) };
 }
 
-export type T_Hibernate = { readonly tag: T_HibernateTag; readonly update?: T_UpdateWish; readonly reload?: T_CallFlag; readonly operation: T_Id; readonly session: T_Id };
+export type T_Hibernate = { readonly tag: T_HibernateTag; readonly automatic?: T_AutoPolicy; readonly update?: T_UpdateWish; readonly reload?: T_CallFlag; readonly operation: T_Id; readonly session: T_Id };
 
 export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "update", "reload", "operation", "session"];
+  const keys: readonly string[] = ["tag", "automatic", "update", "reload", "operation", "session"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeHibernateTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_automatic = Object.hasOwn(raw, "automatic") ? decodeAutoPolicy(raw["automatic"]) : undefined;
+  if (v_automatic instanceof Refusal) return v_automatic.at("automatic");
   const v_update = Object.hasOwn(raw, "update") ? decodeUpdateWish(raw["update"]) : undefined;
   if (v_update instanceof Refusal) return v_update.at("update");
   const v_reload = Object.hasOwn(raw, "reload") ? decodeCallFlag(raw["reload"]) : undefined;
@@ -704,7 +706,7 @@ export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return v_session.at("session");
-  return { tag: v_tag, ...(v_update === undefined ? {} : { update: v_update }), ...(v_reload === undefined ? {} : { reload: v_reload }), operation: v_operation, session: v_session };
+  return { tag: v_tag, ...(v_automatic === undefined ? {} : { automatic: v_automatic }), ...(v_update === undefined ? {} : { update: v_update }), ...(v_reload === undefined ? {} : { reload: v_reload }), operation: v_operation, session: v_session };
 }
 
 export type T_InfoTag = "info";

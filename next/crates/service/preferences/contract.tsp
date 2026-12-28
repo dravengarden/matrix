@@ -12,11 +12,11 @@ model CallDefaults {
   concurrent: Count;
   per_turn: Count;
 }
-model AgentPolicy { provider: Id; revision: Count; settings?: CallDefaults; }
+model AgentPolicy { memory_tools?: Flag; memory_recall?: Flag; provider: Id; revision: Count; settings?: CallDefaults; }
 alias Policies = List<AgentPolicy, 2>;
 model AgentCatalog { policies: Policies; open: Count; enabled: Flag; }
 model Contract { state: AgentCatalog; command: AgentPolicy; }
-model SessionRules { enabled?: Flag; self_calls?: Flag; targets?: Providers; preferred?: Id; per_turn?: Count; }
+model SessionRules { codex_preset?: Id; antigravity_preset?: Id; memory_tools?: Flag; memory_recall?: Flag; enabled?: Flag; self_calls?: Flag; targets?: Providers; preferred?: Id; per_turn?: Count; }
 model SessionPolicy { session: Id; provider: Id; base: Count; revision: Count; rules?: SessionRules; }
 model ToolRead { session: Id; change?: SessionPolicy; }
 

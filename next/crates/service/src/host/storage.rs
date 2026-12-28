@@ -395,6 +395,12 @@ fn choices(
     let agent_settings = agents::settings(cfg, routes);
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
+        if cfg.session_tiers {
+            list["session_tiers"] = json!(true);
+        }
+        if cfg.session_memory {
+            list["session_memory"] = json!(true);
+        }
     }
     if cfg.settings_translation.is_some() {
         list["settings_translation"] = json!(true);
@@ -474,6 +480,9 @@ fn choices(
         list["session_reload"] = json!(true);
         if cfg.session_provider_update {
             list["session_provider_update"] = json!(true);
+            if cfg.automatic_updates {
+                list["automatic_updates"] = json!(true);
+            }
         }
     }
     if cfg.steer && cfg.delivery_steer {
@@ -806,6 +815,9 @@ pub(super) fn connect(
             service = service.with_link(&cfg.signin.owner)?;
         }
         if cfg.session_provider_update && cfg.session_reload {
+            if cfg.automatic_updates {
+                service.auto_machine = Some(machine.clone());
+            }
             service.installed_update = account
                 .as_ref()
                 .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
@@ -815,6 +827,9 @@ pub(super) fn connect(
                         a.provider_generation_digest.clone(),
                     )
                 });
+        }
+        if cfg.session_memory {
+            service.memory = Some(Arc::default());
         }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
@@ -877,6 +892,7 @@ pub(super) fn connect(
     service.review_routing = cfg.review_routing;
     service.agent_profiles = cfg.agent_profiles;
     service.settings_agents = cfg.settings_agents;
+    service.session_tiers = cfg.session_tiers;
     service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
@@ -948,7 +964,7 @@ pub(super) fn connect(
                     request.action != Action::Start
                         || (a.generation().is_some()
                             && peers.prepared(&a.place.machine,&joined,&request.attempt.session,(&a.provider=="antigravity").then_some(&a.provider_account_id))
-                            && link.bind(a.binding(&scope, request)).is_ok())
+                            && joined.memory_switches(&request.attempt.session).is_ok_and(|extensions|{let mut binding=a.binding(&scope,request);binding.launch.extensions=extensions;link.bind(binding).is_ok()}))
                 };
                 let mut stop = stop;
                 while joined
@@ -1277,3 +1293,11 @@ pub const ROUTES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_routes(
              ) STRICT;";
 
 pub const UPGRADE_SCHEMA: &str = "CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT";
+
+impl Route {
+    pub(super) fn memory_service(&self) -> Option<&Joined> {
+        self.account.as_ref()?;
+        self.service.memory.as_ref()?;
+        Some(&self.service)
+    }
+}

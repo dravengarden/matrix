@@ -441,6 +441,34 @@ impl TryFrom<String> for ApproveTag {
 
 pub type Attachments = Vec<UploadPart>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AutoPolicy {
+    pub enabled: CallFlag,
+    pub revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for AutoPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            enabled: CallFlag,
+            revision: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "AutoPolicy.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            enabled: wire.enabled,
+            revision: wire.revision,
+        })
+    }
+}
+
 pub type Body = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -5641,6 +5669,8 @@ impl TryFrom<String> for HeldTag {
 pub struct Hibernate {
     pub tag: HibernateTag,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<AutoPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateWish>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reload: Option<CallFlag>,
@@ -5653,6 +5683,8 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: HibernateTag,
+            #[serde(default, deserialize_with = "present")]
+            automatic: Option<AutoPolicy>,
             #[serde(default, deserialize_with = "present")]
             update: Option<UpdateWish>,
             #[serde(default, deserialize_with = "present")]
@@ -5690,6 +5722,7 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         }
         Ok(Self {
             tag: wire.tag,
+            automatic: wire.automatic,
             update: wire.update,
             reload: wire.reload,
             operation: wire.operation,
@@ -10422,6 +10455,10 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_notice: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<AutoPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdatePlan>,
@@ -10511,6 +10548,10 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            memory_notice: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            automatic: Option<AutoPolicy>,
+            #[serde(default, deserialize_with = "present")]
             agent: Option<AgentRef>,
             #[serde(default, deserialize_with = "present")]
             update: Option<UpdatePlan>,
@@ -10595,6 +10636,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.memory_notice.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.memory_notice: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
 
         for value in wire.login_scope.as_slice() {
             if value.len() > 128
@@ -10860,6 +10909,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            memory_notice: wire.memory_notice,
+            automatic: wire.automatic,
             agent: wire.agent,
             update: wire.update,
             login_scope: wire.login_scope,

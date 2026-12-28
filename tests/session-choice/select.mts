@@ -113,6 +113,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
@@ -272,6 +273,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "hibernate":
+      if (record(asked["automatic"])) return [200,{tag:"stored",session:id,operation}];
       asleep.add(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
@@ -469,7 +471,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...later(),
         },
       ],
-      ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
@@ -1048,6 +1051,18 @@ const cases: Readonly<
       }));
     },
   ])),
+  async automaticUpdates(context,url,phone){
+    const page=await opened(context,url,phone,["automatic_updates"]);
+    if(phone){
+      await settings(page,phone);
+      await page.getByRole("button",{name:"Expand session actions",exact:true}).click();
+      await page.getByRole("button",{name:"reload session from session settings"}).click();
+    }else await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
+    const box=page.getByRole("checkbox",{name:/Automatically load compatible Provider updates/});
+    await box.click();
+    await until("auto update saved",()=>box.isChecked());
+    assert.deepEqual(commands.filter(c=>record(c["automatic"])).map(c=>c["automatic"]),[{enabled:true,revision:0}]);
+  },
   async sessionUpdate(context,url,phone){
     const page=await opened(context,url,phone,["session_provider_update"]);
     if(phone) await settings(page,phone);
@@ -1058,6 +1073,23 @@ const cases: Readonly<
     await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
     await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
     assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
+  },
+  async tierTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click();
+    await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
+    await until("preset policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
+  },
+  async memoryTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_memory"]);
+    await settings(page,phone);
+    const toggle=page.locator("[data-session-tools] input[aria-label='Memory tools']").filter({visible:true}).first();
+    await toggle.click({force:true});
+    await until("session policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{memory_tools:false}]);
   },
   async sessionTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools"]);

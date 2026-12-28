@@ -49,6 +49,7 @@ impl Settings {
     }
 }
 pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -> Router {
+    let memory = cfg.session_memory;
     let Some(s) = settings(cfg, all).filter(|s| s.open > 0) else {
         return Router::new();
     };
@@ -77,6 +78,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     return Err(Code::UNPROCESSABLE_ENTITY);
                 }
                 if !allowed(&row.provider)
+                    || (!memory && (row.memory_tools.is_some() || row.memory_recall.is_some()))
                     || row
                         .settings
                         .as_ref()

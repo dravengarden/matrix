@@ -23,6 +23,12 @@ export function array(raw: unknown): raw is readonly unknown[] { return Array.is
 
 export declare const brand: unique symbol;
 
+export type T_Flag = boolean;
+
+export function decodeFlag(raw: unknown): T_Flag | Refusal {
+  return typeof raw === "boolean" ? raw : refusal;
+}
+
 export type T_Id = string & { readonly [brand]: "Preferences.Id" };
 
 export function isId(raw: unknown): raw is T_Id {
@@ -47,12 +53,6 @@ export function makeCount(raw: unknown): T_Count | Refusal {
 
 export function decodeCount(raw: unknown): T_Count | Refusal {
   return makeCount(raw);
-}
-
-export type T_Flag = boolean;
-
-export function decodeFlag(raw: unknown): T_Flag | Refusal {
-  return typeof raw === "boolean" ? raw : refusal;
 }
 
 export type T_Providers = readonly T_Id[];
@@ -97,12 +97,16 @@ export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
   return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), enabled: v_enabled, targets: v_targets, preferred: v_preferred, concurrent: v_concurrent, per_turn: v_per_turn };
 }
 
-export type T_AgentPolicy = { readonly provider: T_Id; readonly revision: T_Count; readonly settings?: T_CallDefaults };
+export type T_AgentPolicy = { readonly memory_tools?: T_Flag; readonly memory_recall?: T_Flag; readonly provider: T_Id; readonly revision: T_Count; readonly settings?: T_CallDefaults };
 
 export function decodeAgentPolicy(raw: unknown): T_AgentPolicy | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["provider", "revision", "settings"];
+  const keys: readonly string[] = ["memory_tools", "memory_recall", "provider", "revision", "settings"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_memory_tools = Object.hasOwn(raw, "memory_tools") ? decodeFlag(raw["memory_tools"]) : undefined;
+  if (v_memory_tools instanceof Refusal) return v_memory_tools.at("memory_tools");
+  const v_memory_recall = Object.hasOwn(raw, "memory_recall") ? decodeFlag(raw["memory_recall"]) : undefined;
+  if (v_memory_recall instanceof Refusal) return v_memory_recall.at("memory_recall");
   if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
   const v_provider = decodeId(raw["provider"]);
   if (v_provider instanceof Refusal) return v_provider.at("provider");
@@ -111,7 +115,7 @@ export function decodeAgentPolicy(raw: unknown): T_AgentPolicy | Refusal {
   if (v_revision instanceof Refusal) return v_revision.at("revision");
   const v_settings = Object.hasOwn(raw, "settings") ? decodeCallDefaults(raw["settings"]) : undefined;
   if (v_settings instanceof Refusal) return v_settings.at("settings");
-  return { provider: v_provider, revision: v_revision, ...(v_settings === undefined ? {} : { settings: v_settings }) };
+  return { ...(v_memory_tools === undefined ? {} : { memory_tools: v_memory_tools }), ...(v_memory_recall === undefined ? {} : { memory_recall: v_memory_recall }), provider: v_provider, revision: v_revision, ...(v_settings === undefined ? {} : { settings: v_settings }) };
 }
 
 export type T_Policies = readonly T_AgentPolicy[];
@@ -688,12 +692,20 @@ export function decodeReaderWrite(raw: unknown): T_ReaderWrite | Refusal {
   return { dataset: v_dataset, operation: v_operation, expected_revision: v_expected_revision, values: v_values };
 }
 
-export type T_SessionRules = { readonly enabled?: T_Flag; readonly self_calls?: T_Flag; readonly targets?: T_Providers; readonly preferred?: T_Id; readonly per_turn?: T_Count };
+export type T_SessionRules = { readonly codex_preset?: T_Id; readonly antigravity_preset?: T_Id; readonly memory_tools?: T_Flag; readonly memory_recall?: T_Flag; readonly enabled?: T_Flag; readonly self_calls?: T_Flag; readonly targets?: T_Providers; readonly preferred?: T_Id; readonly per_turn?: T_Count };
 
 export function decodeSessionRules(raw: unknown): T_SessionRules | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["enabled", "self_calls", "targets", "preferred", "per_turn"];
+  const keys: readonly string[] = ["codex_preset", "antigravity_preset", "memory_tools", "memory_recall", "enabled", "self_calls", "targets", "preferred", "per_turn"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_codex_preset = Object.hasOwn(raw, "codex_preset") ? decodeId(raw["codex_preset"]) : undefined;
+  if (v_codex_preset instanceof Refusal) return v_codex_preset.at("codex_preset");
+  const v_antigravity_preset = Object.hasOwn(raw, "antigravity_preset") ? decodeId(raw["antigravity_preset"]) : undefined;
+  if (v_antigravity_preset instanceof Refusal) return v_antigravity_preset.at("antigravity_preset");
+  const v_memory_tools = Object.hasOwn(raw, "memory_tools") ? decodeFlag(raw["memory_tools"]) : undefined;
+  if (v_memory_tools instanceof Refusal) return v_memory_tools.at("memory_tools");
+  const v_memory_recall = Object.hasOwn(raw, "memory_recall") ? decodeFlag(raw["memory_recall"]) : undefined;
+  if (v_memory_recall instanceof Refusal) return v_memory_recall.at("memory_recall");
   const v_enabled = Object.hasOwn(raw, "enabled") ? decodeFlag(raw["enabled"]) : undefined;
   if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
   const v_self_calls = Object.hasOwn(raw, "self_calls") ? decodeFlag(raw["self_calls"]) : undefined;
@@ -704,7 +716,7 @@ export function decodeSessionRules(raw: unknown): T_SessionRules | Refusal {
   if (v_preferred instanceof Refusal) return v_preferred.at("preferred");
   const v_per_turn = Object.hasOwn(raw, "per_turn") ? decodeCount(raw["per_turn"]) : undefined;
   if (v_per_turn instanceof Refusal) return v_per_turn.at("per_turn");
-  return { ...(v_enabled === undefined ? {} : { enabled: v_enabled }), ...(v_self_calls === undefined ? {} : { self_calls: v_self_calls }), ...(v_targets === undefined ? {} : { targets: v_targets }), ...(v_preferred === undefined ? {} : { preferred: v_preferred }), ...(v_per_turn === undefined ? {} : { per_turn: v_per_turn }) };
+  return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), ...(v_memory_tools === undefined ? {} : { memory_tools: v_memory_tools }), ...(v_memory_recall === undefined ? {} : { memory_recall: v_memory_recall }), ...(v_enabled === undefined ? {} : { enabled: v_enabled }), ...(v_self_calls === undefined ? {} : { self_calls: v_self_calls }), ...(v_targets === undefined ? {} : { targets: v_targets }), ...(v_preferred === undefined ? {} : { preferred: v_preferred }), ...(v_per_turn === undefined ? {} : { per_turn: v_per_turn }) };
 }
 
 export type T_SessionPolicy = { readonly session: T_Id; readonly provider: T_Id; readonly base: T_Count; readonly revision: T_Count; readonly rules?: T_SessionRules };
@@ -765,25 +777,4 @@ export function decodeSkillRead(raw: unknown): T_SkillRead | Refusal {
   const v_skills = decodeDirectory(raw["skills"]);
   if (v_skills instanceof Refusal) return v_skills.at("skills");
   return { dataset: v_dataset, revision: v_revision, configs: v_configs, defaults: v_defaults, skills: v_skills };
-}
-
-export type T_SkillWrite = { readonly dataset: T_Id; readonly operation: T_Id; readonly expected_revision: T_Count; readonly changes: T_SkillPatch };
-
-export function decodeSkillWrite(raw: unknown): T_SkillWrite | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["dataset", "operation", "expected_revision", "changes"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
-  const v_dataset = decodeId(raw["dataset"]);
-  if (v_dataset instanceof Refusal) return v_dataset.at("dataset");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "expected_revision")) return new Refusal("expected_revision", "required");
-  const v_expected_revision = decodeCount(raw["expected_revision"]);
-  if (v_expected_revision instanceof Refusal) return v_expected_revision.at("expected_revision");
-  if (!Object.hasOwn(raw, "changes")) return new Refusal("changes", "required");
-  const v_changes = decodeSkillPatch(raw["changes"]);
-  if (v_changes instanceof Refusal) return v_changes.at("changes");
-  return { dataset: v_dataset, operation: v_operation, expected_revision: v_expected_revision, changes: v_changes };
 }
