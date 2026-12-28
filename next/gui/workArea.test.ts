@@ -1,0 +1,11 @@
+import { expect, test } from "bun:test";
+import { offered } from "./manage.ts";
+
+for (const key of [
+  "message_document",
+]) {
+  test(`${key} needs its own explicit offer`, () => {
+    expect(offered({ [key]: true })).toEqual({ ...offered({}), [key]: true });
+    expect(offered({ [key]: "true" })[key]).toBeUndefined();
+  });
+}

@@ -29,6 +29,8 @@ pub struct Config {
     pub(super) side_questions: bool,
     #[serde(default)]
     pub(super) message_pins: bool,
+    #[serde(default)]
+    pub(super) message_document: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,
