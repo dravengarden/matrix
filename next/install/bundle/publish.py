@@ -73,7 +73,10 @@ def verify(remote, site, hashes):
         request = Request(f"{remote}/{path}", headers={"Origin": site, "Cache-Control": "no-cache"})
         with build_opener(NoRedirect).open(request, timeout=20) as response:
             headers = response.headers
-            if (response.status != 200 or headers.get_content_type() not in TYPES[Path(path).suffix]
+            exposed = {name.strip().lower() for name in
+                       headers.get("Access-Control-Expose-Headers", "").split(",")}
+            required = {"access-control-allow-origin", "cross-origin-resource-policy", "x-content-type-options"}
+            if (not required.issubset(exposed) or response.status != 200 or headers.get_content_type() not in TYPES[Path(path).suffix]
                     or headers.get("Access-Control-Allow-Origin") != site
                     or headers.get("Cross-Origin-Resource-Policy") != "cross-origin"
                     or headers.get("X-Content-Type-Options") != "nosniff"

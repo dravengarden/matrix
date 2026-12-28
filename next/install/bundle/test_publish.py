@@ -18,6 +18,8 @@ class Public(io.BytesIO):
     headers["Content-Type"] = "text/javascript"
     headers["Cache-Control"] = "public, immutable"
     headers["Access-Control-Allow-Origin"] = "https://page.test"
+    headers["Access-Control-Expose-Headers"] = (
+        "Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-Content-Type-Options")
     headers["Cross-Origin-Resource-Policy"] = "cross-origin"
     headers["X-Content-Type-Options"] = "nosniff"
 
