@@ -942,3 +942,28 @@ async fn r8_only_committed_questions_and_turn_ends() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_machine_answer_preserves_receipt() -> Result<()> {
+    let (lab, _link, _peer, _c, id) = prompt().await?;
+    let mut readers = Vec::new();
+    for _ in 0..16 {
+        let s = lab.service.clone();
+        readers.push(tokio::spawn(async move {
+            call(
+                &s,
+                json!({"tag":"lookup","session":SESSION,"operation":"one"}),
+            )
+            .await
+        }));
+    }
+    for r in readers {
+        let receipt = r.await??;
+        assert_eq!(receipt["operation"], "one");
+        assert_eq!(receipt["record"]["items"][0]["state"]["tag"], "unknown");
+    }
+    unknown(lab.receipt(&id).unwrap());
+    assert!(lab.service.reserve(SESSION)?.is_none());
+    Ok(())
+}

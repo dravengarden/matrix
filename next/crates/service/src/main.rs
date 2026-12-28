@@ -57,7 +57,18 @@ async fn run() -> Result<()> {
     match mode.as_str() {
         "--check-return" => service::join::return_check::check(Path::new(file)),
         "--check-call-rollback" => check_call_rollback(Path::new(file)),
-        "--config" => serve(Config::read(Path::new(file))?).await,
+        "--config" => {
+            // The default hook prints arbitrary payloads even for caught task panics.
+            std::panic::set_hook(Box::new(|info| {
+                use std::io::Write;
+                let _ = writeln!(
+                    std::io::stderr().lock(),
+                    "service panic at {:?}",
+                    info.location()
+                );
+            }));
+            serve(Config::read(Path::new(file))?).await
+        }
         "--init" => {
             let cfg = Config::read(Path::new(file))?;
             service::host::initialize(&cfg).await

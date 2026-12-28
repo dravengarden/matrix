@@ -60,6 +60,7 @@ pub(super) fn limit(
     let pages = Arc::new(Semaphore::new(8));
     let watches = Arc::new(Semaphore::new(32));
     let commands = Arc::new(Semaphore::new(16));
+    let receipts = Arc::new(Semaphore::new(2));
     router.layer(middleware::from_fn(move |mut req: Request, next: Next| {
         let pool = match req.uri().path() {
             "/v1/transcript" => Some(&pages),
@@ -70,20 +71,31 @@ pub(super) fn limit(
         }
         .map(|person| {
             // The ordinary guard checks again after buffering, including revocation.
-            let (pool, total) = match identify(&req) {
-                Some(Who::Person { .. }) => (person, super::BODY),
-                Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3)),
-                None => (&unsigned, Duration::from_secs(3)),
+            let (pool, total, reserve) = match identify(&req) {
+                Some(Who::Person { .. }) => (person, super::BODY, Some(receipts.clone())),
+                Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3), None),
+                None => (&unsigned, Duration::from_secs(3), None),
             };
             req.extensions_mut().insert(Deadline(total));
-            pool.clone()
+            (pool.clone(), reserve)
         });
         async move {
-            let Some(pool) = pool else {
+            let Some((pool, receipts)) = pool else {
                 return next.run(req).await;
             };
-            let Ok(permit) = pool.try_acquire_owned() else {
-                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            let permit = match pool.try_acquire_owned() {
+                Ok(slot) => slot,
+                Err(_)
+                    if req.uri().path() == crate::PATH
+                        && req.method() == axum::http::Method::POST =>
+                {
+                    let Some(slot) = receipts.and_then(|r| r.try_acquire_owned().ok()) else {
+                        return StatusCode::TOO_MANY_REQUESTS.into_response();
+                    };
+                    req.extensions_mut().insert(crate::http::ReceiptOnly);
+                    slot
+                }
+                Err(_) => return StatusCode::TOO_MANY_REQUESTS.into_response(),
             };
             let slot = Arc::new(permit);
             req.extensions_mut().insert(slot.clone());
@@ -223,5 +235,54 @@ mod tests {
                 .unwrap();
             assert_eq!(response.status(), 408);
         }
+    }
+
+    #[tokio::test]
+    async fn saturated_commands_reserve_two_slots_only_for_receipts() {
+        use crate::generated::{Problem, Request as Command, Response};
+        use crate::http::{Backend, Caller};
+        struct Read;
+        impl Backend for Read {
+            async fn execute(&self, _: Caller, command: Command) -> Result<Response, Problem> {
+                assert!(matches!(command, Command::Lookup(_)));
+                Err(crate::problem("operation", "never accepted", ""))
+            }
+        }
+        let app = limit(
+            crate::http::router(Read).layer(axum::Extension(Caller::Person {
+                subject: "reader".into(),
+            })),
+            person,
+        );
+        let call = |body: &'static str| {
+            app.clone().oneshot(
+                Request::post(crate::PATH)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap(),
+            )
+        };
+        let lookup = r#"{"tag":"lookup","session":"n-a","operation":"one"}"#;
+        let mut held = Vec::new();
+        for _ in 0..16 {
+            let response = call(lookup).await.unwrap();
+            assert_eq!(response.status(), 409);
+            held.push(response);
+        }
+        assert_eq!(
+            call(r#"{"tag":"prompt","session":"n-a","operation":"two","text":"hello"}"#)
+                .await
+                .unwrap()
+                .status(),
+            429
+        );
+        for _ in 0..2 {
+            let response = call(lookup).await.unwrap();
+            assert_eq!(response.status(), 409);
+            held.push(response);
+        }
+        assert_eq!(call(lookup).await.unwrap().status(), 429);
+        held.pop();
+        assert_eq!(call(lookup).await.unwrap().status(), 409);
     }
 }

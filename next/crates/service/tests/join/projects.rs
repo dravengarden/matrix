@@ -212,7 +212,7 @@ async fn interrupted(kill: bool) -> Result<()> {
     let ticket = ticket(&host).await?;
     let action = if kill { "use" } else { "fresh" };
     let choice = decision(action, &ticket);
-    assert!(api(&host, &decision("retry", &ticket)).await.is_err());
+    refused_before_checkout(&host, decision("retry", &ticket)).await?;
     api(&host, &choice).await?;
     api(&host, &choice).await?;
     let cwd = if kill {
@@ -221,7 +221,7 @@ async fn interrupted(kill: bool) -> Result<()> {
         let frame = read(&mut ws).await?;
         let name = frame["command"]["payload"]["session_id"].as_str().unwrap();
         assert!(name.starts_with("n-") && name != "n-a");
-        assert!(api(&host, &create(name)).await.is_err());
+        refused_before_checkout(&host, create(name)).await?;
         let cwd = format!("/worktrees/{name}");
         reply(&mut ws, frame["command"]["request_id"].clone(), &cwd, true).await?;
         cwd
@@ -383,6 +383,33 @@ async fn ticket(host: &Process) -> Result<String> {
     })
     .await?
 }
+async fn refused_before_checkout(host: &Process, request: Value) -> Result<()> {
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host
+        .request(service::PATH, Some(&request.to_string()), &headers)
+        .await?;
+    assert_eq!(status, 409, "{body}");
+    let error: Value = serde_json::from_str(&body)?;
+    assert!(
+        error["rule"]
+            .as_str()
+            .is_some_and(|s| s.starts_with("not accepted: "))
+    );
+    if request["tag"] == "reevaluate" {
+        let lookup =
+            json!({"tag":"lookup","session":request["session"],"operation":request["operation"]});
+        let (status, body) = host
+            .request(service::PATH, Some(&lookup.to_string()), &headers)
+            .await?;
+        assert_eq!(status, 409);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?["rule"],
+            "never accepted"
+        );
+    }
+    Ok(())
+}
+
 fn decision(action: &str, id: &str) -> Value {
     json!({"tag":"reevaluate","session":"n-a","operation":action,"input_id":format!("{action}:{id}")})
 }
@@ -417,7 +444,7 @@ async fn failed_fetch_can_be_retried_by_a_person() -> Result<()> {
             "{page}"
         );
     }
-    assert!(api(&host, &decision("use", &id)).await.is_err());
+    refused_before_checkout(&host, decision("use", &id)).await?;
     let q = decision("retry", &id);
     api(&host, &q).await?;
     let next = request(&mut ws, "n-a").await?;
