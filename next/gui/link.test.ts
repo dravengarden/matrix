@@ -243,3 +243,63 @@ test("a file picked in the original composer occupies its named inline slot", as
   await expect(prepare([prefix], text)).rejects.toThrow("Incomplete prompt");
   await expect(prepare([prefix, block], text.replace("sample.txt", "other.txt"))).rejects.toThrow("Incomplete prompt");
 });
+
+for (const owner of ["person", "agent"]) {
+  for (const result of [200, 403, 404, 429, "cut", "body cut"] as const) {
+    test(owner + " saved draft picture " + String(result), async () => {
+      const session = "n-" + owner;
+      const detail = { ...summary, session, drafts: 1, ...(owner === "agent" ? {
+        parent: "n-parent", call: { id: "c-proof", purpose: "review", state: "unclear", notice: "queued" },
+      } : {}) };
+      let restored = false;
+      const writes: string[] = [];
+      const sent: unknown[] = [];
+      const m = new Matrix(new Service(async (path, init) => {
+        if (path.startsWith("/v1/uploads/")) {
+          const status = restored ? 200 : result;
+          if (status === "cut") throw new TypeError("disconnected");
+          if (status === "body cut") return new Response(new ReadableStream({
+            start(controller) { controller.error(new Error("cut")); },
+          }));
+          return new Response(status === 200 ? file.bytes : null, { status, headers: { "content-type": file.media } });
+        }
+        if (path === "/v1/transcript") return Response.json({ first: 0, last: 0, events: [] });
+        switch (requestTag(init.body)) {
+          case "list": return Response.json({ tag: "listing", sessions: [detail] });
+          case "history": return Response.json({ tag: "record", summary: detail, items: [] });
+          case "drafts": return Response.json({ tag: "drafts", session, items: [
+            { id: "d", revision: 1, text: "look", content: [file.part] },
+            { id: "other", revision: 2, text: "untouched" },
+          ] });
+          default: writes.push(String(init.body)); throw new Error("unexpected write");
+        }
+      }));
+      await m.connect((event) => sent.push(event), { link_v2: table, uploads: true, drafts: true });
+      const page = JSON.stringify(await m.bootstrap(session));
+      expect(page).toContain('"text":"look"');
+      expect(page).toContain('"text":"untouched"');
+      expect(page.includes("AQID")).toBe(result === 200);
+      await m.changed(session);
+      if (result !== 200) {
+        await m.receive({ type: "edit_draft", session_id: session, id: "d", cmid: "edit", text: "new", content: [] });
+        expect(writes).toEqual([]);
+        expect(sent).toContainEqual(expect.objectContaining({ cmid: "edit", outcome: "rejected" }));
+        restored = true;
+        expect(JSON.stringify(await m.bootstrap(session))).toContain("AQID");
+      }
+    });
+  }
+}
+
+for (const failures of [1, 3]) test("408 repeats only the PUT, bounded at three attempts: " + String(failures), async () => {
+  let puts = 0;
+  const service = new Service(async (_, init) => {
+    expect(init.method).toBe("PUT");
+    expect(init.body).toEqual(file.bytes);
+    if (++puts <= failures) return new Response(null, { status: 408 });
+    return Response.json({digest:file.part.digest, bytes:3, media:file.media});
+  });
+  service.configure({link_v2:table});
+  expect(await service.upload("n-a", file)).toBe(failures === 1);
+  expect(puts).toBe(Math.min(3, failures + 1));
+});

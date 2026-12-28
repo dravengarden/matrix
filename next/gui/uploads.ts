@@ -107,7 +107,7 @@ export async function put(call: Call, { part, bytes, media }: Upload, session?: 
         body: bytes,
       });
       if (!reply.ok) {
-        if (reply.status >= 500) continue;
+        if (reply.status === 408 || reply.status >= 500) continue;
         return false;
       }
       const raw: unknown = await reply.json();
@@ -171,23 +171,27 @@ export class UnavailablePicture extends Error {}
 
 export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments): Promise<Json> {
   const local = cache?.read(session, part.digest);
+  const unavailable = (): never => {
+    // A late failure after sign-out must still invalidate the whole read.
+    cache?.check();
+    throw new UnavailablePicture("Attachment unavailable");
+  };
   const reply = await call(path(part.digest), cache !== undefined ? {
     ...init(),
     headers: {
       "matrix-session": session,
       ...(local !== undefined ? { "if-none-match": '"' + part.digest + '"' } : {}),
     },
-  } : init());
+  } : init()).catch(unavailable);
   cache?.check();
-  if (cache !== undefined && [403, 404, 429].includes(reply.status))
-    throw new UnavailablePicture("Attachment unavailable");
+  if (reply.status === 401) throw new Error("Signed out");
   const same = local !== undefined && reply.status === 304;
   if (cache !== undefined ? !same && reply.status !== 200 : !reply.ok)
-    throw new Error("Attachment unavailable");
-  const bytes = new Uint8Array(await (same ? local : reply).arrayBuffer());
+    return unavailable();
+  const bytes = new Uint8Array(await (same ? local : reply).arrayBuffer().catch(unavailable));
   const mimeType = reply.headers.get("content-type");
   if (mimeType === null || bytes.length > limit || (await hash(bytes)) !== part.digest)
-    throw new Error("Invalid attachment");
+    return unavailable();
   cache?.check();
   if (cache !== undefined && !same) cache.remember(session, { part, bytes, media: mimeType });
   let str = "";
