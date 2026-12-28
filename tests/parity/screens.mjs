@@ -126,7 +126,12 @@ async function capture(browser, phone, theme, i, screen) {
       await wait(450);
     };
     await ready();
-    if (screen === "markdown") await page.getByRole("table").first().waitFor({ timeout: 30000 });
+    if (["markdown", "conversation", "composer", "offline", "slow"].includes(screen))
+      await page.locator("table:visible").first().waitFor({ timeout: 30000 });
+    if (screen === "approval" || screen === "question") {
+      await page.getByText("Ask me", { exact: true }).first().waitFor();
+      await page.locator("[data-approval-target]:visible").first().waitFor();
+    }
     if (screen === "question") await page.getByText("SQLite", { exact: true }).first().waitFor();
     if (screen === "error") await page.getByText("Build failed").first().waitFor();
     if (screen === "notices") await page.getByText("Workspace changed").first().waitFor();
@@ -182,8 +187,11 @@ async function capture(browser, phone, theme, i, screen) {
           await wait(900);
           await page.locator('[aria-label="row actions n-markdown"]').tap();
           await wait(900);
+        } else {
+          await page.locator('[data-desktop-item="n-markdown"]:visible').first().focus();
+          await page.keyboard.press("s");
         }
-        else await page.locator("[data-desktop-session-row]").nth(1).click({ button: "right" });
+        await page.getByRole("menu").first().waitFor();
       }
       if (screen === "create") await btn(phone ? "Create" : /^New session/i).click();
       if (screen.startsWith("settings")) {
