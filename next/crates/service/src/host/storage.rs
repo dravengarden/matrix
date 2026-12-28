@@ -403,6 +403,9 @@ fn choices(
     if cfg.folders {
         list["folders"] = json!(true);
     }
+    if cfg.fork && cfg.review_explain {
+        list["review_explain"] = json!(true);
+    }
     if cfg.fork {
         list["fork"] = json!(true);
     }

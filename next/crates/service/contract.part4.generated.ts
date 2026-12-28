@@ -464,6 +464,33 @@ export function decodeEvents(raw: unknown): T_Events | Refusal {
   return values;
 }
 
+export type T_ExplainAsk = { readonly session: T_Id; readonly reuse?: T_Id };
+
+export function decodeExplainAsk(raw: unknown): T_ExplainAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "reuse"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  const v_reuse = Object.hasOwn(raw, "reuse") ? decodeId(raw["reuse"]) : undefined;
+  if (v_reuse instanceof Refusal) return v_reuse.at("reuse");
+  return { session: v_session, ...(v_reuse === undefined ? {} : { reuse: v_reuse }) };
+}
+
+export type T_ExplainPoint = { readonly message?: T_Detail; readonly reuse?: T_Id };
+
+export function decodeExplainPoint(raw: unknown): T_ExplainPoint | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["message", "reuse"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_message = Object.hasOwn(raw, "message") ? decodeDetail(raw["message"]) : undefined;
+  if (v_message instanceof Refusal) return v_message.at("message");
+  const v_reuse = Object.hasOwn(raw, "reuse") ? decodeId(raw["reuse"]) : undefined;
+  if (v_reuse instanceof Refusal) return v_reuse.at("reuse");
+  return { ...(v_message === undefined ? {} : { message: v_message }), ...(v_reuse === undefined ? {} : { reuse: v_reuse }) };
+}
+
 export type T_FileAsk = { readonly session: T_Id; readonly path: T_FileName; readonly offset?: T_Count; readonly revision?: T_Detail };
 
 export function decodeFileAsk(raw: unknown): T_FileAsk | Refusal {
@@ -755,41 +782,4 @@ export type T_FolderBindTag = "bind";
 
 export function decodeFolderBindTag(raw: unknown): T_FolderBindTag | Refusal {
   return raw === "bind" ? raw : refusal;
-}
-
-export type T_FolderBind = { readonly tag: T_FolderBindTag; readonly id: T_Id; readonly project?: T_FolderProject };
-
-export function decodeFolderBind(raw: unknown): T_FolderBind | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "id", "project"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderBindTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  const v_project = Object.hasOwn(raw, "project") ? decodeFolderProject(raw["project"]) : undefined;
-  if (v_project instanceof Refusal) return v_project.at("project");
-  return { tag: v_tag, id: v_id, ...(v_project === undefined ? {} : { project: v_project }) };
-}
-
-export type T_FolderFileTag = "file";
-
-export function decodeFolderFileTag(raw: unknown): T_FolderFileTag | Refusal {
-  return raw === "file" ? raw : refusal;
-}
-
-export type T_PlacedSessions = readonly T_Id[];
-
-export function decodePlacedSessions(raw: unknown): T_PlacedSessions | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 4096) return new Refusal("", "length <= 4096", raw.length);
-  const values = new Array<T_Id>();
-  for (const item of raw) {
-    const value = decodeId(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

@@ -113,6 +113,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
         .merge(service.upload_routes())
+        .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))

@@ -134,6 +134,8 @@ model FilePart { size: Count; revision: Detail; text: FileText; media?: Detail; 
 alias GitParents = List<UploadDigest, 64>;
 model CommitRow { oid: UploadDigest; parents: GitParents; author: FilePath; date: Detail; subject: Body; }
 alias CommitRows = List<CommitRow, 64>;
+model ExplainAsk { session: Id; reuse?: Id; }
+model ExplainPoint { message?: Detail; reuse?: Id; }
 model LogAsk { session: Id; after?: UploadDigest; }
 model WorktreeHead { path: FileName; head: UploadDigest; branch?: FileName; }
 alias WorktreeHeads = List<WorktreeHead, 500>;

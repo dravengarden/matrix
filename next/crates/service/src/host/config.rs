@@ -57,6 +57,8 @@ pub struct Config {
     pub(super) folders: bool,
     #[serde(default)]
     pub(super) fork: bool,
+    #[serde(default)]
+    pub(super) review_explain: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,

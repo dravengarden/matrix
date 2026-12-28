@@ -16,6 +16,7 @@ export class Actions {
   uploads = false;
   drafts = false;
   #compact = false;
+  explain = false;
   #fork = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
@@ -26,6 +27,7 @@ export class Actions {
     this.#rows.clear();
     this.#options = record(offers) && offers["session_options"] === true;
     this.#fork = record(offers) && offers["fork"] === true;
+    this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
     this.#compact = record(offers) && offers["compact"] === true;

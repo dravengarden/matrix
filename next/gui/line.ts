@@ -4,7 +4,8 @@ import { Checkout } from "./checkout.ts";
 import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
-import { array } from "../crates/service/contract.generated.ts";
+import { explain } from "./explain.ts";
+import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
@@ -620,7 +621,9 @@ export class Matrix {
 
   /** A copy of one session, with its row as far as it can be read already. */
   async fork(source: string, body: unknown): Promise<Copied & { readonly row?: Json }> {
-    const copied = await fork(this.#service, source, body);
+    const copied = this.#actions.explain && record(body) && body["latest_completed"] === true
+      ? await explain(this.#service, source, body)
+      : await fork(this.#service, source, body);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
