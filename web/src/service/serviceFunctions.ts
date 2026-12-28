@@ -10,7 +10,7 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_clear" | "next_compact" | "next_tree" | "next_changes" | "next_calls" | "next_commands"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_clear" | "next_compact" | "next_tree" | "next_changes" | "next_calls" | "next_commands" | "next_fork"
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -69,7 +69,12 @@ export const SERVICE_RULES = {
   "session.compact": { scope: "session", offer: "compact" },
   "session.clear": { scope: "session", offer: "clear" },
   "session.reload": session,
-  "session.fork": session,
+  "session.fork": { scope: "session", offer: "fork" },
+  "session.replace": session,
+  "session.forkTarget": {
+    scope: "session",
+    reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
+  },
   "session.signIn": session,
   "session.providerUpdate": session,
   // The calls of the session: each one opens, none can be stopped or cleared.
@@ -85,7 +90,7 @@ export const SERVICE_RULES = {
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
-  "message.fork": session,
+  "message.fork": { scope: "session", offer: "fork" },
   "message.document": session,
   "message.pin": { scope: "session", offer: "message_pins" },
   "conversation.branches": session,
@@ -145,7 +150,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -180,6 +185,7 @@ export function heldReason(
   if (!applies) return undefined;
   if (fn === "composer.activity" && offers?.next_calls) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
+    if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

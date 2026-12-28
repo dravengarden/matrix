@@ -29,6 +29,8 @@ export interface ServiceRow {
   /** Its worker can compact and it can be cleared, or why not now. */
   next_compact?: boolean | string;
   next_clear?: boolean | string;
+  /** Why this session cannot be forked. */
+  next_fork?: string;
   next_steer_prompt?: string;
   /** The whole editable order, and the rows whose text must stay as it is. */
   next_queue?: { readonly prompts: readonly string[]; readonly fixed: readonly string[] };

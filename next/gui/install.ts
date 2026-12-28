@@ -416,9 +416,19 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "fork") {
+        const copied = await matrix.fork(session, await req.json().catch(() => undefined));
+        return copied.state === "done"
+          ? Response.json({ session_id: copied.session, session: copied.row ?? null })
+          : no(copied.reason, copied.state === "refused" ? 409 : 503);
+      }
       try {
         const body =
-          parts[4] === "info"
+          parts[4] === "lineage"
+            ? parts[5] === undefined
+              ? matrix.lineage(session)
+              : await matrix.inherited(session, parts[5], Number(url.searchParams.get("before_seq")))
+            : parts[4] === "info"
             ? await matrix.info(session)
             : parts[2] === "history"
             ? await matrix.older(session, Number(url.searchParams.get("before_seq")))

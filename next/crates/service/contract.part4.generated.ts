@@ -1,7 +1,64 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_Entries, decodeEntries, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Id, decodeId, type T_Detail, decodeDetail, array, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, brand } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, type T_Held, decodeHeld, type T_Waiting, decodeWaiting, type T_Delivered, decodeDelivered, type T_Kept, decodeKept, type T_Sending, decodeSending, type T_Running, decodeRunning, type T_Ended, decodeEnded, type T_Unknown, decodeUnknown, newer, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_Id, decodeId, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Detail, decodeDetail, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand } from "./contract.part3.generated.ts";
 
+
+export type T_Visible = T_Held | T_Waiting | T_Delivered | T_Kept | T_Sending | T_Running | T_Ended | T_Unknown;
+
+export function decodeVisible(raw: unknown): T_Visible | Refusal {
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "held": return decodeHeld(raw);
+    case "waiting": return decodeWaiting(raw);
+    case "delivered": return decodeDelivered(raw);
+    case "kept": return decodeKept(raw);
+    case "sending": return decodeSending(raw);
+    case "running": return decodeRunning(raw);
+    case "ended": return decodeEnded(raw);
+    case "unknown": return decodeUnknown(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
+}
+
+export type T_Entry = { readonly origin?: T_CallOrigin; readonly steers?: T_Steers; readonly prompt: T_Id; readonly text: T_PromptText; readonly content?: T_Attachments; readonly state: T_Visible; readonly moved?: T_CallFlag };
+
+export function decodeEntry(raw: unknown): T_Entry | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["origin", "steers", "prompt", "text", "content", "state", "moved"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_origin = Object.hasOwn(raw, "origin") ? decodeCallOrigin(raw["origin"]) : undefined;
+  if (v_origin instanceof Refusal) return v_origin.at("origin");
+  const v_steers = Object.hasOwn(raw, "steers") ? decodeSteers(raw["steers"]) : undefined;
+  if (v_steers instanceof Refusal) return v_steers.at("steers");
+  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
+  const v_prompt = decodeId(raw["prompt"]);
+  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
+  const v_text = decodePromptText(raw["text"]);
+  if (v_text instanceof Refusal) return v_text.at("text");
+  const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
+  if (v_content instanceof Refusal) return v_content.at("content");
+  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
+  const v_state = decodeVisible(raw["state"]);
+  if (v_state instanceof Refusal) return v_state.at("state");
+  const v_moved = Object.hasOwn(raw, "moved") ? decodeCallFlag(raw["moved"]) : undefined;
+  if (v_moved instanceof Refusal) return v_moved.at("moved");
+  return { ...(v_origin === undefined ? {} : { origin: v_origin }), ...(v_steers === undefined ? {} : { steers: v_steers }), prompt: v_prompt, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), state: v_state, ...(v_moved === undefined ? {} : { moved: v_moved }) };
+}
+
+export type T_Entries = readonly T_Entry[];
+
+export function decodeEntries(raw: unknown): T_Entries | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 32) return new Refusal("", "length <= 32", raw.length);
+  const values = new Array<T_Entry>();
+  for (const item of raw) {
+    const value = decodeEntry(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_QueueView = { readonly prompts: T_StoppedQueue };
 
@@ -735,53 +792,4 @@ export function decodeFolderPlace(raw: unknown): T_FolderPlace | Refusal {
   const v_folder = Object.hasOwn(raw, "folder") ? decodeId(raw["folder"]) : undefined;
   if (v_folder instanceof Refusal) return v_folder.at("folder");
   return { session: v_session, ...(v_folder === undefined ? {} : { folder: v_folder }) };
-}
-
-export type T_FolderPlaces = readonly T_FolderPlace[];
-
-export function decodeFolderPlaces(raw: unknown): T_FolderPlaces | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 4096) return new Refusal("", "length <= 4096", raw.length);
-  const values = new Array<T_FolderPlace>();
-  for (const item of raw) {
-    const value = decodeFolderPlace(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
-}
-
-export type T_Folders = { readonly revision: T_Count; readonly folders: T_FolderList; readonly places: T_FolderPlaces; readonly sessions: T_RowKeys; readonly rows: T_RowKeys };
-
-export function decodeFolders(raw: unknown): T_Folders | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["revision", "folders", "places", "sessions", "rows"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
-  const v_revision = decodeCount(raw["revision"]);
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  if (!Object.hasOwn(raw, "folders")) return new Refusal("folders", "required");
-  const v_folders = decodeFolderList(raw["folders"]);
-  if (v_folders instanceof Refusal) return v_folders.at("folders");
-  if (!Object.hasOwn(raw, "places")) return new Refusal("places", "required");
-  const v_places = decodeFolderPlaces(raw["places"]);
-  if (v_places instanceof Refusal) return v_places.at("places");
-  if (!Object.hasOwn(raw, "sessions")) return new Refusal("sessions", "required");
-  const v_sessions = decodeRowKeys(raw["sessions"]);
-  if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
-  if (!Object.hasOwn(raw, "rows")) return new Refusal("rows", "required");
-  const v_rows = decodeRowKeys(raw["rows"]);
-  if (v_rows instanceof Refusal) return v_rows.at("rows");
-  return { revision: v_revision, folders: v_folders, places: v_places, sessions: v_sessions, rows: v_rows };
-}
-
-export type T_Notice = { readonly session?: T_Id };
-
-export function decodeNotice(raw: unknown): T_Notice | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
-  if (v_session instanceof Refusal) return v_session.at("session");
-  return { ...(v_session === undefined ? {} : { session: v_session }) };
 }

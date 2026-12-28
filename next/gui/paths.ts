@@ -49,12 +49,15 @@ const legacy = new Set([
   "web-push",
   "workspaces",
 ]);
-type Kind = "old" | "session" | "read" | "files" | "info" | "create" | "unknown";
+type Kind = "old" | "session" | "read" | "files" | "info" | "fork" | "lineage" | "inherited" | "create" | "unknown";
 export function classify(path: string): Kind {
   if (path === "/api/sessions" || path === "/api/execution-sessions") return "create";
   if (/^\/api\/(history\/[^/]+|sessions\/[^/]+\/bootstrap)$/.test(path)) return "read";
   if (/^\/api\/sessions\/[^/]+\/files$/.test(path)) return "files";
   if (/^\/api\/sessions\/[^/]+\/info$/.test(path)) return "info";
+  if (/^\/api\/sessions\/[^/]+\/fork$/.test(path)) return "fork";
+  if (/^\/api\/sessions\/[^/]+\/lineage$/.test(path)) return "lineage";
+  if (/^\/api\/sessions\/n-[^/]+\/lineage\/n-[^/]+\/history$/.test(path)) return "inherited";
   if (/^\/api\/(code\/)?(sessions|history)\//.test(path)) return "session";
   return legacy.has(path.split("/")[2] ?? "") ? "old" : "unknown";
 }
@@ -129,7 +132,13 @@ export async function inspect(req: Request): Promise<Destination> {
           .join() === "limit,q"
         ? "new"
         : "refused";
-    if (kind === "info" && parts[3]?.startsWith("n-") === true)
+    if (kind === "fork" && parts[3]?.startsWith("n-") === true)
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
+    if (kind === "inherited")
+      return req.method === "GET" && /^\d{1,15}$/.test(url.searchParams.get("before_seq") ?? "")
+        ? "new"
+        : "refused";
+    if ((kind === "info" || kind === "lineage") && parts[3]?.startsWith("n-") === true)
       return req.method === "GET" && query.length === 0 ? "new" : "refused";
     if (kind === "read" && parts[3]?.startsWith("n-") === true) {
       const allowed = parts[2] === "history" ? "before_seq" : "since_seq";

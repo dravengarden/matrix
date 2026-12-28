@@ -3556,6 +3556,142 @@ impl<'de> serde::Deserialize<'de> for Folders {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Fork {
+    pub tag: ForkTag,
+    pub operation: Id,
+    pub session: Id,
+    pub source: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub message: Option<Detail>,
+}
+impl<'de> serde::Deserialize<'de> for Fork {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ForkTag,
+            operation: Id,
+            session: Id,
+            source: Id,
+            #[serde(default, deserialize_with = "present")]
+            message: Option<Detail>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Fork.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Fork.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.source.len() > 128
+            || !wire.source.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.source.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Fork.source: expected Id token up to 128, got {:?}",
+                wire.source
+            )));
+        }
+        for value in wire.message.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Fork.message: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            source: wire.source,
+            message: wire.message,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ForkTag {
+    #[serde(rename = "fork")]
+    Fork,
+}
+impl TryFrom<String> for ForkTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "fork" => Ok(Self::Fork),
+            _ => Err(format!("expected ForkTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Forked {
+    pub session: Id,
+    pub before: Count,
+}
+impl<'de> serde::Deserialize<'de> for Forked {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            before: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Forked.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.before) {
+            return Err(serde::de::Error::custom(format!(
+                "Forked.before: expected 0..=9007199254740991, got {:?}",
+                wire.before
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            before: wire.before,
+        })
+    }
+}
+
 pub type FrameText = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -5597,6 +5733,7 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Fork(Fork),
     ClearConversation(ClearConversation),
     SaveDraft(SaveDraft),
     DropDraft(DropDraft),
@@ -7153,6 +7290,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub muted: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub forked: Option<Forked>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drafts: Option<Count>,
@@ -7211,6 +7350,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             commands: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             muted: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            forked: Option<Forked>,
             #[serde(default, deserialize_with = "present")]
             paused: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
@@ -7431,6 +7572,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             calls: wire.calls,
             commands: wire.commands,
             muted: wire.muted,
+            forked: wire.forked,
             paused: wire.paused,
             drafts: wire.drafts,
             clear: wire.clear,

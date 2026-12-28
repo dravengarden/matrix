@@ -105,9 +105,7 @@ export function MobileFolderMenu(props: SessionListOverlaysProps): React.JSX.Ele
           <ListItemText primary="New session here" />
         </MenuItem>
       )}
-      <MenuItem
-        {...serviceMark("folder.defaults")}
-        onClick={(): void => {
+      <MenuItem {...serviceMark("folder.defaults")} onClick={(): void => {
           if (folderMenuFolder) setDefaultsFolder(folderMenuFolder.id);
           setFolderMenu(null);
         }}
@@ -117,9 +115,7 @@ export function MobileFolderMenu(props: SessionListOverlaysProps): React.JSX.Ele
         </ListItemIcon>
         <ListItemText primary="Directory defaults…" />
       </MenuItem>
-      <MenuItem
-        {...serviceMark("page.trash")}
-        onClick={(): void => {
+      <MenuItem {...serviceMark("page.trash")} onClick={(): void => {
           if (folderMenuFolder) setSelectFolderSessions(folderMenuFolder.id);
           setFolderMenu(null);
         }}

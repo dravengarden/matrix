@@ -292,6 +292,30 @@ to read again.
 An earlier release ignores the tables and shows all sessions at the top. They
 return with this release. They do not block the rollback check.
 
+## Forking a session
+
+The optional top-level `fork` flag defaults to false and is reported by
+`GET /v1/projects`. A person's `fork` creates a session that continues the
+conversation of its source, up to the answer in `message` or whole. Its worktree
+begins as a copy of the source's, with uncommitted changes. Its first worker
+copies the thread and then waits: a fork never starts a turn.
+
+The new session keeps the account, Machine, project, model options and folder of
+its source, and an access mode that is not wider. Only a person can fork, only a
+Codex session with its own worktree, and never one made by an agent call or in
+Trash. `message` has to be the last answer of a finished turn. Without it the
+source must be idle with an empty queue.
+
+The session, the copied settings and what the worker has to copy are one write,
+so the same operation always names the same session. If the first start was not
+confirmed, the usual evidence of its worker decides, and nothing is copied twice.
+`forked` in the summary names the source and the first position of its
+transcript that the copy does not have. It goes only to a caller that names it
+in `matrix-reads`.
+
+An earlier release cannot copy a thread. `--check-call-rollback` names each fork
+whose first worker has not started and ended yet.
+
 ## Renaming
 
 The optional top-level `rename` flag defaults to false and is reported by

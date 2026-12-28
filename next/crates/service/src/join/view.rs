@@ -181,6 +181,7 @@ impl Joined {
             paused: None,
             drafts: None,
             clear: None,
+            forked: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,

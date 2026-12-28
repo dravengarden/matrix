@@ -1,7 +1,56 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, array, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, array, type T_FolderPlace, decodeFolderPlace, record, refusal, newer, type T_Count, decodeCount, type T_FolderList, decodeFolderList, type T_RowKeys, decodeRowKeys, type T_Id, decodeId, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
+
+export type T_FolderPlaces = readonly T_FolderPlace[];
+
+export function decodeFolderPlaces(raw: unknown): T_FolderPlaces | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 4096) return new Refusal("", "length <= 4096", raw.length);
+  const values = new Array<T_FolderPlace>();
+  for (const item of raw) {
+    const value = decodeFolderPlace(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Folders = { readonly revision: T_Count; readonly folders: T_FolderList; readonly places: T_FolderPlaces; readonly sessions: T_RowKeys; readonly rows: T_RowKeys };
+
+export function decodeFolders(raw: unknown): T_Folders | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["revision", "folders", "places", "sessions", "rows"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "folders")) return new Refusal("folders", "required");
+  const v_folders = decodeFolderList(raw["folders"]);
+  if (v_folders instanceof Refusal) return v_folders.at("folders");
+  if (!Object.hasOwn(raw, "places")) return new Refusal("places", "required");
+  const v_places = decodeFolderPlaces(raw["places"]);
+  if (v_places instanceof Refusal) return v_places.at("places");
+  if (!Object.hasOwn(raw, "sessions")) return new Refusal("sessions", "required");
+  const v_sessions = decodeRowKeys(raw["sessions"]);
+  if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
+  if (!Object.hasOwn(raw, "rows")) return new Refusal("rows", "required");
+  const v_rows = decodeRowKeys(raw["rows"]);
+  if (v_rows instanceof Refusal) return v_rows.at("rows");
+  return { revision: v_revision, folders: v_folders, places: v_places, sessions: v_sessions, rows: v_rows };
+}
+
+export type T_Notice = { readonly session?: T_Id };
+
+export function decodeNotice(raw: unknown): T_Notice | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
+  if (v_session instanceof Refusal) return v_session.at("session");
+  return { ...(v_session === undefined ? {} : { session: v_session }) };
+}
 
 export type T_PinMeta = { readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };
 

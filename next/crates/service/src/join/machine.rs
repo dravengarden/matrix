@@ -724,6 +724,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
         self.service.initial_options(s).map_err(storage)
     }
+    fn native_fork(&self, s: &str) -> Result<Option<machine_wire::NativeFork>, Error> {
+        self.service.native_fork(s).map_err(storage)
+    }
     fn before_prompt(
         &self,
         r: &Request,

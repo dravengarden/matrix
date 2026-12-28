@@ -138,6 +138,18 @@ pub struct StartSession {
     pub extensions: Option<SessionExtensions>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub initial_config_preferences: Option<serde_json::Map<String, serde_json::Value>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub native_fork: Option<Box<NativeFork>>,
+}
+
+/// A first worker copies this thread of the same account and Machine, up to
+/// the named answer.
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct NativeFork {
+    pub agent_session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message_id: Option<String>,
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize, Default, Debug)]

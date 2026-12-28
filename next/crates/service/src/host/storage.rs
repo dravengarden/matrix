@@ -396,6 +396,9 @@ fn choices(
     if cfg.folders {
         list["folders"] = json!(true);
     }
+    if cfg.fork {
+        list["fork"] = json!(true);
+    }
     if cfg.rename {
         list["rename"] = json!(true);
     }

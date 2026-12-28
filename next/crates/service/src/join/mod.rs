@@ -27,6 +27,7 @@ pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
 mod folders;
+mod fork;
 pub(crate) mod form;
 mod idle;
 mod obsolete;
@@ -180,6 +181,7 @@ struct Intake {
     caller: Principal,
     id: String,
     create: bool,
+    fork: Option<fork::Order>,
     stop: Option<String>,
     choice: Option<QueueChoice>,
 }
@@ -373,7 +375,7 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
-        self.accept_with(caller, request, None, None).await
+        self.accept_with(caller, request, None, None, None).await
     }
     async fn accept_with(
         &self,
@@ -381,6 +383,7 @@ impl Joined {
         request: &Request,
         call: Option<calls::Record>,
         notice: Option<calls_notice::Notice>,
+        fork: Option<fork::Order>,
     ) -> Result<Response> {
         let (op, session) = request.key().context("expected command")?;
         let mut registration = self.find_registration(session)?;
@@ -639,6 +642,7 @@ impl Joined {
             caller,
             id: input_id,
             create,
+            fork,
             choice: match request {
                 Request::Prompt(c) => c.after_stop.clone(),
                 _ => None,
@@ -799,6 +803,8 @@ impl Joined {
             self.restore(&owner, q)
         } else if let Request::Mute(q) = &request {
             self.mute(&owner, q)
+        } else if let Request::Fork(q) = &request {
+            self.fork(owner, q).await
         } else if let Request::Hibernate(q) = &request {
             self.hibernate(&owner, q)
         } else if let Request::Info(q) = &request {

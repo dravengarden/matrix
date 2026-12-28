@@ -166,6 +166,7 @@ impl Joined {
             choice: None,
             stop: None,
             create: false,
+            fork: None,
             input: a::Input::Message(a::Message {
                 tag: a::MessageTag::Message,
                 payload: body.to_string(),

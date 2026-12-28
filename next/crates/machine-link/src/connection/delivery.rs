@@ -371,13 +371,16 @@ impl<L: Ledger> Inner<L> {
             return Ok(Err(not_written("waiting-worker")));
         }
         // Initial preferences exist only on the outbound Ensure. The broker
-        // strips them from the retained launch used for identity checks.
+        // strips them from the retained launch used for identity checks. So
+        // does a thread to copy, until the session has a thread of its own.
         let mut start;
-        let wire_view = if kind == Some(Kind::Start)
-            && let Some(options) = self.ledger.initial_options(session)?
-        {
+        let wire_view = if kind == Some(Kind::Start) {
             start = stream.clone();
-            start.binding.launch.initial_config_preferences = Some(options);
+            let launch = &mut start.binding.launch;
+            launch.initial_config_preferences = self.ledger.initial_options(session)?;
+            if launch.agent_session_id.is_none() {
+                launch.native_fork = self.ledger.native_fork(session)?.map(Box::new);
+            }
             &start
         } else {
             &stream
@@ -603,6 +606,7 @@ impl<L: Ledger> Link<L> {
         request_id: String,
         session: &str,
         root: &str,
+        base: Option<&str>,
     ) -> Result<(), Error> {
         self.with(|i| {
             if i.connection != conn {
@@ -619,7 +623,7 @@ impl<L: Ledger> Link<L> {
                         machine_wire::WorkspaceRequest {
                             root: root.into(),
                             session_id: session.into(),
-                            base_session_id: None,
+                            base_session_id: base.map(str::to_owned),
                         },
                     ),
                 },

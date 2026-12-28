@@ -11,6 +11,7 @@ pub(crate) struct Offers {
     pub hibernate: bool,
     pub mute: bool,
     pub folders: bool,
+    pub fork: bool,
     pub rename: bool,
     pub trash: bool,
     /// Send one queued prompt now, pause and clear the queue.
@@ -304,7 +305,7 @@ impl Joined {
         })
     }
 
-    fn check_revision(tx: &Transaction<'_>, s: &str, revision: u64) -> Result<()> {
+    pub(super) fn check_revision(tx: &Transaction<'_>, s: &str, revision: u64) -> Result<()> {
         ensure!(
             tx.query_row(
                 "SELECT max(revision)=? FROM log WHERE actor=?",

@@ -338,6 +338,9 @@ impl Ledger for Host {
                     )?;
                     options::create(tx, session, &i.initial)?;
                     service.pin_project(tx,session,&i.registration)?;
+                    if let Some(order) = &i.fork {
+                        service.store_fork(tx, order, &i.registration, &i.caller)?;
+                    }
                 }
                 if i.limited {
                     service.limit_mode(tx, session, &i.registration, &i.caller)?;

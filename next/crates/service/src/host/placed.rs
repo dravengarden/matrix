@@ -118,6 +118,9 @@ impl Ledger for Placed {
     ) -> Result<Option<serde_json::Map<String, serde_json::Value>>, Error> {
         self.session(s)?.initial_options(s)
     }
+    fn native_fork(&self, s: &str) -> Result<Option<machine_wire::NativeFork>, Error> {
+        self.session(s)?.native_fork(s)
+    }
     fn before_prompt(
         &self,
         r: &Request,

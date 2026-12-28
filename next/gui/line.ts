@@ -6,7 +6,8 @@ import { Commands } from "./commands.ts";
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
-import { inventory, places, type Told } from "./placements.ts";
+import { fork, lineage, type Copied } from "./fork.ts";
+import { agentId, inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
@@ -292,6 +293,7 @@ export class Matrix {
       machine_id: this.#places.get(summary.project ?? "") ?? "local",
       cwd: summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
+      ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
       title,
       ...(call === undefined
         ? {}
@@ -580,6 +582,7 @@ export class Matrix {
     const { source, directory, machine, account } = place;
     return {
       ...this.#meta(history.summary),
+      agent_id: agentId(history.summary.provider, account),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
       drafts_count: history.items.filter(kept).length,
@@ -589,6 +592,35 @@ export class Matrix {
         ...(source === undefined ? {} : { workspace_source_path: source }),
         cwd: directory ?? (source === undefined ? "Not recorded" : "Not prepared yet"),
       },
+    };
+  }
+
+  /** A copy of one session, with its row as far as it can be read already. */
+  async fork(source: string, body: unknown): Promise<Copied & { readonly row?: Json }> {
+    const copied = await fork(this.#service, source, body);
+    if (copied.state !== "done") return copied;
+    const history = await this.#history(copied.session).catch(() => undefined);
+    return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
+  }
+  lineage(session: string): Json {
+    return {
+      session_id: session,
+      hops: lineage((id) => this.#actions.row(id), session),
+      branches: [],
+    };
+  }
+  /** A page of the conversation before this session began, or undefined if it is not its own. */
+  async inherited(session: string, hop: string, before: number): Promise<Json | undefined> {
+    const edge = lineage((id) => this.#actions.row(id), session).find(
+      (it) => it["session_id"] === hop,
+    );
+    const end = edge?.["before_seq"];
+    if (typeof end !== "number") return undefined;
+    return {
+      ...(await this.older(hop, Math.min(before, end))),
+      session_id: hop,
+      edge_version: 1,
+      is_sealed: true,
     };
   }
 

@@ -243,6 +243,8 @@ mod commands;
 mod drafting;
 #[path = "folders.rs"]
 mod folders;
+#[path = "fork.rs"]
+mod fork;
 #[path = "hibernate.rs"]
 mod hibernate;
 #[path = "idle_recovery.rs"]

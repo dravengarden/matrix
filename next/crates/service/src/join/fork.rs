@@ -1,0 +1,300 @@
+//! A session that begins as a copy of another one: its first worker copies the
+//! thread of the source up to one finished turn, on the same account, Machine
+//! and project, in its own worktree. Nothing here ever starts a turn.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+const MARK: &str = "(fork)";
+const EARLY: &str = "not accepted: wait for the first answer of this session before forking";
+const BUSY_SOURCE: &str =
+    "not accepted: this session is still working, wait or fork from a finished turn";
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_forks(session TEXT PRIMARY KEY,source TEXT NOT NULL,intent BLOB NOT NULL,
+         thread TEXT NOT NULL,message TEXT,tree TEXT NOT NULL,before INTEGER NOT NULL) STRICT;",
+    )?;
+    Ok(())
+}
+
+/// What to copy, and the state of the source when it was asked for.
+#[derive(Clone)]
+pub(super) struct Order {
+    q: Fork,
+    revision: u64,
+    cursor: Value,
+}
+
+/// The end of a finished turn: the ID of its last answer, if the worker named
+/// it, and the first position of the transcript that the copy does not have.
+type Point = (Option<String>, u64);
+
+/// The newest finished turn, or the one that this answer ended.
+fn point(tx: &Transaction<'_>, session: &str, wanted: Option<&str>) -> Result<Option<Point>> {
+    let mut frames = tx.prepare(
+        "SELECT f.position,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=? AND f.position>? AND (instr(e.frame,'turn_ended') OR instr(e.frame,'agent_message_chunk')) ORDER BY f.position DESC",
+    )?;
+    let mut frames = frames.query((session, clearing::position(tx, session)?))?;
+    let mut end = None;
+    while let Some(row) = frames.next()? {
+        let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
+        let event = &raw["frame"]["event"];
+        if event["event"] == "turn_ended" {
+            end = Some(row.get::<_, u64>(0)? + 1);
+        } else if event["event"] == "update"
+            && event["update"]["sessionUpdate"] == "agent_message_chunk"
+            && let Some(before) = end
+        {
+            let message = event["update"]["messageId"].as_str();
+            if wanted.is_none() || wanted == message {
+                return Ok(Some((message.map(str::to_owned), before)));
+            }
+            end = None;
+        }
+    }
+    Ok(None)
+}
+
+fn marked(title: &str) -> String {
+    if title.ends_with(MARK) {
+        return title.into();
+    }
+    let title: String = title.chars().take(150).collect();
+    format!("{} {MARK}", title.trim_end())
+}
+
+impl Joined {
+    fn intent(caller: &Principal, q: &Fork) -> Result<Vec<u8>> {
+        Ok(serde_json::to_vec(&("fork", caller, q))?)
+    }
+
+    /// The same request answers with the session it made, however often it comes.
+    pub(super) async fn fork(&self, caller: Principal, q: &Fork) -> Result<Response> {
+        self.check_person(&caller, &q.source)?;
+        ensure!(self.offers.fork, "not accepted: forking is not available");
+        let prior: Option<Vec<u8>> = self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT intent FROM service_forks WHERE session=?",
+                    [&q.session],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })?;
+        let source = self.registration(&q.source)?;
+        if let Some(prior) = prior {
+            ensure!(prior == Self::intent(&caller, q)?, "operation conflict");
+            let reg = self.registration(&q.session)?;
+            return Ok(Response::Accepted(Accepted {
+                tag: AcceptedTag::Accepted,
+                session: q.session.clone(),
+                operation: q.operation.clone(),
+                start: Some(self.summary(&q.session, &reg)?.start),
+            }));
+        }
+        ensure!(
+            self.find_registration(&q.session)?.is_none(),
+            "session already exists"
+        );
+        let create = Request::Create(Create {
+            tag: CreateTag::Create,
+            operation: q.operation.clone(),
+            session: q.session.clone(),
+            provider: source.provider.clone(),
+            project: source.project().map(str::to_owned),
+            first: None,
+            model: None,
+            effort: None,
+            mode: None,
+        });
+        let (revision, mut state) = self.latest(&q.source)?;
+        let order = Order {
+            q: q.clone(),
+            revision,
+            cursor: state["cursor"].take(),
+        };
+        let answer = self
+            .accept_with(caller, &create, None, None, Some(order))
+            .await?;
+        // The list of folders can have the new session as well.
+        self.changed("");
+        Ok(answer)
+    }
+
+    /// In the write that creates the session. Any refusal leaves nothing behind.
+    pub(super) fn store_fork(
+        &self,
+        tx: &Transaction<'_>,
+        order: &Order,
+        reg: &Registration,
+        caller: &Principal,
+    ) -> Result<()> {
+        let Order {
+            q,
+            revision,
+            cursor,
+        } = order;
+        let s = &q.source;
+        let source = Self::registration_in(tx, s)?.context("unknown session")?;
+        ensure!(
+            self.provider_kinds.get(&source.digest) == Some(&ProviderKind::Codex)
+                && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex),
+            "not accepted: only Codex sessions can be forked"
+        );
+        ensure!(
+            source.scope == reg.scope && source.project().is_some() && self.execution.is_none(),
+            "not accepted: only a session with its own worktree can be forked"
+        );
+        ensure!(
+            manage::trashed(tx, s)?.is_none(),
+            "not accepted: this session is in Trash, restore it first"
+        );
+        let special: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE child=?1) OR EXISTS(SELECT 1 FROM service_colocated WHERE session=?1)",
+            [s],
+            |r| r.get(0),
+        )?;
+        ensure!(
+            !special,
+            "not accepted: a session made by an agent call cannot be forked"
+        );
+        let project::Checkout::Ready(_) = Self::checkout_in(tx, s)? else {
+            bail!("not accepted: wait until the worktree of this session is ready")
+        };
+        let view = machine::view(tx, s)?;
+        let thread = view.as_ref().and_then(|v| v.thread_id()).context(EARLY)?;
+        if q.message.is_none() {
+            Self::check_revision(tx, s, *revision)?;
+            let active: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_cursor WHERE session=? AND active IS NOT NULL)",
+                [s],
+                |r| r.get(0),
+            )?;
+            ensure!(
+                !active
+                    && view.as_ref().is_none_or(|v| v.turn.is_none())
+                    && !matches!(
+                        cursor["phase"].as_str(),
+                        Some("running" | "writing" | "uncertain")
+                    )
+                    && cursor["queue"].as_array().is_none_or(Vec::is_empty),
+                BUSY_SOURCE
+            );
+        }
+        let found = point(tx, s, q.message.as_deref())?;
+        let (message, before) = found.context(if q.message.is_some() {
+            "not accepted: this answer did not end a finished turn"
+        } else {
+            EARLY
+        })?;
+        let tree: String = tx.query_row(
+            "SELECT name FROM service_worktrees WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )?;
+        tx.execute(
+            "INSERT INTO service_forks VALUES(?,?,?,?,?,?,?)",
+            (
+                &q.session,
+                s,
+                Self::intent(caller, q)?,
+                thread,
+                message,
+                tree,
+                before,
+            ),
+        )?;
+        for table in ["service_options", "service_modes"] {
+            tx.execute(
+                &format!(
+                    "INSERT INTO {table}(session,name,desired,revision) SELECT ?,name,desired,1 FROM {table} WHERE session=?"
+                ),
+                (&q.session, s),
+            )?;
+        }
+        // Not more than the source has, also while its worker is still behind.
+        self.limit_mode(tx, &q.session, reg, &Principal::Agent(s.clone()))?;
+        let title: Option<String> = tx
+            .query_row(
+                "SELECT title FROM service_activity WHERE session=? AND title<>''",
+                [s],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.execute(
+            "INSERT INTO service_activity(session,created,changed,title) VALUES(?,?,?,?)
+ ON CONFLICT(session) DO UPDATE SET title=excluded.title",
+            (
+                &q.session,
+                (self.now)(),
+                (self.now)(),
+                marked(title.as_deref().unwrap_or(s)),
+            ),
+        )?;
+        folders::beside(tx, s, &q.session)
+    }
+
+    /// What the first worker copies. Later workers continue the copy itself.
+    pub(super) fn native_fork(&self, session: &str) -> Result<Option<machine_wire::NativeFork>> {
+        self.db.read_with(|tx| {
+            // A clear removes the thread ID, but must never rearm the initial copy.
+            if clearing::position(tx, session)? > 0 {
+                return Ok(None);
+            }
+            Ok(tx
+                .query_row(
+                    "SELECT thread,message FROM service_forks WHERE session=?",
+                    [session],
+                    |r| {
+                        Ok(machine_wire::NativeFork {
+                            agent_session_id: r.get(0)?,
+                            message_id: r.get(1)?,
+                        })
+                    },
+                )
+                .optional()?)
+        })
+    }
+
+    /// The worktree that the one of this session begins with.
+    pub(crate) fn fork_tree(&self, session: &str) -> Result<Option<String>> {
+        self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT tree FROM service_forks WHERE session=?",
+                    [session],
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })
+    }
+}
+
+pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
+    // Keep the original receipt for retries without displaying the cleared history.
+    if clearing::position(tx, &row.session)? > 0 {
+        row.forked = None;
+        return Ok(());
+    }
+    row.forked = tx
+        .query_row(
+            "SELECT source,before FROM service_forks WHERE session=?",
+            [&row.session],
+            |r| {
+                Ok(Forked {
+                    session: r.get(0)?,
+                    before: r.get(1)?,
+                })
+            },
+        )
+        .optional()?;
+    Ok(())
+}
+
+#[test]
+fn a_copy_is_marked_once() {
+    assert_eq!(marked("Work"), "Work (fork)");
+    assert_eq!(marked("Work (fork)"), "Work (fork)");
+    assert!(marked(&"x".repeat(160)).chars().count() <= 160);
+}
