@@ -15,6 +15,12 @@ def document(config, machine):
         accounts.append(config["account"])
     roots = {a["cwd"] for a in accounts if a["place"]["machine"] == machine}
     roots.update(p["source_path"] for p in config.get("projects", []) if p["machine"] == machine)
+    named = {}
+    execution = config.get("execution")
+    if execution is not None and execution["code"] == machine:
+        # The service asks for this source by its name.
+        named[execution["source_path"]] = execution["workspace"]
+        roots.add(execution["source_path"])
     if not roots:
         raise ValueError
     entries = []
@@ -22,8 +28,10 @@ def document(config, machine):
         if (not path.startswith("/") or len(path.encode()) > 4096 or not path.isprintable()
                 or any(part in ("", ".", "..") for part in path[1:].split("/"))):
             raise ValueError
-        name = hashlib.sha256(path.encode()).hexdigest()[:24]
-        entries.append(f"root-{name}={path}")
+        name = named.get(path) or "root-" + hashlib.sha256(path.encode()).hexdigest()[:24]
+        if "=" in name:
+            raise ValueError
+        entries.append(f"{name}={path}")
     revision = hashlib.sha256(json.dumps(entries).encode()).hexdigest()
     return {"version": 1, "revision": revision, "workspaces": entries}
 

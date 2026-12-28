@@ -97,6 +97,15 @@ fn digest(text: &str) -> bool {
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
+fn service_id(text: &str) -> bool {
+    text.strip_prefix("svc-").is_some_and(|id| {
+        id.len() == 32
+            && id
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+    })
+}
+
 impl Config {
     pub(super) fn offers(&self) -> crate::join::manage::Offers {
         crate::join::manage::Offers {
@@ -110,15 +119,7 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
-        ensure!(
-            cfg.service_id
-                .strip_prefix("svc-")
-                .is_some_and(|id| id.len() == 32
-                    && id
-                        .bytes()
-                        .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))),
-            "invalid service id"
-        );
+        ensure!(service_id(&cfg.service_id), "invalid service id");
         ensure!(
             cfg.signin.public_origin == format!("https://{}", cfg.public_name)
                 && cfg.signin.state_dir.is_absolute()
@@ -211,6 +212,9 @@ impl Config {
                     && cfg.machines.contains_key(&t.code)
                     && t.service == cfg.service_id
                     && t.worker != t.code
+                    && t.worker_service
+                        .as_deref()
+                        .is_none_or(|id| service_id(id) && id != cfg.service_id)
                     && t.valid(),
                 "invalid execution route"
             );

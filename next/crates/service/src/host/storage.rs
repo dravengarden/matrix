@@ -279,7 +279,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     let projects: Vec<_> = cfg
         .projects
         .iter()
-        .map(|p| json!({"name":p.name,"machine":p.machine}))
+        .map(|p| (&p.name, &p.machine))
+        .chain(cfg.execution.iter().map(|t| (&t.workspace, &t.worker)))
+        .map(|(name, machine)| json!({"name":name,"machine":machine}))
         .collect();
     let accounts: Vec<_> = routes
         .values()

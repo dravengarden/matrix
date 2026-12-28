@@ -10,6 +10,7 @@ in runCommand "matrix-next-machine-units" {
 } ''
   mkdir -p "$out/lib/systemd/user" "$out/bin"
   substituteAll ${./matrix-next-machine.service} "$out/lib/systemd/user/matrix-next-machine.service"
+  substituteAll ${./matrix-next-code.service} "$out/lib/systemd/user/matrix-next-code.service"
   ln -s ${exportRoots} "$out/bin/matrix-next-workspaces"
   # A copy, so that the second Machine does not receive the service.
   cp ${package}/bin/matrix-next-files "$out/bin/matrix-next-files"

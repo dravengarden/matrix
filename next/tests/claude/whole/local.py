@@ -1,7 +1,11 @@
 """The synthetic endpoint as a process of its own. A file names the answer."""
 from pathlib import Path
 import ssl
-import endpoint
+import sys
+
+# Both files are links into the store, each at a place of its own.
+sys.path.insert(0, "/etc")
+import endpoint  # noqa: E402
 
 
 class Server(endpoint.Local):

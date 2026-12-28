@@ -445,7 +445,7 @@ impl Joined {
                 ensure!(
                     reg.creation == op
                         && reg.provider == c.provider
-                        && reg.project() == c.project.as_deref(),
+                        && reg.project() == self.local_project(c),
                     "session already exists"
                 );
                 // Host-selected start data belongs to the original receipt.
@@ -813,6 +813,7 @@ async fn relay_response_wakes_the_registered_account() -> Result<()> {
         workspace: "project".into(),
         source_path: "/project".into(),
         executor_digest: format!("sha256:{}", "a".repeat(64)),
+        worker_service: None,
     };
     let mut shared = None;
     let mut account = |scope: &str| {

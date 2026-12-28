@@ -12,6 +12,13 @@ for line in ("Restart=on-failure", "RestartSec=15s", "StartLimitBurst=6",
              "RuntimeDirectoryPreserve=no", "RuntimeDirectoryMode=0700"):
     assert line in unit, line
 
+# The code Machine differs only in its name, root and sockets.
+code = (here / "matrix-next-code.service").read_text().splitlines()
+assert [a for a, b in zip(unit, code, strict=True) if a != b] == [
+    "Description=Separate Machine resident for the new service",
+    "WorkingDirectory=%h/.config/matrix-next-machine", "RuntimeDirectory=matrix-next-01",
+    "EnvironmentFile=%h/.config/matrix-next-machine/config/resident.env"]
+
 with tempfile.TemporaryDirectory() as tmp:
     root = Path(tmp)
     source = root / "service.json"
@@ -40,6 +47,10 @@ with tempfile.TemporaryDirectory() as tmp:
     assert sorted(s.split("=", 1)[1] for s in new["workspaces"]) == ["/legacy", "/source tree"]
     assert len({s.split("=", 1)[0] for s in new["workspaces"]}) == 2
     assert "private-value" not in output.read_text()
+    cfg["execution"] = {"code": "one", "worker": "two", "workspace": "demo", "source_path": "/far"}
+    assert "demo=/far" in generate(cfg)["workspaces"]
+    cfg["execution"]["code"] = "two"
+    assert generate(cfg) == new
     for path in ("/", "relative", "/source/../other", "/a\nb", "//a"):
         cfg["projects"][0]["source_path"] = path
         assert generate(cfg, False) == new
@@ -86,6 +97,9 @@ with tempfile.TemporaryDirectory() as tmp:
         launch(NEXT_FILES=str(resident))
         assert f"--code-adapter-socket={tmp}/matrix-next-01/files.sock" in launched[-1]
         assert link.readlink() == resident
+    # Another unit on the same host has sockets of its own.
+    launch(RUNTIME_DIRECTORY=tmp + "/matrix-next-code")
+    assert f"--socket={tmp}/matrix-next-code/broker.sock" in launched[-1]
     assert not any("--execution-config" in arg for args in launched for arg in args)
     stored = next(p for p in Path("/nix/store").iterdir() if p.is_file() and not p.is_symlink())
     launch(NEXT_EXECUTION=str(stored))

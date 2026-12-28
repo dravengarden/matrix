@@ -295,7 +295,13 @@ runs as before and the page shows the function disabled.
 
 `NEXT_EXECUTION` names the execution configuration in the store. Set it only on
 the Machine that serves files and commands for a worker on another Machine. The
-service names the digest of its executor in `execution.executor_digest`.
+service names the digest of its executor in `execution.executor_digest`. Such a
+Machine serves no account, and the service refuses a configuration that places
+one there. On a host that already has a Machine use `matrix-next-code.service`
+with a private root of its own at `~/.config/matrix-next-code`. Generate its
+workspace file as above. `execution.workspace` is the name people choose as the
+project. A worker Machine that was enrolled by an earlier service keeps that
+service ID, and `execution.worker_service` names it.
 
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident

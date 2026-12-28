@@ -19,11 +19,20 @@ pub struct Target {
     pub workspace: String,
     pub source_path: String,
     pub executor_digest: String,
+    /// The worker Machine keeps the ID of the service that enrolled it first.
+    /// Its state belongs to that ID, so it answers to no other.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub worker_service: Option<String>,
 }
 
 impl Target {
     pub(crate) fn routes(&self, machine: &str, provider: &str) -> bool {
         machine == self.worker && matches!(provider, "codex" | "claude-code")
+    }
+    pub(crate) fn service_of(&self, machine: &str) -> Option<&str> {
+        self.worker_service
+            .as_deref()
+            .filter(|_| machine == self.worker)
     }
     pub(crate) fn valid(&self) -> bool {
         PreparationV1 {
@@ -116,6 +125,9 @@ impl Network {
             table: Mutex::default(),
             original,
         })
+    }
+    pub(crate) fn workspace(&self) -> &str {
+        &self.target.workspace
     }
     pub(crate) fn participates(&self, machine: &str) -> bool {
         machine == self.target.worker || machine == self.target.code
@@ -263,7 +275,11 @@ impl Network {
                 command: Control::Execution {
                     request_id: id.clone(),
                     request: Box::new(Request {
-                        service_id: self.target.service.clone(),
+                        service_id: self
+                            .target
+                            .service_of(machine)
+                            .unwrap_or(&self.target.service)
+                            .into(),
                         machine_id: machine.into(),
                         action: Action::PrepareRuntime {
                             session_id: s.clone(),

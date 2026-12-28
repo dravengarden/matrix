@@ -411,6 +411,7 @@ fn network(db: Journal) -> Network {
             workspace: i.workspace_id,
             source_path: i.source_path,
             executor_digest: i.executor_digest,
+            worker_service: None,
         },
         Default::default(),
     )

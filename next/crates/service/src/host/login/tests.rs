@@ -690,6 +690,7 @@ fn placed_checks_the_registered_vendor_and_shares_the_relay() -> Result<()> {
             workspace: "project".into(),
             source_path: "/project".into(),
             executor_digest: format!("sha256:{}", "a".repeat(64)),
+            worker_service: None,
         })?;
     let adapter = super::super::Adapter {
         original: "scope".into(),
@@ -889,6 +890,7 @@ fn relay_worker_also_accepts_antigravity() -> Result<()> {
         workspace: "project".into(),
         source_path: "/project".into(),
         executor_digest: format!("sha256:{}", "a".repeat(64)),
+        worker_service: None,
     };
     let mut shared = None;
     let _codex = Joined::new(db.clone(), Arc::default(), "codex".into()).attach_execution(

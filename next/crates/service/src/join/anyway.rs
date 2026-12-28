@@ -34,11 +34,7 @@ impl Joined {
     pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
         self.check_provider(reg)?;
         ensure!(
-            v.binding.launch.provider == reg.provider
-                && matches!(
-                    self.provider_kinds.get(&reg.digest),
-                    Some(ProviderKind::Codex | ProviderKind::Antigravity)
-                ),
+            v.binding.launch.provider == reg.provider,
             "not accepted: provider not admitted"
         );
         Ok(())
@@ -200,6 +196,11 @@ impl Joined {
                 let r = self.db.write_with(|tx| {
                     let v = machine::view(tx, s)?.context("no matching worker")?;
                     self.check_end_provider(&reg, &v)?;
+                    // Without proof of its exit this worker counts as alive.
+                    ensure!(
+                        !self.only_person(&reg),
+                        "not accepted: only the Machine can confirm this end"
+                    );
                     ensure!(
                         !v.exited
                             && !v.worker_fault

@@ -30,6 +30,8 @@ struct Identity {
 #[derive(Clone)]
 pub(super) struct Keys {
     service: String,
+    // One adopted Machine may keep the ID of the service it came from.
+    kept: Option<(String, String)>,
     keygen: PathBuf,
     path: PathBuf,
     spent: PathBuf,
@@ -86,6 +88,10 @@ impl Keys {
             path: Self::registry(cfg),
             spent: Self::registry(cfg).with_extension("spent"),
             service: cfg.service_id.clone(),
+            kept: cfg
+                .execution
+                .as_ref()
+                .and_then(|t| Some((t.worker.clone(), t.worker_service.clone()?))),
             allowed: cfg.machines.clone(),
             lock: Arc::default(),
         };
@@ -160,7 +166,10 @@ impl Keys {
         File::open(dir)?.sync_all()?;
         Ok(MachineEnrollResponse {
             machine_id: machine.clone(),
-            service_id: self.service.clone(),
+            service_id: match &self.kept {
+                Some((name, id)) if name == machine => id.clone(),
+                _ => self.service.clone(),
+            },
             display_name: machine.clone(),
             fingerprint: format!("SHA256:{}", STANDARD_NO_PAD.encode(Sha256::digest(blob))),
         })

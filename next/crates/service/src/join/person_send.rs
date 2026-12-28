@@ -36,7 +36,7 @@ impl Joined {
         self
     }
 
-    fn only_person(&self, reg: &Registration) -> bool {
+    pub(super) fn only_person(&self, reg: &Registration) -> bool {
         self.person_only(&reg.provider, Some(&reg.digest))
     }
 
@@ -184,7 +184,8 @@ impl Joined {
         }
     }
 
-    fn unsent(&self, session: &str) -> Result<Option<String>> {
+    /// The first unclaimed command, and whether it is still a start.
+    fn unsent(&self, session: &str) -> Result<Option<(String, bool)>> {
         let actor = key(session);
         let mut cursor = 0;
         loop {
@@ -199,7 +200,10 @@ impl Joined {
                 {
                     continue;
                 }
-                return Ok(Some(source(&row.effect, &row.item)?));
+                return Ok(Some((
+                    source(&row.effect, &row.item)?,
+                    row.effect.kind == "start_worker",
+                )));
             }
         }
     }
@@ -212,7 +216,7 @@ impl Joined {
         if !self.only_person(reg) {
             return Ok(None);
         }
-        let Some(source) = self.unsent(session)? else {
+        let Some((source, _)) = self.unsent(session)? else {
             return Ok(None);
         };
         if self.fresh(session, &source) {
@@ -223,6 +227,19 @@ impl Joined {
             state: IssueState::Held,
             reason: "Not sent. The connection, the service or the account changed after your request. Nothing is sent by itself. Retry sends it once.".into(),
         }))
+    }
+
+    /// No worker ever took this start. A workspace that lost its line waits for
+    /// the same Retry, which checks the workspace again before the start.
+    pub(super) fn unsent_start(
+        &self,
+        session: &str,
+        reg: &Registration,
+    ) -> Result<Option<InputIssue>> {
+        if !self.only_person(reg) || !self.unsent(session)?.is_some_and(|(_, start)| start) {
+            return Ok(None);
+        }
+        self.unsent_issue(session, reg)
     }
 
     /// A person's Retry of exactly the command that is shown as unsent.
@@ -237,7 +254,7 @@ impl Joined {
         ensure!(owner.signed_in(), "person required");
         let reg = self.registration(session)?;
         ensure!(
-            self.only_person(&reg) && self.unsent(session)?.as_deref() == Some(source),
+            self.only_person(&reg) && self.unsent(session)?.is_some_and(|(s, _)| s == source),
             "wrong held input"
         );
         self.sendable(session, &reg)?;

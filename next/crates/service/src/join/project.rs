@@ -69,7 +69,23 @@ impl Joined {
         self
     }
 
+    /// The source of a relay account lies on the code Machine. Its name is a
+    /// choice like any project, but no checkout is made beside the worker.
+    fn remote_source(&self, c: &Create) -> bool {
+        self.execution
+            .as_ref()
+            .is_some_and(|network| c.project.as_deref() == Some(network.workspace()))
+    }
+
+    /// The project with a checkout on the worker Machine.
+    pub(super) fn local_project<'a>(&self, c: &'a Create) -> Option<&'a str> {
+        c.project.as_deref().filter(|_| !self.remote_source(c))
+    }
+
     pub(super) fn create_scope(&self, c: &Create) -> Result<Option<String>> {
+        if self.remote_source(c) {
+            return Ok((self.scope != self.original).then(|| self.scope.clone()));
+        }
         match (&self.projects, &c.project) {
             (None, None) => Ok((self.scope != self.original).then(|| self.scope.clone())),
             (Some(projects), Some(name)) if projects.contains_key(name) => {

@@ -86,6 +86,15 @@ impl Joined {
                     reason: detail.into(),
                 }));
             }
+            if ticket.is_none()
+                && matches!(
+                    reason,
+                    Reason::CodeOffline | Reason::WorkerOffline | Reason::Interrupted
+                )
+                && let Some(issue) = self.unsent_start(session, reg)?
+            {
+                return Ok(Some(issue));
+            }
             let detail = match reason {
                 Reason::Lost => "Code Machine lost the workspace process.",
                 Reason::Capacity => {
@@ -566,6 +575,7 @@ fn execution_offline_is_visible() -> Result<()> {
             workspace: "project".into(),
             source_path: "/project".into(),
             executor_digest: format!("sha256:{}", "a".repeat(64)),
+            worker_service: None,
         },
     )?;
     let network = joined.execution.as_ref().unwrap();
@@ -613,6 +623,7 @@ async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()>
             workspace: "project".into(),
             source_path: "/project".into(),
             executor_digest: format!("sha256:{}", "a".repeat(64)),
+            worker_service: None,
         },
     )?;
     let person = Principal::Person("owner".into());

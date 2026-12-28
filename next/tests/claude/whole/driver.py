@@ -20,9 +20,12 @@ import time
 
 NAME = "service.invalid"
 SERVICE = "svc-0123456789abcdef0123456789abcdef"
+# The state of the moved Machine belongs to the service that enrolled it first.
+FIRST = "svc-fedcba9876543210fedcba9876543210"
 ACCOUNT = "11111111-1111-4111-8111-111111111111"
 LOGIN = "login-1"
 FRESH = 3700
+NEW = dict(provider="claude-code", project="project")
 paths = json.loads(Path("/etc/guest.json").read_text())
 root = Path("/run/user/1000/story")
 messages = Path("/run/user/1000/messages")
@@ -135,7 +138,6 @@ class World:
     # The installation of this service, configured as an operator would.
     def configure(self):
         directory(root)
-        directory(messages)
         for name in ("workspace", "auth", "auth/persons", "backups", "ledger", "worker", "code", "provider"):
             directory(root / name)
         (root / "ledger").rmdir()
@@ -185,9 +187,11 @@ class World:
                      effects=dict(start_worker="lookup", login="never_repeat"))],
             provider_kinds={digests["provider-claude"]: "claude"},
             machines={name: sha((name + "-token").encode()) for name in ("worker", "code")},
+            # Other work of this service has projects, so a session names its own.
+            projects=[dict(name="elsewhere", machine="code", source_path=str(root / "elsewhere"))],
             floors=dict(worker=dict(path="/etc/guest-floor", anthropic=True,
                                     digest=sha(Path("/etc/guest-floor").read_bytes()))),
-            execution=dict(service=SERVICE, worker="worker", code="code", workspace="project",
+            execution=dict(service=SERVICE, worker_service=FIRST, worker="worker", code="code", workspace="project",
                            source_path=str(source), executor_digest="sha256:" + execution["sha256"]),
             account=dict(
                 policy=policy, plugin=json.loads((share / "claude/account.json").read_text()), place=policy["places"][0],
@@ -206,6 +210,8 @@ class World:
         state = directory(root / "worker/state")
         for name in ("identity_ed25519", "identity_ed25519.pub"):
             write(state / name, Path("/run/fixture-identity", name).read_bytes())
+        # It was enrolled before, under the same name, by the first service.
+        write(state / "machine-id", b"worker\n")
         digest = self.release["artifact_digest"].removeprefix("sha256:")
         package = state / "plugins/claude-code"
         user("mkdir", "-p", package / "generations" / digest)
@@ -235,7 +241,8 @@ class World:
         first = not (state / "enrolled").exists()
         if not (state / "state").exists():
             directory(state / "state")
-        args = [paths["machine"], "--no-browser", "--machine-id", name, "--service-id", SERVICE,
+        args = [paths["machine"], "--no-browser", "--machine-id", name,
+                "--service-id", FIRST if name == "worker" else SERVICE,
                 "--socket", state / "broker", "--provider-usage-socket", state / "usage",
                 "--state-dir", state / "state", "--spawn-mode", "systemd-user", "--desired-generation", "fixture",
                 "--worker-command", paths["worker"], "--max-sessions", 1,
@@ -340,8 +347,11 @@ class World:
         rows = [s for s in self.request("/v1/commands", dict(tag="list"))["sessions"] if s["session"] == session]
         return rows[0] if rows else None
 
+    def page(self, session):
+        return self.request("/v1/commands", dict(tag="history", session=session))
+
     def items(self, session):
-        return self.request("/v1/commands", dict(tag="history", session=session))["items"]
+        return self.page(session)["items"]
 
     def issue(self, session):
         return (self.view(session) or {}).get("issue") or {}
@@ -371,10 +381,12 @@ class World:
         write(messages / "mode", name.encode())
 
     def explain(self):
-        for name in ("service", "machine-worker", "machine-code"):
+        print(subprocess.run(["journalctl", "-o", "cat", "-n", "60", "--no-pager", "_UID=1000"],
+                             capture_output=True, text=True).stdout)
+        for name in ("service", "machine-worker", "machine-code", "endpoint"):
             log = root / (name + ".log")
             if log.exists():
-                print("---", name, "\n", log.read_text()[-5000:])
+                print("---", name, "\n", log.read_text()[-3000:])
         with contextlib.suppress(Exception):
             print(json.dumps(self.request("/v1/commands", dict(tag="list")))[:3000])
             print(self.account())
@@ -436,7 +448,7 @@ def handover(world):
 
 def closed(world, why):
     before = world.requests(), len(world.launches()), world.units()
-    body = world.command("create", "n-early", provider="claude-code", first="early")
+    body = world.command("create", "n-early", **NEW, first="early")
     world.refused("/v1/commands", body)
     assert world.view("n-early") is None, why
     time.sleep(1)
@@ -476,20 +488,31 @@ def settled(world, session):
     return rows and all(r["state"]["tag"] in ("delivered", "unknown", "failed") for r in rows)
 
 
+def create(world, session, text):
+    """After a restart the Machine first shows its exit address again."""
+    body = world.command("create", session, **NEW, first=text)
+    def accepted():
+        status, data = world.ask("/v1/commands", body)
+        assert status == 200 or b"Machine route not confirmed" in data, (session, data)
+        return status == 200
+    until(accepted, 60, "no confirmed route")
+
+
 def fresh(world, session, text, count, later=FRESH):
     """A new session by a person, after every spacing and limit has passed."""
     world.restart(later)
-    world.do("create", session, provider="claude-code", first=text)
+    create(world, session, text)
     ready(world, session, count)
 
 
 def leave(world, session):
     """End the worker, as the page does before the next session."""
-    row = world.view(session)
-    attempt = (row.get("start") or {}).get("attempt_id")
+    worker = lambda: world.page(session)["summary"].get("worker") or {}
     if world.units():
-        world.do("end_worker", session, attempt_id=attempt)
-    until(lambda: not world.units(), 40, lambda: (world.units(), world.view(session)))
+        target = until(lambda: worker().get("attempt_id"), 20, lambda: world.page(session))
+        world.do("end_worker", session, attempt_id=target)
+    until(lambda: not world.units(), 40, lambda: (world.units(), world.page(session)["summary"]))
+    until(lambda: worker().get("state", "ended") == "ended", 20, lambda: world.page(session)["summary"])
 
 
 def launch(world):
@@ -499,7 +522,10 @@ def launch(world):
     assert "CLAUDE_CODE_RETRY_WATCHDOG" not in env, "duplicate request setting"
     assert env["COWBOY_CLAUDE_ACP_V2"] == "1" and row["argv"] == []
     names = {n for n in env if n.startswith(("ANTHROPIC_", "CLAUDE_"))}
-    assert names == {"CLAUDE_CODE_EXECUTABLE", "CLAUDE_SECURESTORAGE_CONFIG_DIR"}, names
+    # The worker counts requests through the official telemetry, on this host.
+    assert names == {"CLAUDE_CODE_EXECUTABLE", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_ENABLE_TELEMETRY"}, names
+    targets = [v for n, v in env.items() if n.startswith("OTEL_") and "ENDPOINT" in n]
+    assert targets and all(v.startswith("http://127.0.0.1:") for v in targets), targets
     assert not {n for n in env if n.upper().endswith("_PROXY")}
     assert str(content.resolve()) in str(Path(env["CLAUDE_CODE_EXECUTABLE"]).resolve())
     done("T9 launch equals the signed package, no proxy, no retry setting")
@@ -507,7 +533,11 @@ def launch(world):
 
 def first(world):
     """The send of a person waits for the hour that nobody could vouch for."""
-    world.do("create", "n-first", provider="claude-code", first="file")
+    listed = world.request("/v1/projects")
+    assert dict(name="project", machine="worker") in listed["projects"], listed
+    world.refused("/v1/commands", world.command("create", "n-none", provider="claude-code", first="file"))
+    world.refused("/v1/commands", world.command("create", "n-elsewhere", **NEW | dict(project="elsewhere"), first="file"))
+    world.do("create", "n-first", **NEW, first="file")
     world.quiet(0, 5)
     assert not world.units()
     world.restart(FRESH)
@@ -519,7 +549,7 @@ def first(world):
     done("T5 a waiting send stays unsent after a restart, although the hour has passed")
     token = user(install / "bin/service", "credentials", root / "config", "issue", "session", "n-agent").strip()
     world.refused("/v1/commands", world.command("reevaluate", "n-first", input_id=issue["input_id"]), token)
-    world.refused("/v1/commands", world.command("create", "n-child", provider="claude-code", first="x"), token)
+    world.refused("/v1/commands", world.command("create", "n-child", **NEW, first="x"), token)
     world.quiet(0, 2)
     assert world.view("n-child") is None
     world.do("reevaluate", "n-first", input_id=issue["input_id"])
@@ -533,7 +563,7 @@ def first(world):
     world.refused("/v1/commands", world.command("prompt", "n-first", text="agent"), token)
     world.do("prompt", "n-first", text="two")
     ready(world, "n-first", 2)
-    world.refused("/v1/commands", world.command("create", "n-second", provider="claude-code", first="x"))
+    world.refused("/v1/commands", world.command("create", "n-second", **NEW, first="x"))
     done("T6 one open session, a second one is refused")
     leave(world, "n-first")
 
@@ -544,7 +574,7 @@ def cuts(world, count):
         session = "n-" + name.replace(" ", "-").lower()
         write(messages / "wait", b"")
         world.restart(FRESH)
-        world.do("create", session, provider="claude-code", first="cut")
+        create(world, session, "cut")
         count += 1
         until(lambda: world.requests() == count, 60, lambda: world.view(session))
         side = name.split()[0]
@@ -589,7 +619,7 @@ def refusals(world, count):
         session = "n-" + mode
         world.mode(mode)
         world.restart(FRESH)
-        world.do("create", session, provider="claude-code", first=mode)
+        create(world, session, mode)
         count += 1
         until(lambda: world.requests() == count, 60, lambda: world.view(session))
         holds = until(lambda: world.account()["holds"], 20, "no hold")
@@ -597,7 +627,7 @@ def refusals(world, count):
         world.mode("normal")
         for _ in range(2):
             for text in (dict(tag="prompt", session=session, text="again"),
-                         dict(tag="create", session="n-other", provider="claude-code", first="again")):
+                         dict(tag="create", session="n-other", **NEW, first="again")):
                 body = world.command(text.pop("tag"), text.pop("session"), **text)
                 world.refused("/v1/commands", body)
             world.restart(FRESH)
@@ -631,7 +661,7 @@ def floor(world):
     link.unlink()
     world.restart(FRESH)
     time.sleep(3)
-    world.refused("/v1/commands", world.command("create", "n-floor", provider="claude-code", first="x"))
+    world.refused("/v1/commands", world.command("create", "n-floor", **NEW, first="x"))
     world.quiet(before, 3)
     link.symlink_to(target)
     done("T7 a missing floor closes the account")
@@ -644,7 +674,7 @@ def back(world, count):
     assert not code, text
     assert world.account()["owner"] == "old"
     world.restart(FRESH)
-    world.refused("/v1/commands", world.command("create", "n-back", provider="claude-code", first="x"))
+    world.refused("/v1/commands", world.command("create", "n-back", **NEW, first="x"))
     world.quiet(count, 3)
     world.stop()
     previous = Path(paths["previous"]) / "bin/service"
@@ -663,6 +693,28 @@ def back(world, count):
     done("T12 given back, closed, and the previous release reads the same ledger without the account")
 
 
+def placements(world):
+    """A configuration that would run work on the wrong side never starts."""
+    def wrong(change, words):
+        config = json.loads(json.dumps(world.config))
+        change(config)
+        write(root / "wrong", config)
+        result = subprocess.run([*USER, str(install / "bin/service"), "--config", str(root / "wrong")],
+                                env=ENV, capture_output=True, text=True, timeout=20)
+        assert result.returncode and words in result.stderr, (words, result.stderr)
+    other = json.loads(json.dumps(world.config["account"]))
+    other["place"]["machine"] = "code"
+    wrong(lambda c: c.update(accounts=dict(other=other)), "Anthropic Machine mismatch")
+    for value in ("svc-1", SERVICE):
+        wrong(lambda c: c["execution"].update(worker_service=value), "invalid execution route")
+    wrong(lambda c: c.pop("execution"), "Execution route required")
+    policy = lambda c: c["account"]["policy"]
+    wrong(lambda c: policy(c).update(start_gap_ms=1), "changed account policy")
+    wrong(lambda c: policy(c)["limits"].update(sessions_at_once=2), "changed account policy")
+    wrong(lambda c: c.update(floors={}), "Anthropic Machine mismatch")
+    done("T6 T7 a wrong placement or a softer policy stops the service before it starts")
+
+
 def main():
     world = World()
     world.configure()
@@ -676,6 +728,7 @@ def main():
                               env=environment, capture_output=True, text=True, timeout=20)
     assert previous.returncode and "configuration field" in previous.stderr, previous.stderr
     done("an ordinary release refuses the configuration")
+    placements(world)
     user(install / "bin/service", "--init", root / "config")
     world.start()
     try:
