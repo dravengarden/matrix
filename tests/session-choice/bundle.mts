@@ -8,7 +8,7 @@ export const bundle = process.env["BUNDLE_TEST"] === "1";
 export const remote = "https://localhost:34871";
 export const missing = "https://unresolvable.invalid";
 export const fonts = { ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf" };
-export const scenarios = ["normal", "dns", "hang", "404", "content", "header", "cors", "live", "fast"];
+export const scenarios = ["normal", "dns", "hang", "404", "content", "swapped", "old", "header", "cors", "live", "fast"];
 export let fault = "";
 export const edgeRequests: string[] = [];
 const violations: string[] = [];
@@ -22,6 +22,17 @@ export function assertPrivate() {
 
 export async function secondServer(key: Buffer, cert: Buffer, site: string, root: string,
   types: Readonly<Record<string, string>>, offline: () => boolean) {
+  async function script(page: string, prefix: string) {
+    const html = await readFile(join(page, "index.html"), "utf8");
+    const path = html.match(new RegExp('src="(/assets/' + prefix + '-[^"]+\\.js)"'))?.[1];
+    assert(path);
+    return path;
+  }
+  const swap = await script(root, "main");
+  const earlier = process.env["PAGE_BEFORE"];
+  assert(earlier);
+  const old = await script(earlier, "adapter");
+  assert.notEqual(old, await script(root, "adapter"));
   const server = createSecureServer({ allowHTTP1: true, key, cert }, (ask, answer) => {
     if (offline()) return void answer.destroy();
     const path = ask.url ?? "";
@@ -33,7 +44,9 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
     edgeRequests.push(path);
     if (fault === "hang") return;
     if (fault === "404") return void answer.writeHead(404).end();
-    void readFile(join(root, path)).then((bytes) => {
+    const source = fault === "swapped" ? join(root, swap) :
+      fault === "old" ? join(earlier, old) : join(root, path);
+    void readFile(source).then((bytes) => {
       if (answer.destroyed) return;
       answer.writeHead(200, {
         "content-type": fault === "header" ? "text/html" : types[extname(path)] ?? "application/octet-stream",
