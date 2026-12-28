@@ -49,10 +49,11 @@ type Send = (message: Json) => void;
 /** The drafts at one count of their changes, with the rows the GUI has of them. */
 interface Drafts {
   readonly changes: number;
+  readonly incomplete: ReadonlySet<string>;
   readonly items: readonly T_Draft[];
   readonly rows: readonly Json[];
 }
-const NO_DRAFTS: Drafts = { changes: 0, items: [], rows: [] };
+const NO_DRAFTS: Drafts = { changes: 0, incomplete: new Set(), items: [], rows: [] };
 interface Known {
   /** Last transcript position handed to the GUI. */
   position: number;
@@ -117,6 +118,19 @@ const unclear = (item: T_Entry): boolean =>
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
+// Omit failed previews only. The original service records retain every reference.
+async function previews(service: Service, session: string, content: T_Draft["content"]) {
+  const parts = await Promise.all((content ?? []).map(async (part) => {
+    try {
+      return await service.attachment(session, part);
+    } catch (error) {
+      if (!(error instanceof UnavailablePicture)) throw error;
+      return undefined;
+    }
+  }));
+  return { content: parts.filter((part) => part !== undefined), unavailable: parts.includes(undefined) };
+}
+
 const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => {
   const kept = item.state.tag === "kept";
   const reason = item.state.tag === "kept" || item.state.tag === "held"
@@ -124,23 +138,12 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     : item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
       ? item.state.reason.reason
       : undefined;
-  // Only the preview is optional. Keep the service record (including all
-  // attachment references) intact for queue operations.
-  let unavailable = false;
-  const parts = await Promise.all((item.content ?? []).map(async (part) => {
-    try {
-      return await service.attachment(session, part);
-    } catch (error) {
-      if (!(error instanceof UnavailablePicture)) throw error;
-      unavailable = true;
-      return undefined;
-    }
-  }));
+  const { content, unavailable } = await previews(service, session, item.content);
   const detail = unavailable ? [reason, "Attachment unavailable"].filter(Boolean).join(" · ") : reason;
   return {
     id: item.prompt,
     text: item.text,
-    content: parts.filter((part) => part !== undefined),
+    content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
       ? { cmid: item.prompt }
@@ -435,10 +438,10 @@ export class Matrix {
     }
   }
 
-  async #drafts({ session, drafts: changes }: T_Summary): Promise<readonly Json[]> {
+  async #drafts({ session, drafts: changes }: T_Summary, opening = false): Promise<readonly Json[]> {
     const known = this.#known(session);
     if (changes === undefined) known.drafts = NO_DRAFTS;
-    else if (changes !== known.drafts.changes) {
+    else if (changes !== known.drafts.changes || (opening && known.drafts.incomplete.size > 0)) {
       const items: T_Draft[] = [];
       let after: T_PageCursor | undefined;
       do {
@@ -459,23 +462,28 @@ export class Matrix {
           throw new Error("Invalid drafts cursor.");
         after = next;
       } while (after !== undefined);
+      const incomplete = new Set<string>();
       const rows = await Promise.all(
-        items.map(async ({ id, revision, text, content, schedule }) => ({
-          ...(schedule === undefined ? {} : { schedule }),
-          id,
-          cmid: id,
-          revision,
-          text,
-          content: await Promise.all((content ?? []).map((part) => this.#service.attachment(session, part))),
-        })),
+        items.map(async ({ id, revision, text, content, schedule }) => {
+          const preview = await previews(this.#service, session, content);
+          if (preview.unavailable) incomplete.add(id);
+          return {
+            ...(schedule === undefined ? {} : { schedule }),
+            id,
+            cmid: id,
+            revision,
+            text,
+            content: preview.content,
+          };
+        }),
       );
-      known.drafts = { changes, items, rows };
+      known.drafts = { changes, items, rows, incomplete };
     }
     return known.drafts.rows;
   }
 
-  async #queue(record: T_RecordPage, confirmed: readonly string[]): Promise<Json> {
-    const drafts = await this.#drafts(record.summary);
+  async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
+    const drafts = await this.#drafts(record.summary, opening);
     this.#version += 1;
     return {
       type: "sync_patch",
@@ -801,7 +809,7 @@ export class Matrix {
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
-          await this.#queue(history, []),
+          await this.#queue(history, [], true),
           { type: "session_updated", session: row },
           ...this.#memoryNotice(known, history.summary),
         ],
@@ -1224,6 +1232,9 @@ export class Matrix {
       });
     const editing = message["type"] === "edit_draft";
     const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    // The original editor replaces all attachments with its visible blocks.
+    if (source && this.#known(session).drafts.incomplete.has(source.id))
+      return reject("Attachment unavailable. Reopen the session before editing. The draft was not changed.");
     if (editing && (!source || !array(message["content"])))
       return reject("Check the draft and its attachments before editing.");
     const text = message["text"];
