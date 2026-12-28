@@ -150,7 +150,8 @@ export async function answerAll(page: Page, phone: boolean, asks: Questions): Pr
       .filter({ visible: true })
       .first();
     await card.waitFor();
-    // The page ignores a press meant for what the card has just covered.
+    // The arrival guard starts on the first frame, which can lag DOM visibility in WebKit.
+    await card.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(resolve)));
     await page.waitForTimeout(900);
     if (step.name === "stop") {
       await page
