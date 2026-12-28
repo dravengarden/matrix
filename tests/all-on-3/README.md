@@ -18,6 +18,8 @@ with Read fixture complete and Check result in progress.
 - waiting exercises queue edits, delivery, follow, options and folder defaults.
 - links checks a document-specific address and the child session menu.
 - activity waits for the synthetic child before opening the phone task sheet.
+- delegation runs in the library slot with the scripted Codex peer. It verifies
+  one Review through a new fork and one Explain through the same fork.
 
 Use a separate guest per case and layout. Read each controls.json result,
 including its soft failures, menus and observed HTTP statuses. A zero exit

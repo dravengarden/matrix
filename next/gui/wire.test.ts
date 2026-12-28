@@ -694,6 +694,17 @@ test("only the displayed conversation accepts a new submission, a receipt stays 
   await line.receive(input);
   expect(calls).toEqual([]);
   expect(sent.at(-1)?.["outcome"]).toBe("rejected");
+  // A review operation can wait for its fork. If the page never selects
+  // that fork, even the completed wait must leave the prompt unsent.
+  const waits: string[][] = [];
+  line.waitForSelection = (id, operation) => {
+    waits.push([id, operation]);
+    return Promise.resolve();
+  };
+  await line.receive({ ...input, cmid: "review-unselected" });
+  expect(waits).toEqual([[session, "review-unselected"]]);
+  expect(calls).toEqual([]);
+  expect(sent.at(-1)?.["outcome"]).toBe("rejected");
   const paint = Promise.withResolvers<void>();
   const restoring = Promise.withResolvers<void>();
   line.waitForSelection = () => {

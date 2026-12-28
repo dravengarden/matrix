@@ -1609,7 +1609,7 @@ export class Matrix {
     });
   }
 
-  waitForSelection?: (session: string) => Promise<void> | undefined;
+  waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
   canSubmit?: (session: string, operation?: string) => boolean;
 
@@ -1671,7 +1671,7 @@ export class Matrix {
     const posted = sent();
     if (!ready && !posted)
       return reject("Waiting for an earlier message. Check it first, then retry in order.");
-    const selection = posted ? undefined : this.waitForSelection?.(session);
+    const selection = posted ? undefined : this.waitForSelection?.(session, operation);
     if (selection) {
       await selection;
       if (!current()) return;

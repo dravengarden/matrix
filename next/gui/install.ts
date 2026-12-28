@@ -646,6 +646,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
             (record(body) && [body["config"], body["overrides"]].some(v => record(v) && Object.keys(v).length > 0))))
           return no(LATER, 409);
         const copied = await matrix.fork(session, body, parts[4] === "duplicate");
+        if (copied.state === "done" && record(body) && body["latest_completed"] === true &&
+            active?.connected() === matrix && !req.signal.aborted)
+          targetScreen?.expectReview(session, copied.session);
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
@@ -745,7 +748,7 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
-      this.#matrix.waitForSelection = id => targetScreen.waitForSelection(id);
+      this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     }
     this.url = url;

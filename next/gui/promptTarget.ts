@@ -20,6 +20,7 @@ export class PromptTarget {
   readonly #listed = new Set<string>();
   #opening: string | undefined;
   #current: string | undefined;
+  #review: { source: string; child: string } | undefined;
   #received = false;
   #frame = 0;
   #picks = 0;
@@ -60,6 +61,7 @@ export class PromptTarget {
   }
 
   reset(signedOut = false): void {
+    this.#review = undefined;
     if (signedOut) {
       this.#listed.clear();
       forgetTargets();
@@ -74,11 +76,29 @@ export class PromptTarget {
     return this.#opening === undefined && id !== undefined && id === this.#current && this.#listed.has(id) ? id : undefined;
   }
 
+  // Review and Explain submit immediately before asking the page to
+  // select the confirmed fork. Allow one wait for that paint, never a
+  // send to a hidden reader. The ordinary permits checks still apply.
+  expectReview(source: string, child: string): void {
+    this.#review = { source, child };
+  }
+
   // IndexedDB can restore a pending submit before the first paint of its tab.
-  // Wait only for that initial selection. The caller still checks the actual
-  // screen and live list after the wait, including on timeout or a new pick.
-  waitForSelection(id: string): Promise<void> | undefined {
-    const waiting = () => (this.#opening ?? this.#current) === id && this.#listed.has(id) && this.#ready() !== id;
+  // Check the screen and live list again after either wait, including
+  // on timeout or a new pick.
+  waitForSelection(id: string, operation: string): Promise<void> | undefined {
+    const review = this.#review?.child === id && /^(review|explain)-/.test(operation) ? this.#review : undefined;
+    if (review) this.#review = undefined;
+    const waiting = () => {
+      if (!review && ((this.#opening ?? this.#current) !== id || !this.#listed.has(id))) return false;
+      // A restored Code tab can hide the source transcript throughout
+      // startup. Only its own visible fork supersedes that pending link.
+      if (review && this.#opening === review.source && this.#listed.has(id) && screen() === id) {
+        this.#opening = undefined;
+        this.#schedule();
+      }
+      return this.#ready() !== id;
+    };
     if (!waiting()) return;
     return new Promise(resolve => {
       let frame: number;
