@@ -8,7 +8,7 @@ import {
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
-export function side(call: Call) {
+export function side(call: Call, supports: (session: string) => boolean) {
   async function post(path: string, body: unknown): Promise<Response> {
     if (body instanceof Refusal) throw new Error("Invalid question");
     return call(path, {
@@ -20,6 +20,9 @@ export function side(call: Call) {
   }
   return {
     async read(session: string, operation?: string): Promise<T_SideReply> {
+      // The global offer enables polling even while viewing another provider.
+      // A prior operation still needs its authoritative receipt.
+      if (!operation && !supports(session)) throw new Error("No side question provider");
       const response = await post(
         "/v1/side/read",
         decodeSideRead({ session, ...(operation ? { operation } : {}) }),

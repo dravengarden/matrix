@@ -500,6 +500,9 @@ export class Matrix {
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
   }
+  isCodex(session: string): boolean {
+    return this.#actions.row(session)?.provider === "codex";
+  }
   hasWorker(session: string): boolean {
     const row = this.#actions.row(session);
     return row?.start.tag === "ready" && row.worker?.state === "available";

@@ -525,7 +525,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
 Object.assign(globalThis, { matrixActivity: activity(call, (session) => active?.connected()?.hasWorker(session) === true) });
-Object.assign(globalThis, { matrixSide: side(call) });
+Object.assign(globalThis, { matrixSide: side(call, (session) => active?.connected()?.isCodex(session) === true) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
