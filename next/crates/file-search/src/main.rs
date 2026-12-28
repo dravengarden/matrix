@@ -1,7 +1,9 @@
 //! Shows one session checkout: finds file names, lists a directory and reads a
 //! file or a change. The Machine starts it with a private socket and its own directories.
 //! Selection review can add unreferenced objects, never change a checkout.
+//! Project checks require a separate, explicit request from the resident.
 mod changes;
+mod checks;
 mod git;
 mod history;
 mod place;
@@ -31,6 +33,11 @@ const PEER_PATIENCE: Duration = Duration::from_secs(5);
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 enum Request {
+    Checks {
+        root: PathBuf,
+        session: String,
+        action: checks::Action,
+    },
     Search {
         root: PathBuf,
         query: String,
@@ -87,6 +94,9 @@ enum Request {
 }
 
 fn main() -> Result<()> {
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("--check-unit")) {
+        return checks::unit();
+    }
     let (socket, roots) = arguments(std::env::args_os().skip(1).map(PathBuf::from))?;
     match std::fs::remove_file(&socket) {
         Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.into()),
@@ -131,7 +141,7 @@ fn converse(mut stream: &UnixStream, roots: &[PathBuf], busy: bool) -> Result<()
     let answer = if busy {
         Err(anyhow::anyhow!("too many file searches"))
     } else {
-        answer(&line, roots)
+        answer(&line, roots, stream)
     };
     let answer = match answer {
         Ok(value) => json!({"ok": true, "value": value}),
@@ -141,9 +151,10 @@ fn converse(mut stream: &UnixStream, roots: &[PathBuf], busy: bool) -> Result<()
     Ok(())
 }
 
-fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
+fn answer(line: &str, roots: &[PathBuf], stream: &UnixStream) -> Result<Value> {
     let request = serde_json::from_str(line).context("not a file search")?;
-    let (Request::Search { root, .. }
+    let (Request::Checks { root, .. }
+    | Request::Search { root, .. }
     | Request::Tree { root, .. }
     | Request::File { root, .. }
     | Request::Changes { root, .. }
@@ -155,6 +166,9 @@ fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
     | Request::Diff { root, .. }) = &request;
     checkout(root, roots)?;
     Ok(match &request {
+        Request::Checks {
+            session, action, ..
+        } => checks::handle(stream, root, session, action)?,
         Request::Search { query, limit, .. } => {
             json!({"type": "search", "value": search::search(root, query, (*limit).clamp(1, 100))})
         }

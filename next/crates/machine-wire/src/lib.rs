@@ -320,10 +320,31 @@ pub enum AdapterPayload {
     View(CheckoutView),
 }
 
-/// What the program of a file search shows besides names. It writes nothing.
+/// Only a declared id can be started. A renewal cannot create a run.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CheckAction {
+    List,
+    Start {
+        check: String,
+        operation: String,
+        epoch: String,
+    },
+    Renew {
+        operation: String,
+        ticket: String,
+    },
+}
+
+/// Operations on a prepared checkout. Only a check start runs project code.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckoutView {
+    Checks {
+        root: String,
+        session: String,
+        action: CheckAction,
+    },
     Tree {
         root: String,
         path: String,
