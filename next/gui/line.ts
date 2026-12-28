@@ -1633,18 +1633,14 @@ export class Matrix {
         outcome: "rejected", message: reason,
       });
     };
-    const next = batch.tail.then(async (ready) => {
+    const previous = batch.tail;
+    const next = previous.then(ready => {
       if (!current()) return;
-      if (!ready) {
-        // The original page holds this row durably, including after reload.
-        reject("Waiting for an earlier message. Check it first, then retry in order.");
-        return;
-      }
-      return this.#submit(session, message, operation, reject, current);
+      return this.#submit(session, message, operation, reject, current, ready);
     });
-    // Acceptance orders writes. A slow or failed history read must not
-    // turn an accepted operation into a refusal of the next message.
-    const tail = next.then(refresh => !!refresh, () => false);
+    // A receipt for a later prompt cannot clear an earlier gap. Only writes
+    // wait for acceptance. A slow or failed history refresh never blocks them.
+    const tail = next.then(refresh => refresh ? previous : false, () => false);
     batch.tail = tail;
     try {
       const refresh = await next;
@@ -1657,7 +1653,7 @@ export class Matrix {
 
   async #submit(
     session: string, message: Json, operation: string,
-    reject: (reason: string) => void, current: () => boolean,
+    reject: (reason: string) => void, current: () => boolean, ready: boolean,
   ): Promise<(() => Promise<void>) | void> {
     const content = message["content"];
     const front = message["front"] === true;
@@ -1670,7 +1666,12 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
-    const selection = sent() ? undefined : this.waitForSelection?.(session);
+    // A rejection parks the row in Drafts on reload. A posted operation
+    // needs its own lookup even when an earlier receipt is missing.
+    const posted = sent();
+    if (!ready && !posted)
+      return reject("Waiting for an earlier message. Check it first, then retry in order.");
+    const selection = posted ? undefined : this.waitForSelection?.(session);
     if (selection) {
       await selection;
       if (!current()) return;
@@ -1730,7 +1731,7 @@ export class Matrix {
     const leaving = this.navigation?.();
     if (leaving && !sent()) await leaving;
     if (!current()) return;
-    const already = sent();
+    const already = posted || sent();
     // The conversation may have changed while preparing attachments.
     if (!already && this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
     if (!already) {
