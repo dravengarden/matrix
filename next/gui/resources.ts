@@ -50,7 +50,7 @@ async function rows(kind:string,raw:Json,call:Call,signal:AbortSignal){
  default:throw Error("Unsupported resource");
  }
 }
-export async function resources(q:unknown,raw:unknown,call:Call,signal:AbortSignal){
+export async function resources(q:unknown,raw:unknown,call:Call,signal:AbortSignal):Promise<Response> {
  const refuse=()=>Response.json({error:"not_found"});
  if(!record(q))return refuse();
  const current=record(raw)?raw:{};
