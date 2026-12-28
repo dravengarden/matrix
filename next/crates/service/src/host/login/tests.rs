@@ -1172,16 +1172,9 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         let mut route = route.borrow_mut();
         Arc::make_mut(route.account.as_mut().unwrap()).admitted = value;
     };
+    // Each rule alone. First, nobody looked at what the first service left open.
     stopped.set(true);
-    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "still open");
     admitted(false);
-    stopped.set(false);
-    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "Machine runs");
-    stopped.set(true);
-    run("INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-a',1,1,'w')")?;
-    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "no proven exit");
-    run("UPDATE service_runs SET exited=1")?;
-    // Nor while nobody looked at what the first service left open.
     assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "unsettled import");
     let [open] = &earlier[..] else {
         panic!("one earlier prompt")
@@ -1197,6 +1190,15 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     let view = tell(person, settle.clone()).unwrap();
     assert!(!view.holds.iter().any(|hold| hold.id == open.id));
     assert_eq!(tell(person, settle).err(), Some(Code::CONFLICT), "once");
+    admitted(true);
+    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "still open");
+    admitted(false);
+    stopped.set(false);
+    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "Machine runs");
+    stopped.set(true);
+    run("INSERT INTO service_runs(session,revision,epoch,worker) VALUES('n-a',1,1,'w')")?;
+    assert_eq!(hand(back.clone()), Err(Code::CONFLICT), "no proven exit");
+    run("UPDATE service_runs SET exited=1")?;
     hand(back).unwrap();
     let state = route.borrow().authority.state("scope").unwrap();
     assert_eq!(state.imported, None);
