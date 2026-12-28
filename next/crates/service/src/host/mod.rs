@@ -17,6 +17,7 @@ mod proof;
 mod push;
 mod storage;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+mod transfers;
 mod trust;
 mod updates;
 
@@ -127,11 +128,16 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let router = access::protect(auth, api)
         .merge(routes)
         .route("/healthz", get(health));
-    Ok(requests(
+    let app = requests(
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
-    ))
+    );
+    Ok(if cfg.link.is_some() {
+        transfers::limit(app)
+    } else {
+        app
+    })
 }
 
 fn requests(

@@ -53,6 +53,7 @@ pub fn router<B: Backend>(backend: B) -> Router {
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
+    slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     headers: HeaderMap,
     body: Result<Json<Request>, JsonRejection>,
 ) -> (StatusCode, Json<Response>) {
@@ -89,7 +90,12 @@ async fn command<B: Backend>(
     // cannot cancel it. A failed task gives no evidence of a refusal.
     let input = request.clone();
     let outcome = if request.key().is_some() {
-        match tokio::spawn(async move { backend.execute(caller, input).await }).await {
+        match tokio::spawn(async move {
+            let _slot = slot;
+            backend.execute(caller, input).await
+        })
+        .await
+        {
             Ok(response) => response,
             Err(_) => {
                 return (

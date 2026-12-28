@@ -1,6 +1,7 @@
+import { Matrix } from "./line.ts";
 import { expect, test } from "bun:test";
 import { Service } from "./service.ts";
-import { prepare } from "./uploads.ts";
+import { prepare, Attachments } from "./uploads.ts";
 import { policy } from "./link.ts";
 
 const table = {
@@ -10,7 +11,7 @@ const table = {
   fast: { frames: 128, timeout_ms: 15000 },
 };
 test("passive observations need sustained improvement and obey bounds", () => {
-  const link = policy({ link: table });
+  const link = policy({ link_v2: table });
   if (!link) throw new Error("bad policy");
   link.observe(300, 50);
   expect(Number(link.step.frames)).toBe(64);
@@ -22,7 +23,7 @@ test("passive observations need sustained improvement and obey bounds", () => {
   expect(Number(link.step.frames)).toBe(64);
   link.failed();
   expect(Number(link.step.frames)).toBe(32);
-  const fixed = policy({ link: { ...table, min: 2 } });
+  const fixed = policy({ link_v2: { ...table, min: 2 } });
   if (!fixed) throw new Error("bad policy");
   fixed.failed();
   expect(Number(fixed.step.frames)).toBe(128);
@@ -33,7 +34,7 @@ test("only redundant notices in the same batch collapse, never across a heartbea
     const service = new Service(async () => new Response(
       '{}\n{"session":"n-a"}\n{"session":"n-a"}\n{"session":"n-b"}\n{}\n{"session":"n-b"}\n',
     ));
-    service.configure(enabled ? { link: table } : {});
+    service.configure(enabled ? { link_v2: table } : {});
     const rows = await Array.fromAsync(service.watch(new AbortController().signal));
     expect(rows).toEqual([null, "n-a", ...(enabled ? [] : ["n-a"]), "n-b", null, "n-b"]);
   }
@@ -43,22 +44,31 @@ test("a confirmed upload survives reconnect only in the same enabled page cache"
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
   if (!file) throw new Error("missing image");
   let reads = 0;
-  const cache = new Map<string, Blob>();
+  const cache = new Attachments();
   const connect = (on: boolean) => {
     const service = new Service(async (_, init) => {
       if (init.method === "PUT")
         return Response.json({ digest: file.part.digest, bytes: 3, media: file.media });
+      const headers = new Headers(init.headers);
+      if (headers.has("if-none-match")) {
+        expect(headers.get("matrix-session")).toBe("n-a");
+        return new Response(null, { status: 304, headers: { "content-type": file.media } });
+      }
       reads++;
       return new Response(file.bytes, { headers: { "content-type": file.media } });
     }, cache);
-    service.configure(on ? { link: table } : {});
+    service.configure(on ? { link_v2: table } : {});
     return service;
   };
-  expect(await connect(true).upload(file)).toBe(true);
-  expect((await connect(true).attachment(file.part))["data"]).toBe("AQID");
+  expect(await connect(true).upload("n-a", file)).toBe(true);
+  expect((await connect(true).attachment("n-a", file.part))["data"]).toBe("AQID");
   expect(reads).toBe(0);
-  await connect(false).attachment(file.part);
+  await connect(false).attachment("n-a", file.part);
   expect(reads).toBe(1);
+  await connect(true).attachment("n-b", file.part);
+  expect(reads).toBe(2);
+  cache.close();
+  await expect(connect(true).attachment("n-a", file.part)).rejects.toThrow("Signed out");
 });
 
 test("bad offers stay off, fixed limits only shrink the initial window", async () => {
@@ -70,7 +80,7 @@ test("bad offers stay off, fixed limits only shrink the initial window", async (
     return Response.json({ first: 0, last: 0, events: [] });
   });
   for (const link of [undefined, { ...table, min: 2, max: 0 }, { ...table, max: 0 }]) {
-    service.configure({ link });
+    service.configure({ link_v2: link });
     await service.transcript("n-a", {});
   }
   await service.transcript("n-a", { after: 0 });
@@ -84,8 +94,81 @@ test("failed writes are never retried by the policy", async () => {
     calls++;
     throw new Error("cut");
   });
-  service.configure({ link: table });
+  service.configure({ link_v2: table });
   const result = await service.command({ tag: "prompt", session: "n-a", operation: "once", text: "one" });
   expect(result.tag).toBe("unknown");
   expect(calls).toBe(1);
+});
+
+test("cached bytes need fresh permission and a matching whole digest", async () => {
+  const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+  if (!file) throw new Error("missing file");
+  for (const status of [401, 403, 404, 206, 200, 304]) {
+    const cache = new Attachments();
+    cache.remember("n-a", { ...file, bytes: new Uint8Array([3, 2, 1]) });
+    const service = new Service(async () => new Response(status === 304 ? null : new Uint8Array([2, 1]), {
+      status, headers: { "content-type": file.media },
+    }), cache);
+    service.configure({ link_v2: table });
+    await expect(service.attachment("n-a", file.part)).rejects.toThrow();
+  }
+});
+
+test("sign-out drops in-flight data and queued reads cannot repopulate storage", async () => {
+  const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+  if (!file) throw new Error("missing file");
+  const cache = new Attachments();
+  const pending = Promise.withResolvers<Response>();
+  let calls = 0;
+  const service = new Service(async () => {
+    calls++;
+    return pending.promise;
+  }, cache);
+  service.configure({ link_v2: table });
+  const reads = Promise.allSettled(Array.from({ length: 8 }, () => service.attachment("n-a", file.part)));
+  await Promise.resolve();
+  cache.close();
+  pending.resolve(new Response(file.bytes, { headers: { "content-type": file.media } }));
+  expect((await reads).every((r) => r.status === "rejected")).toBe(true);
+  expect(calls).toBe(4);
+  expect(() => cache.remember("n-a", file)).toThrow();
+  expect(new Attachments().read("n-a", file.part.digest)).toBeUndefined();
+});
+
+test("the page evicts at 32 objects or eight MiB", async () => {
+  const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+  if (!file) throw new Error("missing file");
+  const cache = new Attachments();
+  for (let i = 0; i <= 32; i++) cache.remember(String(i), file);
+  expect(cache.read("0", file.part.digest)).toBeUndefined();
+  expect(cache.read("1", file.part.digest)).toBeDefined();
+  cache.remember("large", { ...file, bytes: new Uint8Array(8388608) });
+  expect(cache.read("32", file.part.digest)).toBeUndefined();
+  expect(cache.read("large", file.part.digest)).toBeDefined();
+});
+
+test("no logging of request data in link, transport or transfer code", async () => {
+  for (const path of [
+    "link.ts", "service.ts", "uploads.ts",
+    "../crates/service/src/host/link.rs", "../crates/service/src/host/transfers.rs",
+    "../crates/service/src/join/transfer.rs", "../crates/service/src/join/uploads.rs",
+  ]) {
+    const source = await Bun.file(new URL(path, import.meta.url)).text();
+    expect(source).not.toMatch(/console\s*[.[]|\b(?:e?print(?:ln)?|dbg|trace|debug|info|warn|error)!\s*\(/);
+  }
+});
+
+test("busy refusal under the scoped offer never resubmits the prompt", async () => {
+  let posts = 0;
+  const line = new Matrix(new Service(async (_, init) => {
+    if (String(init.body).includes('"tag":"list"')) return Response.json({tag:"listing",sessions:[]});
+    posts++;
+    return Response.json({
+      tag:"error", field:"session", value:"n-one",
+      rule:"not accepted: session busy, retry with the same operation ID",
+    }, { status:409 });
+  }), undefined, 10000, 0);
+  await line.connect(() => {}, { link_v2: table });
+  await line.receive({type:"submit", session_id:"n-one", cmid:"once",text:"hello"});
+  expect(posts).toBe(1);
 });

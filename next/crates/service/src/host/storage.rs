@@ -359,7 +359,7 @@ fn choices(
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
     if let Some(bounds) = &cfg.link {
-        list["link"] = json!(super::link::table(bounds));
+        list["link_v2"] = json!(super::link::table(bounds));
     }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
@@ -645,6 +645,9 @@ pub(super) fn connect(
         if cfg.uploads {
             service = service.with_uploads();
         }
+        if cfg.link.is_some() {
+            service = service.with_link(&cfg.signin.owner)?;
+        }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
@@ -688,6 +691,9 @@ pub(super) fn connect(
     }
     if cfg.uploads {
         service = service.with_uploads();
+    }
+    if cfg.link.is_some() {
+        service = service.with_link(&cfg.signin.owner)?;
     }
     service.notices = notices;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {

@@ -54,25 +54,33 @@ const post = (body: unknown, patience = 15000): RequestInit => ({
 });
 
 import { policy, type Link } from "./link.ts";
-import { put, restore, remember } from "./uploads.ts";
+import { put, restore, Attachments } from "./uploads.ts";
 export class Service {
   #link: Link | undefined;
-  readonly #cache: Map<string, Blob>;
+  readonly #cache: Attachments;
 
   configure(offers: unknown): void {
     this.#link = policy(offers);
   }
 
-  async upload(item: Parameters<typeof put>[1]): ReturnType<typeof put> {
-    const accepted = await put(this.#call, item);
-    if (accepted && this.#link) remember(this.#cache, item);
-    return accepted;
+  get adaptive(): boolean {
+    return this.#link !== undefined;
   }
-  attachment(item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
-    return restore(this.#call, item, this.#link && this.#cache);
+  upload(session: string, item: Parameters<typeof put>[1]): ReturnType<typeof put> {
+    if (!this.#link) return put(this.#call, item);
+    return this.#cache.run(async () => {
+      const accepted = await put(this.#call, item, session);
+      if (accepted) this.#cache.remember(session, item);
+      return accepted;
+    });
+  }
+  attachment(session: string, item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
+    return this.#link
+      ? this.#cache.run(() => restore(this.#call, item, session, this.#cache))
+      : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Map<string, Blob> = new Map()) {
+  constructor(call: Call, cache: Attachments = new Attachments()) {
     this.#cache = cache;
     this.#call = call;
   }

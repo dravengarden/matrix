@@ -89,14 +89,14 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   return result;
 }
 
-export async function put(call: Call, { part, bytes, media }: Upload): Promise<boolean> {
+export async function put(call: Call, { part, bytes, media }: Upload, session?: string): Promise<boolean> {
   // The only repeat is the immutable PUT. Never advance on a missing receipt.
-  for (let n = 0; n < 2; n++) {
+  for (let n = 0; n < (session === undefined ? 2 : 1); n++) {
     try {
       const reply = await call(path(part.digest), {
         ...init(),
         method: "PUT",
-        headers: { "content-type": media },
+        headers: { "content-type": media, ...(session === undefined ? {} : { "matrix-session": session }) },
         body: bytes,
       });
       if (!reply.ok) {
@@ -117,30 +117,67 @@ export async function put(call: Call, { part, bytes, media }: Upload): Promise<b
   }
   return false;
 }
-// Page memory only. Never cache an unconfirmed PUT or an unchecked GET.
-export function remember(cache: Map<string, Blob>, item: Upload): void {
-  const { bytes, media, part } = item;
-  if (bytes.length === 0 || bytes.length > limit) return;
-  cache.delete(part.digest);
-  let size = bytes.length;
-  for (const blob of cache.values()) size += blob.size;
-  for (const [key, blob] of cache) {
-    if (size <= limit && cache.size < 32) break;
-    size -= blob.size;
-    cache.delete(key);
+// One instance per signed-in page. A closed instance cannot be repopulated
+// by a transfer that outlived sign-out.
+export class Attachments {
+  readonly #items = new Map<string, Blob>();
+  readonly #lanes: Promise<void>[] = Array.from({length: 4}, () => Promise.resolve());
+  #closed = false;
+
+  close(): void {
+    this.#closed = true;
+    this.#items.clear();
   }
-  cache.set(part.digest, new Blob([bytes], { type: media }));
+  check(): void {
+    if (this.#closed) throw new Error("Signed out");
+  }
+  read(session: string, digest: string): Blob | undefined {
+    this.check();
+    return this.#items.get(JSON.stringify([session, digest]));
+  }
+  run<T>(work: () => Promise<T>): Promise<T> {
+    const lane = this.#lanes.shift() ?? Promise.resolve();
+    const result = lane.then(() => {
+      this.check();
+      return work();
+    });
+    this.#lanes.push(result.then(() => {}, () => {}));
+    return result;
+  }
+  remember(session: string, { bytes, media, part }: Upload): void {
+    this.check();
+    if (bytes.length === 0 || bytes.length > limit) return;
+    const key = JSON.stringify([session, part.digest]);
+    this.#items.delete(key);
+    let size = bytes.length;
+    for (const blob of this.#items.values()) size += blob.size;
+    for (const [old, blob] of this.#items) {
+      if (size <= limit && this.#items.size < 32) break;
+      size -= blob.size;
+      this.#items.delete(old);
+    }
+    this.#items.set(key, new Blob([bytes], { type: media }));
+  }
 }
 
-export async function restore(call: Call, part: T_UploadPart, cache?: Map<string, Blob>): Promise<Json> {
-  const local = cache?.get(part.digest);
-  const reply = local ? new Response(local) : await call(path(part.digest), init());
-  if (!reply.ok) throw new Error("Attachment unavailable");
-  const bytes = new Uint8Array(await reply.arrayBuffer());
+export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments): Promise<Json> {
+  const local = cache?.read(session, part.digest);
+  const reply = await call(path(part.digest), cache ? {
+    ...init(),
+    headers: {
+      "matrix-session": session,
+      ...(local ? { "if-none-match": '"' + part.digest + '"' } : {}),
+    },
+  } : init());
+  const same = local !== undefined && reply.status === 304;
+  if (cache ? !same && reply.status !== 200 : !reply.ok)
+    throw new Error("Attachment unavailable");
+  const bytes = new Uint8Array(await (same ? local : reply).arrayBuffer());
   const mimeType = reply.headers.get("content-type");
   if (mimeType === null || bytes.length > limit || (await hash(bytes)) !== part.digest)
     throw new Error("Invalid attachment");
-  if (cache && !local) remember(cache, { part, bytes, media: mimeType });
+  cache?.check();
+  if (cache && !same) cache.remember(session, { part, bytes, media: mimeType });
   let str = "";
   for (let i = 0; i < bytes.length; i += 16384)
     str += String.fromCharCode(...bytes.subarray(i, i + 16384));

@@ -384,3 +384,6 @@ fn literal_digest_prompt_needs_no_upload_row() -> Result<()> {
     );
     Ok(())
 }
+
+#[path = "link_tests.rs"]
+mod link_tests;

@@ -31,9 +31,6 @@ fn media_ok(media: &str) -> bool {
             })
         })
 }
-fn person(identity: Option<Extension<Caller>>) -> bool {
-    matches!(identity,Some(Extension(Caller::Person{subject})) if !subject.trim().is_empty())
-}
 fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
     let (media, bytes): (String, Vec<u8>) = tx.query_row(
         "SELECT media,data FROM service_uploads WHERE digest=?",
@@ -47,36 +44,41 @@ fn read(tx: &Transaction<'_>, id: &str) -> Result<(String, Vec<u8>)> {
     Ok((media, bytes))
 }
 async fn put(
-    State(db): State<Journal>,
+    State(service): State<Joined>,
     identity: Option<Extension<Caller>>,
+    slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Json<UploadReceipt>, StatusCode> {
-    if !person(identity) {
-        return Err(StatusCode::FORBIDDEN);
-    }
-    let media = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|h| h.to_str().ok())
-        .filter(|v| media_ok(v))
-        .ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?
-        .to_owned();
     let bytes = body.len() as u64;
     tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let scope = service.transfer_header(identity.as_ref().map(|x| &x.0), &headers)?;
+        let media = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|h| h.to_str().ok())
+            .filter(|v| media_ok(v))
+            .ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?
+            .to_owned();
         if body.is_empty() || digest(&body) != id {
             return Err(StatusCode::UNPROCESSABLE_ENTITY);
         }
-        db.write_with(|tx| {
-            tx.execute(
-                "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
-                (&id, &media, body.as_ref()),
-            )?;
-            let stored = read(tx, &id)?;
-            ensure!(stored.0 == media && stored.1 == body, "upload conflict");
-            Ok(())
-        })
-        .map_err(|_| StatusCode::CONFLICT)?;
+        service
+            .db
+            .write_with(|tx| {
+                tx.execute(
+                    "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
+                    (&id, &media, body.as_ref()),
+                )?;
+                let stored = read(tx, &id)?;
+                ensure!(stored.0 == media && stored.1 == body, "upload conflict");
+                if let Some(scope) = scope {
+                    scope.bind(tx, &id, bytes)?;
+                }
+                Ok(())
+            })
+            .map_err(|_| StatusCode::CONFLICT)?;
         Ok(Json(UploadReceipt {
             digest: id,
             bytes,
@@ -87,17 +89,41 @@ async fn put(
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
 }
 async fn fetch(
-    State(db): State<Journal>,
+    State(service): State<Joined>,
     identity: Option<Extension<Caller>>,
+    slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     Path(id): Path<String>,
+    headers: HeaderMap,
 ) -> Result<Reply, StatusCode> {
-    if !person(identity) {
-        return Err(StatusCode::FORBIDDEN);
+    let cached = service.link_owner.is_some()
+        && headers
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|v| v.as_bytes() == format!("\"{id}\"").as_bytes());
+    let (media, data) = tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let scope = service.transfer_header(identity.as_ref().map(|x| &x.0), &headers)?;
+        service
+            .db
+            .read_with(|tx| {
+                if let Some(scope) = &scope {
+                    scope.require(tx, &id)?;
+                }
+                read(tx, &id)
+            })
+            .map_err(|_| StatusCode::NOT_FOUND)
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    if cached {
+        return Ok((
+            StatusCode::NOT_MODIFIED,
+            [
+                (header::CACHE_CONTROL, "private, no-store"),
+                (header::CONTENT_TYPE, media.as_str()),
+            ],
+        )
+            .into_response());
     }
-    let (media, data) = tokio::task::spawn_blocking(move || db.read_with(|tx| read(tx, &id)))
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .map_err(|_| StatusCode::NOT_FOUND)?;
     Ok((
         [
             (header::CONTENT_TYPE, media.as_str()),
@@ -189,6 +215,13 @@ impl More {
     }
 }
 impl Joined {
+    pub(crate) fn with_link(mut self, owner: &str) -> Result<Self> {
+        if self.uploads && !self.db.needs_review() {
+            self.db.write_with(transfer::install)?;
+        }
+        self.link_owner = Some(owner.into());
+        Ok(self)
+    }
     pub fn with_uploads(mut self) -> Self {
         self.uploads = true;
         self
@@ -200,7 +233,7 @@ impl Joined {
         Router::new()
             .route("/v1/uploads/{digest}", get(fetch).put(put))
             .layer(DefaultBodyLimit::max(LIMIT))
-            .with_state(self.db.clone())
+            .with_state(self.clone())
     }
     pub(super) fn prepare_more(&self, caller: &Principal, r: &Request) -> Result<Option<More>> {
         let (text, content) = match r {
@@ -222,8 +255,25 @@ impl Joined {
             text: text.to_owned(),
             content,
         };
+        let scope = match caller {
+            Principal::Person(subject) if self.link_owner.is_some() && more.content.is_some() => {
+                let (_, session) = r.key().context("missing session")?;
+                Some(
+                    self.transfer(subject, session)
+                        .context("not accepted: inaccessible attachment")?,
+                )
+            }
+            _ => None,
+        };
         self.db
-            .read_with(|tx| more.blocks(tx))
+            .read_with(|tx| {
+                if let Some(scope) = &scope {
+                    for part in more.content.iter().flatten() {
+                        scope.require(tx, &part.digest)?;
+                    }
+                }
+                more.blocks(tx)
+            })
             .context("not accepted: invalid, missing or oversized attachment")?;
         Ok(Some(more))
     }

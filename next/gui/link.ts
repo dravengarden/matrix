@@ -3,8 +3,8 @@ import {
 } from "../crates/service/contract.generated.ts";
 
 export function policy(offers: unknown): Link | undefined {
-  if (!record(offers) || !("link" in offers)) return undefined;
-  const table = decodeLinkTable(offers["link"]);
+  if (!record(offers) || !("link_v2" in offers)) return undefined;
+  const table = decodeLinkTable(offers["link_v2"]);
   return table instanceof Refusal || table.min > table.max ? undefined : new Link(table);
 }
 
