@@ -459,9 +459,25 @@ impl Joined {
         }
         if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
             && self.person_only(&reg.provider, Some(&reg.digest))
-            && !self
-                .db
-                .read_with(|tx| machine::person_command(tx, session, &pending.item))?
+            && !self.db.read_with(|tx| {
+                // The create command already owns the start. Its first prompt
+                // can belong to the worker-ready event in the dispatch ledger.
+                // Check the original command recorded for this exact write.
+                if effect.kind == "write_prompt" {
+                    use rusqlite::OptionalExtension;
+                    let command: Option<String> = tx
+                        .query_row(
+                            "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                            (session, &effect.effect_id),
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    let Some(id) = command else { return Ok(false) };
+                    machine::person_command(tx, session, &id)
+                } else {
+                    machine::person_command(tx, session, &pending.item)
+                }
+            })?
         {
             return Ok(None);
         }
