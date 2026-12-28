@@ -112,10 +112,17 @@ impl Joined {
         let turn = self.db.read(&actor, None)?.context("missing session")?;
         let state: Value = serde_json::from_str(&turn.proposal.state)?;
         let c = &state["cursor"];
+        // After a stop only a person's next prompt starts the worker again.
+        // Until then it must not keep a place that another session waits for.
+        let rests = pressure
+            && state["paused_by_stop"] == true
+            && c["stop_id"].is_null()
+            && c["queue"] == json!([]);
         ensure!(
             c["phase"] == "ready"
                 && c["current"].is_null()
                 && (trashed
+                    || rests
                     || (c["stopped"] != true && (c["queue"] == json!([]) || self.parked(s)?)))
                 && state["decisions"] == json!([]),
             "session busy"

@@ -255,6 +255,8 @@ A hold for one usage group closes only the models of that group. A prompt sent
 during a hold waits in the queue without keeping the worker's place. A prompt
 that was queued while the refused turn still ran keeps the place until the
 hold is released, the model is changed or the session is stopped.
+A stopped session gives its place to one that waits and starts again with the
+next prompt of a person.
 Removing the entries is possible until the first confirmed checkout. After
 that `service --check-call-rollback` refuses.
 
