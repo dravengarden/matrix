@@ -4,6 +4,8 @@ import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
   decodeMoveDraft,
+  decodeTimeDraft,
+  decodeStored,
   decodeNotice,
   decodeTranscript,
   decodeFiles,
@@ -65,6 +67,17 @@ export class Service {
   readonly #call: Call;
   constructor(call: Call) {
     this.#call = call;
+  }
+
+  async timeDraft(raw: unknown): Promise<Answer> {
+    const q = decodeTimeDraft(raw);
+    if (q instanceof Refusal) return { tag: "refused", reason: "Invalid draft or time." };
+    const response = await this.#call("/v1/drafts/time", post(q));
+    if (response.status === 409) return { tag: "refused", reason: "Cannot schedule this draft. Check the session and the draft." };
+    if (!response.ok) return { tag: "unknown" };
+    const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
+    return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation
+      ? { tag: "ok", response: receipt } : { tag: "unknown" };
   }
 
   async moveDraft(raw: unknown): Promise<boolean> {

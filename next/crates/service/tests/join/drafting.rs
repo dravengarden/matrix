@@ -272,3 +272,42 @@ async fn moving_survives_restart_and_rejects_stale_edits() -> Result<()> {
     );
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let set = |id: &str, time: u64| json!({"session":"n-a","operation":id,"text":id,"schedule":{"delivery":"back","fire_at_ms":time}});
+    async fn post(host: &Process, q: Value) -> Result<u16> {
+        Ok(host
+            .request(
+                "/v1/drafts/time",
+                Some(&q.to_string()),
+                &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+            )
+            .await?
+            .0)
+    }
+    let later = Time.now().day_ms + 60000;
+    assert_eq!(post(&l.host, set("park", later)).await?, 200);
+    assert_eq!(drafts(&l).await?[0]["schedule"]["fire_at_ms"], later);
+    assert_eq!(
+        post(
+            &l.host,
+            json!({"session":"n-a","operation":"cancel","draft":mark("park",1)})
+        )
+        .await?,
+        200
+    );
+    let once = set("due", Time.now().day_ms + 500);
+    assert_eq!(post(&l.host, once.clone()).await?, 200);
+    kill_host(&mut l, true, 3).await?;
+    tokio::time::sleep(Duration::from_millis(1700)).await;
+    assert_eq!(post(&l.host, once).await?, 200);
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"park","revision":2,"text":"park"}])
+    );
+    assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
+    l.host.stop().await
+}

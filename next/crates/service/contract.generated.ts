@@ -1,7 +1,25 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_DraftMark, decodeDraftMark, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_FolderFile, decodeFolderFile, type T_FolderRemove, decodeFolderRemove, type T_SortSessions, decodeSortSessions, type T_SortRows, decodeSortRows, newer, type T_Id, decodeId, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_DraftMark, decodeDraftMark, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
+
+export type T_FolderChange = T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;
+
+export function decodeFolderChange(raw: unknown): T_FolderChange | Refusal {
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "create": return decodeFolderCreate(raw);
+    case "rename": return decodeFolderRename(raw);
+    case "move": return decodeFolderMove(raw);
+    case "sort": return decodeFolderSort(raw);
+    case "bind": return decodeFolderBind(raw);
+    case "file": return decodeFolderFile(raw);
+    case "remove": return decodeFolderRemove(raw);
+    case "sort_sessions": return decodeSortSessions(raw);
+    case "sort_rows": return decodeSortRows(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
+}
 
 export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
 
@@ -310,6 +328,29 @@ export function decodeSideReply(raw: unknown): T_SideReply | Refusal {
   const v_answer = Object.hasOwn(raw, "answer") ? decodePromptText(raw["answer"]) : undefined;
   if (v_answer instanceof Refusal) return v_answer.at("answer");
   return { state: v_state, ...(v_worker === undefined ? {} : { worker: v_worker }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_question === undefined ? {} : { question: v_question }), ...(v_answer === undefined ? {} : { answer: v_answer }) };
+}
+
+export type T_TimeDraft = { readonly operation: T_Id; readonly session: T_Id; readonly draft?: T_DraftMark; readonly text?: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
+
+export function decodeTimeDraft(raw: unknown): T_TimeDraft | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation", "session", "draft", "text", "content", "schedule"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  const v_draft = Object.hasOwn(raw, "draft") ? decodeDraftMark(raw["draft"]) : undefined;
+  if (v_draft instanceof Refusal) return v_draft.at("draft");
+  const v_text = Object.hasOwn(raw, "text") ? decodePromptText(raw["text"]) : undefined;
+  if (v_text instanceof Refusal) return v_text.at("text");
+  const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
+  if (v_content instanceof Refusal) return v_content.at("content");
+  const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
+  if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
+  return { operation: v_operation, session: v_session, ...(v_draft === undefined ? {} : { draft: v_draft }), ...(v_text === undefined ? {} : { text: v_text }), ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
 }
 
 export type T_Transcript = { readonly events: T_Events; readonly first: T_Count; readonly last: T_Count };

@@ -291,3 +291,30 @@ test("move_draft uses the displayed revision and refreshes both queues", async (
   expect(loaded).toContain(session);
   expect(loaded).toContain("n-main");
 });
+
+test("a scheduled draft has its own offer and confirms the original operation", async () => {
+  const sent: Json[] = [];
+  const messages: Json[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    const body: unknown = JSON.parse(String(init.body));
+    if (!record(body)) throw new Error("object");
+    if (path === "/v1/drafts/time") {
+      sent.push(body);
+      return Response.json({ tag: "stored", operation: body["operation"], session });
+    }
+    if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (body["tag"] === "history") return Response.json({ tag: "record", summary: { ...summary, drafts: 1 }, items: [] });
+    return Response.json({ tag: "drafts", session, items: [{ id: "d", revision: 1, text: "body", schedule }] });
+  }));
+  const schedule = { fire_at_ms: 1234567890000, delivery: "front" };
+  const create = { type: "schedule_draft", session_id: session, cmid: "d", text: "body", ...schedule };
+  await line.connect(() => {}, { drafts: true });
+  await line.receive(create);
+  expect(sent).toHaveLength(0);
+  await line.connect((m) => messages.push(m), { drafts: true, schedule_draft: true });
+  await line.receive(create);
+  expect(sent).toEqual([{ session, operation: "d", text: "body", schedule }]);
+  expect(messages.at(-1)).toMatchObject({ confirmed: ["d"], value: { drafts: [{ schedule }] } });
+  await line.receive({ type: "unschedule_draft", session_id: session, id: "d" });
+  expect(sent[1]).toMatchObject({ session, draft: { id: "d", revision: 1 } });
+});

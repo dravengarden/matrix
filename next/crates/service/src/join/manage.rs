@@ -20,6 +20,7 @@ pub(crate) struct Offers {
     pub send_first: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
+    pub schedule_draft: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
     /// The commands a worker names.

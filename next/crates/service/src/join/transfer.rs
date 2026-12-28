@@ -21,6 +21,7 @@ impl Joined {
                 && self.owns_session(who, to),
             "unavailable"
         );
+        let target = self.registration(to)?;
         let encoded = serde_json::to_vec(&q)?;
         self.db.write_with(|tx| {
             let prior = tx.query_row("SELECT request FROM draft_moves WHERE session=? AND operation=?",
@@ -35,7 +36,7 @@ impl Joined {
                 "SELECT body FROM service_drafts WHERE session=? AND id=? AND revision=?",
                 (from,id,q.draft.revision), |r| r.get(0))?;
             let body: uploads::More = serde_json::from_slice(&bytes)?;
-            drafts::take(tx,from,&q.draft)?;
+
             // A return to a former session must advance its revision too.
             // Never overwrite another live draft, or revive a sent one.
             let previous: Option<u64> = tx.query_row(
@@ -49,6 +50,14 @@ impl Joined {
                 ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
                     (to,command(id)), |r| r.get::<_,bool>(0))?, "identity conflict");
             }
+            if timers::timed(tx,from,&q.draft)? {
+                ensure!(self.offers.schedule_draft,"scheduling unavailable");
+                timers::permitted(self,&target)?;
+                self.check_text(&target,&body.text)?;
+                tx.execute("UPDATE draft_timers SET session=?,revision=?,account=? WHERE session=? AND id=?",
+                    (to,previous.unwrap_or(0)+1,target.account().unwrap_or(&self.original),from,id))?;
+            }
+            drafts::take(tx,from,&q.draft)?;
             drafts::keep(tx,to,id,&body)?;
             tx.execute("UPDATE service_drafts SET revision=? WHERE session=? AND id=?",
                 (previous.unwrap_or(0)+1,to,id))?;

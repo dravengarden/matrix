@@ -46,12 +46,15 @@ alias SaveDraftTag = "save_draft";
 // One state of one draft. Another device cannot replace or send it unseen.
 model DraftMark { id: Id; revision: Count; }
 model MoveDraft { session: Id; to_session: Id; draft: DraftMark; operation: Id; }
+enum DraftDelivery { back, front }
+model DraftSchedule { fire_at_ms: Count; delivery: DraftDelivery; }
+model TimeDraft { operation: Id; session: Id; draft?: DraftMark; text?: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 model SaveDraft { tag: SaveDraftTag; operation: Id; session: Id; text: PromptText; content?: Attachments; draft?: DraftMark; }
 alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
 model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; }
-model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; }
+model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
