@@ -428,7 +428,17 @@ impl World {
 
     fn sessions(&self) -> usize {
         let dir = self.dir.path().join("state/persons");
-        fs::read_dir(dir).unwrap().count()
+        fs::read_dir(dir)
+            .unwrap()
+            .filter(|entry| {
+                !entry
+                    .as_ref()
+                    .unwrap()
+                    .file_name()
+                    .as_encoded_bytes()
+                    .starts_with(b".")
+            })
+            .count()
     }
 
     fn token_requests(&self) -> usize {
@@ -1277,6 +1287,8 @@ fn dd1_single_origin_outer_guard_requires_host() {
     );
 }
 
+mod revocation;
+
 #[tokio::test]
 async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
     let w = World::new();
@@ -1313,6 +1325,7 @@ async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
     assert_eq!(end(ask(&current)).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(w.sessions(), 0);
     assert_eq!(w.who(ask(&old)), Err(Refusal::BadCredential));
+    w.pass(1); // Cardea approval must be strictly later than the cutoff.
     let later = w.sign_in().await;
     assert_ne!(end(ask(&current)).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(w.who(ask(&later)), owner());
@@ -1399,5 +1412,50 @@ async fn browser_inventory_is_private_scoped_and_expires() {
             .unwrap()
             .len(),
         1
+    );
+}
+
+#[tokio::test]
+async fn only_the_recent_browser_can_widen_an_edit() {
+    let w = World::new();
+    let old = w.sign_in().await;
+    w.pass(300);
+    let current = w.sign_in().await;
+    let Who::Person { subject } = owner().unwrap() else {
+        panic!()
+    };
+    let headers = |token: &str| Ask::default().session(token).origin(ORIGIN).headers();
+    let check = |token: &str, name: &str| {
+        w.signin
+            .browser_edit(&headers(token), name, |recent| recent())
+    };
+    assert_eq!(check(&old, &subject), Ok(false));
+    assert_eq!(check(&current, &subject), Ok(true));
+    assert_eq!(check(&current, "other"), Err(StatusCode::FORBIDDEN));
+    w.signin
+        .browser_edit(&headers(&current), &subject, |recent| {
+            w.pass(299);
+            assert!(recent());
+            w.pass(1);
+            assert!(!recent());
+        })
+        .unwrap();
+}
+
+#[tokio::test]
+async fn extension_proof_is_the_same_recent_browser_as_global_logout() {
+    let w = World::new();
+    let cookie = w.sign_in().await;
+    let ask = || Ask::default().session(&cookie).origin(ORIGIN).headers();
+    assert_eq!(w.signin.recent_browser(&ask()), Ok(w.issuer.now() + 300));
+    assert_eq!(
+        w.signin
+            .recent_browser(&Ask::default().session(&cookie).headers()),
+        Err(StatusCode::FORBIDDEN)
+    );
+    w.pass(300);
+    assert_eq!(
+        w.signin.recent_browser(&ask()),
+        Err(StatusCode::PRECONDITION_REQUIRED)
     );
 }

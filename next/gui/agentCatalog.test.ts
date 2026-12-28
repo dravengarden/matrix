@@ -84,3 +84,20 @@ test("a fixed Agent rejects edits locally and leaves placement to the form", asy
   expect((await ask("/api/agents/service%3Acodex%3Aa/archive"))?.status).toBe(409);
   expect(await ask("/api/agents/placement")).toBeUndefined();
 });
+
+test("review presets and the tier table are published together", () => {
+  const preset = { id: "astra-6-3-medium", is_default: true };
+  const table = {
+    providers: { codex: { routine: { auto: [{ family: "gpt-6.3-astra" }] } } },
+    costs: {},
+    evidence: "Matrix Skills",
+  };
+  const tools = agentTools({
+    ...sample,
+    automatic_review: { presets: { codex: [preset] }, review_routing: table },
+  });
+  expect(tools?.["catalog"]).toEqual({
+    call_targets: [{ agent: "codex", presets: [preset] }],
+    review_routing: table,
+  });
+});

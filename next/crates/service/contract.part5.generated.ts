@@ -1,7 +1,63 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, array, type T_PinMeta, decodePinMeta, record, refusal, newer, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText, type T_Detail, decodeDetail, brand, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, array, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText, brand, type T_DefaultField, decodeDefaultField, type T_DefaultText, decodeDefaultText } from "./contract.part4.generated.ts";
 
+
+export type T_DiffAsk = { readonly session: T_Id; readonly path: T_FileName; readonly old?: T_FileName; readonly base: T_CallFlag; readonly context: T_Count; readonly whitespace: T_CallFlag };
+
+export function decodeDiffAsk(raw: unknown): T_DiffAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "path", "old", "base", "context", "whitespace"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "path")) return new Refusal("path", "required");
+  const v_path = decodeFileName(raw["path"]);
+  if (v_path instanceof Refusal) return v_path.at("path");
+  const v_old = Object.hasOwn(raw, "old") ? decodeFileName(raw["old"]) : undefined;
+  if (v_old instanceof Refusal) return v_old.at("old");
+  if (!Object.hasOwn(raw, "base")) return new Refusal("base", "required");
+  const v_base = decodeCallFlag(raw["base"]);
+  if (v_base instanceof Refusal) return v_base.at("base");
+  if (!Object.hasOwn(raw, "context")) return new Refusal("context", "required");
+  const v_context = decodeCount(raw["context"]);
+  if (v_context instanceof Refusal) return v_context.at("context");
+  if (!Object.hasOwn(raw, "whitespace")) return new Refusal("whitespace", "required");
+  const v_whitespace = decodeCallFlag(raw["whitespace"]);
+  if (v_whitespace instanceof Refusal) return v_whitespace.at("whitespace");
+  return { session: v_session, path: v_path, ...(v_old === undefined ? {} : { old: v_old }), base: v_base, context: v_context, whitespace: v_whitespace };
+}
+
+export type T_PinMeta = { readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };
+
+export function decodePinMeta(raw: unknown): T_PinMeta | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "session", "first", "last", "digest", "title", "created"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "first")) return new Refusal("first", "required");
+  const v_first = decodeCount(raw["first"]);
+  if (v_first instanceof Refusal) return v_first.at("first");
+  if (!Object.hasOwn(raw, "last")) return new Refusal("last", "required");
+  const v_last = decodeCount(raw["last"]);
+  if (v_last instanceof Refusal) return v_last.at("last");
+  if (!Object.hasOwn(raw, "digest")) return new Refusal("digest", "required");
+  const v_digest = decodeUploadDigest(raw["digest"]);
+  if (v_digest instanceof Refusal) return v_digest.at("digest");
+  if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
+  const v_title = decodeDetail(raw["title"]);
+  if (v_title instanceof Refusal) return v_title.at("title");
+  if (!Object.hasOwn(raw, "created")) return new Refusal("created", "required");
+  const v_created = decodeCount(raw["created"]);
+  if (v_created instanceof Refusal) return v_created.at("created");
+  return { id: v_id, session: v_session, first: v_first, last: v_last, digest: v_digest, title: v_title, created: v_created };
+}
 
 export type T_PinRows = readonly T_PinMeta[];
 
@@ -734,50 +790,4 @@ export function decodeFolderIds(raw: unknown): T_FolderIds | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_FolderSort = { readonly tag: T_FolderSortTag; readonly parent?: T_Id; readonly order: T_FolderIds };
-
-export function decodeFolderSort(raw: unknown): T_FolderSort | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "parent", "order"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderSortTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
-  if (v_parent instanceof Refusal) return v_parent.at("parent");
-  if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
-  const v_order = decodeFolderIds(raw["order"]);
-  if (v_order instanceof Refusal) return v_order.at("order");
-  return { tag: v_tag, ...(v_parent === undefined ? {} : { parent: v_parent }), order: v_order };
-}
-
-export type T_FolderBindTag = "bind";
-
-export function decodeFolderBindTag(raw: unknown): T_FolderBindTag | Refusal {
-  return raw === "bind" ? raw : refusal;
-}
-
-export type T_FolderBind = { readonly tag: T_FolderBindTag; readonly id: T_Id; readonly project?: T_FolderProject };
-
-export function decodeFolderBind(raw: unknown): T_FolderBind | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "id", "project"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderBindTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  const v_project = Object.hasOwn(raw, "project") ? decodeFolderProject(raw["project"]) : undefined;
-  if (v_project instanceof Refusal) return v_project.at("project");
-  return { tag: v_tag, id: v_id, ...(v_project === undefined ? {} : { project: v_project }) };
-}
-
-export type T_FolderFileTag = "file";
-
-export function decodeFolderFileTag(raw: unknown): T_FolderFileTag | Refusal {
-  return raw === "file" ? raw : refusal;
 }

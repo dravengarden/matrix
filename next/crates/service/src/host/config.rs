@@ -15,6 +15,8 @@ use std::{
 pub struct Config {
     pub(super) link: Option<crate::generated::LinkBounds>,
     #[serde(default)]
+    pub(super) extension_catalog: Vec<super::extension::Pin>,
+    #[serde(default)]
     pub(super) uploads: bool,
     #[serde(default)]
     pub(super) pi_openai: bool,
@@ -79,6 +81,12 @@ pub struct Config {
     pub(super) checkpoint: bool,
     #[serde(default)]
     pub(super) delivery_steer: bool,
+    #[serde(default)]
+    pub(super) automatic_updates: bool,
+    #[serde(default)]
+    pub(super) session_memory: bool,
+    #[serde(default)]
+    pub(super) memory_home: Option<String>,
     #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
@@ -154,6 +162,10 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_agents: bool,
     #[serde(default)]
+    pub(super) agent_profiles: bool,
+    #[serde(default)]
+    pub(super) review_routing: bool,
+    #[serde(default)]
     pub(super) settings_integration: bool,
     pub(super) settings_translation: Option<super::translation::Settings>,
     #[serde(default)]
@@ -168,6 +180,8 @@ pub struct Config {
     pub(super) session_login: bool,
     #[serde(default)]
     pub(super) session_tools: bool,
+    #[serde(default)]
+    pub(super) session_tiers: bool,
     #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
@@ -186,6 +200,9 @@ pub struct Config {
     /// Machines whose program also shows changes. It needs Git there.
     #[serde(default)]
     pub(super) change_view: BTreeSet<String>,
+    /// Machines with the isolated check runner installed.
+    #[serde(default)]
+    pub(super) project_checks: BTreeSet<String>,
     /// Machines with a checkout reader that supports commit history.
     #[serde(default)]
     pub(super) repository_view: BTreeSet<String>,
@@ -301,6 +318,7 @@ impl Config {
             selection: self.selection_review.clone(),
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
+            project_checks: self.project_checks.clone(),
             repository: self.repository_view.clone(),
             worktrees: self.worktree_view.clone(),
         }
@@ -389,6 +407,19 @@ impl Config {
             "invalid Machine floor placement"
         );
         anthropic_machine(&cfg.floors)?;
+        ensure!(
+            !cfg.session_tiers || (cfg.tools_enabled() && cfg.session_options),
+            "session tiers require tools and worker options"
+        );
+        ensure!(
+            !cfg.session_memory
+                || (cfg.tools_enabled()
+                    && cfg
+                        .memory_home
+                        .as_ref()
+                        .is_some_and(|h| cfg.machines.contains_key(h))),
+            "memory needs tools and a configured home Machine"
+        );
         for (id, token) in &cfg.machines {
             ensure!(
                 crate::id("machine", id).is_ok() && digest(token) && used.insert(token),
@@ -399,6 +430,7 @@ impl Config {
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
                 .chain(&cfg.change_view)
+                .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)
                 .all(|id| cfg.machines.contains_key(id)),

@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
@@ -15,8 +16,10 @@ mod observations;
 mod paid_models;
 mod pins;
 mod placement;
+pub(crate) mod profiles;
 pub(crate) mod project;
 pub mod return_check;
+pub(crate) mod route_review;
 mod session_tools;
 mod side;
 pub(crate) mod skills;
@@ -27,6 +30,7 @@ mod again;
 mod answers;
 mod anyway;
 mod body;
+mod check_policy;
 mod commands;
 mod dismiss;
 mod dispatch;
@@ -53,9 +57,11 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+mod automatic;
 mod clearing;
 mod draft_move;
 mod drafts;
+pub(crate) mod memory;
 mod pausing;
 mod provider_update;
 mod queue;
@@ -115,7 +121,10 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    pub(crate) review_routing: bool,
+    pub(crate) agent_profiles: bool,
     pub(crate) settings_agents: bool,
+    pub(crate) session_tiers: bool,
     pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
@@ -125,6 +134,8 @@ pub struct Joined {
     access_modes: bool,
     offers: manage::Offers,
     pub(crate) installed_update: Option<(String, String)>,
+    pub(crate) auto_machine: Option<String>,
+    pub(crate) memory: Option<Arc<memory::Memory>>,
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
@@ -197,6 +208,7 @@ fn command(id: &str) -> String {
 #[derive(Clone)]
 struct Intake {
     sources: LinkedSources,
+    profile: Option<AgentRef>,
     more: Option<uploads::More>,
     draft: Option<DraftMark>,
     answer: Option<String>,
@@ -217,6 +229,10 @@ struct Intake {
 }
 
 impl Joined {
+    pub(crate) fn with_profiles(mut self, on: bool) -> Self {
+        self.agent_profiles = on;
+        self
+    }
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
@@ -245,7 +261,10 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            review_routing: false,
+            agent_profiles: false,
             settings_agents: false,
+            session_tiers: false,
             settings_integration: false,
             roots: Default::default(),
             projects: None,
@@ -255,6 +274,8 @@ impl Joined {
             access_modes: false,
             offers: Default::default(),
             installed_update: None,
+            auto_machine: None,
+            memory: None,
             steering: false,
             uploads: false,
             link_owner: None,
@@ -401,6 +422,8 @@ impl Joined {
             (!command.create || self.registration(session)?.scope == command.registration.scope)
                 && (!command.create
                     || self.db.read_with(|tx| linked::ids(tx, session))? == command.sources)
+                && (!command.create
+                    || self.db.read_with(|tx| profiles::binding(tx, session))? == command.profile)
                 && previous.input == command.input
                 && self
                     .db
@@ -672,11 +695,24 @@ impl Joined {
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
-        let initial = if let Request::Create(c) = request {
-            self.creation_options(&caller, reg, c)?
+        let mut initial = if let Request::Create(c) = request {
+            let mut initial = self.creation_options(&caller, reg, c)?;
+            if let Some(preset) = call.as_ref().and_then(|r| r.preset) {
+                ensure!(
+                    self.session_options
+                        && self.provider_kinds.get(&reg.digest) == Some(&preset.kind()),
+                    "target worker unavailable"
+                );
+                preset.apply(&mut initial);
+            }
+            initial
         } else {
             Default::default()
         };
+        if create && let Some(route) = call.as_ref().and_then(|c| c.review.as_ref()) {
+            ensure!(self.session_options, "review options unavailable");
+            route.apply(&mut initial);
+        }
         // A deferred write has a durable NotWritten proof. Re-submit the
         // same prompt under a fresh internal input, retaining one receipt.
         let mut input_id = command(op);
@@ -700,6 +736,16 @@ impl Joined {
                     c.sources.clone().unwrap_or_default()
                 }
                 _ => vec![],
+            },
+            profile: match request {
+                Request::Create(c) if c.agent.is_some() => {
+                    ensure!(
+                        self.agent_profiles && caller.signed_in(),
+                        "not accepted: agent unavailable"
+                    );
+                    c.agent.clone()
+                }
+                _ => None,
             },
             more,
             draft: match request {

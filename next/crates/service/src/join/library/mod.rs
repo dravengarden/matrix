@@ -312,9 +312,12 @@ async fn run(
         if matches!(q, Action::Change(_) | Action::Purge(_)) {
             ensure!(!service.db.needs_review(), "review required");
         }
+        // Edits and history eviction can free pages long before a purge.
         let reply = match q {
-            Action::Change(m) => service.db.write_with(|tx| mutate(tx, &subject, m, now))?,
-            Action::Purge(p) => service.db.write_with(|tx| purge(tx, &subject, p))?,
+            Action::Change(m) => service
+                .db
+                .secure_write_with(|tx| mutate(tx, &subject, m, now))?,
+            Action::Purge(p) => service.db.secure_write_with(|tx| purge(tx, &subject, p))?,
             other => return service.db.read_with(|tx| read(tx, &subject, other)),
         };
         if reply.0.is_success() {

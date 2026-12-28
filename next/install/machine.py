@@ -78,6 +78,7 @@ if floor is not None:
     args.append("--machine-floor=" + floor)
 files = os.environ.get("NEXT_FILES")
 if files:
+    env["MATRIX_CHECK_BROKER"] = f"{runtime}/matrix-next-01/broker.sock"
     if not Path(files).is_absolute() or not os.access(files, os.X_OK):
         refuse("missing file search program")
     # The resident starts and restarts the program it finds under this name.

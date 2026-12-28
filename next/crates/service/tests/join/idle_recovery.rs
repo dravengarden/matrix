@@ -1,5 +1,5 @@
 use super::*;
-async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec<Value>> {
+pub(in crate::websocket) async fn frames(ws: &mut Socket, ms: u64) -> Result<Vec<Value>> {
     let end = tokio::time::Instant::now() + Duration::from_millis(ms);
     let mut out = vec![];
     while let Ok(f) = tokio::time::timeout_at(end, read(ws)).await {

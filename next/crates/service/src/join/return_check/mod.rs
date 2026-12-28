@@ -58,6 +58,7 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
         session_push::SCHEMA,
         crate::execution::SCHEMA,
         crate::host::ROUTES_SCHEMA,
+        crate::host::extension::SCHEMA,
         crate::host::UPGRADE_SCHEMA,
     ] {
         expected.execute_batch(installer)?;

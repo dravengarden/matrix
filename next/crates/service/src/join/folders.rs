@@ -324,7 +324,7 @@ impl Joined {
             .iter()
             .map(|byte| format!("{byte:02x}"))
             .collect();
-        let now = self.db.write_with(|tx| {
+        let change = |tx: &Transaction<'_>| {
             let prior: Option<String> = tx
                 .query_row(
                     "SELECT intent FROM service_folder_ops WHERE operation=?",
@@ -345,7 +345,13 @@ impl Joined {
                 )?;
             }
             read(tx, &self.offers)
-        })?;
+        };
+        // Removing a shared folder rewrites the drafts filed under it.
+        let now = if matches!(q.change, FolderChange::FolderRemove(_)) {
+            self.db.secure_write_with(change)?
+        } else {
+            self.db.write_with(change)?
+        };
         // Names no session: every open page reads its list again.
         self.changed("");
         Ok(now)

@@ -4,7 +4,9 @@ mod activity;
 mod call_stop;
 mod calls;
 mod checkout;
+mod checks;
 mod config;
+pub(crate) mod extension;
 mod files;
 mod folders;
 mod link;
@@ -87,7 +89,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let (service, peers, account) =
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
     let notifications = if let Some(sender) = push {
-        let routes = push::routes(sender.clone(), cfg.notification_choices);
+        let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
         tokio::spawn(sender.run(stop.clone()));
         routes
     } else {
@@ -97,25 +99,14 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let mut browser_end = Router::new();
     if cfg.settings_sign_out_all && !db.needs_review() {
         let journal = db.clone();
-        browser_end = auth.all_browsers(move || {
-            journal.write_with(|tx| {
-                if tx.table_exists(None, "push_devices")? {
-                    tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
-                }
-                Ok(())
-            }).is_ok()
-        });
+        browser_end = auth.all_browsers(move || clear_push(&journal));
     }
-    let notifications = if cfg.settings_sign_out_all && cfg.push.is_some() && !db.needs_review() {
-        push::serialize_edits(notifications, auth.clone())
-    } else {
-        notifications
-    };
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
     let files = files::routes(service.clone(), peers.clone())
-        .merge(checkout::routes(service.clone(), peers.clone()));
+        .merge(checkout::routes(service.clone(), peers.clone()))
+        .merge(checks::routes(service.clone(), peers.clone())?);
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
@@ -130,6 +121,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             stop.clone(),
         );
     }
+    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone())?;
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -153,6 +145,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     let api = http::router(service.clone())
         .merge(browsers)
+        .merge(extensions)
         .merge(service.upload_routes())
         .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
@@ -166,14 +159,18 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.library_routes(cfg.draft_library))
         .merge(service.child_routes(cfg.worker_subagents))
         .merge(service.document_routes(cfg.documents && cfg.message_pins))
-        .merge(service.tools_routes(cfg.tools_enabled()))
+        .merge(
+            service
+                .tools_routes(cfg.tools_enabled(), cfg.session_memory)
+                .layer(axum::Extension(auth.clone())),
+        )
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)
         .merge(side)
         .merge(folders)
         .merge(trash)
-        .merge(account)
+        .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let router = access::protect(auth, api)
@@ -374,4 +371,17 @@ async fn hourly_backup_skips_missed_copies() {
     advance(hour * 2 + Duration::from_secs(1)).await;
     schedule.tick().await;
     assert_eq!(schedule.tick().await, start + hour * 4);
+}
+
+fn clear_push(journal: &Journal) -> bool {
+    journal
+        .write_with(|tx| {
+            if tx.table_exists(None, "push_devices")? {
+                tx.execute_batch(
+                    "DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;",
+                )?;
+            }
+            Ok(())
+        })
+        .is_ok()
 }

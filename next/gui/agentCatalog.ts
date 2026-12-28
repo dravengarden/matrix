@@ -1,3 +1,4 @@
+import { profileRequest } from "./profiles.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import {
   decodeAgentCatalog,
@@ -23,13 +24,16 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
   const saved = row.settings;
   const targets = data.policies
     .filter((p) => saved === undefined || saved.targets.includes(p.provider))
-    .map((p) => ({ agent: p.provider }));
+    .map((p) => {
+      const preset = p.provider === "codex" ? saved?.codex_preset : saved?.antigravity_preset;
+      return { agent: p.provider, ...(preset ? { preset } : {}) };
+    });
   return {
     agent: row.provider,
-    customized: saved !== undefined,
+    customized: saved !== undefined || row.memory_tools===true || row.memory_recall===true,
     settings: {
       schema: 1,
-      memory: { tools: false, recall: false },
+      memory: { tools: row.memory_tools??false, recall: row.memory_recall??false },
       calls: {
         enabled: data.enabled && (saved?.enabled ?? true),
         targets,
@@ -42,22 +46,27 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
   };
 }
 
-// A worker's session model options are not presets for calls. The gateway
-// accepts an explicit provider only and publishes no automatic routing tiers.
+// The gateway publishes its eligible presets separately from session options.
 export function agentTools(raw: unknown): Json | undefined {
   const data = catalog(raw);
   if (!data) return undefined;
+  const routing =
+    record(raw) && record(raw["automatic_review"]) ? raw["automatic_review"] : undefined;
+  const presets = routing && record(routing["presets"]) ? routing["presets"] : {};
   return {
     agents: data.policies.map((row) => policy(data, row)),
     catalog: {
+      ...(routing && record(routing["review_routing"])
+        ? { review_routing: routing["review_routing"] }
+        : {}),
       call_targets: data.enabled
-        ? data.policies.map((p) => ({ agent: p.provider, presets: [] }))
+        ? data.policies.map((p) => ({ agent: p.provider, presets: presets[p.provider] ?? [] }))
         : [],
     },
   };
 }
 
-function change(row: T_AgentPolicy, body: unknown) {
+function change(row: T_AgentPolicy, body: unknown, offered:boolean) {
   if (!record(body) || Object.keys(body).length !== 1) return undefined;
   const settings = body["settings"];
   const base = { provider: row.provider, revision: row.revision };
@@ -67,8 +76,8 @@ function change(row: T_AgentPolicy, body: unknown) {
   const memory = settings["memory"];
   if (
     !record(memory) ||
-    memory["tools"] !== false ||
-    memory["recall"] !== false ||
+    typeof memory["tools"]!=="boolean" ||
+    typeof memory["recall"]!=="boolean" || (!offered && (memory["tools"]||memory["recall"])) ||
     !record(calls) ||
     !array(calls["targets"]) ||
     Object.keys(calls).some(
@@ -80,12 +89,23 @@ function change(row: T_AgentPolicy, body: unknown) {
   )
     return undefined;
   const targets = calls["targets"].map((t) =>
-    record(t) && Object.keys(t).length === 1 ? t["agent"] : undefined,
+    record(t) && Object.keys(t).every((k) => k === "agent" || k === "preset")
+      ? t["agent"]
+      : undefined,
   );
+  const pins: Record<string, unknown> = {};
+  for (const item of calls["targets"]) {
+    if (record(item) && item["preset"] !== undefined) {
+      if (item["agent"] !== "codex" && item["agent"] !== "antigravity") return undefined;
+      pins[item["agent"] + "_preset"] = item["preset"];
+    }
+  }
   if (calls["self_calls"] !== targets.includes(row.provider)) return undefined;
   const next = decodeAgentPolicy({
     ...base,
+    ...(offered?{memory_tools:memory["tools"],memory_recall:memory["recall"]}:{}),
     settings: {
+      ...pins,
       enabled: calls["enabled"],
       targets,
       preferred: calls["default"],
@@ -106,6 +126,10 @@ export async function agentRequest(
   if (!record(raw)) return undefined;
   const data = catalog(raw);
   if (!data) return undefined;
+  if (path.startsWith("/api/agents")) {
+    const profile = await profileRequest(req, path, raw, agents(raw), call, update);
+    if (profile) return profile;
+  }
   if (req.method === "GET") {
     if (path === "/api/agent-tools") return Response.json(agentTools(raw));
     if (path === "/api/agents/migration-report") return Response.json({ unresolved: [] });
@@ -130,7 +154,7 @@ export async function agentRequest(
   const row = data.policies.find((p) => path === "/api/agent-tools/" + p.provider);
   if (!row || !data.enabled)
     return Response.json({ error: "Calls are unavailable" }, { status: 403 });
-  const next = change(row, await req.json().catch(() => undefined));
+  const next = change(row, await req.json().catch(() => undefined),raw["session_memory"]===true);
   if (!next) return Response.json({ error: "Unsupported worker setting" }, { status: 422 });
   const response = await call("/v1/settings/agent-defaults", {
     method: "PUT",

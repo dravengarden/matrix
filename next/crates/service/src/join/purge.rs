@@ -200,11 +200,17 @@ const TABLES: &[(&str, Rule)] = &[
     ("push_seen", Not),
     ("reader_dataset", Not),
     ("reader_receipts", Not),
+    ("reader_retries", Not),
     ("reader_settings", Not),
     ("reader_usage", Not),
     ("service_agent_defaults", Not),
+    // Profiles of an account. The one of a session is in its own row.
+    ("service_agent_receipts", Not),
+    ("service_agent_seeds", Not),
+    ("service_agents", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),
+    ("service_extension_operations", Not),
     ("service_folder_defaults", Not),
     // Receipts of the folders name sessions by their ID.
     ("service_folder_ops", Not),
@@ -1798,7 +1804,10 @@ mod tests {
                 continue;
             }
             let rule = TABLES.iter().find(|(known, _)| known == name);
-            let (_, rule) = rule.with_context(|| format!("say what {name} holds of a session"))?;
+            let Some((_, rule)) = rule else {
+                open.push(format!("say what {name} holds of a session"));
+                continue;
+            };
             let columns = db
                 .prepare("SELECT name FROM pragma_table_info(?)")?
                 .query_map([name], |r| r.get(0))?

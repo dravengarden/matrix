@@ -259,3 +259,5 @@ mod pausing;
 mod purge;
 #[path = "trash.rs"]
 mod trash;
+pub(super) use idle_recovery::frames;
+pub(super) use trash::{refused, soon};

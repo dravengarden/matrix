@@ -155,6 +155,7 @@ impl Joined {
         // and epoch check make a stale wake harmless after an edit or restart.
         let i = Intake {
             sources: vec![],
+            profile: None,
             draft: None,
             more: None,
             answer: None,

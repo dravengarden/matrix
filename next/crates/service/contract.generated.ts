@@ -1,7 +1,62 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_CallFlag, decodeCallFlag, type T_PullAccount, decodePullAccount, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_Id, decodeId, type T_ExtensionResource, decodeExtensionResource, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_UploadDigest, decodeUploadDigest, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_PinRows, decodePinRows, type T_Id, decodeId, type T_Count, decodeCount, brand, type T_CallFlag, decodeCallFlag, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_Body, decodeBody, array, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_UploadDigest, decodeUploadDigest, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_TranscriptLimit, decodeTranscriptLimit, type T_Erase, decodeErase, type T_Erased, decodeErased, type T_KeepFor, decodeKeepFor, type T_Gone, decodeGone, type T_GoneItems, decodeGoneItems, type T_DraftsGone, decodeDraftsGone, type T_KeptItems, decodeKeptItems, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part6.generated.ts";
 
+
+export type T_PinList = { readonly docs: T_PinRows };
+
+export function decodePinList(raw: unknown): T_PinList | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["docs"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "docs")) return new Refusal("docs", "required");
+  const v_docs = decodePinRows(raw["docs"]);
+  if (v_docs instanceof Refusal) return v_docs.at("docs");
+  return { docs: v_docs };
+}
+
+export type T_PinMessage = { readonly session: T_Id; readonly first: T_Count; readonly last: T_Count };
+
+export function decodePinMessage(raw: unknown): T_PinMessage | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "first", "last"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "first")) return new Refusal("first", "required");
+  const v_first = decodeCount(raw["first"]);
+  if (v_first instanceof Refusal) return v_first.at("first");
+  if (!Object.hasOwn(raw, "last")) return new Refusal("last", "required");
+  const v_last = decodeCount(raw["last"]);
+  if (v_last instanceof Refusal) return v_last.at("last");
+  return { session: v_session, first: v_first, last: v_last };
+}
+
+export type T_PinRead = { readonly id: T_Id };
+
+export function decodePinRead(raw: unknown): T_PinRead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  return { id: v_id };
+}
+
+export type T_PullAccount = string & { readonly [brand]: "Service.PullAccount" };
+
+export function isPullAccount(raw: unknown): raw is T_PullAccount {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 100;
+}
+export function makePullAccount(raw: unknown): T_PullAccount | Refusal {
+  return isPullAccount(raw) ? raw : new Refusal("", "PullAccount", raw);
+}
+
+export function decodePullAccount(raw: unknown): T_PullAccount | Refusal {
+  return makePullAccount(raw);
+}
 
 export type T_PullRelation = string & { readonly [brand]: "Service.PullRelation" };
 

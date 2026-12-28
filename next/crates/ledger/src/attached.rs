@@ -107,6 +107,29 @@ impl Journal {
         db.transact(true, |tx| guard.run(WRITE, || write(tx)))
     }
 
+    /// Like write_with, but overwrite freed SQLite content during this write.
+    /// Keep both pragma changes under the lock and outside the extension callback.
+    pub fn secure_write_with<T>(
+        &self,
+        write: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        let mut db = self.lock()?;
+        let guard = db.access.clone();
+        let previous = match db
+            .db
+            .pragma_query_value(None, "secure_delete", |row| row.get::<_, i64>(0))?
+        {
+            0 => "OFF",
+            1 => "ON",
+            2 => "FAST",
+            _ => anyhow::bail!("unknown secure_delete mode"),
+        };
+        db.db.pragma_update(None, "secure_delete", true)?;
+        let result = db.transact(true, |tx| guard.run(WRITE, || write(tx)));
+        db.db.pragma_update(None, "secure_delete", previous)?;
+        result
+    }
+
     /// The callback must propagate every error. Only fresh turns invoke it.
     pub fn commit_with(
         &mut self,

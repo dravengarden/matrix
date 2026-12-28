@@ -1052,3 +1052,167 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     assert_eq!(host.request(end, Some(""), &browser).await?.0, 428);
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn extension_management_is_dark_without_signed_host_pins() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = prepare(root.path())?;
+    let host = Process::start(&file).await?;
+    let browser = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    assert_eq!(
+        host.request("/v1/extension-management", None, &browser)
+            .await?
+            .0,
+        404
+    );
+    assert_eq!(
+        host.request(
+            "/v1/extension-management/demo/tools/install",
+            Some("{}"),
+            &browser
+        )
+        .await?
+        .0,
+        404
+    );
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn session_login_checks_requester_and_release_across_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfgp = setup_account(root.path(), "codex", false)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&cfgp)?)?;
+    for f in ["settings_providers", "settings_login", "session_login"] {
+        cfg[f] = json!(true);
+    }
+    fs::write(&cfgp, cfg.to_string())?;
+    let mut host = Process::start(&cfgp).await?;
+    let (key, encryption) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    account_request(
+        &host,
+        json!({"tag":"open","number":1,"approval":"own login"}),
+    )
+    .await?;
+    let version = cfg["account"]["provider_version"].clone();
+    let digest = cfg["account"]["provider_generation_digest"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let scope = cfg["scope"].as_str().unwrap().to_owned();
+    let inventory = json!({"type":"event","event":{"event":"plugin_inventory","observed_at_ms":1,"plugins":[{
+        "plugin_id":"codex","plugin_version":version,"plugin_kind":"agent_provider","generation_digest":digest,
+        "contract_fingerprint":"contract","state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}]}});
+    ws.send(Message::Text(inventory.to_string().into())).await?;
+    let path = format!("/v1/account/{scope}");
+    let me = |t: &str| format!("Origin: https://{NAME}\r\nCookie: __Host-session={t}\r\n");
+    let bound = |who: &str, sc: &str, d: &str, snap: bool| {
+        format!(
+            "{who}x-matrix-account: {sc}\r\nx-matrix-provider-digest: {d}\r\n{}",
+            if snap {
+                "x-matrix-login-snapshot: 1\r\n"
+            } else {
+                ""
+            }
+        )
+    };
+    let begin = json!({"tag":"begin_login","operation":"first"}).to_string();
+    let who = me("synthetic");
+    let token = admin(&cfgp, "issue", "session", "n-a").await?;
+    for (h, why) in [
+        (bound(&who, "other", &digest, false), "scope"),
+        (bound(&who, &scope, "sha256:00", false), "digest"),
+        (
+            bound(
+                &format!("Authorization: Bearer {token}\r\n"),
+                &scope,
+                &digest,
+                false,
+            ),
+            "agent",
+        ),
+        (bound(&who, &scope, &digest, true), "snapshot begin"),
+    ] {
+        let r = host.request(&path, Some(&begin), &h).await?;
+        ensure!(r.0 == 403, "{why}");
+    }
+    let out = json!({"tag":"logout","operation":"bye","generation":1}).to_string();
+    assert_eq!(
+        host.request(&path, Some(&out), &bound(&who, &scope, &digest, false))
+            .await?
+            .0,
+        403
+    );
+    let mut r = (0, String::new());
+    for _ in 0..200 {
+        r = host
+            .request(&path, Some(&begin), &bound(&who, &scope, &digest, false))
+            .await?;
+        if r.0 == 200 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(15)).await;
+    }
+    ensure!(r.0 == 200);
+    let b = read(&mut ws).await?;
+    ensure!(b["command"]["command"] == "begin_native_login", "{b}");
+    // the same operation and snapshots send nothing more
+    host.request(&path, Some(&begin), &bound(&who, &scope, &digest, false))
+        .await?;
+    for _ in 0..3 {
+        let r = host
+            .request(
+                &path,
+                Some(r#"{"tag":"login_status"}"#),
+                &bound(&who, &scope, &digest, true),
+            )
+            .await?;
+        ensure!(r.0 == 200, "{r:?}");
+    }
+    while let Ok(frame) = timeout(Duration::from_millis(600), read(&mut ws)).await {
+        assert_ne!(frame?["command"]["command"], "begin_native_login");
+    }
+    host.child.kill().await?;
+    host = Process::start(&cfgp).await?;
+    let mut ws = online(&host, &key, &encryption).await?;
+    host.request(&path, Some(&begin), &bound(&who, &scope, &digest, false))
+        .await?;
+    while let Ok(frame) = timeout(Duration::from_millis(800), read(&mut ws)).await {
+        assert_ne!(frame?["command"]["command"], "begin_native_login");
+    }
+    host.child.kill().await?;
+    // another person of the same service
+    cfg["signin"]["owner"] = json!("second");
+    fs::write(&cfgp, cfg.to_string())?;
+    let expires = Time.now().day_ms / 1000 + 300;
+    fs::write(
+        root.path()
+            .join("auth/persons")
+            .join(format!("{:x}", Sha256::digest(b"second"))),
+        json!({"issuer":cfg["signin"]["issuer"],"subject":"second","expires":expires}).to_string(),
+    )?;
+    let host = Process::start(&cfgp).await?;
+    for (body, snap) in [
+        (json!({"tag":"login_status"}), true),
+        (json!({"tag":"login_status","request_id":"first"}), true),
+        (json!({"tag":"cancel_login","request_id":"first"}), false),
+        (
+            json!({"tag":"submit_login_code","request_id":"first","code":"x"}),
+            false,
+        ),
+        (json!({"tag":"begin_login","operation":"first"}), false),
+    ] {
+        let r = host
+            .request(
+                &path,
+                Some(&body.to_string()),
+                &bound(&me("second"), &scope, &digest, snap),
+            )
+            .await?;
+        assert_eq!(r.0, 409, "{body}");
+    }
+    host.stop().await
+}

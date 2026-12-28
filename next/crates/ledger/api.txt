@@ -28,6 +28,7 @@ pub fn read_with<T>(&self, read: impl FnOnce(&Transaction<'_>) -> Result<T>) -> 
 pub fn release(&self, reviewer: &str, floor: u64) -> Result<()>
 pub fn restore(path: &Path, witness: &Path) -> Result<Self>
 pub fn resume(&self, actor: &str, input_id: &str) -> Result<()>
+pub fn secure_write_with<T>( &self, write: impl FnOnce(&Transaction<'_>) -> Result<T>, ) -> Result<T>
 pub fn set_aside( &self, actor: &str, input_id: &str, expected_rev: u64, cause: Cause, reason: &str, answer: Option<&[u8]>, ) -> Result<()>
 pub fn settle(&self, scope: &str, attempt: &Attempt, outcome: &Outcome) -> Result<()>
 pub fn settle_with( &self, scope: &str, attempt: &Attempt, outcome: &Outcome, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<()>

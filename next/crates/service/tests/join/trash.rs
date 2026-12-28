@@ -4,13 +4,17 @@ use idle_recovery::*;
 pub(super) fn change(tag: &str, operation: &str) -> Value {
     json!({"tag":tag,"session":"n-a","operation":operation})
 }
-pub(super) async fn refused(host: &Process, request: &Value, why: &str) -> Result<()> {
+pub(in crate::websocket) async fn refused(
+    host: &Process,
+    request: &Value,
+    why: &str,
+) -> Result<()> {
     let error = format!("{:?}", api(host, request).await.unwrap_err());
     ensure!(error.contains(why), "{error}");
     Ok(())
 }
 /// Accepted as soon as the evidence before it was processed.
-pub(super) async fn soon(host: &Process, request: &Value) -> Result<Value> {
+pub(in crate::websocket) async fn soon(host: &Process, request: &Value) -> Result<Value> {
     let mut last = String::new();
     timeout(Duration::from_secs(5), async {
         loop {

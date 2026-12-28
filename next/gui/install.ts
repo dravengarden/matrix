@@ -1,3 +1,6 @@
+import { ExtensionManagement } from "./extensionManagement.ts";
+const extensionManager = new ExtensionManagement();
+import { projectChecks } from "./checks.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -182,14 +185,22 @@ function offerRead(list: unknown): void {
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }
-async function readChoice(signal: AbortSignal): Promise<boolean> {
-  // A form can be opened before the live list. It waits for the line, not for a retry.
-  if (active?.connected() === undefined)
+async function waitForList(signal: AbortSignal): Promise<void> {
+  if (!signal.aborted && active?.connected() === undefined)
     await new Promise<void>((resolve) => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
       end.addEventListener("abort", () => resolve(), { once: true });
-      globalThis.addEventListener(CONNECTED, () => resolve(), { once: true, signal: end });
+      // A superseded line can finish its list while its replacement is opening.
+      const ready = (): void => {
+        if (!active?.connected()) return;
+        globalThis.removeEventListener(CONNECTED, ready);
+        resolve();
+      };
+      globalThis.addEventListener(CONNECTED, ready, { signal: end });
     });
+}
+async function readChoice(signal: AbortSignal): Promise<boolean> {
+  await waitForList(signal);
   // The line has just read them. A creation reads them again before it is sent.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -253,10 +264,21 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (record(choice) && choice["settings_extension_management"] === true) {
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    if (reply !== undefined) return reply;
+  }
   if (req.method === "GET")
     switch (path) {
-      case "/api/pinned-docs":
-        return documents(call, req);
+      case "/api/pinned-docs": {
+        // The shell requests pins while restoring its call feed, even if
+        // this service never offered documents.
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration || !active?.connected())
+          return no(away("new"));
+        return offered(choice, !migrating)["documents"] === true ? documents(call, req) : no(LATER, 409);
+      }
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -473,6 +495,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      const called = callRead(decodeURIComponent(url.pathname));
+      // A restored tab can poll before the list arrives. A failed first read
+      // leaves the panel empty for the entire 20 second idle polling interval.
+      if (called !== undefined && req.method === "GET" && !active?.connected()) {
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+      }
       if (migrating && url.pathname.startsWith("/api/trash/"))
         return no("This action is unavailable for new sessions.", 409);
       const matrix = active?.connected();
@@ -480,9 +510,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
+      if (read?.what === "checks") {
+        if (choice === undefined) await readChoice(req.signal);
+        return projectChecks(req, read.session, choice, call);
+      }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-      const called = callRead(decodeURIComponent(url.pathname));
       if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
@@ -524,7 +557,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixActivity: activity(call) });
+Object.assign(globalThis, {
+  matrixActivity: activity(call, (session, worker) =>
+    active?.connected()?.children.assignments(session, worker)),
+});
 Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 
