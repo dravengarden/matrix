@@ -65,6 +65,7 @@ import { clearBootSnapshot } from "../bootSnapshot";
 import { rememberLiveFrontendPerformancePolicy } from "../frontendPerformancePolicy";
 import { useBootReady } from "../useBootReady";
 import { ProductActiveCapacityGuard } from "../capacity/ProductActiveCapacityGuard";
+import { probeLater } from "./probeLater";
 import { ProductLoginPage } from "./ProductLoginPage";
 import {
   type RecentProductAuthOptions,
@@ -508,10 +509,7 @@ export function ProductAuthGate({
   useEffect(() => {
     if (view !== "activating" && view !== "retry" && !cachedIdentity) return;
     if (probing) return;
-    const timer = globalThis.setTimeout(() => {
-      void loadStatus();
-    }, nextAuthStatusBackoffMs(attemptsRef.current));
-    return () => globalThis.clearTimeout(timer);
+    return probeLater(() => void loadStatus(), nextAuthStatusBackoffMs(attemptsRef.current));
   }, [view, cachedIdentity, probing, probeSeq, loadStatus]);
 
   // A manual retry restarts the backoff so the next attempt is immediate
