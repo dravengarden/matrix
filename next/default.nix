@@ -27,7 +27,12 @@ rustPlatform.buildRustPackage {
   version = "0.1.0";
   src = lib.cleanSourceWith {
     src = ./.;
-    filter = path: _: !(builtins.elem (baseNameOf path) [ "target" "node_modules" ]);
+    # The installer consumes the staged Pack and page separately. Keep
+    # fixtures and provider manifests here because native tests read them.
+    filter = path: _:
+      let root = builtins.head (lib.splitString "/" (lib.removePrefix "${toString ./.}/" path));
+      in builtins.elem root [ "Cargo.toml" "Cargo.lock" "contract" "crates" "fixtures" "plugins" ]
+        && !(builtins.elem (baseNameOf path) [ "target" "node_modules" ]);
   };
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
