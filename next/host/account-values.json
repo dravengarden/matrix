@@ -1,8 +1,7 @@
 {
   "refused": [
     "claude-code",
-    "claude-deepseek",
-    "matrix-pi-anthropic"
+    "claude-deepseek"
   ],
   "marks": {
     "codex": {
