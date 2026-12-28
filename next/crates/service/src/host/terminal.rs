@@ -72,9 +72,16 @@ async fn page(
     owner(&who, &host.owner)?;
     let body = include_str!("terminal.html");
     let scripts = super::page::inline_scripts(body);
-    Ok(([(header::CACHE_CONTROL,"no-store".to_owned()),
-        (header::REFERRER_POLICY,"no-referrer".to_owned()),
-        (header::CONTENT_SECURITY_POLICY,format!("default-src 'none'; connect-src 'self'; script-src{scripts}; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"))],Html(body)).into_response())
+    let policy = format!(
+        "default-src 'none'; connect-src 'self'; script-src{scripts}; \
+         style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
+    );
+    let headers = [
+        (header::CACHE_CONTROL, "no-store"),
+        (header::REFERRER_POLICY, "no-referrer"),
+        (header::CONTENT_SECURITY_POLICY, policy.as_str()),
+    ];
+    Ok((headers, Html(body)).into_response())
 }
 
 #[derive(Clone)]
@@ -186,24 +193,28 @@ impl Stream {
         let b = self.browser.clone();
         let bound = self.binding.clone();
         let sequence = self.sequence;
-        self.sequence += 1;
-        let payload = AdapterPayload::Terminal {
-            lease: self.lease.clone(),
-            sequence,
-            input,
-            end,
-            expires: now().saturating_add(5000),
-        };
+        let expires = now().saturating_add(5000);
         let answer = tokio::task::spawn_blocking(move || {
-            // End can only release our own ephemeral lease after revocation.
             let _guard = if end {
                 None
             } else {
-                let registration = b.host.auth.browser_registration().ok()?;
+                Some(b.host.auth.browser_registration().ok()?)
+            };
+            let expires = if end {
+                expires
+            } else {
+                let deadline = b.host.auth.recent_browser(&b.headers).ok()?;
                 if b.binding().ok()? != *bound || *b.host.stop.borrow() {
                     return None;
                 }
-                Some(registration)
+                expires.min(deadline.saturating_mul(1000))
+            };
+            let payload = AdapterPayload::Terminal {
+                lease: self.lease.clone(),
+                sequence,
+                input,
+                end,
+                expires,
             };
             b.host
                 .peers
@@ -213,6 +224,9 @@ impl Stream {
         })
         .await
         .ok()??;
+        // A rejected browser poll never reached the Machine. End must
+        // still use the next sequence the Machine is waiting for.
+        self.sequence += 1;
         let data = timeout(Duration::from_secs(6), answer)
             .await
             .ok()?

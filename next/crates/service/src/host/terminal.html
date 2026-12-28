@@ -33,7 +33,7 @@ function unknown(){finish("Connection closed. The last result is unknown. Nothin
 // Keep one gesture while a poll completes. Never retry a sent line.
 function command(value){
   if(!socket || ending || queued!==undefined)return;
-  send.disabled=interrupt.disabled=line.readOnly=true;
+  end.disabled=send.disabled=interrupt.disabled=line.readOnly=true;
   if(pending){queued=value;return;}
   write(value);
 }
