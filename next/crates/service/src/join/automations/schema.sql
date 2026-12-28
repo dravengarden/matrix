@@ -29,8 +29,3 @@ CREATE TABLE IF NOT EXISTS automation_spent(
 ) STRICT;
 CREATE INDEX IF NOT EXISTS automation_spent_day ON automation_spent(owner,id,created);
 CREATE INDEX IF NOT EXISTS automation_run_day ON automation_runs(owner,id,created);
-CREATE TRIGGER IF NOT EXISTS automation_forget BEFORE DELETE ON automation_runs BEGIN
- INSERT INTO automation_spent VALUES(OLD.owner,OLD.id,OLD.created,OLD.due);
- UPDATE automation_ops SET result=CAST(json_set(CAST(result AS TEXT),'$.runs',json('[]')) AS BLOB)
- WHERE owner=OLD.owner AND json_extract(CAST(result AS TEXT),'$.runs[0].session')=OLD.session;
-END;

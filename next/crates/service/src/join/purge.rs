@@ -478,6 +478,9 @@ fn refers(table: &ledger::Table) -> bool {
 /// Everything in the attached tables that belongs to this session alone.
 fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Result<()> {
     let has = |name: &str| tables.iter().any(|t| t.name == name);
+    if has("automation_runs") {
+        automations::forget(tx, session)?;
+    }
     for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
         let sql = match rule {
             Apart(_) | Not => continue,

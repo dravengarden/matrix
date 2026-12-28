@@ -28,6 +28,16 @@ pub(super) fn listed(tx: &Transaction<'_>, session: &str) -> Result<Option<(Stri
         )
         .optional()?)
 }
+// The purge transaction then removes the run with its session. Keep only
+// the consumed slot and operation identity so no retry can run it again.
+pub(super) fn forget(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    if tx.execute("INSERT INTO automation_spent SELECT owner,id,created,due FROM automation_runs WHERE session=?", [session])? > 0 {
+        tx.execute("UPDATE automation_ops SET result=CAST(json_set(CAST(result AS TEXT),'$.runs',json('[]')) AS BLOB)
+             WHERE json_extract(CAST(result AS TEXT),'$.runs[0].session')=?", [session])?;
+    }
+    Ok(())
+}
+
 fn random() -> Result<String> {
     let mut bytes = [0; 16];
     getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;

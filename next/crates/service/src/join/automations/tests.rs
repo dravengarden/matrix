@@ -205,6 +205,9 @@ fn deleting_a_run_does_not_refund_its_daily_or_due_slot() -> Result<()> {
     stage(&tx, "job", 0)?;
     for i in 1..=24 {
         assert!(schedule::enqueue(&tx, "owner", "job", i * 60000, Some(i))?);
+        let session: String =
+            tx.query_row("SELECT session FROM automation_runs", [], |r| r.get(0))?;
+        forget(&tx, &session)?;
         tx.execute("DELETE FROM automation_runs", [])?;
     }
     assert!(!schedule::enqueue(
