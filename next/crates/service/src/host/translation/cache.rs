@@ -12,6 +12,9 @@ pub(crate) fn install(tx: &Transaction<'_>) -> Result<()> {
       owner TEXT NOT NULL,operation TEXT NOT NULL,PRIMARY KEY(owner,operation)) STRICT;
       CREATE TABLE IF NOT EXISTS reader_cache(
       owner TEXT NOT NULL,key TEXT NOT NULL,route TEXT NOT NULL,text TEXT,PRIMARY KEY(owner,key)) STRICT;
+      CREATE TABLE IF NOT EXISTS reader_sources(
+      owner TEXT NOT NULL,key TEXT NOT NULL,session TEXT NOT NULL,PRIMARY KEY(owner,key,session)) STRICT;
+      CREATE INDEX IF NOT EXISTS reader_sources_session ON reader_sources(session);
       CREATE TABLE IF NOT EXISTS reader_usage(
       owner TEXT NOT NULL,day INTEGER NOT NULL,tokens INTEGER NOT NULL,PRIMARY KEY(owner,day)) STRICT;
       CREATE TABLE IF NOT EXISTS reader_dataset(id TEXT PRIMARY KEY) STRICT;
@@ -142,6 +145,7 @@ pub(super) fn edit(
     }
     if let Some(scope) = clear {
         let deleted=tx.execute("DELETE FROM reader_cache WHERE owner=?1 AND text IS NOT NULL AND (?2='all' OR route=?2)",(owner,scope))?;
+        tx.execute("DELETE FROM reader_sources WHERE owner=?1 AND NOT EXISTS(SELECT 1 FROM reader_cache c WHERE c.owner=?1 AND c.key=reader_sources.key)",[owner])?;
         let mut after = view(tx, cfg, owner)?;
         after.deleted_rows = Some(deleted as u64);
         return Ok((Code::OK, after));
@@ -177,6 +181,37 @@ pub(super) fn lookup(
         );
     }
     Ok(entry)
+}
+/// Remember in which sessions the person read these texts, so that they go with
+/// them. False: a text came from a session that is deleted or somebody else's.
+pub(super) fn link(
+    tx: &Transaction<'_>,
+    owner: &str,
+    v: &ReaderView,
+    blocks: &[BlockInput],
+) -> Result<bool> {
+    let mut asked = BTreeMap::new();
+    for b in blocks {
+        let named = b.sessions.as_deref().unwrap_or_default();
+        let mut living = named.is_empty();
+        for session in named {
+            let session = session.as_str();
+            if !asked.contains_key(session) {
+                asked.insert(session, crate::join::Joined::may_read(tx, owner, session)?);
+            }
+            if asked[session] {
+                living = true;
+                tx.prepare_cached(
+                    "INSERT OR IGNORE INTO reader_sources SELECT owner,key,?3 FROM reader_cache WHERE owner=?1 AND key=?2",
+                )?
+                .execute((owner, key(v, &b.block_hash), session))?;
+            }
+        }
+        if !living {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 pub(super) fn reserve(
     tx: &Transaction<'_>,
@@ -217,6 +252,8 @@ pub(super) fn reserve(
         n <= 500000 && v.total_bytes + 524288 <= 268435456,
         "cache full"
     );
+    // Rolls back what is reserved above.
+    ensure!(link(tx, owner, v, blocks)?, "session deleted");
     Ok(true)
 }
 pub(super) fn finish(
@@ -230,6 +267,7 @@ pub(super) fn finish(
     for row in results {
         let k = key(v, &row.block_hash);
         if row.status == "verified" {
+            // A deletion took the row, and then the answer goes nowhere.
             tx.execute(
                 "UPDATE reader_cache SET text=? WHERE owner=? AND key=? AND text IS NULL",
                 (&row.translated_md, owner, k),

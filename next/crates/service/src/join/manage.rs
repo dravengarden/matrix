@@ -447,23 +447,44 @@ impl Joined {
         })
     }
 
+    /// Takes one move back, as Undo does. It names that move.
     pub(super) fn restore(&self, caller: &Principal, q: &Restore) -> Result<Response> {
-        self.check_person(caller, &q.session)?;
+        ensure!(
+            q.version.is_some(),
+            "not accepted: this does not say which move to Trash it takes back, restore it from there"
+        );
+        self.bring_back(caller, (&q.operation, &q.session), q.version)
+    }
+
+    /// The person saw it in Trash and chose Restore there.
+    pub(super) fn restore_shown(&self, caller: &Principal, q: &RestoreShown) -> Result<Response> {
+        self.bring_back(caller, (&q.operation, &q.session), None)
+    }
+
+    fn bring_back(
+        &self,
+        caller: &Principal,
+        (operation, session): (&Id, &Id),
+        wanted: Option<u64>,
+    ) -> Result<Response> {
+        self.check_person(caller, session)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
-        // The number is not part of the receipt, which an older release reads too.
+        // The receipt has the form that an older release reads too.
         let plain = Restore {
+            tag: RestoreTag::Restore,
+            operation: operation.clone(),
+            session: session.clone(),
             version: None,
-            ..q.clone()
         };
-        self.store_once(caller, ("restore", &q.operation, &q.session), &plain, |tx| {
-            if let (Some(wanted), Some(now)) = (q.version, purge::version(tx, &q.session)?) {
+        self.store_once(caller, ("restore", operation, session), &plain, |tx| {
+            if let (Some(wanted), Some(now)) = (wanted, purge::version(tx, session)?) {
                 ensure!(
                     wanted == now,
                     "not accepted: it was moved to Trash again since then, restore it from there"
                 );
             }
-            tx.execute("DELETE FROM service_trash WHERE session=?", [&q.session])?;
-            purge::back(tx, &q.session)
+            tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
+            purge::back(tx, session)
         })
     }
 

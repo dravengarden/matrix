@@ -183,8 +183,9 @@ const TABLES: &[(&str, Rule)] = &[
     ("transcript_numbers", Apart),
     ("transcript_opaque", Apart),
     ("transcript_streams", Apart),
-    // Its keys are hashes, so nothing says from which session a text came.
+    // Rows of the session go through `reader_sources`, before these links do.
     ("reader_cache", Apart),
+    ("reader_sources", SESSION),
     // The drafts of a person belong to no session.
     ("library_documents", Not),
     ("library_history", Not),
@@ -208,6 +209,8 @@ const TABLES: &[(&str, Rule)] = &[
     ("service_agent_receipts", Not),
     ("service_agent_seeds", Not),
     ("service_agents", Not),
+    // How a person arranged the list.
+    ("service_about_layout", Not),
     // The time of each turn of an account counts against its limit.
     ("service_direct_turns", Not),
     ("service_extension_operations", Not),
@@ -373,25 +376,12 @@ fn unknown(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(false)
 }
 
-/// Attachments in the records of a session. A text that happens to have the
-/// same characters is none.
-fn attached(value: &Value, found: &mut BTreeSet<String>) {
-    match value {
-        Value::Object(map) => {
-            if let (Some("image" | "file"), Some(digest)) = (
-                map.get("type").and_then(Value::as_str),
-                map.get("digest").and_then(Value::as_str),
-            ) {
-                found.insert(digest.to_owned());
-            }
-            map.values().for_each(|v| attached(v, found));
-        }
-        Value::Array(list) => list.iter().for_each(|v| attached(v, found)),
-        _ => {}
-    }
-}
+/// The fields that hold attachments, as `uploads::More`. A title or a prompt can
+/// have the same characters and is still only a text.
+const ATTACHMENTS: [&str; 2] = ["service_prompt_more", "service_drafts"];
 
-/// Which of these uploads a text names, in any way.
+/// Which of these uploads a text names, in any way. That is no reference, but it
+/// is a doubt, and in doubt an upload stays.
 fn mentioned(text: &[u8], left: &mut BTreeSet<String>) {
     for run in text.split(|b| !b.is_ascii_hexdigit()) {
         if run.len() < 64 {
@@ -454,6 +444,27 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
         )?;
     }
     Ok(())
+}
+
+/// The person of a session, or of the one that started it.
+fn person_of(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    let mut found = vec![session.to_owned()];
+    let mut next = 0;
+    while let Some(one) = found.get(next).cloned() {
+        next += 1;
+        if let Some(reg) = Joined::registration_in(tx, &one)?
+            && let Principal::Person(subject) = reg.owner
+        {
+            return Ok(Some(subject));
+        }
+        add(
+            tx,
+            "SELECT caller FROM agent_calls WHERE child=? ORDER BY caller",
+            &one,
+            &mut found,
+        )?;
+    }
+    Ok(None)
 }
 
 /// Keep only what is before this position. Zero keeps nothing.
@@ -606,14 +617,37 @@ fn family(tx: &Transaction<'_>, root: &str) -> Result<Vec<String>> {
     let mut next = 0;
     while let Some(parent) = found.get(next).cloned() {
         next += 1;
-        let children = tx
-            .prepare("SELECT DISTINCT child FROM agent_calls WHERE caller=? ORDER BY child")?
-            .query_map([parent], |r| r.get(0))?
-            .collect::<rusqlite::Result<Vec<String>>>()?;
-        for child in children {
-            if !found.contains(&child) {
-                found.push(child);
-            }
+        add(tx, CHILDREN, &parent, &mut found)?;
+    }
+    Ok(found)
+}
+
+const CHILDREN: &str = "SELECT DISTINCT child FROM agent_calls WHERE caller=? ORDER BY child";
+fn add(tx: &Transaction<'_>, sql: &str, of: &str, found: &mut Vec<String>) -> Result<()> {
+    let more = tx
+        .prepare_cached(sql)?
+        .query_map([of], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for one in more {
+        if !found.contains(&one) {
+            found.push(one);
+        }
+    }
+    Ok(())
+}
+
+/// Everything in Trash that is tied to it by calls, up and down. Their time is
+/// over together, when the last one of them waited long enough.
+fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
+    let mut found = vec![s.to_owned()];
+    let mut next = 0;
+    while let Some(one) = found.get(next).cloned() {
+        next += 1;
+        for sql in [
+            "SELECT DISTINCT child FROM agent_calls JOIN service_trash_moves ON session=child WHERE caller=? ORDER BY child",
+            "SELECT DISTINCT caller FROM agent_calls JOIN service_trash_moves ON session=caller WHERE child=? ORDER BY caller",
+        ] {
+            add(tx, sql, &one, &mut found)?;
         }
     }
     Ok(found)
@@ -822,7 +856,8 @@ impl Joined {
                     continue;
                 }
                 if let Some(wait) = &wait
-                    && waited(tx, s)?.is_none_or(|ms| ms < wait.days * DAY_MS)
+                    && (waited(tx, s)?.is_none_or(|ms| ms < wait.days * DAY_MS)
+                        || circle(tx, s)?.iter().any(|one| !with.contains(one)))
                 {
                     keep(&mut kept, s, "its waiting time is not over")?;
                     continue;
@@ -879,10 +914,10 @@ impl Joined {
                 } else {
                     Vec::new()
                 };
+            Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
-                self.forget_texts(tx, tables, s)?;
                 self.mark(tx, tables, s)?;
                 remove(tx, tables, s)?;
             }
@@ -924,16 +959,22 @@ impl Joined {
         s: &str,
         found: &mut BTreeSet<String>,
     ) -> Result<()> {
-        let own = |t: &&ledger::Table| t.columns.iter().any(|c| c == "session");
-        for table in tables.iter().filter(|t| refers(t)).filter(own) {
-            let sql = format!("SELECT * FROM \"{}\" WHERE session=?", table.name);
-            each(tx, &sql, &[&s], |text| {
-                if let Ok(value) = serde_json::from_slice(text) {
-                    attached(&value, found);
+        let has = |name: &str| tables.iter().any(|t| t.name == name);
+        for table in ATTACHMENTS.into_iter().filter(|name| has(name)) {
+            let sql = format!("SELECT body FROM {table} WHERE session=? AND body IS NOT NULL");
+            each(tx, &sql, &[&s], |body| {
+                // One that cannot be read names nothing that may go.
+                if let Ok(more) = serde_json::from_slice::<uploads::More>(body) {
+                    found.extend(
+                        more.content
+                            .into_iter()
+                            .flatten()
+                            .map(|p| p.digest.to_string()),
+                    );
                 }
             })?;
         }
-        if tables.iter().any(|t| t.name == "service_link_uploads") {
+        if has("service_link_uploads") {
             let sql = "SELECT digest FROM service_link_uploads WHERE session=?";
             let mut rows = tx.prepare(sql)?;
             for digest in rows.query_map([s], |r| r.get(0))? {
@@ -943,21 +984,36 @@ impl Joined {
         Ok(())
     }
 
-    /// Translations are kept under a hash. All finished ones of the person go,
-    /// since any could be of this session. They are only made again when read.
-    fn forget_texts(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
-        if !tables.iter().any(|t| t.name == "reader_cache") {
+    /// The translations of these sessions, made for the person they belong to. One
+    /// that is still on its way finds no row any more and is not stored. A text
+    /// that this person also read in another session stays.
+    fn forget_texts(
+        tx: &Transaction<'_>,
+        tables: &[ledger::Table],
+        plan: &Plan,
+        who: Option<&Principal>,
+    ) -> Result<()> {
+        if !tables.iter().any(|t| t.name == "reader_sources") {
             return Ok(());
         }
-        let reg = Self::registration_in(tx, s)?.context("unknown session")?;
-        let owner = match &reg.owner {
-            Principal::Person(subject) => Some(subject.as_str()),
-            _ => None,
-        };
-        tx.execute(
-            "DELETE FROM reader_cache WHERE text IS NOT NULL AND (?1 IS NULL OR owner=?1)",
-            [owner],
-        )?;
+        let mut owners = BTreeMap::new();
+        for s in plan.keys() {
+            let asks = match who {
+                Some(Principal::Person(subject)) => Some(subject.clone()),
+                _ => None,
+            };
+            owners.insert(s, person_of(tx, s)?.or(asks));
+        }
+        let all = serde_json::to_string(&plan.keys().collect::<Vec<_>>())?;
+        for (s, owner) in owners {
+            tx.execute(
+                "DELETE FROM reader_cache WHERE owner=?1
+                 AND key IN (SELECT key FROM reader_sources WHERE owner=?1 AND session=?2)
+                 AND NOT EXISTS(SELECT 1 FROM reader_sources o WHERE o.owner=?1 AND o.key=reader_cache.key
+                 AND o.session NOT IN (SELECT value FROM json_each(?3)))",
+                (owner, s, &all),
+            )?;
+        }
         Ok(())
     }
 
@@ -1206,22 +1262,20 @@ impl Joined {
         self.observed.lock().expect("looks at the Trash").due = due.clone();
         let mut both = due;
         both.retain(|s, version| before.get(s) == Some(version));
-        // Whole families first, each with its own time over.
-        let mut plans = Vec::new();
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
         for s in both.keys() {
-            let family = self.db.read_with(|tx| family(tx, s))?;
-            let plan: Option<Plan> = family
+            if seen.contains(s) {
+                continue;
+            }
+            // All that are tied together, or none of them.
+            let circle = self.db.read_with(|tx| circle(tx, s))?;
+            seen.extend(circle.iter().cloned());
+            let plan: Option<Plan> = circle
                 .into_iter()
                 .map(|s| both.get(&s).map(|version| (s, *version)))
                 .collect();
-            plans.extend(plan);
-        }
-        plans.sort_by_key(|plan| std::cmp::Reverse(plan.len()));
-        let mut done: BTreeSet<String> = BTreeSet::new();
-        for plan in plans {
-            if plan.keys().any(|s| done.contains(s)) {
-                continue;
-            }
+            let Some(plan) = plan else { continue };
             match self.erase_all(None, &plan, &[]) {
                 Ok(Ok(outcome)) => done.extend(outcome.gone),
                 Ok(Err(_)) => {}
@@ -1307,7 +1361,7 @@ impl Joined {
     }
 
     /// Whether something keeps it there, the number of its move, and how long it
-    /// waited. The youngest session that would go with it counts.
+    /// waited. The last one of all that are tied to it counts, as in `expire_trash`.
     pub(super) fn describe_trash(
         &self,
         tx: &Transaction<'_>,
@@ -1321,11 +1375,15 @@ impl Joined {
             .obstacle(tx, s, cursor, &BTreeSet::new())?
             .is_some_and(|o| o.lasting);
         let mut least = None;
-        for one in family(tx, s)? {
-            match waited(tx, &one)? {
-                Some(ms) => least = Some(least.map_or(ms, |l: u64| l.min(ms))),
-                None => kept = true,
+        for one in circle(tx, s)? {
+            if let Some(ms) = waited(tx, &one)? {
+                least = Some(least.map_or(ms, |l: u64| l.min(ms)));
             }
+            kept |= exists(
+                tx,
+                "SELECT 1 FROM agent_calls WHERE caller=? AND child NOT IN (SELECT session FROM service_trash_moves)",
+                &one,
+            )?;
         }
         Ok((
             kept,
@@ -1423,6 +1481,16 @@ fn record(
 }
 
 impl Joined {
+    /// Whether what this person reads can come from this session.
+    pub(crate) fn may_read(tx: &Transaction<'_>, person: &str, session: &str) -> Result<bool> {
+        Ok(
+            Self::registration_in(tx, session)?.is_some_and(|reg| match &reg.owner {
+                Principal::Person(subject) => subject == person,
+                _ => !reg.owner.signed_in(),
+            }),
+        )
+    }
+
     /// A frame of a deleted session is not kept as a loose end.
     pub(crate) fn forgotten(tx: &Transaction<'_>, raw: &str) -> Result<bool> {
         let Ok(value) = serde_json::from_str::<Value>(raw) else {
@@ -1440,10 +1508,10 @@ impl Joined {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    struct Shelf {
+    pub(crate) struct Shelf {
         _dir: tempfile::TempDir,
         path: std::path::PathBuf,
         joined: Joined,
@@ -1451,7 +1519,7 @@ mod tests {
         steady: std::sync::atomic::AtomicU64,
     }
     impl Shelf {
-        fn new() -> Result<Self> {
+        pub(crate) fn new() -> Result<Self> {
             let dir = tempfile::tempdir()?;
             let path = dir.path().join("ledger");
             let db = Journal::create(&path, &dir.path().join("witness"))?;
@@ -1480,7 +1548,7 @@ mod tests {
             })
         }
         /// A quiet session with this queue, in Trash since the first moment.
-        fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
+        pub(crate) fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
             let reg = Registration {
                 scope: None,
                 owner: Principal::Person("owner".into()),
@@ -1505,6 +1573,26 @@ mod tests {
                 tx.execute("INSERT INTO service_trash VALUES(?,1)", [s])?;
                 moved(tx, s, 1, s)
             })
+        }
+        pub(crate) fn db(&self) -> Journal {
+            self.joined.db.clone()
+        }
+        pub(crate) fn texts(&self, sql: &str) -> Result<Vec<String>> {
+            self.joined.db.read_with(|tx| {
+                Ok(tx
+                    .prepare(sql)?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+        }
+        /// What the page is told of it: how many days it waited.
+        fn shown(&self, s: &str) -> Result<Option<u64>> {
+            let cursor = json!({"phase":"idle","queue":[],"current":null});
+            let (_, _, ms) = self
+                .joined
+                .db
+                .read_with(|tx| self.joined.describe_trash(tx, s, &cursor))?;
+            Ok(ms.map(|ms| ms / DAY_MS))
         }
         fn run(&self, sql: &str) -> Result<()> {
             self.joined.db.write_with(|tx| Ok(tx.execute_batch(sql)?))
@@ -1534,7 +1622,7 @@ mod tests {
         fn erase_as(&self, operation: &str, plan: &[Value]) -> Result<TrashState> {
             self.ask(&json!({"tag":"erase","operation":operation,"sessions":plan}))
         }
-        fn erase(&self, sessions: &[&str]) -> Result<Vec<String>> {
+        pub(crate) fn erase(&self, sessions: &[&str]) -> Result<Vec<String>> {
             let state =
                 self.erase_as(&format!("e-{}", sessions.join("-")), &self.plan(sessions)?)?;
             ensure!(state.kept.is_empty(), "{:?}", state.kept[0].reason);
@@ -1687,7 +1775,17 @@ mod tests {
                 _ => bail!("not stored"),
             }
         };
-        restore("first", None)?;
+        let there = || shelf.joined.db.read_with(|tx| version(tx, "a"));
+        // Without the number nobody knows which move it means.
+        let error = restore("first", None).unwrap_err().to_string();
+        assert!(error.contains("which move"), "{error}");
+        assert!(there()?.is_some());
+        // The button in Trash means what lies there.
+        let q = json!({"tag":"restore_shown","operation":"button","session":"a"});
+        shelf
+            .joined
+            .restore_shown(&who, &serde_json::from_value(q)?)?;
+        assert_eq!(there()?, None);
         let mine = trash("mine")?;
         assert_eq!(mine, trash("mine")?, "the same receipt");
         restore("elsewhere", mine)?;
@@ -1695,7 +1793,7 @@ mod tests {
         assert!(theirs > mine);
         assert_eq!(trash("mine")?, None, "that move is over");
         assert!(restore("undo", mine).is_err());
-        let there = || shelf.joined.db.read_with(|tx| version(tx, "a"));
+        assert!(restore("undo", None).is_err());
         assert_eq!(there()?, theirs);
         restore("right", theirs)?;
         assert_eq!(there()?, None);
@@ -1728,6 +1826,96 @@ mod tests {
         assert_eq!(shelf.look()?, ["child", "parent"]);
         assert!(shelf.look()?.is_empty());
         assert_eq!(shelf.left()?, ["root", "used", "waits"]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_is_tied_together_goes_at_the_later_time_that_is_shown() -> Result<()> {
+        for (old, young) in [("child", "parent"), ("parent", "child")] {
+            let shelf = Shelf::new()?;
+            for s in ["child", "grandchild", "parent"] {
+                shelf.add(s, &json!([]), &json!([]))?;
+            }
+            shelf.call("parent", "child", "dropped")?;
+            shelf.call("child", "grandchild", "dropped")?;
+            shelf.waited("grandchild", 30)?;
+            shelf.waited(old, 30)?;
+            shelf.waited(young, 12)?;
+            for s in ["child", "grandchild", "parent"] {
+                assert_eq!(shelf.shown(s)?, Some(12), "{s}, {young} is young");
+            }
+            for _ in 0..4 {
+                assert!(shelf.look()?.is_empty(), "{young} still waits");
+            }
+            // What is due does not go without the one that still waits.
+            let part = shelf.joined.db.read_with(|tx| {
+                let mut part = Plan::new();
+                for s in ["child", "grandchild", "parent"] {
+                    if waited(tx, s)? >= Some(30 * DAY_MS) {
+                        part.insert(s.to_owned(), version(tx, s)?.context("in Trash")?);
+                    }
+                }
+                Ok(part)
+            })?;
+            assert_eq!(part.len(), 2);
+            assert!(shelf.joined.erase_all(None, &part, &[])?.is_err());
+            shelf.waited(young, 30)?;
+            assert!(shelf.look()?.is_empty());
+            assert_eq!(shelf.look()?, ["child", "grandchild", "parent"]);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn only_translations_of_the_deleted_sessions_go() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "b", "agent"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("a", "agent", "dropped")?;
+        let mut reg = shelf.joined.registration("agent")?;
+        reg.owner = Principal::Agent("a".into());
+        let reg = serde_json::to_vec(&reg)?;
+        shelf.joined.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE service_sessions SET registration=? WHERE session='agent'",
+                [reg],
+            )?;
+            for (owner, key, text, sessions) in [
+                ("owner", "mine", Some("x"), vec!["a"]),
+                ("owner", "sent", None, vec!["a"]),
+                ("owner", "child", Some("x"), vec!["agent", "a"]),
+                ("owner", "both", None, vec!["a", "b"]),
+                ("owner", "loose", Some("x"), vec![]),
+                ("owner", "other", Some("x"), vec!["b"]),
+                ("stranger", "mine", Some("x"), vec!["agent"]),
+                ("stranger", "child", None, vec!["b"]),
+            ] {
+                tx.execute(
+                    "INSERT INTO reader_cache VALUES(?,?,'r',?)",
+                    (owner, key, text),
+                )?;
+                for s in sessions {
+                    tx.execute("INSERT INTO reader_sources VALUES(?,?,?)", (owner, key, s))?;
+                }
+            }
+            Ok(())
+        })?;
+        shelf.erase(&["a", "agent"])?;
+        assert_eq!(
+            shelf.texts("SELECT owner||' '||key FROM reader_cache ORDER BY 1")?,
+            [
+                "owner both",
+                "owner loose",
+                "owner other",
+                "stranger child",
+                "stranger mine"
+            ]
+        );
+        assert_eq!(
+            shelf.texts("SELECT DISTINCT session FROM reader_sources")?,
+            ["b"]
+        );
         Ok(())
     }
 
@@ -1812,6 +2000,41 @@ mod tests {
             .collect::<rusqlite::Result<Vec<String>>>()?;
         assert!(names.len() > 120);
         let mut open = Vec::new();
+        // Also one that only some releases install, straight from its source.
+        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+        let mut left = ["ledger/src", "push/src", "service/src"]
+            .map(|dir| sources.join(dir))
+            .to_vec();
+        let mut written = BTreeSet::new();
+        while let Some(path) = left.pop() {
+            let name = path
+                .file_name()
+                .context("name")?
+                .to_string_lossy()
+                .into_owned();
+            if ["tests", "tests.rs", "return_check", "purge.rs"].contains(&name.as_str()) {
+                continue;
+            }
+            if path.is_dir() {
+                for entry in std::fs::read_dir(&path)? {
+                    left.push(entry?.path());
+                }
+            } else if name.ends_with(".rs") || name.ends_with(".sql") {
+                let text = std::fs::read_to_string(&path)?;
+                for part in text.split("CREATE TABLE ").skip(1) {
+                    let part = part.strip_prefix("IF NOT EXISTS ").unwrap_or(part);
+                    let end = part.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                    written.insert(part[..end.unwrap_or(part.len())].to_owned());
+                }
+            }
+        }
+        assert!(written.len() > 120, "{}", written.len());
+        for name in written {
+            if !JOURNAL.contains(&name.as_str()) && !TABLES.iter().any(|(known, _)| *known == name)
+            {
+                open.push(format!("say what {name} holds of a session"));
+            }
+        }
         for name in &names {
             if JOURNAL.contains(&name.as_str()) {
                 continue;
@@ -1868,7 +2091,7 @@ mod tests {
     }
 
     #[test]
-    fn an_upload_stays_while_any_text_names_it() -> Result<()> {
+    fn only_an_attachment_goes_and_only_if_nothing_names_it() -> Result<()> {
         let shelf = Shelf::new()?;
         for s in ["a", "b"] {
             shelf.add(s, &json!([]), &json!([]))?;
@@ -1907,6 +2130,19 @@ mod tests {
             json!({"tag":"message","payload":format!("look at {}", id("4"))}),
         )?;
         db.accept(&key("b"), "two", &input)?;
+        // A title that reads like an attachment names none.
+        let title = json!({"type":"file","name":"n","digest":id("7")}).to_string();
+        shelf.joined.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_uploads VALUES(?,'text/plain',x'00')",
+                [id("7")],
+            )?;
+            tx.execute(
+                "INSERT INTO service_activity(session,created,changed,title) VALUES('a',0,0,?)",
+                [title],
+            )?;
+            Ok(())
+        })?;
         shelf.erase(&["a"])?;
         let left = shelf.joined.db.read_with(|tx| {
             Ok(tx
@@ -1914,7 +2150,7 @@ mod tests {
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?)
         })?;
-        assert_eq!(left, ["2", "3", "4", "5", "6"]);
+        assert_eq!(left, ["2", "3", "4", "5", "6", "7"]);
         Ok(())
     }
 
@@ -1933,7 +2169,8 @@ mod tests {
              INSERT INTO service_links VALUES('c','b',1,NULL),('b','c',1,NULL),('c','x',1,NULL);
              INSERT INTO child_positions VALUES('c','b',1,1),('b','x',1,1),('c','x',1,1);
              INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');
-             INSERT INTO reader_cache VALUES('owner','k','r','of b'),('owner','sent','r',NULL),('other','k','r','x');",
+             INSERT INTO reader_cache VALUES('owner','k','r','of b'),('other','k','r','x');
+             INSERT INTO reader_sources VALUES('owner','k','b');",
         )?;
         assert!(shelf.refusal("a")?.contains("was not named"));
         shelf.erase(&["b"])?;
@@ -1953,15 +2190,7 @@ mod tests {
         })?;
         assert_eq!(
             left,
-            [
-                "x a",
-                "handoff a",
-                "handoff x",
-                "c x",
-                "c x",
-                "other k",
-                "owner sent"
-            ]
+            ["x a", "handoff a", "handoff x", "c x", "c x", "other k"]
         );
         assert_eq!(shelf.left()?, ["a", "c"]);
         Ok(())

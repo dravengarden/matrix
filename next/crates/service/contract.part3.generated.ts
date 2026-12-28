@@ -1,7 +1,31 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_RenameTag, decodeRenameTag, type T_Id, decodeId, array, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, type T_AgentRef, decodeAgentRef, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments, type T_DraftMark, decodeDraftMark, type T_PageCursor, decodePageCursor, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag, type T_DraftsTag, decodeDraftsTag } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, newer, type T_RestoreShownTag, decodeRestoreShownTag, type T_Id, decodeId, brand, array, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, type T_AgentRef, decodeAgentRef, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments, type T_DraftMark, decodeDraftMark, type T_PageCursor, decodePageCursor, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag, type T_DraftsTag, decodeDraftsTag } from "./contract.part2.generated.ts";
 
+
+export type T_RestoreShown = { readonly tag: T_RestoreShownTag; readonly operation: T_Id; readonly session: T_Id };
+
+export function decodeRestoreShown(raw: unknown): T_RestoreShown | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeRestoreShownTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  return { tag: v_tag, operation: v_operation, session: v_session };
+}
+
+export type T_RenameTag = "rename";
+
+export function decodeRenameTag(raw: unknown): T_RenameTag | Refusal {
+  return raw === "rename" ? raw : refusal;
+}
 
 export type T_Title = string & { readonly [brand]: "Service.Title" };
 
@@ -620,7 +644,7 @@ export function decodeReasons(raw: unknown): T_Reasons | Refusal {
   return { tag: v_tag, session: v_session, ...(v_after === undefined ? {} : { after: v_after }) };
 }
 
-export type T_Request = T_Fork | T_ClearConversation | T_SaveDraft | T_DropDraft | T_Drafts | T_SendNow | T_Clear | T_Pause | T_Mute | T_Hibernate | T_Info | T_Trash | T_Restore | T_Rename | T_SetOption | T_Steer | T_EndAnyway | T_EndWorker | T_Dismiss | T_Reevaluate | T_ReadReply | T_Resume | T_Create | T_Prompt | T_Withdraw | T_Replace | T_Reorder | T_Stop | T_Approve | T_Lookup | T_ListSessions | T_History | T_Reasons;
+export type T_Request = T_Fork | T_ClearConversation | T_SaveDraft | T_DropDraft | T_Drafts | T_SendNow | T_Clear | T_Pause | T_Mute | T_Hibernate | T_Info | T_Trash | T_Restore | T_RestoreShown | T_Rename | T_SetOption | T_Steer | T_EndAnyway | T_EndWorker | T_Dismiss | T_Reevaluate | T_ReadReply | T_Resume | T_Create | T_Prompt | T_Withdraw | T_Replace | T_Reorder | T_Stop | T_Approve | T_Lookup | T_ListSessions | T_History | T_Reasons;
 
 export function decodeRequest(raw: unknown): T_Request | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
@@ -638,6 +662,7 @@ export function decodeRequest(raw: unknown): T_Request | Refusal {
     case "info": return decodeInfo(raw);
     case "trash": return decodeTrash(raw);
     case "restore": return decodeRestore(raw);
+    case "restore_shown": return decodeRestoreShown(raw);
     case "rename": return decodeRename(raw);
     case "set_option": return decodeSetOption(raw);
     case "steer": return decodeSteer(raw);
@@ -767,24 +792,4 @@ export type T_StoredTag = "stored";
 
 export function decodeStoredTag(raw: unknown): T_StoredTag | Refusal {
   return raw === "stored" ? raw : refusal;
-}
-
-export type T_Stored = { readonly tag: T_StoredTag; readonly session: T_Id; readonly operation: T_Id; readonly trash_version?: T_Count };
-
-export function decodeStored(raw: unknown): T_Stored | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "session", "operation", "trash_version"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeStoredTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  const v_trash_version = Object.hasOwn(raw, "trash_version") ? decodeCount(raw["trash_version"]) : undefined;
-  if (v_trash_version instanceof Refusal) return v_trash_version.at("trash_version");
-  return { tag: v_tag, session: v_session, operation: v_operation, ...(v_trash_version === undefined ? {} : { trash_version: v_trash_version }) };
 }

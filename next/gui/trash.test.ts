@@ -3,7 +3,9 @@ import { Both } from "./both.ts";
 import { Matrix } from "./line.ts";
 import { offered } from "./manage.ts";
 import { inspect } from "./paths.ts";
+import { question } from "./question.ts";
 import { Service } from "./service.ts";
+import { learnDrafts } from "./trash.ts";
 import type { Json } from "./wire.ts";
 
 const row = (session: string, more: Json = {}): Json => ({
@@ -40,7 +42,7 @@ function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], offers: 
     if (path === "/v1/transcript")
       return Promise.resolve(Response.json({ events: [], first: 0, last: 0 }));
     const found = rows.find((it) => it["session"] === body["session"]);
-    if (body["tag"] === "trash" || body["tag"] === "restore") {
+    if (body["tag"] === "trash" || String(body["tag"]).startsWith("restore")) {
       commands.push(body);
       const { operation, session, tag } = body;
       const version = found?.["trash_version"];
@@ -74,14 +76,117 @@ function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], offers: 
     drafts: [],
     sessions: ids.map((id) => ({ id, expected_trashed_at_ms: shown(id)?.["trashed_at_ms"] ?? 0 })),
   });
-  return { line, asked, told, connect, removed, shown, plan, saved, commands, purge: (body: unknown) => line.purge(body) };
+  /** The person opens the confirmation and says yes to it. */
+  const opens = (kind: "item" | "all" = "item") => question.opens(kind);
+  const yes = (body: unknown) => {
+    question.confirms();
+    return line.purge(body);
+  };
+  const purge = (body: Json) => {
+    const count = [body["sessions"], body["drafts"]].flat().length;
+    opens(count === 1 ? "item" : "all");
+    return yes(body);
+  };
+  return { line, asked, told, connect, removed, shown, plan, saved, commands, purge, opens, yes };
 }
 const trashed = (session: string, version: number, more: Json = {}): Json =>
   row(session, { trashed_ms: 5, trash_version: version, ...more });
 const said = async (reply: Response): Promise<unknown> => [reply.status, await reply.json()];
 const DRAFT = { id: "d", expected_revision: 1, expected_trashed_at_ms: 5 };
+const drafts = (...revisions: number[]): void =>
+  learnDrafts({ entries: revisions.map((revision) => ({ id: "d", revision, deleted: true, trashed_at_ms: 5 })), purged: [] });
+
+test("a plan is what the person saw when the confirmation opened", async () => {
+  for (const kind of ["item", "all"] as const) {
+    const start = [trashed("n-a", 7), trashed("n-child", 8, { parent: "n-a" }), row("n-live")];
+    // Whatever happens behind the open question: all of it stays.
+    const news: [string, Json | undefined][] = [
+      ["n-child", trashed("n-child", 9, { parent: "n-a" })],
+      ["n-child", row("n-child", { parent: "n-a" })],
+      ["n-a", trashed("n-a", 9)],
+      ["n-late", trashed("n-late", 9, { parent: "n-a" })],
+      ["n-child", trashed("n-child", 8, { parent: "n-a", trash_kept: true })],
+    ];
+    if (kind === "all") news.push(["n-late", trashed("n-late", 9)]);
+    for (const [id, next] of news) {
+      const rows = [...start];
+      const it = world(rows, [() => state({ done: true, gone: gone("n-a", "n-child") })]);
+      learnDrafts({ entries: [], purged: [] });
+      await it.connect();
+      const ids = kind === "all" ? ["n-a", "n-child"] : ["n-a"];
+      it.opens(kind);
+      const at = rows.findIndex((one) => one["session"] === id);
+      rows.splice(at < 0 ? rows.length : at, at < 0 ? 0 : 1, ...(next === undefined ? [] : [next]));
+      await it.line.changed(id);
+      // The page names what its list holds by now. Asking again changes nothing.
+      for (let press = 0; press < 2; press++) {
+        const reply = await it.yes(it.plan(...ids));
+        expect([reply.status, ((await reply.json()) as Json)["error"]]).toEqual([
+          409,
+          expect.stringContaining("The list changed since this question was opened. Nothing was deleted."),
+        ]);
+      }
+      expect(it.asked).toEqual([]);
+      if (next?.["trash_kept"] === true || next?.["trashed_ms"] === undefined) continue;
+      // A new question shows the new list.
+      it.opens(kind);
+      expect((await it.yes(it.plan(...ids))).status).toBe(200);
+      expect(it.asked).toHaveLength(1);
+    }
+  }
+  // Without a question, without a yes, and with one yes for two plans.
+  const it = world([trashed("n-a", 7), trashed("n-b", 8)], [() => state({ done: true, gone: gone("n-a") })]);
+  await it.connect();
+  it.opens();
+  expect((await it.line.purge(it.plan("n-a"))).status).toBe(409);
+  question.confirms();
+  expect((await it.line.purge(it.plan("n-a", "n-b"))).status).toBe(409);
+  expect((await it.line.purge(it.plan("n-a"))).status).toBe(409);
+  expect(it.asked).toEqual([]);
+  // One item asks only for itself. What else is in Trash may change.
+  it.opens();
+  await it.line.changed("n-b");
+  expect((await it.yes(it.plan("n-a"))).status).toBe(200);
+});
+
+test("drafts count as they were when the confirmation opened", async () => {
+  const it = world([trashed("n-a", 7)], [() => state({ done: true, gone: gone("n-a") })]);
+  await it.connect();
+  drafts(1);
+  it.opens("all");
+  drafts(2);
+  const now = { ...it.plan("n-a"), drafts: [{ ...DRAFT, expected_revision: 2 }] };
+  expect((await it.yes(now)).status).toBe(409);
+  // One more, or one that is gone, is another list too.
+  it.opens("all");
+  drafts();
+  expect((await it.yes(it.plan("n-a"))).status).toBe(409);
+  expect(it.asked).toEqual([]);
+  drafts(2);
+  it.opens("all");
+  expect((await it.yes({ ...now, drafts: [DRAFT] })).status).toBe(409);
+  expect(it.asked).toEqual([]);
+  it.opens("all");
+  expect((await it.yes(now)).status).toBe(200);
+  drafts();
+});
+
+test("what keeps one of them keeps all that go with it, also for the page", async () => {
+  const rows = [
+    trashed("n-a", 1, { trash_waited_ms: 9 }),
+    trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9, trash_kept: true }),
+    trashed("n-b", 3, { trash_waited_ms: 9 }),
+  ];
+  const { line, shown, connect } = world(rows);
+  await connect();
+  expect([shown("n-a")?.["trash_kept"], shown("n-b")?.["trash_kept"]]).toEqual([true, undefined]);
+  rows.splice(1, 1, trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9 }));
+  await line.changed("n-child");
+  expect(shown("n-a")).not.toHaveProperty("trash_kept");
+});
 
 test("a plan names each session with the move that was shown, and goes once", async () => {
+  drafts(1);
   const { purge, plan, asked, connect, removed } = world(
     [trashed("n-a", 7), trashed("n-b", 8), trashed("n-c", 9)],
     [() => state({ done: true, gone: gone("n-a", "n-b"), drafts: [{ id: "d", revision: 2 }] })],
@@ -136,6 +241,7 @@ test("without any answer nothing is said to be deleted", async () => {
 
 test("what stays is named, and then all of it stays", async () => {
   const kept = [{ session: "n-b", reason: "an outcome is unknown, review it first" }];
+  drafts(1);
   const { purge, plan, connect, removed } = world(
     [trashed("n-a", 1), trashed("n-b", 2)],
     [
@@ -249,32 +355,57 @@ test("an older Undo never takes back a newer move", async () => {
   await mine.connect();
   expect(await mine.line.manage("n-a", { kind: "trash" })).toEqual({ state: "done" });
   const own = history("undoing");
+  const undo = (it: typeof mine, entry: string) => {
+    question.undoes();
+    it.saved.set(KEY, entry);
+    return it.line.manage("n-a", { kind: "restore" });
+  };
   // Another device restored it and moved it again. This page has seen that.
   rows.splice(0, 1, trashed("n-a", 6));
   await mine.line.changed("n-a");
-  mine.saved.set(KEY, own);
-  await mine.line.manage("n-a", { kind: "restore" });
+  await undo(mine, own);
   expect(mine.commands.at(-1)).toMatchObject({ tag: "restore", session: "n-a", version: 4 });
   // Restore of the Trash list means the one it shows.
   mine.saved.set(KEY, history("available"));
+  question.restores("Work n-a Close Restore");
   await mine.line.manage("n-a", { kind: "restore" });
-  expect(mine.commands.at(-1)).toMatchObject({ version: 6 });
+  expect(mine.commands.at(-1)).toMatchObject({ tag: "restore_shown", session: "n-a" });
+  // The page could not write down that it undoes. The newer move stays.
+  const before = mine.commands.length;
+  for (const entry of [history("available"), "", "{"])
+    expect(await undo(mine, entry)).toMatchObject({ state: "refused", reason: expect.stringContaining("Restore it from Trash") });
+  // Nobody asked, the button is used up, too long ago, or of another session.
+  const refused = async () => expect(await mine.line.manage("n-a", { kind: "restore" })).toMatchObject({ state: "refused" });
+  await refused();
+  question.restores("Work n-b Close Restore");
+  await refused();
+  question.restores("Work n-a Close Restore");
+  const now = Date.now;
+  Date.now = () => now() + 60_000;
+  await refused().finally(() => (Date.now = now));
+  // An Undo after it counts, not the button before.
+  question.restores("Work n-a Close Restore");
+  question.undoes();
+  await refused();
+  expect(mine.commands).toHaveLength(before);
+  mine.saved.set(KEY, history("available"));
   // The page keeps its history over a reload, so the move is kept too.
   const again = world(rows, [], ON, [...mine.saved]);
   await again.connect();
-  again.saved.set(KEY, own);
-  await again.line.manage("n-a", { kind: "restore" });
+  await undo(again, own);
   expect(again.commands).toMatchObject([{ version: 4 }]);
   // One that nobody can name, and one that a closed page left behind.
   const strange = world(rows);
   await strange.connect();
-  strange.saved.set(KEY, history("undoing"));
-  expect(await strange.line.manage("n-a", { kind: "restore" })).toMatchObject({ state: "refused" });
+  expect(await undo(strange, history("undoing"))).toMatchObject({ state: "refused" });
   expect(strange.commands).toEqual([]);
   const stuck = world(rows, [], ON, [[KEY, history("undoing")]]);
   await stuck.connect();
+  expect(await undo(stuck, history("undoing"))).toMatchObject({ state: "refused" });
+  expect(stuck.commands).toEqual([]);
+  question.restores("Work n-a");
   await stuck.line.manage("n-a", { kind: "restore" });
-  expect(stuck.commands).toMatchObject([{ version: 6 }]);
+  expect(stuck.commands).toMatchObject([{ tag: "restore_shown" }]);
 });
 
 test("a deletion on another device arrives here, and a failed read is none", async () => {

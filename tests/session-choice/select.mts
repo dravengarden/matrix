@@ -319,6 +319,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       trashed.delete(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
+    case "restore_shown":
+      trashed.delete(id);
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
     case "history":
       return [200, page(id)];
     case "create":
@@ -1074,8 +1078,8 @@ const cases: Readonly<
     await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
     await until("restore", () => !trashed.has("n-second"));
     assert.deepEqual(commands.map(r => r["tag"]).filter(tag =>
-      ["rename", "hibernate", "mute", "trash", "restore", "prompt"].includes(String(tag))),
-      ["rename", "hibernate", "mute", "mute", "trash", "restore"]);
+      ["rename", "hibernate", "mute", "trash", "restore", "restore_shown", "prompt"].includes(String(tag))),
+      ["rename", "hibernate", "mute", "mute", "trash", "restore_shown"]);
   },
   async legacyCreate(context, url, phone) {
     start(["folders"]);
@@ -2427,14 +2431,18 @@ const cases: Readonly<
     await row(page, "/status").click();
     await said(page, phone, "/status");
   },
-  // To Trash and back. Deleting for good stays disabled, also in Trash.
+  // To Trash and back. Without its offer, deleting for good asks for nothing.
   async trash(context, url, phone) {
     let page = await opened(context, url, phone);
     const entry = (menu: Locator) => menu.getByRole("menuitem", { name: /^Move to Trash/ });
     let menu = await rowMenu(page, phone, "n-second");
-    assert.equal(await entry(menu).getAttribute("aria-disabled"), "true");
+    commands = [];
+    await entry(menu).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await pause(500);
+    assert(!commands.some((row) => row["tag"] === "trash"));
     page = await opened(context, url, phone, ["trash"]);
-    const sent = () => commands.map((row) => row["tag"]).filter((tag) => ["stop", "trash", "restore"].includes(String(tag)));
+    const sent = () => commands.map((row) => row["tag"]).filter((tag) => ["stop", "trash", "restore", "restore_shown", "erase"].includes(String(tag)));
     menu = await rowMenu(page, phone, "n-second");
     commands = [];
     await entry(menu).click();
@@ -2458,19 +2466,24 @@ const cases: Readonly<
     await openTrash(page, phone);
     const row = page.locator('[data-desktop-item="trash:session:n-second"]').filter({ visible: true });
     await row.waitFor();
-    assert.equal(await page.getByText(/Deleted permanently|^\d+d$/).count(), 0);
     await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
     const empty = page.getByRole("button", { name: /^Empty Trash/ });
-    assert.equal(await empty.getAttribute("aria-disabled"), "true");
-    await page.getByRole("button", { name: /^Close(\s*Esc)?$/ }).last().click();
-    await row.click();
-    assert.equal(
-      await page.getByRole("button", { name: /^Delete permanently/ }).getAttribute("aria-disabled"),
-      "true",
-    );
+    const remove = page.getByRole("button", { name: /^Delete permanently/ });
+    const close = page.getByRole("dialog").getByRole("button", { name: /^Close(\s*Esc)?$/ }).filter({ visible: true });
     commands = [];
+    await empty.click();
+    await remove.click();
+    await page.getByText("Deleting permanently is not available here. Nothing was deleted.").first().waitFor();
+    await page.getByRole("button", { name: /^Back/ }).click();
+    await close.click();
+    await row.click();
+    await remove.click();
+    await remove.click();
+    await page.getByText("Deleting permanently is not available here. Nothing was deleted.").first().waitFor();
+    assert.deepEqual(sent(), []);
+    await page.getByRole("button", { name: /^Back/ }).click();
     await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
-    await until("restore", () => sent().join() === "restore");
+    await until("restore", () => sent().join() === "restore_shown");
     await row.waitFor({ state: "detached" });
     assert.deepEqual([...trashed.keys()], ["n-third"]);
   },
@@ -2525,6 +2538,100 @@ const cases: Readonly<
     assert.equal(await remove.count(), 0);
     assert.equal(sent(), 2);
   },
+  // What nothing holds goes, the rest is counted and stays. The time is one choice.
+  async empties(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
+    const asks = (tag: string) => commands.filter((row) => row["tag"] === tag);
+    const now = Date.now();
+    for (const id of ["n-second", "n-third"]) move(id, now - 86_400_000);
+    kept.set("n-third", "an outcome is unknown, review it first");
+    for (const id of trashed.keys())
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    const row = (id: string) => page.locator(`[data-desktop-item="trash:session:${id}"]`).filter({ visible: true });
+    await row("n-second").getByText(/^(29|28)d$/).waitFor();
+    assert.equal(await row("n-third").getByText(/^\d+d$/).count(), 0, "a kept one has no last day");
+    const actions = page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true });
+    await actions.click();
+    await page.getByRole("combobox", { name: "Keep deleted items for" }).click();
+    await page.getByRole("option", { name: /^7 days/ }).click();
+    await until("waiting time", () => retention.days === 7);
+    commands = [];
+    const empty = page.getByRole("button", { name: /^Empty Trash/ });
+    await empty.click();
+    await page.getByText(/^1 sessions, 0 drafts, .*1 kept sessions/).waitFor();
+    assert.equal(asks("erase").length, 0, "a second question comes first");
+    await page.getByRole("button", { name: /^Delete permanently/ }).click();
+    await row("n-second").waitFor({ state: "detached" });
+    await row("n-third").waitFor();
+    assert.deepEqual(asks("erase").map((it) => it["sessions"]), [[{ session: "n-second", version: moves.get("n-second") }]]);
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    assert.deepEqual([...erased], ["n-second"]);
+    assert.equal(asks("erase").length, 1);
+  },
+  // The question stays open while another device changes what it is about.
+  async purgeSeen(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
+    called.set("n-second", "finished");
+    const erases = () => commands.filter((row) => row["tag"] === "erase").map((row) => row["sessions"]);
+    const tell = (id: string) => {
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    };
+    const at = Date.now() - 86_400_000;
+    for (const id of ["n-first", "n-second"]) {
+      move(id, at);
+      tell(id);
+    }
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    const row = page.locator('[data-desktop-item="trash:session:n-first"]').filter({ visible: true });
+    const button = (name: RegExp) => page.getByRole("dialog").getByRole("button", { name }).filter({ visible: true });
+    const changed = page.getByText(/^The list changed since this question was opened\. Nothing was deleted\./);
+    commands = [];
+    // The session it started was restored and moved again. The words stay the same.
+    const again = async (press: () => Promise<void>) => {
+      const words = await page.getByRole("dialog").innerText();
+      move("n-second", at);
+      tell("n-second");
+      await pause(1500);
+      assert.equal(await page.getByRole("dialog").innerText(), words);
+      await press();
+      await changed.first().waitFor();
+      assert.deepEqual(erases(), []);
+      assert.equal(trashed.size, 2);
+    };
+    await row.click();
+    await button(/^Delete permanently…/).click();
+    await page.getByText(/permanently\?$/).waitFor();
+    await again(() => button(/^Delete permanently/).click());
+    await button(/^Back/).click();
+    await button(/^Close/).click();
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await button(/^Empty Trash/).click();
+    await page.getByText(/^2 sessions, 0 drafts/).waitFor();
+    await again(() => (phone ? button(/^Delete permanently/).click() : page.keyboard.press("ControlOrMeta+Enter")));
+    // A new question is about the new list.
+    await button(/^Back/).click();
+    await button(/^Empty Trash/).click();
+    await button(/^Delete permanently/).click();
+    await row.waitFor({ state: "detached" });
+    assert.deepEqual(erases(), [
+      ["n-first", "n-second"].map((session) => ({ session, version: moves.get(session) })),
+    ]);
+  },
+  // The browser keeps nothing more at the moment of the Undo. A newer move stays.
+  async undoStorage(context, url, phone) {
+    await context.addInitScript(() => {
+      const set = Storage.prototype.setItem;
+      Storage.prototype.setItem = function (key: string, value: string) {
+        if (value.includes('"undoing"')) throw new DOMException("full", "QuotaExceededError");
+        set.call(this, key, value);
+      };
+    });
+    await cases["undoStale"]?.(context, url, phone);
+  },
   // Another device restored it and moved it again. The old Undo leaves that move alone.
   async undoStale(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "undo", "delete_permanently", "empty_trash"]);
@@ -2548,7 +2655,9 @@ const cases: Readonly<
     const entry = page.locator("[data-undo-history] [data-undo-entry]").filter({ hasText: "Title n-second" });
     await entry.getByRole("button", { name: "Undo" }).click();
     await entry.locator("[data-undo-state=unavailable]").waitFor();
-    assert.equal(commands.findLast((row) => row["tag"] === "restore")?.["version"], first);
+    // Without a word of the browser it asks for nothing at all.
+    for (const asked of commands.filter((row) => String(row["tag"]).startsWith("restore")))
+      assert.deepEqual([asked["tag"], asked["version"]], ["restore", first]);
     assert.equal(trashed.size, 1);
   },
   // This device takes back its own change, once. What another device did first stays.

@@ -11,6 +11,7 @@ import {
   type T_TrashItem,
   type T_TrashState,
 } from "../crates/service/contract.generated.ts";
+import { question as asked, type Question, type Shelf } from "./question.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -26,7 +27,7 @@ const PATIENCE_MS = 8000;
 const no = (error: string, status: number): Response => Response.json({ error }, { status });
 const CANNOT = (what: string): string =>
   `Trash holds ${what} that cannot be deleted here. Nothing was deleted.`;
-const CHANGED = "Trash metadata is still syncing; refresh and try again.";
+const CHANGED = "The list changed since this question was opened. Nothing was deleted. Close it and look at Trash again.";
 
 function chunks<T>(list: readonly T[], size: number): T[][] {
   const parts: T[][] = [];
@@ -56,6 +57,7 @@ interface Told {
   readonly at: number;
   /** The session that took it along, as the page names it. */
   readonly root: string | undefined;
+  readonly kept: boolean;
 }
 interface Move {
   readonly session: string;
@@ -73,7 +75,7 @@ const HISTORY = ["matrix.undoHistory.v1", "cowboy.undoHistory.v1"];
 /** The page keeps its history this long. */
 const DAY_MS = 86_400_000;
 const DRIFT_MS = 300_000;
-const NEWER = "It was moved to Trash again since then. Restore it from Trash.";
+const UNSURE = "It is not certain which move to Trash this takes back. Restore it from Trash.";
 
 function stored(store: Kept | undefined, key: string): readonly unknown[] {
   try {
@@ -100,13 +102,23 @@ function moves(store: Kept | undefined): Move[] {
 export class TrashView {
   readonly #rows = new Map<string, Row>();
   readonly #told = new Map<string, Told>();
+  readonly #titles = new Map<string, string>();
   readonly #store: () => Kept | undefined;
-  /** Undone by a page that closed meanwhile. Nothing here belongs to them. */
-  readonly #stuck: ReadonlySet<string>;
+  readonly #question: Question;
 
-  constructor(store: () => Kept | undefined) {
+  constructor(store: () => Kept | undefined, question: Question = asked) {
     this.#store = store;
-    this.#stuck = new Set(this.#undoing().map(({ id }) => id));
+    this.#question = question;
+    question.watch({
+      shelf: () =>
+        new Map(
+          [...this.#told].map(([session, { version, root, kept }]) => [
+            session,
+            JSON.stringify([version ?? null, root ?? null, kept]),
+          ]),
+        ),
+      undoing: () => this.#undoing().map(({ id }) => id),
+    });
   }
 
   learn(rows: readonly Row[]): void {
@@ -115,11 +127,13 @@ export class TrashView {
   forget(session: string): void {
     this.#rows.delete(session);
     this.#told.delete(session);
+    this.#titles.delete(session);
   }
 
   /** What the row of this session says of the Trash. */
-  show(row: Row): Json {
+  show(row: Row, title: string): Json {
     this.learn([row]);
+    this.#titles.set(row.session, title);
     const now = this.#now(row);
     if (now === undefined) {
       this.#told.delete(row.session);
@@ -129,15 +143,16 @@ export class TrashView {
     return {
       trashed_at_ms: now.at,
       ...(now.root === undefined ? {} : { trashed_with: now.root }),
-      ...(row.trash_kept === true ? { trash_kept: true } : {}),
+      ...(now.kept ? { trash_kept: true } : {}),
     };
   }
   /** Rows that say something else now, because the session above them changed. */
   stale(): string[] {
+    const kept = this.#kept();
     return [...this.#told].flatMap(([session, told]) => {
       const row = this.#rows.get(session);
-      const now = row === undefined ? undefined : this.#now(row);
-      return now?.at === told.at && now.root === told.root ? [] : [session];
+      const now = row === undefined ? undefined : this.#now(row, kept);
+      return now?.at === told.at && now.root === told.root && now.kept === told.kept ? [] : [session];
     });
   }
 
@@ -152,7 +167,14 @@ export class TrashView {
       root = above;
     }
   }
-  #now(row: Row): Told | undefined {
+  /** What keeps one of them keeps all that go with it. */
+  #kept(): ReadonlySet<string> {
+    const roots = new Set<string>();
+    for (const row of this.#rows.values())
+      if (row.trashed_ms !== undefined && row.trash_kept === true) roots.add(this.#root(row).session);
+    return roots;
+  }
+  #now(row: Row, kept = this.#kept()): Told | undefined {
     if (row.trashed_ms === undefined) return undefined;
     const root = this.#root(row);
     // The page counts only those of one owner as one.
@@ -161,6 +183,7 @@ export class TrashView {
       version: row.trash_version,
       at: this.#at(along ? root : row),
       root: along ? root.session : undefined,
+      kept: kept.has(root.session),
     };
   }
   /** The page counts down from here. The service counts only what it saw itself. */
@@ -173,8 +196,19 @@ export class TrashView {
     return before !== undefined && !same && before.at === at ? at + 1 : at;
   }
 
-  /** The moves the page was told of, also of those that go along. Undefined: it saw others. */
-  plan(wanted: readonly { readonly id: string; readonly at: unknown }[]): T_TrashItem[] | undefined {
+  /**
+   * The moves that the person saw when the confirmation opened, also of those
+   * that go along. Undefined: something of it is different now, or nobody knows.
+   */
+  plan(
+    wanted: readonly { readonly id: string; readonly at: unknown }[],
+    drafts: readonly { readonly id: unknown; readonly state: string }[] = [],
+  ): T_TrashItem[] | undefined {
+    const yes = this.#question.confirmed();
+    if (yes === undefined) return undefined;
+    const { kind, seen, now } = yes;
+    if (kind === "item" && wanted.length + drafts.length !== 1) return undefined;
+    if (drafts.some(({ id, state }) => typeof id !== "string" || seen.get("draft:" + id) !== state)) return undefined;
     const plan = new Map<string, number>();
     for (const { id, at } of wanted) {
       const told = this.#told.get(id);
@@ -186,6 +220,12 @@ export class TrashView {
         if (version === undefined) return undefined;
         plan.set(session, version);
       }
+    // One item with all that belongs to it. For the whole Trash, all of it.
+    const part = (shelf: Shelf): string =>
+      JSON.stringify(
+        [...shelf].filter(([id, state]) => kind === "all" || plan.has(id) || wanted.some((it) => goes(state, it.id))).sort(),
+      );
+    if (part(seen) !== part(now)) return undefined;
     return [...plan].map(([session, version]) => ({ session, version }));
   }
 
@@ -212,16 +252,40 @@ export class TrashView {
       return [{ id, at, sessions }];
     });
   }
-  /** Which move a Restore of the page means, or why it means none. */
-  restores(session: string): { readonly version?: number } | string {
-    const undo = this.#undoing().find((it) => it.sessions.includes(session) && !this.#stuck.has(it.id));
+  /** Which move a Restore of the page means, or why it means none. The version
+   *  shown now is never a guess for an Undo. */
+  restores(session: string): Restoring | string {
+    const undone = this.#undoing().filter((it) => it.sessions.includes(session) && this.#question.undone(it.id));
+    const [undo] = undone;
     if (undo !== undefined) {
       const own = moves(this.#store()).findLast((it) => it.session === session && it.at <= undo.at);
-      return own?.version == null ? NEWER : { version: own.version };
+      return undone.length > 1 || own?.version == null ? UNSURE : { kind: "restore", version: own.version };
     }
-    const version = this.#told.get(session)?.version;
-    return version === undefined ? {} : { version };
+    const title = this.#titles.get(session);
+    return title !== undefined && this.#question.restored(title || "Session") ? { kind: "restore_shown" } : UNSURE;
   }
+}
+export type Restoring =
+  | { readonly kind: "restore"; readonly version: number }
+  | { readonly kind: "restore_shown" };
+function goes(state: string, root: string): boolean {
+  const told: unknown = JSON.parse(state);
+  return array(told) && told[1] === root;
+}
+
+export const draftState = (revision: unknown, at: unknown): string => JSON.stringify([revision ?? null, null, at ?? null]);
+/** Tells of the drafts in Trash that go to the page. */
+export function learnDrafts(raw: unknown, question: Question = asked): void {
+  const all = record(raw) && array(raw["entries"]);
+  const list = all && array(raw["entries"]) ? raw["entries"] : [raw];
+  question.drafts(
+    list.flatMap((it) =>
+      record(it) && typeof it["id"] === "string" && it["revision"] !== undefined
+        ? [{ id: it["id"], state: it["deleted"] === true ? draftState(it["revision"], it["trashed_at_ms"]) : undefined }]
+        : [],
+    ),
+    all,
+  );
 }
 
 export interface Rows {
@@ -258,7 +322,14 @@ export async function purge(service: Service, body: unknown, rows: Rows): Promis
     if (!record(item) || typeof item["id"] !== "string") return no(CHANGED, 409);
     wanted.push({ id: item["id"], at: item["expected_trashed_at_ms"] });
   }
-  const sessions = rows.view.plan(wanted);
+  const sessions = rows.view.plan(
+    wanted,
+    wishes.map((it) =>
+      record(it)
+        ? { id: it["id"], state: draftState(it["expected_revision"], it["expected_trashed_at_ms"]) }
+        : { id: undefined, state: "" },
+    ),
+  );
   if (sessions === undefined) return no(CHANGED, 409);
   const drafts = wishes.map((it) =>
     record(it) ? { id: it["id"], revision: it["expected_revision"], trashed_ms: it["expected_trashed_at_ms"] } : it,

@@ -14,6 +14,7 @@ import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
+import { Origins } from "./origins.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
@@ -73,6 +74,7 @@ if (!migrating) watchMute((id, muted) => {
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
 const library = new Library(call);
+let origins = new Origins();
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
@@ -126,6 +128,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
@@ -318,7 +321,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
     if (login) return login;
   }
-  const translation = await translationRequest(req, path, choice, call, descriptor);
+  const translation = await translationRequest(req, path, choice, call, descriptor, origins);
   if (translation) return translation;
   const skill = await skillRequest(req, path, choice, call);
   if (skill) return skill;
@@ -490,6 +493,7 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   );
 }
 
+const translates = (): boolean => record(choice) && choice["settings_translation"] === true;
 let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
@@ -508,7 +512,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return new Response(null, { status: 204 });
   }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
-  if (document) return document;
+  if (document) {
+    if (translates()) await origins.observe(document);
+    return document;
+  }
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -559,8 +566,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         if (choice === undefined) await readChoice(req.signal);
         return projectChecks(req, read.session, choice, call);
       }
-      if (read !== undefined)
-        return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
+      if (read !== undefined) {
+        const answer = await matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
+        if (translates()) await origins.observe(answer, read.session);
+        return answer;
+      }
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);

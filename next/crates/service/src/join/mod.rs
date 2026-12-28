@@ -52,6 +52,8 @@ mod obsolete;
 mod provider;
 mod purge;
 pub(crate) use purge::Remains;
+#[cfg(test)]
+pub(crate) use purge::tests::Shelf;
 mod sidebar;
 mod sleep;
 mod wait;
@@ -957,6 +959,8 @@ impl Joined {
             self.trash(&owner, q)
         } else if let Request::Restore(q) = &request {
             self.restore(&owner, q)
+        } else if let Request::RestoreShown(q) = &request {
+            self.restore_shown(&owner, q)
         } else if let Request::Mute(q) = &request {
             self.mute(&owner, q)
         } else if let Request::Fork(q) = &request {

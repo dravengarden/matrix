@@ -64,7 +64,8 @@ alias EffortName = Text<16>;
 
 alias Source = NonBlankText<65536>;
 alias SourceBlocks = List<BlockInput, 512>;
-model BlockInput { id: Id; block_hash: Id; en_markdown: Source; }
+alias BlockSessions = List<Id, 16>;
+model BlockInput { id: Id; block_hash: Id; en_markdown: Source; sessions?: BlockSessions; }
 model Documents { retry?: Id; target_lang: Id; blocks: SourceBlocks; }
 model Reader { enabled: Flag; default_mode: Id; target_lang: Id; reasoning_effort: Id; model_name: Id; }
 model ReaderWrite { dataset: Id; operation: Id; expected_revision: Count; values: Reader; }

@@ -392,7 +392,7 @@ export class Matrix {
       created_at_ms: summary.created_ms,
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true ? { paused: true } : {}),
-      ...this.#trash.show(summary),
+      ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
       ...(needsPerson
@@ -560,6 +560,10 @@ export class Matrix {
     }
   }
   purge(body: unknown): Promise<Response> {
+    if (!this.#deletes)
+      return Promise.resolve(
+        Response.json({ error: "Deleting permanently is not available here. Nothing was deleted." }, { status: 409 }),
+      );
     return purge(this.#service, body, {
       library: this.#library,
       view: this.#trash,
@@ -1288,9 +1292,9 @@ export class Matrix {
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const move = wish.kind === "restore" ? this.#trash.restores(session) : {};
+    const move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
     if (typeof move === "string") return { state: "refused", reason: move };
-    const { trashed, ...result } = await change(this.#service, session, { ...wish, ...move }, operation);
+    const { trashed, ...result } = await change(this.#service, session, move, operation);
     if (wish.kind === "trash" && result.state === "done") this.#trash.moved(session, trashed);
     await this.changed(session).catch(() => undefined);
     return result;

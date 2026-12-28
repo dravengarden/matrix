@@ -118,6 +118,8 @@ pub struct BlockInput {
     pub id: Id,
     pub block_hash: Id,
     pub en_markdown: Source,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sessions: Option<BlockSessions>,
 }
 impl<'de> serde::Deserialize<'de> for BlockInput {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -127,6 +129,8 @@ impl<'de> serde::Deserialize<'de> for BlockInput {
             id: Id,
             block_hash: Id,
             en_markdown: Source,
+            #[serde(default, deserialize_with = "present")]
+            sessions: Option<BlockSessions>,
         }
         let wire: Wire = object(d)?;
         if wire.id.len() > 128
@@ -167,10 +171,35 @@ impl<'de> serde::Deserialize<'de> for BlockInput {
                 wire.en_markdown.chars().count()
             )));
         }
+        for value in wire.sessions.as_slice() {
+            if value.len() > 16 {
+                return Err(serde::de::Error::custom(format!(
+                    "BlockInput.sessions: expected length <= 16, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "BlockInput.sessions[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
         Ok(Self {
             id: wire.id,
             block_hash: wire.block_hash,
             en_markdown: wire.en_markdown,
+            sessions: wire.sessions,
         })
     }
 }
@@ -271,6 +300,8 @@ impl<'de> serde::Deserialize<'de> for BlockResult {
 }
 
 pub type BlockResults = Vec<BlockResult>;
+
+pub type BlockSessions = Vec<Id>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallDefaults {

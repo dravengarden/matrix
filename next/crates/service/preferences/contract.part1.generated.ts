@@ -163,11 +163,25 @@ export function decodeSource(raw: unknown): T_Source | Refusal {
   return makeSource(raw);
 }
 
-export type T_BlockInput = { readonly id: T_Id; readonly block_hash: T_Id; readonly en_markdown: T_Source };
+export type T_BlockSessions = readonly T_Id[];
+
+export function decodeBlockSessions(raw: unknown): T_BlockSessions | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 16) return new Refusal("", "length <= 16", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_BlockInput = { readonly id: T_Id; readonly block_hash: T_Id; readonly en_markdown: T_Source; readonly sessions?: T_BlockSessions };
 
 export function decodeBlockInput(raw: unknown): T_BlockInput | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "block_hash", "en_markdown"];
+  const keys: readonly string[] = ["id", "block_hash", "en_markdown", "sessions"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
@@ -178,7 +192,9 @@ export function decodeBlockInput(raw: unknown): T_BlockInput | Refusal {
   if (!Object.hasOwn(raw, "en_markdown")) return new Refusal("en_markdown", "required");
   const v_en_markdown = decodeSource(raw["en_markdown"]);
   if (v_en_markdown instanceof Refusal) return v_en_markdown.at("en_markdown");
-  return { id: v_id, block_hash: v_block_hash, en_markdown: v_en_markdown };
+  const v_sessions = Object.hasOwn(raw, "sessions") ? decodeBlockSessions(raw["sessions"]) : undefined;
+  if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
+  return { id: v_id, block_hash: v_block_hash, en_markdown: v_en_markdown, ...(v_sessions === undefined ? {} : { sessions: v_sessions }) };
 }
 
 export type T_Description = string & { readonly [brand]: "Preferences.Description" };
@@ -755,28 +771,4 @@ export function decodeSkillPatch(raw: unknown): T_SkillPatch | Refusal {
   const v_delegation = Object.hasOwn(raw, "delegation") ? decodeDelegation(raw["delegation"]) : undefined;
   if (v_delegation instanceof Refusal) return v_delegation.at("delegation");
   return { ...(v_review === undefined ? {} : { review: v_review }), ...(v_delegation === undefined ? {} : { delegation: v_delegation }) };
-}
-
-export type T_SkillRead = { readonly dataset: T_Id; readonly revision: T_Count; readonly configs: T_Configs; readonly defaults: T_Configs; readonly skills: T_Directory };
-
-export function decodeSkillRead(raw: unknown): T_SkillRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["dataset", "revision", "configs", "defaults", "skills"];
-  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
-  const v_dataset = decodeId(raw["dataset"]);
-  if (v_dataset instanceof Refusal) return v_dataset.at("dataset");
-  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
-  const v_revision = decodeCount(raw["revision"]);
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  if (!Object.hasOwn(raw, "configs")) return new Refusal("configs", "required");
-  const v_configs = decodeConfigs(raw["configs"]);
-  if (v_configs instanceof Refusal) return v_configs.at("configs");
-  if (!Object.hasOwn(raw, "defaults")) return new Refusal("defaults", "required");
-  const v_defaults = decodeConfigs(raw["defaults"]);
-  if (v_defaults instanceof Refusal) return v_defaults.at("defaults");
-  if (!Object.hasOwn(raw, "skills")) return new Refusal("skills", "required");
-  const v_skills = decodeDirectory(raw["skills"]);
-  if (v_skills instanceof Refusal) return v_skills.at("skills");
-  return { dataset: v_dataset, revision: v_revision, configs: v_configs, defaults: v_defaults, skills: v_skills };
 }

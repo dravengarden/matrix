@@ -195,6 +195,15 @@ impl Local {
                 "Check translation and the target language in Settings.",
             );
         }
+        // What is already kept belongs to this session from now on too.
+        if q.blocks.iter().any(|b| b.sessions.is_some())
+            && !self
+                .db
+                .write_with(|tx| cache::link(tx, &owner, &v, &q.blocks))
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+        {
+            return Err(Code::CONFLICT);
+        }
         let mut pending = Vec::new();
         let mut bytes = 0;
         let mut uncertain = false;
@@ -471,6 +480,7 @@ mod tests {
             id: "b2".into(),
             en_markdown: "Another".into(),
             block_hash: digest("Another"),
+            sessions: None,
         };
         let (mixed, served) = tokio::join!(call(vec![block(), other], None), serve("b2", true));
         served?;
@@ -561,7 +571,117 @@ mod tests {
             id: "b1".into(),
             block_hash: digest(text),
             en_markdown: text.into(),
+            sessions: None,
         }
+    }
+    fn from(session: &str, text: &str) -> BlockInput {
+        BlockInput {
+            id: "b1".into(),
+            block_hash: digest(text),
+            en_markdown: text.into(),
+            sessions: Some(vec![session.into()]),
+        }
+    }
+    /// Reads one request, waits for the word, and then translates.
+    async fn late(
+        listener: &tokio::net::UnixListener,
+        go: tokio::sync::oneshot::Receiver<()>,
+    ) -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut stream, _) = listener.accept().await?;
+        ensure!(stream.read(&mut [0; 8192]).await? > 0, "missing request");
+        go.await?;
+        let content = json!({"translations":[{"id":"b1","translated_md":"第二"}]}).to_string();
+        let body = json!({"usage":{"total_tokens":2},"choices":[{"message":{"content":content}}]})
+            .to_string();
+        let head = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            body.len()
+        );
+        Ok(stream.write_all((head + &body).as_bytes()).await?)
+    }
+    #[tokio::test]
+    async fn an_answer_after_the_deletion_of_its_session_is_not_stored() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, mut local) = setup()?;
+        let shelf = crate::join::Shelf::new()?;
+        for s in ["a", "b"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        local.db = shelf.db();
+        local.db.write_with(|tx| {
+            let mut view = cache::view(tx, &local.settings, "owner")?;
+            view.values.enabled = true;
+            tx.execute(
+                "INSERT INTO reader_settings VALUES(?,1,?)",
+                (&view.dataset, serde_json::to_vec(&view.values)?),
+            )?;
+            Ok(())
+        })?;
+        let listener = tokio::net::UnixListener::bind(&local.settings.socket)?;
+        std::fs::set_permissions(
+            &local.settings.socket,
+            std::fs::Permissions::from_mode(0o600),
+        )?;
+        let call = |block: BlockInput, cached| {
+            let q = Documents {
+                retry: None,
+                target_lang: "zh-CN".into(),
+                blocks: vec![block],
+            };
+            local.clone().blocks("owner".into(), q, cached)
+        };
+        let rows =
+            || shelf.texts("SELECT owner||' '||coalesce(text,'-') FROM reader_cache ORDER BY 1");
+        // Both sessions have this text. It stays with the second one.
+        let (go, wait) = tokio::sync::oneshot::channel();
+        go.send(()).expect("waits");
+        let (first, served) = tokio::join!(call(from("a", "Shared"), false), late(&listener, wait));
+        served?;
+        assert_eq!(first.unwrap().2.0.results[0].status, "verified");
+        assert_eq!(
+            call(from("b", "Shared"), true)
+                .await
+                .unwrap()
+                .2
+                .0
+                .results
+                .len(),
+            1
+        );
+
+        let (go, wait) = tokio::sync::oneshot::channel();
+        let delete = async {
+            while rows()?.len() < 2 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+            assert_eq!(rows()?, ["owner -", "owner 第二"]);
+            shelf.erase(&["a"])?;
+            assert_eq!(rows()?, ["owner 第二"]);
+            go.send(()).expect("waits");
+            anyhow::Ok(())
+        };
+        let (_, served, deleted) = tokio::join!(
+            call(from("a", "Second"), false),
+            late(&listener, wait),
+            delete
+        );
+        served?;
+        deleted?;
+        assert_eq!(rows()?, ["owner 第二"]);
+        // Nothing more is asked for the deleted session, nor for a stranger's.
+        for cached in [true, false] {
+            let refused = call(from("a", "Second"), cached).await;
+            assert_eq!(refused.err(), Some(Code::CONFLICT));
+        }
+        shelf.erase(&["b"])?;
+        assert!(rows()?.is_empty());
+        assert!(
+            shelf
+                .texts("SELECT session FROM reader_sources")?
+                .is_empty()
+        );
+        Ok(())
     }
     #[tokio::test]
     async fn uncertain_dispatch_is_not_repeated_or_cleared() -> Result<()> {

@@ -1,4 +1,5 @@
 import { expect, test } from "bun:test";
+import { Origins } from "./origins.ts";
 import { translationRequest } from "./translation.ts";
 const view = {
   dataset: "example",
@@ -105,4 +106,37 @@ test("only an explicit retry of a translation forwards its action ID", async () 
   expect((await run("/api/doc-translation/cached", "one"))?.status).toBe(422);
   expect((await run(path, undefined, { ...body, retry: "one" }))?.status).toBe(422);
   expect(sent).toEqual([body, { ...body, retry: "one" }]);
+});
+
+test("a text goes with the sessions whose documents hold it", async () => {
+  const origins = new Origins();
+  await origins.observe(Response.json({ doc: { session_id: "n-a" }, text: "# Plan\n\n> Keep the\n> old words.\n\nShared" }));
+  await origins.observe(Response.json({ encoding: "utf8", text: "Shared" }), "n-b");
+  await origins.observe(Response.json({ text: "Lost" }, { status: 500 }), "n-b");
+  await origins.observe(Response.json({ text: "Nobody's" }));
+  const sent: unknown[] = [];
+  const block = (id: string, en_markdown: string) => ({ id, block_hash: "h", en_markdown });
+  const texts = ["Keep the\nold words.", "Shared", "Lost", "Nobody's"];
+  const path = "/api/doc-translation/cached";
+  await translationRequest(
+    new Request("https://fixture.invalid" + path, {
+      method: "POST",
+      body: JSON.stringify({ target_lang: "zh-CN", blocks: texts.map((text, n) => block(String(n), text)) }),
+    }),
+    path,
+    { settings_translation: true },
+    (_path, init) => {
+      sent.push(JSON.parse(String(init.body)));
+      return Promise.resolve(Response.json({ provider_model: "m", results: [] }));
+    },
+    {},
+    origins,
+  );
+  expect(sent).toMatchObject([
+    { blocks: [{ sessions: ["n-a"] }, { sessions: ["n-b", "n-a"] }, { id: "2" }, { id: "3" }] },
+  ]);
+  expect(JSON.stringify(sent).match(/sessions/g)).toHaveLength(2);
+  // Only the last documents stay known.
+  for (let n = 0; n < 200; n++) origins.note("n-c", `Text ${String(n)}`);
+  expect(origins.name({ blocks: [block("1", "Shared")] })).toEqual({ blocks: [block("1", "Shared")] });
 });

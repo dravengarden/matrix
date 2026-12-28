@@ -780,8 +780,8 @@ export function decodeRestore(raw: unknown): T_Restore | Refusal {
   return { tag: v_tag, operation: v_operation, session: v_session, ...(v_version === undefined ? {} : { version: v_version }) };
 }
 
-export type T_RenameTag = "rename";
+export type T_RestoreShownTag = "restore_shown";
 
-export function decodeRenameTag(raw: unknown): T_RenameTag | Refusal {
-  return raw === "rename" ? raw : refusal;
+export function decodeRestoreShownTag(raw: unknown): T_RestoreShownTag | Refusal {
+  return raw === "restore_shown" ? raw : refusal;
 }

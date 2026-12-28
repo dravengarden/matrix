@@ -89,8 +89,10 @@ alias Title = NonBlankText<160>;
 alias TrashTag = "trash";
 model Trash { tag: TrashTag; operation: Id; session: Id; }
 alias RestoreTag = "restore";
+alias RestoreShownTag = "restore_shown";
 // Without a version it restores whatever is there. An undo names the move it takes back.
 model Restore { tag: RestoreTag; operation: Id; session: Id; version?: Count; }
+model RestoreShown { tag: RestoreShownTag; operation: Id; session: Id; }
 model Rename { tag: RenameTag; operation: Id; session: Id; title: Title; }
 alias InfoTag = "info";
 model Info { tag: InfoTag; session: Id; }
@@ -106,7 +108,7 @@ alias ForkTag = "fork";
 model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
 model ForkTarget { before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
 model Forked { session: Id; before: Count; }
-union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, RestoreShown, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";

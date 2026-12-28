@@ -484,7 +484,7 @@ async fn linked_rights_and_trash() -> Result<()> {
     );
     api(
         &host,
-        &json!({"tag":"restore","session":"n-a","operation":"back"}),
+        &json!({"tag":"restore_shown","session":"n-a","operation":"back"}),
     )
     .await?;
     // Another person's session cannot be a source.

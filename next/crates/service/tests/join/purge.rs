@@ -446,7 +446,7 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     );
     assert_eq!(page["summary"]["queued"], 1);
     // Without the prompt it can go.
-    api(&l.host, &change("restore", "back")).await?;
+    api(&l.host, &change("restore_shown", "back")).await?;
     api(
         &l.host,
         &json!({"tag":"withdraw","session":"n-a","operation":"take","prompt":"second"}),

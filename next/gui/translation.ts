@@ -7,6 +7,7 @@ import {
   Refusal,
   type T_ReaderView,
 } from "../crates/service/preferences/contract.generated.ts";
+import type { Origins } from "./origins.ts";
 import type { Json } from "./wire.ts";
 const scope = "doc_translation";
 const page = "/v1/settings/translation";
@@ -44,6 +45,7 @@ export async function translationRequest(
   choice: unknown,
   call: (path: string, init: RequestInit) => Promise<Response>,
   descriptor: Json,
+  origins?: Origins,
 ): Promise<Response | undefined> {
   if (!record(choice) || choice["settings_translation"] !== true) return undefined;
   if (
@@ -68,7 +70,8 @@ export async function translationRequest(
     if (!record(body) || Object.hasOwn(body, "retry")) return unavailable();
     const retry = req.headers.get("x-matrix-translation-retry");
     if (retry !== null && path.endsWith("/cached")) return unavailable();
-    const q = decodeDocuments(retry === null ? body : { ...body, retry });
+    const named = origins?.name(body) ?? body;
+    const q = decodeDocuments(retry === null ? named : { ...named, retry });
     if (q instanceof Refusal) return unavailable();
     const response = await send(
       path.endsWith("/cached") ? "/v1/translation/cached" : "/v1/translation/blocks",

@@ -10,7 +10,7 @@ export interface Rename {
 }
 /** Neither ends a turn, and Trash keeps the conversation and its worktree. */
 export interface Trash {
-  readonly kind: "hibernate" | "trash" | "restore";
+  readonly kind: "hibernate" | "trash" | "restore" | "restore_shown";
   /** The move that Restore takes back. A later one stays. */
   readonly version?: number;
 }

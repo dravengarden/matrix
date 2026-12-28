@@ -8,7 +8,7 @@ import { strictJson } from "../contract/strict-json.ts";
 
 export type Write = Exclude<
   Extract<T_Request, { operation: string }>,
-  { tag: "lookup" | "fork" | "mute" | "hibernate" | "set_option" | "rename" | "trash" | "restore" | "withdraw" | "replace" | "reorder" | "send_now" | "clear" | "pause" | "save_draft" | "drop_draft" | "clear_conversation" | "steer" }
+  { tag: "lookup" | "fork" | "mute" | "hibernate" | "set_option" | "rename" | "trash" | "restore" | "restore_shown" | "withdraw" | "replace" | "reorder" | "send_now" | "clear" | "pause" | "save_draft" | "drop_draft" | "clear_conversation" | "steer" }
 >;
 const prefix = "matrix.pending.v1.";
 type Local = Pick<
@@ -29,6 +29,7 @@ export function writeRequest(raw: unknown): Write | undefined {
     q.tag === "rename" ||
     q.tag === "trash" ||
     q.tag === "restore" ||
+    q.tag === "restore_shown" ||
     q.tag === "save_draft" ||
     q.tag === "clear_conversation" ||
     q.tag === "drop_draft" ||
