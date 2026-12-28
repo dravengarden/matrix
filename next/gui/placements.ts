@@ -1,6 +1,7 @@
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
+import {profiles, selectProfile} from "./profiles.ts";
 import { array, decodeId, record, Refusal } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Json } from "./wire.ts";
@@ -136,7 +137,7 @@ export const agentId = (provider: string, account: string): string =>
 /** `GET /api/agents`, in the order of the providers. */
 export function agents(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
-  return providers.flatMap((provider) =>
+  const base = providers.flatMap((provider) =>
     accounts
       .filter((a) => a.provider === provider && projects.some((p) => p.machine === a.machine))
       .map((a) => ({
@@ -155,6 +156,14 @@ export function agents(raw: unknown): Json[] {
         ...(a.modes === undefined ? {} : { access_modes: a.modes }),
       })),
   );
+  const saved=profiles(raw);
+  if(!saved)return base;
+  return saved.map(p=>{
+    const live=base.find(a=>a.runtime===p["runtime"]&&a.account_id===p["account_id"]);
+    return {...p, account_label:live?.account_label??null, usable:!!live&&!p["archived"],
+        ...(live?.access_modes===undefined?{}:{access_modes:live.access_modes}),
+        ...(!live?{unusable_reason:"Account unavailable"}:{})};
+  });
 }
 
 /** On which Machine a project is. */
@@ -245,7 +254,8 @@ export function options(raw: unknown, told: readonly Told[]): Json {
             for (const value of option(row.options, effort)?.values ?? [])
               rows.push({ model: model.now, effort: value });
         }
-        return { id: provider, backends: [{ id: provider, accounts: [], choices: rows }] };
+        const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:a.scope,label:a.scope})):[];
+        return { id: provider, backends: [{ id: provider, accounts: available, choices: rows }] };
       }),
   };
 }
@@ -264,10 +274,11 @@ function chosen(agent: unknown): { provider: string; account: string } | undefin
 /** `POST /api/agents/placement` */
 export function placement(raw: unknown, body: string): Json {
   const asked = text(body);
-  const agent = chosen(asked["agent_id"]);
+  const selected=profiles(raw)?selectProfile(agents(raw),asked):asked;
+  const agent = selected && chosen(selected["agent_id"]);
   const found =
     agent !== undefined &&
-    asked["agent_revision"] === REVISION &&
+    selected?.["agent_revision"] === REVISION &&
     choices(raw, agent.provider).find(
       (c) =>
         c.account === agent.account &&
@@ -279,7 +290,7 @@ export function placement(raw: unknown, body: string): Json {
     : {
         ready: true,
         agent_id: asked["agent_id"],
-        agent_revision: REVISION,
+        agent_revision: asked["agent_revision"],
         machine_id: found.machine,
         runtime_machine_id: found.machine,
         cwd: found.project,

@@ -258,6 +258,34 @@ export function decodeAgain(raw: unknown): T_Again | Refusal {
   return raw === "offered" || raw === "held" || raw === "going" ? raw : new Refusal("", "offered | held | going", raw);
 }
 
+export type T_Count = number & { readonly [brand]: "Service.Count" };
+
+export function isCount(raw: unknown): raw is T_Count {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 9007199254740991;
+}
+export function makeCount(raw: unknown): T_Count | Refusal {
+  return isCount(raw) ? raw : new Refusal("", "Count", raw);
+}
+
+export function decodeCount(raw: unknown): T_Count | Refusal {
+  return makeCount(raw);
+}
+
+export type T_AgentRef = { readonly id: T_Id; readonly revision: T_Count };
+
+export function decodeAgentRef(raw: unknown): T_AgentRef | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  return { id: v_id, revision: v_revision };
+}
+
 export type T_AnswerInput = string & { readonly [brand]: "Service.AnswerInput" };
 
 export function isAnswerInput(raw: unknown): raw is T_AnswerInput {
@@ -275,19 +303,6 @@ export type T_ApprovalTag = "approval";
 
 export function decodeApprovalTag(raw: unknown): T_ApprovalTag | Refusal {
   return raw === "approval" ? raw : refusal;
-}
-
-export type T_Count = number & { readonly [brand]: "Service.Count" };
-
-export function isCount(raw: unknown): raw is T_Count {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 9007199254740991;
-}
-export function makeCount(raw: unknown): T_Count | Refusal {
-  return isCount(raw) ? raw : new Refusal("", "Count", raw);
-}
-
-export function decodeCount(raw: unknown): T_Count | Refusal {
-  return makeCount(raw);
 }
 
 export type T_Body = string & { readonly [brand]: "Service.Body" };
@@ -769,19 +784,4 @@ export function decodeChanges(raw: unknown): T_Changes | Refusal {
   const v_revision = decodeId(raw["revision"]);
   if (v_revision instanceof Refusal) return v_revision.at("revision");
   return { entries: v_entries, truncated: v_truncated, hidden: v_hidden, base: v_base, revision: v_revision };
-}
-
-export type T_ChangesAsk = { readonly session: T_Id; readonly base: T_CallFlag };
-
-export function decodeChangesAsk(raw: unknown): T_ChangesAsk | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "base"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "base")) return new Refusal("base", "required");
-  const v_base = decodeCallFlag(raw["base"]);
-  if (v_base instanceof Refusal) return v_base.at("base");
-  return { session: v_session, base: v_base };
 }

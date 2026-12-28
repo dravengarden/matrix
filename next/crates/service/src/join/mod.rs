@@ -9,6 +9,7 @@ mod direct;
 mod paid_models;
 mod pins;
 mod placement;
+pub(crate) mod profiles;
 pub(crate) mod project;
 pub mod return_check;
 mod side;
@@ -97,6 +98,7 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    pub(crate) agent_profiles: bool,
     pub(crate) settings_agents: bool,
     pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
@@ -174,6 +176,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    profile: Option<AgentRef>,
     more: Option<uploads::More>,
     draft: Option<DraftMark>,
     answer: Option<String>,
@@ -194,6 +197,10 @@ struct Intake {
 }
 
 impl Joined {
+    pub(crate) fn with_profiles(mut self, on: bool) -> Self {
+        self.agent_profiles = on;
+        self
+    }
     /// The fixture routes one host-approved account per journal.
     pub fn new(db: Journal, catalog: Arc<Catalog>, scope: String) -> Self {
         let service = Self {
@@ -220,6 +227,7 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            agent_profiles: false,
             settings_agents: false,
             settings_integration: false,
             roots: Default::default(),
@@ -372,6 +380,8 @@ impl Joined {
         };
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && (!command.create
+                    || self.db.read_with(|tx| profiles::binding(tx, session))? == command.profile)
                 && previous.input == command.input
                 && self
                     .db
@@ -638,6 +648,16 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            profile: match request {
+                Request::Create(c) if c.agent.is_some() => {
+                    ensure!(
+                        self.agent_profiles && caller.signed_in(),
+                        "not accepted: agent unavailable"
+                    );
+                    c.agent.clone()
+                }
+                _ => None,
+            },
             more,
             draft: match request {
                 Request::Prompt(c) => c.draft.clone(),

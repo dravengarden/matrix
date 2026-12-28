@@ -91,3 +91,55 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
         ),
     )
 }
+
+pub(super) fn profiles(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -> Result<Router> {
+    use crate::join::profiles;
+    if !cfg.agent_profiles || db.needs_review() {
+        return Ok(Router::new());
+    }
+    ensure!(cfg.settings_agents, "agent profiles require agent settings");
+    let accounts: profiles::Accounts = all
+        .values()
+        .filter_map(|r| {
+            let a = r.account.as_ref()?;
+            matches!(
+                a.provider.as_str(),
+                "codex"
+                    | "antigravity"
+                    | "grok"
+                    | "codex-deepseek"
+                    | "deepseek-harness"
+                    | "matrix-pi-openai"
+            )
+            .then(|| (a.provider.clone(), r.scope.clone()))
+        })
+        .collect();
+    db.write_with(|tx| profiles::seed(tx, &cfg.signin.owner, &accounts))?;
+    let options = cfg.session_options;
+    Ok(Router::new().route(
+        "/v1/settings/agents",
+        axum::routing::post(
+            move |Extension(who): Extension<Caller>,
+                  Extension(auth): Extension<signin::SignIn>,
+                  headers: axum::http::HeaderMap,
+                  Json(q): Json<profiles::Mutation>| async move {
+                let Caller::Person { subject } = who else {
+                    return Err(Code::FORBIDDEN);
+                };
+                let result = tokio::task::spawn_blocking(move || {
+                    auth.browser_edit(&headers, &subject, |recent| {
+                        db.write_with(|tx| {
+                            profiles::edit(tx, &subject, q, &accounts, options, recent())
+                        })
+                    })
+                })
+                .await
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)??;
+                result
+                    .map_err(|_| Code::CONFLICT)?
+                    .map(Json)
+                    .ok_or(Code::PRECONDITION_REQUIRED)
+            },
+        ),
+    ))
+}

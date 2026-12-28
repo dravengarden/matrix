@@ -1,3 +1,4 @@
+import { profileRequest } from "./profiles.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import {
   decodeAgentCatalog,
@@ -106,6 +107,10 @@ export async function agentRequest(
   if (!record(raw)) return undefined;
   const data = catalog(raw);
   if (!data) return undefined;
+  if (path.startsWith("/api/agents")) {
+    const profile = await profileRequest(req, path, raw, agents(raw), call, update);
+    if (profile) return profile;
+  }
   if (req.method === "GET") {
     if (path === "/api/agent-tools") return Response.json(agentTools(raw));
     if (path === "/api/agents/migration-report") return Response.json({ unresolved: [] });

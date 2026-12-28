@@ -152,6 +152,46 @@ impl TryFrom<String> for Again {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AgentRef {
+    pub id: Id,
+    pub revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for AgentRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            revision: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AgentRef.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "AgentRef.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            id: wire.id,
+            revision: wire.revision,
+        })
+    }
+}
+
 pub type AnswerInput = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -1470,6 +1510,8 @@ pub type Count = u64;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Create {
     pub tag: CreateTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRef>,
     pub operation: Id,
     pub session: Id,
     pub provider: Id,
@@ -1490,6 +1532,8 @@ impl<'de> serde::Deserialize<'de> for Create {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: CreateTag,
+            #[serde(default, deserialize_with = "present")]
+            agent: Option<AgentRef>,
             operation: Id,
             session: Id,
             provider: Id,
@@ -1601,6 +1645,7 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         Ok(Self {
             tag: wire.tag,
+            agent: wire.agent,
             operation: wire.operation,
             session: wire.session,
             provider: wire.provider,
@@ -7299,6 +7344,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<CallView>,
@@ -7364,6 +7411,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            agent: Option<AgentRef>,
+            #[serde(default, deserialize_with = "present")]
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             call: Option<CallView>,
@@ -7424,6 +7473,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+
         for value in wire.parent.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -7619,6 +7669,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            agent: wire.agent,
             parent: wire.parent,
             call: wire.call,
             calls_open: wire.calls_open,

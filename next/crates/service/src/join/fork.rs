@@ -99,6 +99,7 @@ impl Joined {
             "session already exists"
         );
         let create = Request::Create(Create {
+            agent: None,
             tag: CreateTag::Create,
             operation: q.operation.clone(),
             session: q.session.clone(),

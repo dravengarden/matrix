@@ -387,9 +387,7 @@ impl SignIn {
         };
         let scope = inner.scope(self.address(&headers).map_err(|_| denied)?);
         let key = browser_key(scope, token);
-        if !self.recent_browser(&key) {
-            return Err(StatusCode::PRECONDITION_REQUIRED);
-        }
+        self.approval_deadline(&key)?;
         inner
             .persons
             .remove_others(&key, &inner.config.issuer, &subject)
@@ -411,13 +409,32 @@ impl SignIn {
 }
 
 impl SignIn {
-    fn recent_browser(&self, key: &str) -> bool {
+    pub fn recent_browser(&self, headers: &HeaderMap) -> Result<u64, StatusCode> {
+        let denied = StatusCode::FORBIDDEN;
+        if !matches!(
+            self.identify(&axum::http::Method::POST, headers),
+            Ok(crate::Who::Person { .. })
+        ) {
+            return Err(denied);
+        }
+        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
+        self.approval_deadline(&browser_key(scope, token))
+    }
+
+    fn approval_deadline(&self, key: &str) -> Result<u64, StatusCode> {
         let now = (self.0.clock)();
         self.0
             .starts()
             .approvals
             .get(key)
-            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+            .copied()
+            .filter(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+            .map(|at| at.saturating_add(300))
+            .ok_or(StatusCode::PRECONDITION_REQUIRED)
     }
 
     /// Check the same browser as all-browser sign-out. Keep revocation
@@ -441,14 +458,6 @@ impl SignIn {
         if !valid() {
             return Err(denied);
         }
-        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
-        let [token] = tokens.as_slice() else {
-            return Err(denied);
-        };
-        let key = browser_key(
-            self.0.scope(self.address(headers).map_err(|_| denied)?),
-            token,
-        );
-        Ok(write(&|| self.recent_browser(&key) && valid()))
+        Ok(write(&|| self.recent_browser(headers).is_ok()))
     }
 }

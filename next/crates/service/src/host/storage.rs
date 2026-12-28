@@ -359,6 +359,7 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
     if cfg.settings_translation.is_some() {
         list["settings_translation"] = json!(true);
@@ -494,6 +495,12 @@ fn choices(
                 if let Some(settings) = agent_settings
                     && let crate::http::Caller::Person { subject } = caller
                 {
+                    if agent_profiles {
+                        list["agent_profiles"] = json!(
+                            db.read_with(|tx| crate::join::profiles::list(tx, &subject))
+                                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                        );
+                    }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
                         .catalog(&db, &subject)
@@ -569,6 +576,7 @@ pub(super) fn connect(
         let notices_time = time.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_profiles(cfg.agent_profiles)
             .with_steer(cfg.steer)
             .with_push(push.clone())
             .with_projects(&cfg.projects, &machine)
@@ -706,6 +714,7 @@ pub(super) fn connect(
         service = service.with_uploads();
     }
     service.notices = notices;
+    service.agent_profiles = cfg.agent_profiles;
     service.settings_agents = cfg.settings_agents;
     service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
@@ -724,6 +733,7 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, db.clone(), &routes);
+    controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(settings) = &cfg.settings_translation {

@@ -186,6 +186,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("clear") {
             row.clear = None;
         }
+        if !reads("agent") {
+            row.agent = None;
+        }
         if !reads("forked") {
             row.forked = None;
         }

@@ -408,6 +408,7 @@ pub async fn invoke(
                 "project required"
             );
             let req = Request::Create(Create {
+                agent: None,
                 tag: CreateTag::Create,
                 operation: id.clone(),
                 session: child,

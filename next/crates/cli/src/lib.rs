@@ -120,6 +120,7 @@ impl From<Action> for Request {
                 project,
                 first,
             } => Self::Create(Create {
+                agent: None,
                 tag: CreateTag::Create,
                 model: None,
                 effort: None,

@@ -606,6 +606,7 @@ export class Matrix {
     return {
       ...this.#meta(history.summary),
       agent_id: agentId(history.summary.provider, account),
+      ...(history.summary.agent ? {agent_id:history.summary.agent.id,agent_revision:history.summary.agent.revision}:{}),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
       drafts_count: history.items.filter(kept).length,
