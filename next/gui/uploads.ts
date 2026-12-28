@@ -7,13 +7,14 @@ import {
   Refusal,
   type T_UploadPart,
 } from "../crates/service/contract.generated.ts";
+import { download, transferMs } from "./link.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 const limit = 8 * 1024 * 1024;
 const path = (digest: string) => "/v1/uploads/" + digest;
-const init = (): RequestInit => ({
-  signal: AbortSignal.timeout(30000),
+const init = (signal = AbortSignal.timeout(30000)): RequestInit => ({
+  signal,
   credentials: "same-origin",
   cache: "no-store",
   redirect: "error",
@@ -101,13 +102,13 @@ export async function put(call: Call, { part, bytes, media }: Upload, session?: 
     cache?.check();
     try {
       const reply = await call(path(part.digest), {
-        ...init(),
+        ...init(session === undefined ? undefined : AbortSignal.timeout(transferMs(bytes.length))),
         method: "PUT",
         headers: { "content-type": media, ...(session === undefined ? {} : { "matrix-session": session }) },
         body: bytes,
       });
       if (!reply.ok) {
-        if (reply.status >= 500) continue;
+        if (reply.status === 408 || reply.status >= 500) continue;
         return false;
       }
       const raw: unknown = await reply.json();
@@ -129,7 +130,23 @@ export async function put(call: Call, { part, bytes, media }: Upload, session?: 
 export class Attachments {
   readonly #items = new Map<string, Blob>();
   readonly #lanes: Promise<void>[] = Array.from({length: 4}, () => Promise.resolve());
+  readonly #reads = new Map<string, Promise<void>>();
   #closed = false;
+
+  // Details and the opening snapshot can ask for the same picture together.
+  // Let the second check access with the completed first read's ETag.
+  async fetch<T>(session: string, digest: string, work: () => Promise<T>): Promise<T> {
+    const key = JSON.stringify([session, digest]);
+    const previous = this.#reads.get(key);
+    const result = previous ? previous.then(() => this.run(work)) : this.run(work);
+    const done = result.then(() => {}, () => {});
+    this.#reads.set(key, done);
+    try {
+      return await result;
+    } finally {
+      if (this.#reads.get(key) === done) this.#reads.delete(key);
+    }
+  }
 
   close(): void {
     this.#closed = true;
@@ -169,25 +186,31 @@ export class Attachments {
 
 export class UnavailablePicture extends Error {}
 
-export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments): Promise<Json> {
+export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments, progress?: () => void): Promise<Json> {
   const local = cache?.read(session, part.digest);
-  const reply = await call(path(part.digest), cache !== undefined ? {
-    ...init(),
-    headers: {
-      "matrix-session": session,
-      ...(local !== undefined ? { "if-none-match": '"' + part.digest + '"' } : {}),
-    },
-  } : init());
-  cache?.check();
-  if (cache !== undefined && [403, 404, 429].includes(reply.status))
+  const unavailable = (): never => {
+    // A late failure after sign-out must still invalidate the whole read.
+    cache?.check();
     throw new UnavailablePicture("Attachment unavailable");
+  };
+  const { reply, data: downloaded } = cache === undefined
+    ? { reply: await call(path(part.digest), init()).catch(unavailable), data: undefined }
+    : await download((signal) => call(path(part.digest), {
+        ...init(signal),
+        headers: {
+          "matrix-session": session,
+          ...(local !== undefined ? { "if-none-match": '"' + part.digest + '"' } : {}),
+        },
+      }), 30_000, limit, progress).catch(unavailable);
+  cache?.check();
+  if (reply.status === 401) throw new Error("Signed out");
   const same = local !== undefined && reply.status === 304;
   if (cache !== undefined ? !same && reply.status !== 200 : !reply.ok)
-    throw new Error("Attachment unavailable");
-  const bytes = new Uint8Array(await (same ? local : reply).arrayBuffer());
+    return unavailable();
+  const bytes = new Uint8Array(same ? await local.arrayBuffer() : downloaded ?? await reply.arrayBuffer().catch(unavailable));
   const mimeType = reply.headers.get("content-type");
   if (mimeType === null || bytes.length > limit || (await hash(bytes)) !== part.digest)
-    throw new Error("Invalid attachment");
+    return unavailable();
   cache?.check();
   if (cache !== undefined && !same) cache.remember(session, { part, bytes, media: mimeType });
   let str = "";

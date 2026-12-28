@@ -13,7 +13,10 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_continuations(session TEXT PRIMARY KEY,source TEXT UNIQUE NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS service_handoffs(
-      session TEXT PRIMARY KEY,active INTEGER NOT NULL,body BLOB NOT NULL,digest BLOB) STRICT;",
+      session TEXT PRIMARY KEY,active INTEGER NOT NULL,body BLOB NOT NULL,digest BLOB) STRICT;
+      CREATE TABLE IF NOT EXISTS service_handoff_receipts(
+      session TEXT NOT NULL,operation TEXT NOT NULL,destination TEXT NOT NULL,digest BLOB NOT NULL,body BLOB NOT NULL,
+      PRIMARY KEY(session,operation)) STRICT;",
     )?;
     Ok(())
 }
@@ -64,6 +67,37 @@ fn digest(q: &Handoff) -> Result<Vec<u8>> {
     .to_vec())
 }
 
+// A later Continue or Stage replaces the editor state, never an accepted send.
+fn receipt(tx: &Transaction<'_>, q: &Handoff) -> Result<Option<HandoffView>> {
+    let row: Option<(Vec<u8>, Vec<u8>)> = tx
+        .query_row(
+            "SELECT digest,body FROM service_handoff_receipts WHERE session=? AND operation=?",
+            (&q.session, &q.operation),
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((hash, body)) = row else {
+        return Ok(None);
+    };
+    ensure!(hash == digest(q)?, "operation conflict");
+    let v: HandoffView = serde_json::from_slice(&body)?;
+    ensure!(
+        v.operation == q.operation && Some(v.revision) == q.revision && v.destination.is_some(),
+        "invalid receipt"
+    );
+    Ok(Some(v))
+}
+
+// Preserve the last pre-upgrade receipt before overwriting the editor.
+fn remember(tx: &Transaction<'_>, s: &str, v: &HandoffView) -> Result<()> {
+    if let Some(op) = &v.operation {
+        let mut first = v.clone();
+        first.resumed = false;
+        tx.execute("INSERT INTO service_handoff_receipts SELECT session,?,?,digest,? FROM service_handoffs WHERE session=? AND digest IS NOT NULL ON CONFLICT(session,operation) DO NOTHING",(op,&first.destination,serde_json::to_vec(&first)?,s))?;
+    }
+    Ok(())
+}
+
 pub(super) fn commit(tx: &Transaction<'_>, q: &Handoff, destination: &str, now: u64) -> Result<()> {
     let mut v = read(tx, &q.session)?;
     ensure!(
@@ -85,6 +119,16 @@ pub(super) fn commit(tx: &Transaction<'_>, q: &Handoff, destination: &str, now: 
     tx.execute(
         "UPDATE service_handoffs SET active=1,body=?,digest=? WHERE session=?",
         (serde_json::to_vec(&v)?, digest(q)?, &q.session),
+    )?;
+    tx.execute(
+        "INSERT INTO service_handoff_receipts VALUES(?,?,?,?,?)",
+        (
+            &q.session,
+            &q.operation,
+            destination,
+            digest(q)?,
+            serde_json::to_vec(&v)?,
+        ),
     )?;
     Ok(())
 }
@@ -166,6 +210,7 @@ impl Joined {
         self.db.write_with(|tx|{
             ensure!(linked::available(tx,owner,s)?,"session unavailable");
             let mut v=read(tx,s)?;
+            remember(tx,s,&v)?;
             if q.action==HandoffAction::Resume {
                 ensure!(v.destination.is_some() && q.revision==Some(v.revision),"no delivery");
                 v.resumed=true;
@@ -223,9 +268,13 @@ impl Joined {
             "use an ordinary prompt"
         );
         let v = self.db.read_with(|tx| {
-            let v = read(tx, &s)?;
+            if let Some(first) = receipt(tx, &q)? {
+                return Ok(first);
+            }
+            let mut v = read(tx, &s)?;
             ensure!(q.revision == Some(v.revision), "stale revision");
             if v.destination.is_some() {
+                v.resumed = false;
                 ensure!(
                     tx.query_row(
                         "SELECT digest=? FROM service_handoffs WHERE session=?",
@@ -264,9 +313,16 @@ impl Joined {
         let _submission = member
             .entering(&owner, &request)
             .map_err(|_| anyhow::anyhow!("check delivery"))?;
-        member.copy_to(owner, &fork, Some(q)).await?;
-        self.changed(&s);
-        let answer = self.db.read_with(|tx| read(tx, &s))?;
+        let result = member.copy_to(owner, &fork, Some(q.clone())).await;
+        if result.is_ok() {
+            self.changed(&s);
+        }
+        let answer = self.db.read_with(|tx| receipt(tx, &q))?;
+        if answer.is_none() {
+            result?;
+        }
+        let answer = answer.context("check delivery")?;
+
         ensure!(
             answer.operation == Some(operation) && answer.destination == Some(session),
             "check delivery"

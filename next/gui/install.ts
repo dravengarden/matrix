@@ -478,6 +478,9 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   );
 }
 
+const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&
+  choice["folders"] === true && choice["trash"] === true;
+
 let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
@@ -494,6 +497,17 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       (req.method === "PUT" || req.method === "DELETE")) {
     await waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
+  }
+  const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
+  if (!migrating && folderOnly && !url.search && req.method === "POST") {
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
+    const matrix = active?.connected();
+    if (!matrix || !folderTrashEnabled() || !descriptor ||
+        req.headers.get("x-cowboy-dataset") !== descriptor["dataset_id"]) return no(LATER, 409);
+    const undo = !!folderOnly[2];
+    const body: unknown = undo ? await req.json().catch(() => undefined) : undefined;
+    const receipt = record(body) && typeof body["receipt_id"] === "string" ? body["receipt_id"] : undefined;
+    return matrix.folderOnly(folderOnly[1] ?? "", undo, receipt);
   }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) return document;
@@ -517,8 +531,15 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
       const path = decodeURIComponent(url.pathname);
+      // Before the first list, the signed-in HTTP route enforces the offer
+      // and owner itself. A known disabled offer still blocks the request here.
+      if (stopPath(path)) {
+        if (choice !== undefined && (!record(choice) || choice["call_stop"] !== true))
+          return no("Call stop unavailable", 409);
+        return stopCall(call, path, req.signal);
+      }
       const called = callRead(path);
-      if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
+      if (req.method === "GET" && (called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
@@ -527,14 +548,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
         if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
-        const report = await tasks(req, call, matrix.children);
+        const report = await tasks(req, call, matrix.children, (id) => matrix.hasWorker(id));
         if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
           matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(path)) return record(choice) && choice["call_stop"] === true
-        ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read?.what === "checks") {
         if (choice === undefined) await readChoice(req.signal);
@@ -561,7 +580,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
-      if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
+      if (parts[4] === "delivery-policy" || parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
       if (parts[4] === "duplicate" && parts[5] === "options") {
         const source = matrix.reviewSessions().find(row => row.session === session);
@@ -590,7 +609,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
             ? infoOffered ? await matrix.info(session) : undefined
             : parts[2] === "history"
             ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
-            : await matrix.bootstrap(session);
+            : await matrix.bootstrap(session, req.signal);
         return body === undefined ? no("Conversation unavailable.", 404) : Response.json(body);
       } catch {
         return no(away("new"));
@@ -971,14 +990,14 @@ if (!migrating) {
     globalThis.addEventListener("keydown", event => {
       if (!(event instanceof KeyboardEvent) || !(event.metaKey || event.ctrlKey) ||
           (event.key !== "Enter" && event.code !== "Enter" && event.code !== "NumpadEnter") ||
-          !folderTrashConfirmation(event.composedPath(), true)) return;
+          folderTrashEnabled() || !folderTrashConfirmation(event.composedPath(), true)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path) && !folderTrashConfirmation(path)) return;
+      if (!heldAction(path) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);

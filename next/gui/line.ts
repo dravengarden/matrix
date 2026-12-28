@@ -18,6 +18,7 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
+import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
@@ -49,10 +50,11 @@ type Send = (message: Json) => void;
 /** The drafts at one count of their changes, with the rows the GUI has of them. */
 interface Drafts {
   readonly changes: number;
+  readonly incomplete: ReadonlySet<string>;
   readonly items: readonly T_Draft[];
   readonly rows: readonly Json[];
 }
-const NO_DRAFTS: Drafts = { changes: 0, items: [], rows: [] };
+const NO_DRAFTS: Drafts = { changes: 0, incomplete: new Set(), items: [], rows: [] };
 interface Known {
   /** Last transcript position handed to the GUI. */
   position: number;
@@ -117,6 +119,19 @@ const unclear = (item: T_Entry): boolean =>
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
+// Omit failed previews only. The original service records retain every reference.
+async function previews(service: Service, session: string, content: T_Draft["content"]) {
+  const parts = await Promise.all((content ?? []).map(async (part) => {
+    try {
+      return await service.attachment(session, part);
+    } catch (error) {
+      if (!(error instanceof UnavailablePicture)) throw error;
+      return undefined;
+    }
+  }));
+  return { content: parts.filter((part) => part !== undefined), unavailable: parts.includes(undefined) };
+}
+
 const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => {
   const kept = item.state.tag === "kept";
   const reason = item.state.tag === "kept" || item.state.tag === "held"
@@ -124,23 +139,12 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     : item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
       ? item.state.reason.reason
       : undefined;
-  // Only the preview is optional. Keep the service record (including all
-  // attachment references) intact for queue operations.
-  let unavailable = false;
-  const parts = await Promise.all((item.content ?? []).map(async (part) => {
-    try {
-      return await service.attachment(session, part);
-    } catch (error) {
-      if (!(error instanceof UnavailablePicture)) throw error;
-      unavailable = true;
-      return undefined;
-    }
-  }));
+  const { content, unavailable } = await previews(service, session, item.content);
   const detail = unavailable ? [reason, "Attachment unavailable"].filter(Boolean).join(" · ") : reason;
   return {
     id: item.prompt,
     text: item.text,
-    content: parts.filter((part) => part !== undefined),
+    content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
       ? { cmid: item.prompt }
@@ -193,6 +197,8 @@ export class Matrix {
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
   readonly #pending = new Map<string, string>();
+  #leases: QueueLeases | undefined;
+  #steerSource = false;
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
   readonly #settling = new Set<string>();
@@ -227,6 +233,14 @@ export class Matrix {
     this.review = review;
     this.#receipts = receipts;
     this.#service = service;
+    // The watch can be waiting behind this session's serial read. Real
+    // incoming bytes also prove liveness, without another network request.
+    let heard = performance.now();
+    service.progress = () => {
+      if (performance.now() - heard < 5000) return;
+      heard = performance.now();
+      this.#send?.({ type: "ping" });
+    };
     this.#actions = new Actions(service);
     this.checkout = new Checkout(
       service,
@@ -333,7 +347,7 @@ export class Matrix {
       for (const steer of item.steers ?? [])
         reasons.add(
           "Steer · " +
-            steer.state.replaceAll("_", " ") +
+            (steer.state === "unclear" ? "unknown" : steer.state.replaceAll("_", " ")) +
             (steer.reason !== undefined ? " · " + steer.reason : "") +
             " · " +
             steer.text,
@@ -435,15 +449,16 @@ export class Matrix {
     }
   }
 
-  async #drafts({ session, drafts: changes }: T_Summary): Promise<readonly Json[]> {
+  async #drafts({ session, drafts: changes }: T_Summary, opening = false): Promise<readonly Json[]> {
     const known = this.#known(session);
     if (changes === undefined) known.drafts = NO_DRAFTS;
-    else if (changes !== known.drafts.changes) {
+    else if (changes !== known.drafts.changes || (opening && known.drafts.incomplete.size > 0)) {
       const items: T_Draft[] = [];
       let after: T_PageCursor | undefined;
       do {
         const answer = await this.#service.command({
           tag: "drafts",
+          ...(this.#actions.draftOrder ? { expected: changes } : {}),
           session,
           ...(after === undefined ? {} : { after }),
         });
@@ -459,29 +474,35 @@ export class Matrix {
           throw new Error("Invalid drafts cursor.");
         after = next;
       } while (after !== undefined);
+      const incomplete = new Set<string>();
       const rows = await Promise.all(
-        items.map(async ({ id, revision, text, content, schedule }) => ({
-          ...(schedule === undefined ? {} : { schedule }),
-          id,
-          cmid: id,
-          revision,
-          text,
-          content: await Promise.all((content ?? []).map((part) => this.#service.attachment(session, part))),
-        })),
+        items.map(async ({ id, revision, text, content, schedule }) => {
+          const preview = await previews(this.#service, session, content);
+          if (preview.unavailable) incomplete.add(id);
+          return {
+            ...(schedule === undefined ? {} : { schedule }),
+            id,
+            cmid: id,
+            revision,
+            text,
+            content: preview.content,
+          };
+        }),
       );
-      known.drafts = { changes, items, rows };
+      known.drafts = { changes, items, rows, incomplete };
     }
     return known.drafts.rows;
   }
 
-  async #queue(record: T_RecordPage, confirmed: readonly string[]): Promise<Json> {
-    const drafts = await this.#drafts(record.summary);
+  async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
+    const drafts = await this.#drafts(record.summary, opening);
     this.#version += 1;
     return {
       type: "sync_patch",
       state: `queue:${record.summary.session}`,
       version: this.#version,
       value: {
+        ...(this.#leases ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
           inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service, record.summary.session)),
         ),
@@ -503,8 +524,11 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
+    this.#leases?.close();
+    this.#leases = record(offered) && offered["queue_lease"] === true ? new QueueLeases(this.#service) : undefined;
+    this.#steerSource = record(offered) && offered["steer_source"] === true;
     this.#locations.clear();
-    this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
+    this.#service.questions.reset(record(offered) && offered["side_questions"] === true, (id) => this.isCodex(id));
     this.#actions.reset(offered);
     this.#list.reset(offered);
     this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
@@ -552,6 +576,13 @@ export class Matrix {
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
   }
+  isCodex(session: string): boolean {
+    return this.#actions.row(session)?.provider === "codex";
+  }
+  hasWorker(session: string): boolean {
+    const row = this.#actions.row(session);
+    return row?.start.tag === "ready" && row.worker?.state === "available";
+  }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
   }
@@ -571,6 +602,8 @@ export class Matrix {
   }
 
   close(): void {
+    this.#leases?.close();
+    this.#leases = undefined;
     this.#service.questions.reset(false);
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
@@ -773,7 +806,12 @@ export class Matrix {
     return [{ type: "error", message: summary.memory_notice }];
   }
 
-  async bootstrap(session: string): Promise<Json | undefined> {
+  async bootstrap(session: string, signal?: AbortSignal): Promise<Json | undefined> {
+    const generation = this.#generation;
+    const start = performance.now();
+    let expired = false;
+    const ended = () => { expired = performance.now() - start >= 29_000; };
+    signal?.addEventListener("abort", ended, { once: true });
     return this.#serial(session, async () => {
       const history = await this.#history(session);
       const { pages, reached, projection } = await this.#window(session, undefined, true);
@@ -787,7 +825,7 @@ export class Matrix {
         known.options = history.summary.options;
       const row = this.#meta(history.summary);
       const options = this.#told(session);
-      return {
+      const result = {
         // The window can omit children. Ask for any still active in the
         // browser cache and leave stream reconciliation to the live line.
         ...(this.#observeChildren ? {
@@ -801,12 +839,18 @@ export class Matrix {
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
-          await this.#queue(history, []),
+          await this.#queue(history, [], true),
           { type: "session_updated", session: row },
           ...this.#memoryNotice(known, history.summary),
         ],
       };
-    });
+      // The original page discards the HTTP result after 30 s. Deliver
+      // the completed read over its live line before any later changes.
+      if (expired && this.#service.adaptive && generation === this.#generation) {
+        for (const message of result.messages) this.#send?.(message);
+      }
+      return result;
+    }).finally(() => signal?.removeEventListener("abort", ended));
   }
 
   /** The details the page shows beside the row of a session. */
@@ -1021,6 +1065,15 @@ export class Matrix {
       this.#send?.(message);
       return;
     }
+    const ids = message["folder_ids"];
+    if ((message["type"] === "trash_items" || message["type"] === "restore_items") &&
+        array(ids) && ids.length === 1 && typeof ids[0] === "string" &&
+        array(message["session_ids"]) && !message["session_ids"].length) {
+      const result = await this.#folders.trash(ids[0], message["type"] === "restore_items");
+      if (!result.ok) this.#send?.({ type: "error", message: await result.text() });
+      await this.refresh(new AbortController().signal);
+      return;
+    }
     if (listMessage(message))
       return this.#list.receive(message, (id) => this.#actions.row(id) !== undefined,
         (id, wish, operation) => this.manage(id, wish, operation), (m) => this.#send?.(m));
@@ -1055,6 +1108,26 @@ export class Matrix {
       case "unschedule_draft":
         if (!this.#actions.scheduleDraft) return this.#error(session, LATER);
         return this.#timeDraft(session, message);
+      case "reorder_drafts": {
+        if (!this.#actions.draftOrder) return this.#error(session, LATER);
+        const { drafts, record } = this.#known(session);
+        const { changes: expected, items } = drafts;
+        const order = message["order"];
+        // Kept prompts are projected above drafts and have no editable draft row.
+        const fixed = record?.items.filter(kept).map(item => item.prompt) ?? [];
+        const ids = new Set<string>(items.map(item => item.id));
+        const valid = array(order) && order.length === fixed.length + items.length &&
+          fixed.every((id, i) => order[i] === id) && items.length > 1 &&
+          order.slice(fixed.length).every(id => typeof id === "string" && ids.delete(id));
+        return this.#serial(session, async () => {
+          const result = valid
+            ? await this.#service.reorderDrafts({session, expected, order: order.slice(fixed.length)})
+            : "changed";
+          if (result === "changed") this.#error(session, "Check the current draft order. Nothing was changed.");
+          if (result === "unknown") this.#error(session, "Draft order unconfirmed. Check the list before moving again.");
+          this.#send?.(await this.#queue(await this.#history(session), []));
+        });
+      }
       case "move_draft": {
         const to = message["to_session"];
         if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
@@ -1105,9 +1178,12 @@ export class Matrix {
         return;
       }
       case "cancel": {
-        // A row of the list can be stopped without ever having been opened.
-        const record =
-          this.#known(session).record ?? (await this.#history(session).catch(() => undefined));
+        // An older page may still show an idle snapshot. Keep an explicit
+        // running target pinned, even if the worker has since moved on.
+        const cached = this.#known(session).record;
+        const record = cached?.items.some(active)
+          ? cached
+          : await this.#history(session).catch(() => undefined);
         if (record === undefined)
           return this.#error(session, "Could not read the session. Nothing was stopped.");
         const running = record.items.filter(active);
@@ -1165,7 +1241,10 @@ export class Matrix {
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
   async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
-    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts);
+    const known = this.#known(session);
+    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
+      this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
+      known.record?.queue?.editing, this.#actions.deliveryPolicy);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
@@ -1198,6 +1277,10 @@ export class Matrix {
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
   }
 
+  async folderOnly(id: string, undo: boolean, receipt?: string): Promise<Response> {
+    return this.#folders.trash(id, undo, true, receipt, this.loginOwner());
+  }
+
   async detach(session: string, body: unknown): Promise<Response> {
     const response = await this.#folders.detach(session, body);
     if (response.ok) await this.changed(session).catch(() => undefined);
@@ -1207,6 +1290,7 @@ export class Matrix {
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const result = await change(this.#service, session, wish, operation);
+    if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1224,6 +1308,9 @@ export class Matrix {
       });
     const editing = message["type"] === "edit_draft";
     const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    // The original editor replaces all attachments with its visible blocks.
+    if (source && this.#known(session).drafts.incomplete.has(source.id))
+      return reject("Attachment unavailable. Reopen the session before editing. The draft was not changed.");
     if (editing && (!source || !array(message["content"])))
       return reject("Check the draft and its attachments before editing.");
     const text = message["text"];
@@ -1256,8 +1343,15 @@ export class Matrix {
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {
-    // No edit lease exists on this service. Leave the page's hold unconfirmed.
-    if (message["type"] === "set_queue_editing") return;
+    if (message["type"] === "set_queue_editing") {
+      const leases = this.#leases;
+      if (!leases) return;
+      return this.#serial(session, async () => {
+        if (leases !== this.#leases) return;
+        await leases.set(session, message);
+        this.#send?.(await this.#queue(await this.#history(session), []));
+      });
+    }
     const cmid = message["cmid"];
     const reject = (reason: string): void => {
       if (typeof cmid === "string")

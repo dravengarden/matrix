@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     wrap::install(tx)?;
+    steer_source::install(tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_steers(
         session TEXT NOT NULL,operation TEXT NOT NULL,scope TEXT NOT NULL,person BLOB NOT NULL,
         prompt TEXT NOT NULL,epoch INTEGER NOT NULL,worker TEXT NOT NULL,turn TEXT NOT NULL,
@@ -123,6 +124,12 @@ impl Joined {
         self
     }
 
+    pub fn with_steer_source(mut self, enabled: bool, drafts: bool) -> Self {
+        self.offers.steer_source = enabled && self.offers.delivery_steer;
+        self.offers.drafts = drafts;
+        self
+    }
+
     pub fn with_steer(mut self, enabled: bool) -> Self {
         self.steering = enabled;
         self
@@ -179,7 +186,7 @@ impl Joined {
         if let Some(same)=self.db.read_with(|tx| Ok(tx.query_row(
             "SELECT person=? AND prompt=? AND text=? AND (?4 IS NULL OR (worker=?4 AND turn=?5)) AND EXISTS(SELECT 1 FROM service_checkpoints c WHERE c.effect=service_steers.effect)=?8 FROM service_steers WHERE session=?6 AND operation=?7",
             (&person,&q.prompt,&q.text,q.target.as_ref().map(|t| &t.worker_epoch),q.target.as_ref().map(|t| &t.turn_id),s,&q.operation,q.checkpoint==Some(true)),|r|r.get::<_,bool>(0)).optional()?))?{
-            ensure!(same,"operation conflict");return Ok(receipt)
+            ensure!(same && self.db.read_with(|tx|steer_source::matches(tx,q))?,"operation conflict");return Ok(receipt)
         }
         let reg = self.registration(s)?;
         self.check_text(&reg, &q.text)?;
@@ -203,23 +210,66 @@ impl Joined {
             "input_id":command(&q.operation),"proposal":{"state":"{}","log":[],"messages":[],"timers":[],
             "answer":{"tag":"accepted"},"effects":[{"effect_id":effect,"kind":"steer","class":"never_repeat","payload":input}]}}),
         )?;
-        let result=self.db.clone().command_with(turn,&a::Input::Message(a::Message{tag:a::MessageTag::Message,payload:input}),|tx|{
-            let (prompt,turn,epoch,worker)=target(tx,s)?.context("not accepted: the turn changed")?;
+        let removal = self.prepare_source(owner, q)?;
+        let message = a::Input::Message(a::Message {
+            tag: a::MessageTag::Message,
+            payload: input,
+        });
+        let save = |tx: &Transaction<'_>| {
+            steer_source::take(tx, q)?;
+            let (prompt, turn, epoch, worker) =
+                target(tx, s)?.context("not accepted: the turn changed")?;
             if q.checkpoint == Some(true) {
-                ensure!(q.target.is_some() && self.offers.checkpoint && checkpoint_live(tx,s)?, "not accepted: checkpoint unavailable");
-                tx.execute("INSERT INTO service_checkpoints VALUES(?)",[&effect])?;
+                ensure!(
+                    q.target.is_some() && self.offers.checkpoint && checkpoint_live(tx, s)?,
+                    "not accepted: checkpoint unavailable"
+                );
+                tx.execute("INSERT INTO service_checkpoints VALUES(?)", [&effect])?;
             }
             if let Some(named) = &q.target {
-                ensure!(self.offers.delivery_steer && named.turn_id == turn && named.worker_epoch == worker,"not accepted: turn unavailable");
+                ensure!(
+                    self.offers.delivery_steer
+                        && named.turn_id == turn
+                        && named.worker_epoch == worker,
+                    "not accepted: turn unavailable"
+                );
             }
-            ensure!(prompt==q.prompt && machine::pending_review(tx,s)?.is_none(),"not accepted: the turn changed");
-            ensure!(room(tx,s,&prompt)?,"not accepted: Steer is unavailable for this turn or text.");
-            ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",(s,command(&q.operation)),|r|r.get::<_,bool>(0))?,"operation conflict");
-            tx.execute("INSERT INTO service_reviews VALUES(?,?,?,?)",(s,&q.operation,&effect,receipt::Control::Steer.encode(owner)?))?;
+            ensure!(
+                prompt == q.prompt && machine::pending_review(tx, s)?.is_none(),
+                "not accepted: the turn changed"
+            );
+            ensure!(
+                room(tx, s, &prompt)?,
+                "not accepted: Steer is unavailable for this turn or text."
+            );
+            ensure!(
+                !tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",
+                    (s, command(&q.operation)),
+                    |r| r.get::<_, bool>(0)
+                )?,
+                "operation conflict"
+            );
+            tx.execute(
+                "INSERT INTO service_reviews VALUES(?,?,?,?)",
+                (
+                    s,
+                    &q.operation,
+                    &effect,
+                    receipt::Control::Steer.encode(owner)?,
+                ),
+            )?;
             tx.execute("INSERT INTO service_steers(session,operation,scope,person,prompt,epoch,worker,turn,effect,text,google,state)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,'waiting')",rusqlite::params![s,q.operation,self.scope,person,prompt,epoch,worker,turn,effect,q.text,google])?;
             Ok(())
-        })?;
+        };
+        let result = if let Some((edit, body)) = removal {
+            self.db
+                .clone()
+                .command_pair_with((turn, &message), (edit, &body), save)?
+        } else {
+            self.db.clone().command_with(turn, &message, save)?
+        };
         ensure!(result == a::Commit::Committed, "concurrent operation");
         self.changed(s);
         self.wake_dispatch();

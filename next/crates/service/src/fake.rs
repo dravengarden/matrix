@@ -342,6 +342,7 @@ impl Session {
             trashed_ms: None,
             paused: None,
             drafts: None,
+            policy_revision: None,
             clear: None,
             again: None,
             holds: None,
@@ -469,6 +470,7 @@ impl Session {
         RecordPage {
             tag: RecordTag::Record,
             queue: Some(QueueView {
+                editing: None,
                 prompts: self.queue(),
             }),
             stopped_queue: None,

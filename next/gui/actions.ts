@@ -14,6 +14,8 @@ export interface Outcome {
 export class Actions {
   #options = false;
   uploads = false;
+  deliveryPolicy = false;
+  draftOrder = false;
   drafts = false;
   queueControl = false;
   sendFirst = false;
@@ -40,7 +42,9 @@ export class Actions {
     this.uploads = record(offers) && offers["uploads"] === true;
     this.queueControl = record(offers) && offers["queue_control"] === true;
     this.sendFirst = record(offers) && offers["send_first"] === true;
+    this.deliveryPolicy = record(offers) && offers["delivery_policy"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
+    this.draftOrder = this.drafts && record(offers) && offers["draft_order"] === true;
     this.moveDraft = this.drafts && record(offers) && offers["move_draft"] === true;
     this.scheduleDraft = this.drafts && record(offers) && offers["schedule_draft"] === true;
     this.#compact = record(offers) && offers["compact"] === true;
@@ -49,7 +53,10 @@ export class Actions {
     return this.#rows.get(session);
   }
   show(row: T_Summary): Json {
+    const prior = this.#rows.get(row.session);
     this.#rows.set(row.session, row);
+    if (this.deliveryPolicy && prior !== undefined && row.policy_revision !== prior.policy_revision &&
+        typeof window !== "undefined") window.dispatchEvent(new Event("cowboy:delivery-policy"));
     return {
       ...(this.#options &&
       array(row.options) &&

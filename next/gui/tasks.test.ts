@@ -17,7 +17,7 @@ test("task list keeps unrelated work and stop binds the displayed assignment to 
   children.remember("n-a", { sessionUpdate: "cowboy_subagent", sessionId: "a" }, { worker: "epoch", position: 8, sequence: 3 });
   const root = "https://fixture.invalid/api/sessions/n-a/tasks";
   expect(await inspect(new Request(root))).toBe("new");
-  const list = await (await tasks(new Request(root), call, children)).json();
+  const list = await (await tasks(new Request(root), call, children, () => true)).json();
   expect(list).toMatchObject({ complete: false, active_count: 2, items: [
     { stop_capability: "supported" }, { stop_capability: "none" },
   ] });
@@ -39,4 +39,20 @@ test("failure acknowledgement stays device-local without an account writer", asy
   expect(await inspect(new Request("https://fixture.invalid" + path, { method: "POST" }))).toBe("refused");
   expect(noneYet("POST", path)?.status).toBe(404);
   expect(noneYet("POST", path.replace("n-a", "sess-a"))).toBeUndefined();
+});
+
+test("a background read allows no current report without inventing an empty task list", async () => {
+  const sent: string[] = [];
+  const call: Call = async (_, init) => {
+    sent.push(new Headers(init.headers).get("matrix-reads") ?? "");
+    return new Response(null, { status: 204 });
+  };
+  const request = new Request("https://fixture.invalid/api/sessions/n-a/tasks");
+  const children = new Children(call);
+  expect((await tasks(request, call, children)).status).toBe(409);
+  expect(sent).toEqual([]);
+  const report = await tasks(request, call, children, (session) => session === "n-a");
+  expect(sent).toEqual(["activity_absent"]);
+  expect(report.status).toBe(409);
+  expect(await report.json()).not.toHaveProperty("items");
 });

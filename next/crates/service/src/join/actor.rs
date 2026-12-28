@@ -15,6 +15,8 @@ struct Host {
     staged: bool,
     /// The pause this turn was decided with.
     mark: Option<pausing::Mark>,
+    editing: Option<Editing>,
+    edit_stopped: bool,
     /// The prompts behind the one sent now waited for a person.
     others: bool,
     /// The prompt this end of the worker puts back, with its attempt.
@@ -145,17 +147,40 @@ impl TurnHost for Host {
                 "not accepted: the queue changed, review it again"
             );
         }
-        self.mark = db.read_with(|tx| pausing::mark(tx, &self.session))?;
+        (self.mark, self.editing) = db.read_with(|tx| {
+            Ok((
+                pausing::mark(tx, &self.session)?,
+                queue_lease::current(tx, &self.session, self.now)?,
+            ))
+        })?;
         let mut current: Value = serde_json::from_str(&state).unwrap_or_default();
-        self.others = pausing::others(&current);
-        if let Some(mark) = &self.mark {
+        self.others = pausing::others(&current)
+            && (self.editing.is_none() || current["paused_by_stop"] == true);
+        if self.editing.is_some()
+            && let a::Input::Message(m) = &input
+        {
+            let cmd: Value = serde_json::from_str(&m.payload)?;
+            ensure!(cmd["tag"] != "resume" || cmd["now"].is_string(), CHANGED);
+            ensure!(
+                cmd["tag"] != "submit" || current["paused_by_stop"] != true,
+                CHANGED
+            );
+        }
+        let edit_hold = pausing::Mark { next: None };
+        if let Some(mark) = self
+            .mark
+            .as_ref()
+            .or(self.editing.as_ref().map(|_| &edit_hold))
+        {
             ensure!(
                 self.intake
                     .as_ref()
                     .is_none_or(|i| i.choice.is_none() && !(i.restart.is_some() && i.submits())),
                 CHANGED
             );
+            let running = current["cursor"]["stopped"] != true;
             if mark.holds(&mut current, &input)? {
+                self.edit_stopped = running && self.mark.is_none();
                 state = serde_json::to_string(&current)?;
             }
         }
@@ -283,9 +308,19 @@ impl Ledger for Host {
             .as_ref()
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let (mark, others) = (&self.mark, self.others);
+        let decision =
+            queue_lease::Decision::new(&p.state, self.editing.as_ref(), self.edit_stopped)?;
         let unsent = self.unsent.clone();
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
+            decision.commit(
+                tx,
+                session,
+                self.now,
+                self.editing.as_ref(),
+                &self.input,
+                self.revision,
+            )?;
             if let Some(i) = &self.intake {
                 i.save_pause(tx, session, mark.is_some() || others, self.now)?;
             }
@@ -362,8 +397,9 @@ impl Ledger for Host {
                     if let Some(order) = &i.fork {
                         service.store_fork(tx, order, &i.registration, &i.caller)?;
                     }
+                    service.inherit_limits(tx, session, i)?;
                 }
-                if i.limited {
+                if i.limited && !i.create {
                     service.limit_mode(tx, session, &i.registration, &i.caller)?;
                 }
                 tx.execute(
@@ -640,6 +676,8 @@ impl Joined {
         let host = Host {
             staged: false,
             mark: None,
+            editing: None,
+            edit_stopped: false,
             others: false,
             unsent: None,
             service: self.clone(),

@@ -22,6 +22,7 @@ impl Joined {
             project::install(tx)?;
             calls::install(tx)?;
             agent_defaults::install(tx)?;
+            delivery_policy::install(tx)?;
             profiles::install(tx)?;
             skills::install(tx)?;
             steer::install(tx)?;
@@ -55,6 +56,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             library::install(tx)?;
             timers::install(tx)?;
             draft_move::install(tx)?;
+            draft_order::install(tx)?;
             linked::install(tx)?;
             handoff::install(tx)?;
             Ok(())

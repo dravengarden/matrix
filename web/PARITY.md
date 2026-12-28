@@ -29,6 +29,8 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `serviceWorkerShell.test.ts` | Test worker cache and recovery messages. |
 | `streamFold.test.ts` | Check exact text after two overlapping reconnects. |
 | `surfaceLoad.ts` | Detect a stalled application import after cached parts are available. |
+| `protocol.ts` | Carry the optional plain-text reason for keeping a session in Trash. |
+| `TrashItemDetails.tsx` | Explain why automatic deletion is paused and retain the backup warning for legacy sessions. |
 
 Outside web/src, `web/lazyParts.ts` wraps every `import()` at build time, so the
 views that load later need no exception of their own.

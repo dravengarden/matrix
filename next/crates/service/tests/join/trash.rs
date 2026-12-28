@@ -109,6 +109,9 @@ async fn trash_frees_the_place() -> Result<()> {
 /// A stop, then Trash with a waiting prompt, with a kill before one step.
 async fn waiting(kill: usize) -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
+    // The Machine has sent turn_started. Wait for the host to observe it
+    // before asserting the running-turn refusal that precedes Stop.
+    super::pausing::running(&l, "first").await?;
     api(&l.host, &more("second")).await?;
     refused(&l.host, &change("trash", "away"), "a turn is running").await?;
     soon(

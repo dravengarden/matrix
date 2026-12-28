@@ -49,6 +49,14 @@ async fn refused_before_steering(service: &Joined, request: Value) -> Result<()>
     Ok(())
 }
 
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_source_is_consumed_once_even_on_disconnect() -> Result<()> {
+    for case in ["queued", "draft"] {
+        scenario(case).await?;
+    }
+    Ok(())
+}
 async fn scenario(case: &str) -> Result<()> {
     eprintln!("case {case}");
     let root = tempfile::tempdir()?;
@@ -69,7 +77,12 @@ async fn scenario(case: &str) -> Result<()> {
         service
     };
     let wrap = case.starts_with("google-wrap");
-    let service = if wrap {
+    let consume = matches!(case, "queued" | "draft");
+    let service = if consume {
+        service
+            .with_front_steering(true)
+            .with_steer_source(true, true)
+    } else if wrap {
         service.with_front_steering(true)
     } else {
         service
@@ -153,6 +166,39 @@ async fn scenario(case: &str) -> Result<()> {
             assert_eq!(peer.commands().len(), 2);
             return Ok(());
         }
+        if case == "google-wrap-late" {
+            // The turn ends before the hint is sent, then the front prompt runs.
+            feed(event(
+                2,
+                json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"EndTurn"}),
+            ));
+            service.step("n-a", 4).await?;
+            service.step("n-a", 4).await?;
+            service.follow("n-a", "w", 4).await?;
+            service.recover(5).await?;
+            let next = send().await?;
+            assert_eq!(peer.commands()[2]["command"], "prompt");
+            assert_eq!(peer.commands()[2]["content"][0]["text"], "next");
+            feed(started(3, &next.attempt_id));
+            let proof = link.lookup(&next.attempt_id).await;
+            service.record_result(&next, &proof)?;
+            service.step("n-a", 6).await?;
+            service.step("n-a", 6).await?;
+            service.follow("n-a", "w", 6).await?;
+            service.recover(7).await?;
+            assert!(service.reserve("n-a")?.is_none());
+            // an old target for the new turn is refused and stores no prompt
+            let old = json!({"tag":"prompt","session":"n-a","operation":"front2","front":true,"wrap":target,"text":"x"});
+            let r = post(&service, old).await?;
+            println!("RV old wrap target {r:?}");
+            assert!(!r.0.is_success());
+            let same = json!({"tag":"prompt","session":"n-a","operation":"front","front":true,"wrap":target,"text":"next"});
+            call(&service, same).await?;
+            assert!(service.reserve("n-a")?.is_none());
+            assert_eq!(peer.commands().len(), 3);
+            println!("RV wrap late ok; rollback {:?}", calls::refusal(&path)?);
+            return Ok(());
+        }
         let _hint = send().await?;
         assert_eq!(
             peer.commands()[2],
@@ -173,7 +219,28 @@ async fn scenario(case: &str) -> Result<()> {
         return Ok(());
     }
     assert_eq!(page["summary"]["steer"]["prompt"], "one");
-    let q = json!({"tag":"steer","session":"n-a","operation":"edit","prompt":"one","text":"additional"});
+    let mut q = json!({"tag":"steer","session":"n-a","operation":"edit","prompt":"one","text":"additional"});
+    if consume {
+        q["target"] = json!({"worker_epoch":"w","turn_id":prompt.attempt_id});
+        if case == "draft" {
+            call(
+                &service,
+                json!({"tag":"save_draft","session":"n-a","operation":"saved","text":"additional"}),
+            )
+            .await?;
+            q["consume_source"] = json!({"kind":"draft","id":"saved","revision":1});
+            let mut stale = q.clone();
+            stale["consume_source"]["revision"] = json!(2);
+            refused_before_steering(&service, stale).await?;
+        } else {
+            q["text"] = json!("queued");
+            q["consume_source"] = json!({"kind":"queued","id":"two"});
+        }
+        let mut changed = q.clone();
+        changed["text"] = json!("other");
+        refused_before_steering(&service, changed).await?;
+        refused_before_steering(&service.clone().with_steer_source(false, true), q.clone()).await?;
+    }
 
     let mut stale = q.clone();
     stale["target"] = json!({"worker_epoch":"other","turn_id":"previous"});
@@ -199,7 +266,31 @@ async fn scenario(case: &str) -> Result<()> {
             .is_err()
     );
     assert!(!blocks_return(&path)?);
+    if consume {
+        assert_eq!(history(&service).await?["queue"]["prompts"], json!(["two"]));
+        if case == "draft" {
+            assert_eq!(
+                call(&service, json!({"tag":"drafts","session":"n-a"})).await?["items"][0]["id"],
+                "saved"
+            );
+        }
+    }
     let receipt = call(&service, q.clone()).await?;
+    if consume {
+        let mut wrong = q.clone();
+        wrong.as_object_mut().unwrap().remove("consume_source");
+        assert_eq!(post(&service, wrong).await?.0, 409);
+        if case == "draft" {
+            assert_eq!(
+                call(&service, json!({"tag":"drafts","session":"n-a"})).await?["items"],
+                json!([])
+            );
+        } else {
+            let page = history(&service).await?;
+            assert_eq!(page["queue"]["prompts"], json!([]));
+            assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        }
+    }
     assert_eq!(receipt, call(&service, q.clone()).await?);
     let mut wrong = q.clone();
     wrong["text"] = json!("different");
@@ -211,7 +302,14 @@ async fn scenario(case: &str) -> Result<()> {
         )
         .await?;
         let item = &answer["record"]["items"][0]["steers"][0];
-        assert_eq!(item["text"], "additional");
+        assert_eq!(
+            item["text"],
+            if case == "queued" {
+                "queued"
+            } else {
+                "additional"
+            }
+        );
         Ok::<_, anyhow::Error>(item["state"].clone())
     };
     assert_eq!(state().await?, "waiting");
@@ -251,7 +349,7 @@ async fn scenario(case: &str) -> Result<()> {
     }
     let result = |id: &str, value: &str| json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":id,"outcome":value}});
     let expected = match case {
-        "lost" => {
+        "queued" | "draft" | "lost" => {
             link.disconnect(c).unwrap();
             "unclear"
         }
@@ -371,4 +469,10 @@ async fn steer_kill_after_write() -> Result<()> {
         assert!(service.reserve("n-a")?.is_none());
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn rv_wrap_late() -> Result<()> {
+    scenario("google-wrap-late").await
 }

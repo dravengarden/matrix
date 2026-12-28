@@ -403,6 +403,7 @@ impl Response {
                             muted: None,
                             paused: None,
                             drafts: None,
+                            policy_revision: None,
                             clear: None,
                             again: None,
                             holds: None,

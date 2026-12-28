@@ -201,6 +201,16 @@ fn reply(
 fn readable(response: &mut Response, headers: &HeaderMap) {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    if !reads("queue_lease") {
+        let page = match response {
+            Response::RecordPage(page) => Some(page),
+            Response::LookupResult(found) => Some(&mut found.record),
+            _ => None,
+        };
+        if let Some(queue) = page.and_then(|p| p.queue.as_mut()) {
+            queue.editing = None;
+        }
+    }
     if !reads("drafts") {
         let items = match response {
             Response::RecordPage(page) => page.items.as_mut_slice(),
@@ -263,6 +273,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         }
         if !reads("muted") {
             row.muted = None;
+        }
+        if !reads("policy_revision") {
+            row.policy_revision = None;
         }
         if !reads("paused") {
             row.paused = None;

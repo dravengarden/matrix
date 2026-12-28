@@ -41,6 +41,7 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
     if (path !== silent) setTimeout(resolve, path === late ? 4000 : delay);
   });
   if (path === "/v1/me") return Response.json({ person: "p", expires_ms: Date.now() + 1_000_000 });
+  if (path === "/v1/calls/stop") return new Response(null, { status: 202 });
   if (path === "/v1/projects") return Response.json({ accounts: [], projects: [] });
   if (path === "/v1/watch")
     return new Response(
@@ -79,6 +80,8 @@ test("a slow answer to each request still connects, a missing one does not", asy
       hidden: true,
     },
     dispatchEvent: target.dispatchEvent.bind(target),
+    addEventListener: target.addEventListener.bind(target),
+    removeEventListener: target.removeEventListener.bind(target),
     localStorage: {
       get length() {
         return store.size;
@@ -130,6 +133,9 @@ test("a slow answer to each request still connects, a missing one does not", asy
     expect(start).toThrow("Missing GUI entry.");
     while (Reflect.get(globalThis, "matrixNewAccess") !== "ready")
       await new Promise((resolve) => wait(resolve, 5));
+    const result = await fetch("https://fixture.invalid/api/sessions/n-1/calls/c-one/cancel", { method: "POST" });
+    expect(result.status).toBe(202);
+    expect(asked.filter((path) => path === "/v1/calls/stop")).toHaveLength(1);
     for (const [ms, count, slowest] of [
       [1500, 1, undefined],
       [3000, 1, undefined],
@@ -144,6 +150,7 @@ test("a slow answer to each request still connects, a missing one does not", asy
       pages = count;
       late = slowest;
       const opened = open();
+      const inherited = ms === 1500 ? fetch("https://fixture.invalid/api/sessions/n-1/lineage") : undefined;
       const began = Date.now();
       while (!has(opened, "bootstrap_complete")) {
         if (opened.line.readyState === WebSocket.CLOSED) throw new Error("cut at " + String(ms));
@@ -154,6 +161,11 @@ test("a slow answer to each request still connects, a missing one does not", asy
       // The sign-in, the watch and the offers do not wait for each other.
       expect(took).toBeLessThan((1 + count) * ms + (late === undefined ? 0 : 4000) + 2000);
       expect(asked.filter((path) => path === "/v1/watch")).toHaveLength(1);
+      if (inherited) {
+        const response = await inherited;
+        expect(response.status).toBe(200);
+        expect(await response.json()).toMatchObject({ session_id: "n-1" });
+      }
       expect(commands).toHaveLength(count);
       expect(sent()).toBe(false);
       // The GUI gives a quiet line 8 seconds.

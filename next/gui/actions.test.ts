@@ -361,3 +361,117 @@ test("the original picker reads saved next-turn choices, never an unoffered valu
     });
   }
 });
+
+test("queue editing mirrors the server token and a different device's release", async () => {
+  const messages: Json[] = [];
+  const writes: Json[] = [];
+  let editing: unknown;
+  const line = new Matrix(new Service(async (path, init) => {
+    const q = parse(init.body);
+    if (path === "/v1/queue/lease") {
+      writes.push(q);
+      if (q["action"] === "acquire") editing = q["editing"];
+      return new Response(null, { status: 204 });
+    }
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    return Response.json({ ...history, queue: { prompts: ["a"], editing } });
+  }));
+  const edit = { type: "set_queue_editing", session_id: session, id: "a", token: "ours" };
+  const send = (event: Json): void => { messages.push(event); };
+  await line.connect(send);
+  await line.receive(edit);
+  expect(writes).toHaveLength(0);
+  await line.connect(send, { queue_lease: true });
+  try {
+    await line.receive(edit);
+    const value = () => object(messages.findLast((m) => m["state"] === "queue:" + session)?.["value"]);
+    expect(value()).toMatchObject({ editing: "a", editing_token: "ours" });
+    editing = { id: "a", token: "theirs" };
+    await line.changed(session);
+    expect(value()).toMatchObject({ editing: "a", editing_token: "theirs" });
+    await line.receive({ ...edit, id: null });
+    expect(writes[1]).toMatchObject({ action: "release", owner: writes[0]?.["owner"], editing: { id: "a", token: "ours" } });
+    expect(value()).toMatchObject({ editing: "a", editing_token: "theirs" });
+    editing = undefined;
+    await line.changed(session);
+    expect(value()).toMatchObject({ editing: null, editing_token: null });
+  } finally {
+    line.close();
+  }
+});
+
+test("a saved steer sends one request and a lost reply only checks that operation", async () => {
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const running = { ...summary, activity: "busy", drafts: 7, steer: { prompt: "one", target } };
+  for (const kind of ["queued", "draft"]) {
+    const writes: Json[] = [];
+    const line = new Matrix(new Service(async (_path, init) => {
+      const q = parse(init.body);
+      switch (q["tag"]) {
+        case "list": return Response.json({ tag: "listing", sessions: [running] });
+        case "drafts": return Response.json({ tag: "drafts", session, items: [{ id: "draft", revision: 7, text: "hello" }] });
+        case "history": return Response.json({ ...history, summary: running, queue: { prompts: ["queued"] },
+          items: [{ prompt: "queued", text: "hello", state: { tag: "waiting", reason: { tag: "queued" } } }] });
+        default:
+          writes.push(q);
+          if (q["tag"] === "steer") throw new Error("disconnected");
+          return Response.json({ tag: "lookup_result", operation: "once", record: { ...history, items: [{
+            prompt: "one", text: "work", state: { tag: "running" },
+            steers: [{ operation: "once", text: "hello", state: "unclear" }],
+          }] } });
+      }
+    }));
+    const post = async (text: string) => (await line.delivery(session, "prompt", undefined,
+      new Request("https://fixture.invalid", { method: "POST", body: JSON.stringify({
+        operation: "once", delivery: "current_turn", text, content: [], target, consume_source: { kind, id: kind },
+      }) }))).json();
+    await line.connect(() => {});
+    await line.changed(session);
+    expect(await post("hello")).toEqual({ status: "not_delivered" });
+    await line.connect(() => {}, { steer_source: true, drafts: true });
+    await line.changed(session);
+    expect(await post("wrong")).toEqual({ status: "not_delivered" });
+    expect(await post("hello")).toEqual({ status: "unknown" });
+    expect(await post("hello")).toEqual({ status: "unknown" });
+    expect(writes.map((q) => q["tag"])).toEqual(["steer", "lookup"]);
+    expect(writes[0]?.["consume_source"]).toEqual({ kind, id: kind, ...(kind === "draft" ? { revision: 7 } : {}) });
+    expect(writes[1]).toEqual({ tag: "lookup", session, operation: "once" });
+    line.close();
+  }
+});
+
+test("delivery options and policy use the selected session and expose conflicts", async () => {
+  const calls: Json[] = [];
+  const current = {mode:"tool_boundary",revision:2};
+  const line = new Matrix(new Service(async (path, init) => {
+    const q = parse(init.body);
+    if (q["tag"] === "list") return Response.json({tag:"listing",sessions:[summary]});
+    expect(path).toBe("/v1/delivery-policy");
+    calls.push(q);
+    return Response.json(current,{status:q["policy"] !== undefined ? 409 : 200});
+  }));
+  const url="https://example.invalid";
+  const put=()=>line.delivery(session,"delivery-policy",undefined,new Request(url,{method:"PUT",body:JSON.stringify({mode:"steer",revision:1})}));
+  await line.connect(()=>undefined,{});
+  expect((await put()).ok).toBe(false);
+  expect(calls).toHaveLength(0);
+  await line.connect(()=>undefined,{delivery_policy:true});
+  const options=await line.delivery(session,"delivery-options",undefined,new Request(url));
+  expect(await options.json()).toMatchObject({policy:current});
+  const saved=await put();
+  expect(saved.status).toBe(409);
+  expect(await saved.json()).toEqual(current);
+  expect(calls).toEqual([{session},{session,policy:{mode:"steer",revision:1}}]);
+});
+
+
+test("a delivery policy write never reports success for a mismatched receipt", async () => {
+  let writes = 0;
+  const service = new Service(async () => {
+    writes++;
+    return Response.json({ mode: "next_turn", revision: 8 });
+  });
+  const answer = await service.deliveryPolicy(session, { mode: "steer", revision: 7 });
+  expect(answer instanceof Response && answer.status).toBe(503);
+  expect(writes).toBe(1);
+});

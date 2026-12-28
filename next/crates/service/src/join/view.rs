@@ -17,6 +17,33 @@ fn starting(id: &str) -> Start {
         attempt_id: id.into(),
     })
 }
+const STOPPED: &str = "stopped, waiting for a person to resume";
+
+pub(super) fn gated_start(gate: StartGate) -> Option<Start> {
+    Some(match gate {
+        StartGate::CrashUntil(ms) => Start::Pending(Pending {
+            tag: PendingTag::Waiting,
+            reason: format!(
+                "waiting after crashes until {:02}:{:02} UTC",
+                ms / 3_600_000 % 24,
+                ms / 60_000 % 60
+            ),
+        }),
+        StartGate::Brake => Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: "Crash brake needs a person to review it.".into(),
+        }),
+        StartGate::LoginPending => Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: "Waiting for login confirmation before starting.".into(),
+        }),
+        StartGate::AccountHold => Start::Held(Held {
+            tag: HeldTag::Held,
+            reason: "Account is on hold.".into(),
+        }),
+        _ => return None,
+    })
+}
 fn waiting(reason: Wait) -> Visible {
     Visible::Waiting(Waiting {
         tag: WaitingTag::Waiting,
@@ -92,31 +119,9 @@ impl Joined {
                         tag: HeldTag::Held,
                         reason: floor.clone().unwrap_or_default(),
                     }),
-                    None => match (self.gate)(session) {
-                        StartGate::CrashUntil(ms) => Start::Pending(Pending {
-                            tag: PendingTag::Waiting,
-                            reason: format!(
-                                "waiting after crashes until {:02}:{:02} UTC",
-                                ms / 3_600_000 % 24,
-                                ms / 60_000 % 60
-                            ),
-                        }),
-                        StartGate::Brake => Start::Held(Held {
-                            tag: HeldTag::Held,
-                            reason: "Crash brake needs a person to review it.".into(),
-                        }),
-                        StartGate::LoginPending => Start::Held(Held {
-                            tag: HeldTag::Held,
-                            reason: "Waiting for login confirmation before starting.".into(),
-                        }),
-                        StartGate::AccountHold => Start::Held(Held {
-                            tag: HeldTag::Held,
-                            reason: "Account is on hold.".into(),
-                        }),
-                        _ => self
-                            .waiting_start(session, &e.effect_id)
-                            .unwrap_or_else(|| starting(&e.effect_id)),
-                    },
+                    None => gated_start((self.gate)(session))
+                        .or_else(|| self.waiting_start(session, &e.effect_id))
+                        .unwrap_or_else(|| starting(&e.effect_id)),
                     Some((_, _, None)) => starting(&e.effect_id),
                 },
             },
@@ -194,6 +199,7 @@ impl Joined {
             muted: None,
             paused: None,
             drafts: None,
+            policy_revision: None,
             clear: None,
             again: None,
             holds: None,
@@ -259,7 +265,7 @@ impl Joined {
                 unavailable("the account is on hold, this prompt runs after its release")
             }
             Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
-                unavailable("stopped, waiting for a person to resume")
+                unavailable(STOPPED)
             }
             Status::Waiting | Status::Evaluated(_) => waiting(Wait::Queued(Queued {
                 tag: QueuedTag::Queued,
@@ -371,6 +377,33 @@ impl Joined {
     }
 
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
+        // A source can be withdrawn between reading the operation list and
+        // attaching steer receipts. Never publish halves of different commits.
+        if !self.offers.steer_source {
+            return self.read_page(session, reg, after);
+        }
+        let version = || {
+            self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT coalesce(max(rowid),0) FROM steer_sources WHERE session=?",
+                    [session],
+                    |r| r.get::<_, i64>(0),
+                )?)
+            })
+        };
+        let mut before = version()?;
+        for _ in 0..3 {
+            let page = self.read_page(session, reg, after)?;
+            let now = version()?;
+            if before == now {
+                return Ok(page);
+            }
+            before = now;
+        }
+        bail!(CHANGED)
+    }
+
+    fn read_page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         let mut operations=self.db.read_with(|tx|{
             let mut stmt=tx.prepare("SELECT o.rowid,o.id,d.id IS NOT NULL FROM service_ops o LEFT JOIN service_dropped d USING(session,id) WHERE o.session=? AND o.rowid>? AND o.id NOT GLOB 'command:notice-retry/*'
              AND NOT EXISTS(SELECT 1 FROM agent_calls c WHERE c.caller=o.session AND c.call=substr(o.id,16) AND o.id GLOB 'command:notice:*' AND c.notice IN ('owed','dropped') AND EXISTS(SELECT 1 FROM service_retired WHERE session=o.session AND item=o.id AND reason='notice-deferred'))
@@ -419,6 +452,12 @@ impl Joined {
                 None
             };
             if dropped {
+                if self
+                    .db
+                    .read_with(|tx| steer_source::consumed(tx, session, op))?
+                {
+                    continue;
+                }
                 let moved = self
                     .db
                     .read_with(|tx| drafts::holds(tx, session, op))?
@@ -453,6 +492,14 @@ impl Joined {
                     waiting(Wait::Unavailable(Unavailable {
                         tag: UnavailableTag::Unavailable,
                         reason: "the queue is paused".into(),
+                    }))
+                }
+                (Start::Pending(p), Status::Waiting | Status::Evaluated(_))
+                    if state["normal_idle"] == true =>
+                {
+                    waiting(Wait::Unavailable(Unavailable {
+                        tag: UnavailableTag::Unavailable,
+                        reason: p.reason.clone(),
                     }))
                 }
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
@@ -506,6 +553,7 @@ impl Joined {
             && state["cursor"]["stopped"] == true
         {
             Some(QueueView {
+                editing: None,
                 prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
             })
         } else {
@@ -514,7 +562,10 @@ impl Joined {
         Ok(RecordPage {
             queue: serde_json::from_value(state["cursor"]["queue"].clone())
                 .ok()
-                .map(|prompts| QueueView { prompts }),
+                .map(|prompts| QueueView {
+                    prompts,
+                    editing: None,
+                }),
             stopped_queue,
             next,
             tag: RecordTag::Record,
@@ -745,6 +796,35 @@ impl Joined {
         };
         let mut page = self.page(session, &reg, after)?;
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
+            if self.offers.queue_lease
+                && let Some(queue) = page.queue.as_mut()
+            {
+                queue.editing = self
+                    .db
+                    .read_with(|tx| queue_lease::current(tx, session, (self.now)()))?;
+                if let Some(edit) = &queue.editing {
+                    if !queue.prompts.contains(&edit.id) {
+                        queue.editing = None;
+                    } else if page.summary.paused.is_none() && page.stopped_queue.is_none() {
+                        for item in &mut page.items {
+                            if queue.prompts.contains(&item.prompt)
+                                && (matches!(
+                                    &item.state,
+                                    Visible::Waiting(Waiting {
+                                        reason: Wait::Queued(_),
+                                        ..
+                                    })
+                                ) || matches!(&item.state, Visible::Waiting(Waiting {reason:Wait::Unavailable(w),..}) if w.reason == STOPPED))
+                            {
+                                item.state = waiting(Wait::Unavailable(Unavailable {
+                                    tag: UnavailableTag::Unavailable,
+                                    reason: "a queued message is being edited".into(),
+                                }));
+                            }
+                        }
+                    }
+                }
+            }
             page.summary.worker = self.worker_view(session)?;
             if page.summary.activity == Activity::Busy {
                 page.summary.steer = self.steer_target(session, &reg)?;

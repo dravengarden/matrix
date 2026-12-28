@@ -17,18 +17,22 @@ pub(crate) struct Offers {
     pub mute: bool,
     pub folders: bool,
     pub folder_defaults: bool,
+    pub folder_trash: bool,
     pub sidebar_detach: bool,
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,
     /// Send one queued prompt now, pause and clear the queue.
     pub queue_control: bool,
+    pub queue_lease: bool,
+    pub steer_source: bool,
     /// A new prompt before the waiting ones.
     pub send_first: bool,
     pub create_context: bool,
     pub session_login: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
+    pub delivery_policy: bool,
     pub schedule_draft: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
@@ -430,6 +434,7 @@ impl Joined {
         self.check_person(caller, &q.session)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
         self.store_once(caller, ("restore", &q.operation, &q.session), q, |tx| {
+            folder_trash::restore_one(tx, &q.session)?;
             tx.execute("DELETE FROM service_trash WHERE session=?", [&q.session])?;
             Ok(())
         })

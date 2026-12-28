@@ -122,6 +122,7 @@ impl Joined {
         let operation = format!("wrap/{}", q.operation);
         let input = serde_json::to_string(&Steer {
             tag: SteerTag::Steer,
+            consume_source: None,
             session: s.clone(),
             operation: q.operation.clone(),
             prompt: q.operation.clone(),

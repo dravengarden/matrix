@@ -1,5 +1,5 @@
 import { Matrix } from "./line.ts";
-import { expect, test } from "bun:test";
+import { expect, jest, test } from "bun:test";
 import { Service } from "./service.ts";
 import { prepare, Attachments } from "./uploads.ts";
 import { policy } from "./link.ts";
@@ -126,7 +126,7 @@ test("sign-out drops in-flight data and queued reads cannot repopulate storage",
     return pending.promise;
   }, cache);
   service.configure({ link_v2: table });
-  const reads = Promise.allSettled(Array.from({ length: 8 }, () => service.attachment("n-a", file.part)));
+  const reads = Promise.allSettled(Array.from({ length: 8 }, (_, i) => service.attachment("n-" + String(i % 4), file.part)));
   await Promise.resolve();
   cache.close();
   pending.resolve(new Response(file.bytes, { headers: { "content-type": file.media } }));
@@ -242,4 +242,208 @@ test("a file picked in the original composer occupies its named inline slot", as
   expect(new TextDecoder().decode(parts[0]?.bytes)).toBe("example");
   await expect(prepare([prefix], text)).rejects.toThrow("Incomplete prompt");
   await expect(prepare([prefix, block], text.replace("sample.txt", "other.txt"))).rejects.toThrow("Incomplete prompt");
+});
+
+for (const owner of ["person", "agent"]) {
+  for (const result of [200, 403, 404, 429, "cut", "body cut"] as const) {
+    test(owner + " saved draft picture " + String(result), async () => {
+      const session = "n-" + owner;
+      const detail = { ...summary, session, drafts: 1, ...(owner === "agent" ? {
+        parent: "n-parent", call: { id: "c-proof", purpose: "review", state: "unclear", notice: "queued" },
+      } : {}) };
+      let restored = false;
+      const writes: string[] = [];
+      const sent: unknown[] = [];
+      const m = new Matrix(new Service(async (path, init) => {
+        if (path.startsWith("/v1/uploads/")) {
+          const status = restored ? 200 : result;
+          if (status === "cut") throw new TypeError("disconnected");
+          if (status === "body cut") return new Response(new ReadableStream({
+            start(controller) { controller.error(new Error("cut")); },
+          }));
+          return new Response(status === 200 ? file.bytes : null, { status, headers: { "content-type": file.media } });
+        }
+        if (path === "/v1/transcript") return Response.json({ first: 0, last: 0, events: [] });
+        switch (requestTag(init.body)) {
+          case "list": return Response.json({ tag: "listing", sessions: [detail] });
+          case "history": return Response.json({ tag: "record", summary: detail, items: [] });
+          case "drafts": return Response.json({ tag: "drafts", session, items: [
+            { id: "d", revision: 1, text: "look", content: [file.part] },
+            { id: "other", revision: 2, text: "untouched" },
+          ] });
+          default: writes.push(String(init.body)); throw new Error("unexpected write");
+        }
+      }));
+      await m.connect((event) => sent.push(event), { link_v2: table, uploads: true, drafts: true });
+      const page = JSON.stringify(await m.bootstrap(session));
+      expect(page).toContain('"text":"look"');
+      expect(page).toContain('"text":"untouched"');
+      expect(page.includes("AQID")).toBe(result === 200);
+      await m.changed(session);
+      if (result !== 200) {
+        await m.receive({ type: "edit_draft", session_id: session, id: "d", cmid: "edit", text: "new", content: [] });
+        expect(writes).toEqual([]);
+        expect(sent).toContainEqual(expect.objectContaining({ cmid: "edit", outcome: "rejected" }));
+        restored = true;
+        expect(JSON.stringify(await m.bootstrap(session))).toContain("AQID");
+      }
+    });
+  }
+}
+
+for (const failures of [1, 3]) test("408 repeats only the PUT, bounded at three attempts: " + String(failures), async () => {
+  let puts = 0;
+  const service = new Service(async (_, init) => {
+    expect(init.method).toBe("PUT");
+    expect(init.body).toEqual(file.bytes);
+    if (++puts <= failures) return new Response(null, { status: 408 });
+    return Response.json({digest:file.part.digest, bytes:3, media:file.media});
+  });
+  service.configure({link_v2:table});
+  expect(await service.upload("n-a", file)).toBe(failures === 1);
+  expect(puts).toBe(Math.min(3, failures + 1));
+});
+
+// Native timeout signals use the real clock. Drive them and the simulated
+// line from the same clock, including while a fetch body is being consumed.
+async function onWeakLine(run: () => Promise<void>) {
+  const timeout = AbortSignal.timeout;
+  jest.useFakeTimers();
+  AbortSignal.timeout = (ms) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  };
+  try {
+    const done = run().then(() => undefined, (error: unknown) => error);
+    await jest.advanceTimersByTimeAsync(600_000);
+    const error = await done;
+    if (error !== undefined) throw error;
+  } finally {
+    AbortSignal.timeout = timeout;
+    jest.useRealTimers();
+  }
+}
+
+const size = 8 * 1024 * 1024;
+const fullPicture = (await prepare([{type:"image",mimeType:"image/png",data:Buffer.alloc(size,42).toString("base64")}],""))[0];
+if (!fullPicture) throw new Error("no picture");
+
+test("8 MiB PUT at 50 KB/s needs one attempt", () => onWeakLine(async () => {
+  let attempts = 0;
+  const service = new Service(async (_, init) => {
+    attempts++;
+    expect(init.body).toBe(fullPicture.bytes);
+    for (let sent = 0; sent < size; sent += 50_000) {
+      await new Promise((resolve) => setTimeout(resolve, 1000));
+      init.signal?.throwIfAborted();
+    }
+    return Response.json({ digest:fullPicture.part.digest, media:fullPicture.media, bytes:size });
+  });
+  service.configure({link_v2:table});
+  expect(await service.upload("n-a",fullPicture)).toBe(true);
+  expect(attempts).toBe(1);
+}));
+
+for (const kind of ["picture","history","transcript"]) test("one 8 MiB " + kind + " download at 50 KB/s", () => onWeakLine(async () => {
+  const json = kind === "history"
+    ? { tag: "record", summary, items: Array.from({length:32}, (_, i) => ({
+        prompt: "p-" + String(i), text: "a".repeat(262000), state: {tag: "kept", reason: "stopped"},
+      })) }
+    : { first:1, last:1, events:[{position:1,frame:"b".repeat(size - 100)}] };
+  const data = kind === "picture" ? fullPicture.bytes : new TextEncoder().encode(JSON.stringify(json).padEnd(size));
+  let calls = 0;
+  const service = new Service(async (_, init) => {
+    calls++;
+    let sent = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve,1000));
+        init.signal?.throwIfAborted();
+        controller.enqueue(data.subarray(sent,sent+50_000));
+        sent += 50_000;
+        if (sent >= data.length) controller.close();
+      },
+    });
+    return new Response(stream, {headers:{"content-type":fullPicture.media, ...(kind === "history" ? {} : {"content-length":String(size)})}});
+  });
+  service.configure({link_v2:table});
+  if (kind === "picture") expect((await service.attachment("n-a",fullPicture.part))["type"]).toBe("image");
+  else if (kind === "history") {
+    const answer = await service.command({tag:"history",session:"n-a"});
+    expect(answer.tag === "ok" && answer.response.tag === "record" && answer.response.items.length).toBe(32);
+  } else expect((await service.transcript("n-a",{})).events[0]?.frame.length).toBe(size - 100);
+  expect(calls).toBe(1);
+}));
+
+test("an opening that outlasts the page's 30 second request reaches the same live line", () => onWeakLine(async () => {
+  const messages: unknown[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({first:0,last:0,events:[]});
+    if (requestTag(init.body) === "list") return Response.json({tag:"listing", sessions:[summary]});
+    let chunks = 0;
+    return new Response(new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        await new Promise((resolve) => setTimeout(resolve, 5000));
+        init.signal?.throwIfAborted();
+        controller.enqueue(new Uint8Array(250_000).fill(32));
+        if (++chunks === 8) {
+          controller.enqueue(new TextEncoder().encode(JSON.stringify({tag:"record",summary,items:[]})));
+          controller.close();
+        }
+      },
+    }));
+  }));
+  await line.connect((msg) => messages.push(msg), {link_v2:table});
+  const signal = AbortSignal.timeout(30_000);
+  await line.bootstrap("n-a",signal);
+  expect(signal.aborted).toBe(true);
+  expect(messages).toContainEqual(expect.objectContaining({type:"ping"}));
+  expect(messages).toContainEqual(expect.objectContaining({type:"snapshot",session_id:"n-a"}));
+  expect(messages).toContainEqual(expect.objectContaining({type:"sync_patch",state:"queue:n-a"}));
+  messages.length = 0;
+  await line.bootstrap("n-a",AbortSignal.timeout(1000));
+  expect(messages).not.toContainEqual(expect.objectContaining({type:"snapshot"}));
+  const pending = line.bootstrap("n-a",AbortSignal.timeout(30_000));
+  setTimeout(() => line.close(), 31_000);
+  await pending;
+  expect(messages).not.toContainEqual(expect.objectContaining({type:"snapshot"}));
+}));
+
+for (const [delay, chunkSize] of [[16_000, 50_000], [5000, 1000]] as const)
+  test("a download cannot outwait its pause or byte budget " + String(delay), () => onWeakLine(async () => {
+    const service = new Service(async (_, init) => {
+      let chunks = 0;
+      return new Response(new ReadableStream<Uint8Array>({
+        async pull(controller) {
+          await new Promise((resolve) => setTimeout(resolve, delay));
+          init.signal?.throwIfAborted();
+          controller.enqueue(new Uint8Array(chunkSize).fill(32));
+          if (++chunks === 8) {
+            controller.enqueue(new TextEncoder().encode('{"first":0,"last":0,"events":[]}'));
+            controller.close();
+          }
+        },
+      }));
+    });
+    service.configure({link_v2:table});
+    await expect(service.transcript("n-a",{})).rejects.toThrow();
+  }));
+
+test("concurrent draft and detail reads transfer one picture and check access twice", async () => {
+  const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+  if (!file) throw new Error("missing image");
+  const checks: (string | null)[] = [];
+  const service = new Service(async (_, init) => {
+    const etag = new Headers(init.headers).get("if-none-match");
+    checks.push(etag);
+    return new Response(etag ? null : file.bytes, {
+      status: etag ? 304 : 200, headers: { "content-type": file.media },
+    });
+  });
+  service.configure({ link_v2: table });
+  const read = () => service.attachment("n-a", file.part);
+  const images = await Promise.all([read(), read()]);
+  expect(images[0]).toEqual(images[1]);
+  expect(checks).toEqual([null, '"' + file.part.digest + '"']);
 });

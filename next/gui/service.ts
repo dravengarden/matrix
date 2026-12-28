@@ -6,6 +6,10 @@ import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
   decodeMoveDraft,
+  decodeQueueLease,
+  decodeDraftOrder,
+  decodePolicyRequest,
+  decodeDeliveryPolicy,
   decodeTimeDraft,
   decodeStored,
   decodeNotice,
@@ -20,6 +24,7 @@ import {
   Refusal,
   type T_FolderAsk,
   type T_Folders,
+  type T_DeliveryPolicy,
   type T_Response,
   type T_Summary,
 } from "../crates/service/contract.generated.ts";
@@ -47,10 +52,10 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice";
-const post = (body: unknown, patience = 15000): RequestInit => ({
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision";
+const post = (body: unknown, patience: number | AbortSignal = 15000): RequestInit => ({
   method: "POST",
-  signal: AbortSignal.timeout(patience),
+  signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
   headers: { "content-type": "application/json", "matrix-reads": READS },
   credentials: "same-origin",
   cache: "no-store",
@@ -58,13 +63,14 @@ const post = (body: unknown, patience = 15000): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-import { policy, type Link } from "./link.ts";
+import { download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 export class Service {
   readonly children: Children;
   readonly questions: SideQuestions;
   #link: Link | undefined;
   readonly #cache: Attachments;
+  progress?: () => void;
 
   configure(offers: unknown): void {
     this.#link = policy(offers);
@@ -83,7 +89,7 @@ export class Service {
   }
   attachment(session: string, item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
     return this.#link
-      ? this.#cache.run(() => restore(this.#call, item, session, this.#cache))
+      ? this.#cache.fetch(session, item.digest, () => restore(this.#call, item, session, this.#cache, this.progress))
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
@@ -94,20 +100,48 @@ export class Service {
     this.#call = call;
   }
 
+  async lease(query: unknown): Promise<boolean> {
+    const q = decodeQueueLease(query);
+    if (q instanceof Refusal) return false;
+    const response = await this.#call("/v1/queue/lease", post(q, 5000));
+    return response.status === 204;
+  }
+
   // Only reads feed the estimator. No command can be retried here.
   async #readBody(path: string, request: unknown): Promise<{ reply: Response; text: string }> {
     const link = this.#link;
     const start = link ? performance.now() : 0;
     try {
-      const reply = await this.#call(path, post(request, link?.step.timeout_ms));
-      const text = reply.ok ? await reply.text() : "";
-      if (reply.ok) link?.observe(performance.now() - start, new TextEncoder().encode(text).length);
-      else if (reply.status >= 500) link?.failed();
+      if (!link) {
+        const reply = await this.#call(path, post(request));
+        return { reply, text: reply.ok ? await reply.text() : "" };
+      }
+      const { reply, data } = await download(
+        (signal) => this.#call(path, post(request, signal)),
+        link.step.timeout_ms,
+        path === "/v1/transcript" ? 2 ** 27 : 8_388_608,
+        this.progress,
+      );
+      const text = new TextDecoder().decode(data);
+      if (reply.ok) link.observe(performance.now() - start, data.byteLength);
+      else if (reply.status >= 500) link.failed();
       return { reply, text };
     } catch (error) {
       link?.failed();
       throw error;
     }
+  }
+
+  async deliveryPolicy(session: string, change?: unknown): Promise<T_DeliveryPolicy | Response> {
+    const q = decodePolicyRequest({ session, ...(change === undefined ? {} : { policy: change }) });
+    if (q instanceof Refusal) return new Response(null, { status: 400 });
+    const reply = await this.#call("/v1/delivery-policy", post(q, 5000));
+    if (reply.status !== 200 && reply.status !== 409) return new Response(null, { status: 503 });
+    const policy = decodeDeliveryPolicy(strictJson(await reply.text(), 1024, 4));
+    if (policy instanceof Refusal || (reply.ok && q.policy !== undefined &&
+        (q.policy.mode !== policy.mode || q.policy.revision + 1 !== policy.revision)))
+      return new Response(null, { status: 503 });
+    return reply.ok ? policy : Response.json(policy, { status: 409 });
   }
 
   async timeDraft(raw: unknown): Promise<Answer> {
@@ -119,6 +153,22 @@ export class Service {
     const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation
       ? { tag: "ok", response: receipt } : { tag: "unknown" };
+  }
+
+  async reorderDrafts(raw: unknown): Promise<"saved" | "changed" | "unknown"> {
+    const q = decodeDraftOrder(raw);
+    if (q instanceof Refusal) return "changed";
+    try {
+      const reply = await this.#call("/v1/drafts/order", post(q));
+      if (reply.status === 409) return "changed";
+      if (!reply.ok) return "unknown";
+      const receipt = decodeDraftOrder(strictJson(await reply.text(), 16384, 8));
+      return !(receipt instanceof Refusal) && receipt.session === q.session &&
+        receipt.expected === q.expected && receipt.order.length === q.order.length &&
+        receipt.order.every((id, i) => q.order[i] === id) ? "saved" : "unknown";
+    } catch {
+      return "unknown";
+    }
   }
 
   async moveDraft(raw: unknown): Promise<boolean> {
@@ -144,11 +194,11 @@ export class Service {
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
-      const measured = this.#link && (request.tag === "history" || request.tag === "list")
+      const measured = this.#link && (request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup")
         ? await this.#readBody("/v1/commands", request) : undefined;
       const reply = measured?.reply ?? await this.#call("/v1/commands", post(request));
       if (reply.status === 401) return { tag: "signed_out" };
-      const rawReply = strictJson(measured && reply.ok ? measured.text : await reply.text(), 8_388_608, 64);
+      const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
       if (body instanceof Refusal) {
         const answer = decodeCommandAnswer(rawReply);

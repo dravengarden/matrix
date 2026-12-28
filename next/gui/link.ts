@@ -43,3 +43,47 @@ export class Link {
     }
   }
 }
+
+// Same budget as host/transfers.rs. Allow startup time, then 25,000 B/s.
+// A large Content-Length never extends a stalled download.
+export function transferMs(bytes: number): number {
+  return Math.min(360_000, 30_000 + Math.ceil(bytes / 25));
+}
+
+export async function download(
+  fetchReply: (signal: AbortSignal) => Promise<Response>,
+  headerMs: number,
+  limit: number,
+  progress?: () => void,
+): Promise<{ reply: Response; data: ArrayBuffer }> {
+  const start = performance.now();
+  const controller = new AbortController();
+  let timer = setTimeout(() => controller.abort(), headerMs);
+  try {
+    const reply = await fetchReply(controller.signal);
+    if (reply.status === 304 || reply.body === null) return { reply, data: new ArrayBuffer(0) };
+    let received = 0;
+    const arm = () => {
+      clearTimeout(timer);
+      const left = transferMs(received) - (performance.now() - start);
+      if (left <= 0) throw new Error("Transfer timed out");
+      timer = setTimeout(() => controller.abort(), Math.min(15_000, left));
+    };
+    arm();
+    const stream = reply.body.pipeThrough(new TransformStream<Uint8Array, Uint8Array>({
+      transform(chunk, output) {
+        if (!chunk.length) return;
+        received += chunk.length;
+        if (received > limit) throw new Error("Transfer too large");
+        arm();
+        progress?.();
+        output.enqueue(chunk);
+      },
+    }), { signal: controller.signal });
+    const data = await new Response(stream).arrayBuffer();
+    controller.signal.throwIfAborted();
+    return { reply, data };
+  } finally {
+    clearTimeout(timer);
+  }
+}

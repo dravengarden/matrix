@@ -7,9 +7,11 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
+mod delivery_policy;
 mod direct;
 mod documents;
 mod handoff;
+mod inheritance;
 mod library;
 mod linked;
 mod observations;
@@ -44,6 +46,7 @@ mod end;
 mod events;
 mod explain;
 mod folder_defaults;
+mod folder_trash;
 mod folders;
 mod fork;
 pub(crate) mod form;
@@ -58,16 +61,19 @@ pub use provider::ProviderKind;
 mod automatic;
 mod clearing;
 mod draft_move;
+mod draft_order;
 mod drafts;
 pub(crate) mod memory;
 mod pausing;
 mod provider_update;
 mod queue;
+mod queue_lease;
 mod receipt;
 mod recovery;
 mod reload;
 mod reply;
 mod resume;
+mod steer_source;
 pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
@@ -613,11 +619,10 @@ impl Joined {
                                 || self.latest(session)?.1["cursor"]["stopped"] != true,
                             clearing::WAIT
                         );
-                        if self
-                            .db
-                            .read_with(|tx| pausing::mark(tx, session))?
-                            .is_some()
-                        {
+                        if self.db.read_with(|tx| {
+                            Ok(pausing::mark(tx, session)?.is_some()
+                                || queue_lease::current(tx, session, (self.now)())?.is_some())
+                        })? {
                             None
                         } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));
@@ -783,10 +788,19 @@ impl Joined {
                     Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
                 )
             {
-                ensure!(
-                    matches!((self.gate)(session), StartGate::Open),
-                    "paid account unavailable"
-                );
+                // No intake yet. A later failure may still need receipt lookup.
+                let gate = (self.gate)(session);
+                if !matches!(gate, StartGate::Open) {
+                    let reason = match gate {
+                        StartGate::Brake => "the crash brake needs a person to review it",
+                        StartGate::CrashUntil(_) => "the crash brake is temporarily active",
+                        StartGate::LoginPending => "login confirmation is pending",
+                        StartGate::AccountHold => "the account is on hold",
+                        StartGate::Spacing => "the account must wait between starts",
+                        _ => "the account is unavailable",
+                    };
+                    anyhow::bail!("not accepted: command not sent because {reason}");
+                }
             }
             if !create {
                 ensure!(
