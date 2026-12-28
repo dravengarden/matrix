@@ -449,11 +449,7 @@ fn standing(state: &State, policy: &Policy, attempt: &Attempt) -> Result<(), Ref
     if state.owner != Owner::New {
         return Err(Reason::Owner { owner: state.owner }.into());
     }
-    let holds = |hold: &&Hold| match (&hold.group, &attempt.groups) {
-        (Some(group), Some(groups)) => groups.contains(group),
-        _ => true,
-    };
-    if let Some(hold) = state.holds.iter().find(holds) {
+    if let Some(hold) = state.hold_for(attempt.groups.as_ref()) {
         let hold = hold.reason.clone();
         return Err(Reason::Held { hold }.into());
     }
@@ -1055,7 +1051,11 @@ fn hold_by(
 ) -> bool {
     let mut new = person_hold(&rule.reason);
     match rule.lift {
-        Lift::Person => {}
+        Lift::Person => {
+            if rule.by_group {
+                new.group.clone_from(&signal.group);
+            }
+        }
         Lift::Login => {
             let known = signal
                 .login
@@ -1296,6 +1296,16 @@ fn record(state: &mut State, policy: &Policy, now: &Now, carried: &Carried) -> R
 }
 
 impl State {
+    /// The first hold in the way of something that draws on `groups`. If they
+    /// are not known, every hold is.
+    #[must_use]
+    pub fn hold_for(&self, groups: Option<&BTreeSet<String>>) -> Option<&Hold> {
+        self.holds.iter().find(|hold| match (&hold.group, groups) {
+            (Some(group), Some(groups)) => groups.contains(group),
+            _ => true,
+        })
+    }
+
     /// Read-only queue preview, including while a worker is asleep. Admission
     /// and the last look still check identity, worker, holds and every limit.
     pub fn notice_fits(&self, policy: &Policy, now: &Now, attempt: &Attempt) -> bool {

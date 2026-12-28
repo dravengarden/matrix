@@ -28,6 +28,12 @@ function hold(name: string) {
   return value;
 }
 
+test("a hold of one model group says so", () => {
+  const known = hold("rate_limited");
+  expect(reason(known)).not.toContain("only");
+  expect(reason({ ...known, group: "gemini" })).toContain("closes only the Gemini models.");
+});
+
 test("only accounts that a person can sign in to are listed", () => {
   const list: ReturnType<typeof accounts> = [
     { scope: "main", provider: "codex", machine: "one" },

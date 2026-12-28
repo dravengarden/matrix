@@ -22,6 +22,18 @@ test("cold choices contain only service accounts on the project's Machine", () =
     "antigravity",
   ]);
 });
+test("the models of an account come from the service", () => {
+  const efforts = [{ value: "low", name: "Low" }];
+  const models = [
+    { value: "one", name: "One", efforts, default: "low" },
+    { value: "two", name: "Two", efforts: [] },
+  ];
+  const list = (given: unknown) =>
+    placements({ projects, accounts: [{ ...accounts[1], models: given }] })[0]?.models;
+  expect(list(models)).toEqual(models);
+  for (const bad of [undefined, null, [], [{ value: 1, name: "One" }]])
+    expect(list(bad)).toBeUndefined();
+});
 test("missing, ambiguous and malformed placement lists offer no default", () => {
   for (const bad of [
     null,

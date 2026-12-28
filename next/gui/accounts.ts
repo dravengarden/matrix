@@ -133,8 +133,15 @@ const REASONS: Readonly<Record<string, string>> = {
   unlisted_signal: "The provider refused, and the reason is not known.",
   overloaded: "The provider could not be reached. This ends by itself.",
 };
+const GROUPS: Readonly<Record<string, string>> = {
+  gemini: "Gemini models",
+  claude_gpt: "Claude and GPT models",
+};
 export const reason = (hold: T_AccountHold): string =>
-  REASONS[hold.reason] ?? "Held: " + hold.reason.replaceAll("_", " ") + ".";
+  (REASONS[hold.reason] ?? "Held: " + hold.reason.replaceAll("_", " ") + ".") +
+  (hold.group === undefined
+    ? ""
+    : " It closes only the " + (GROUPS[hold.group] ?? hold.group) + ".");
 
 const LINE = "margin:0;overflow-wrap:anywhere";
 const FIELD =

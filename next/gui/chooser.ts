@@ -6,7 +6,18 @@ export interface Mode {
   readonly name: string;
   readonly default: boolean;
 }
+interface Named {
+  readonly value: string;
+  readonly name: string;
+}
+export interface Model extends Named {
+  readonly efforts: readonly Named[];
+  /** The effort of the model that a new session starts with. */
+  readonly default?: string;
+}
 export interface Choice {
+  /** Absent when the service cannot tell which ones the worker has. */
+  readonly models?: readonly Model[];
   /** Absent when the service does not offer a choice for this account. */
   readonly modes?: readonly Mode[];
   readonly mode?: string;
@@ -27,6 +38,30 @@ function modes(raw: unknown): readonly Mode[] | undefined {
     list.push({ value: m["value"], name: m["name"], default: m["default"] === true });
   }
   return list.some((m) => m.default) ? list : undefined;
+}
+
+function named(raw: unknown): Named[] {
+  if (!array(raw)) return [];
+  return raw.flatMap((o) =>
+    record(o) && typeof o["value"] === "string" && typeof o["name"] === "string"
+      ? [{ value: o["value"], name: o["name"] }]
+      : [],
+  );
+}
+function models(raw: unknown): readonly Model[] | undefined {
+  if (!array(raw)) return undefined;
+  const list = raw.flatMap((m) =>
+    named([m]).map((model) => {
+      const more = record(m) ? m : {};
+      const start = more["default"];
+      return {
+        ...model,
+        efforts: named(more["efforts"]),
+        ...(typeof start === "string" ? { default: start } : {}),
+      };
+    }),
+  );
+  return list.length === 0 ? undefined : list;
 }
 
 export function choices(raw: unknown, provider: string): Choice[] {
@@ -51,6 +86,7 @@ export function choices(raw: unknown, provider: string): Choice[] {
       return [];
     scopes.add(account);
     const offered = modes(a["access_modes"]);
+    const listed = models(a["models"]);
     if (a["provider"] === provider)
       for (const p of projects)
         if (a["machine"] === p.machine)
@@ -59,6 +95,7 @@ export function choices(raw: unknown, provider: string): Choice[] {
             project: p.name,
             machine: p.machine,
             ...(offered === undefined ? {} : { modes: offered }),
+            ...(listed === undefined ? {} : { models: listed }),
           });
   }
   return options;
@@ -91,22 +128,73 @@ export function preferences(form: HTMLElement) {
   const model = field("Model"),
     effort = field("Effort");
   form.append(box);
+  const pick = (name: string) => {
+    const label = document.createElement("label");
+    label.textContent = name;
+    label.hidden = true;
+    const list = document.createElement("select");
+    list.setAttribute("aria-label", name);
+    list.style.cssText = mode.style.cssText;
+    label.append(list);
+    form.append(label);
+    return { label, list };
+  };
+  const models = pick("Model"),
+    efforts = pick("Effort");
+  let offered: readonly Model[] | undefined;
+  let enabled = false;
+  function levels() {
+    const chosen = offered?.find((m) => m.value === models.list.value);
+    efforts.list.replaceChildren(
+      ...(chosen === undefined || chosen.efforts.length === 0
+        ? [new Option("Its own", "")]
+        : chosen.efforts.map((e) => {
+            const start = e.value === (chosen.default ?? "low");
+            return new Option(e.name, e.value, start, start);
+          })),
+    );
+    efforts.list.disabled = chosen === undefined || chosen.efforts.length === 0;
+  }
+  models.list.onchange = levels;
+  function present() {
+    box.hidden = !enabled || offered !== undefined;
+    for (const part of [models, efforts]) part.label.hidden = !enabled || offered === undefined;
+  }
   return {
-    show: (enabled: boolean): void => {
-      box.hidden = !enabled;
+    show: (on: boolean): void => {
+      enabled = on;
+      present();
     },
-    /** The modes of the chosen account. A change of the account starts at its default. */
-    access: (list: readonly Mode[] | undefined): void => {
+    /** What the chosen account offers. A change of the account starts at its default. */
+    account: (choice: Choice | undefined): void => {
+      const list = choice?.modes;
+      offered = choice?.models;
+      models.list.replaceChildren(
+        ...(offered ?? []).map((m) => {
+          const start = m.default !== undefined;
+          return new Option(m.name, m.value, start, start);
+        }),
+      );
+      levels();
+      present();
       access.hidden = false;
       mode.disabled = list === undefined;
       mode.replaceChildren(
         ...(list === undefined
-          ? [new Option("Set by the provider, no choice yet", "")]
+          ? [
+              new Option("No choice yet", ""),
+            ]
           : list.map((m) => new Option(m.name, m.value, m.default, m.default))),
       );
     },
     read: () => ({
       ...(mode.value === "" ? {} : { mode: mode.value }),
+      ...(models.label.hidden
+        ? {}
+        : {
+            model: models.list.value,
+            ...(efforts.list.value === "" ? {} : { effort: efforts.list.value }),
+          }),
       ...(box.hidden === true
         ? {}
         : {
@@ -168,10 +256,10 @@ export async function choose(
   function chosen() {
     return options.find((o) => o.project === projects.value && o.account === accounts.value);
   }
-  accounts.onchange = () => settings.access(chosen()?.modes);
+  accounts.onchange = () => settings.account(chosen());
   projects.onchange = () => {
     update();
-    settings.access(chosen()?.modes);
+    settings.account(chosen());
   };
   projects.onchange(new Event("change"));
   form.append(machine, cancel, create);
