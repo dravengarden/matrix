@@ -410,6 +410,9 @@ fn choices(
         list["session_reload"] = json!(true);
         if cfg.session_provider_update {
             list["session_provider_update"] = json!(true);
+            if cfg.automatic_updates {
+                list["automatic_updates"] = json!(true);
+            }
         }
     }
     if cfg.hibernate {
@@ -678,6 +681,9 @@ pub(super) fn connect(
             service = service.with_uploads();
         }
         if cfg.session_provider_update && cfg.session_reload {
+            if cfg.automatic_updates {
+                service.auto_machine = Some(machine.clone());
+            }
             service.installed_update = account
                 .as_ref()
                 .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))

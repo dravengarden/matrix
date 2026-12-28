@@ -401,6 +401,34 @@ impl TryFrom<String> for ApproveTag {
 
 pub type Attachments = Vec<UploadPart>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AutoPolicy {
+    pub enabled: CallFlag,
+    pub revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for AutoPolicy {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            enabled: CallFlag,
+            revision: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "AutoPolicy.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            enabled: wire.enabled,
+            revision: wire.revision,
+        })
+    }
+}
+
 pub type Body = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -4019,6 +4047,8 @@ impl TryFrom<String> for HeldTag {
 pub struct Hibernate {
     pub tag: HibernateTag,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<AutoPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateWish>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reload: Option<CallFlag>,
@@ -4031,6 +4061,8 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: HibernateTag,
+            #[serde(default, deserialize_with = "present")]
+            automatic: Option<AutoPolicy>,
             #[serde(default, deserialize_with = "present")]
             update: Option<UpdateWish>,
             #[serde(default, deserialize_with = "present")]
@@ -4068,6 +4100,7 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         }
         Ok(Self {
             tag: wire.tag,
+            automatic: wire.automatic,
             update: wire.update,
             reload: wire.reload,
             operation: wire.operation,
@@ -7673,6 +7706,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub automatic: Option<AutoPolicy>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdatePlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_scope: Option<Id>,
@@ -7741,6 +7776,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            automatic: Option<AutoPolicy>,
             #[serde(default, deserialize_with = "present")]
             update: Option<UpdatePlan>,
             #[serde(default, deserialize_with = "present")]
@@ -8017,6 +8054,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            automatic: wire.automatic,
             update: wire.update,
             login_scope: wire.login_scope,
             parent: wire.parent,

@@ -129,7 +129,7 @@ impl Joined {
         })
     }
 
-    fn begin_update(
+    pub(super) fn begin_update(
         &self,
         tx: &Transaction<'_>,
         s: &str,

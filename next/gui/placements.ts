@@ -145,7 +145,7 @@ export function agents(raw: unknown): Json[] {
         name: NAMES[provider] ?? provider,
         runtime: provider,
         backend: provider,
-        account_id: a.scope,
+        account_id: record(raw) && raw["session_login"] === true ? "bound-" + a.scope : a.scope,
         account_label: a.scope,
         model: null,
         effort: null,

@@ -284,6 +284,9 @@ impl Joined {
     /// Only marks this worker. The dispatcher ends it the way it ends one that
     /// was idle for long enough, so the next prompt starts it again.
     pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        if let Some(policy) = &q.automatic {
+            return self.set_auto(caller, q, policy);
+        }
         if let Some(wish) = &q.update {
             return self.request_update(caller, q, wish);
         }

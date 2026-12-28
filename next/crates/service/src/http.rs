@@ -158,6 +158,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("automatic") {
+            row.automatic = None;
+        }
         if !reads("update") {
             row.update = None;
         }

@@ -43,6 +43,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+mod automatic;
 mod clearing;
 mod drafts;
 mod pausing;
@@ -111,6 +112,7 @@ pub struct Joined {
     access_modes: bool,
     offers: manage::Offers,
     pub(crate) installed_update: Option<(String, String)>,
+    pub(crate) auto_machine: Option<String>,
     steering: bool,
     uploads: bool,
     idle_delay: Option<std::time::Duration>,
@@ -235,6 +237,7 @@ impl Joined {
             access_modes: false,
             offers: Default::default(),
             installed_update: None,
+            auto_machine: None,
             steering: false,
             uploads: false,
             idle_delay: None,

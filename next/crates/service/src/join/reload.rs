@@ -6,6 +6,7 @@ use rusqlite::Transaction;
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_reloads(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL,operation TEXT NOT NULL,caller BLOB NOT NULL) STRICT;")?;
     super::provider_update::install(tx)?;
+    super::automatic::install(tx)?;
     Ok(())
 }
 
@@ -20,6 +21,7 @@ pub(super) fn guard(tx: &Transaction<'_>, session: &str, id: &str) -> Result<()>
 
 impl Joined {
     pub(super) async fn reload_ready(&self) -> Result<()> {
+        self.auto_ready()?;
         self.updates_ready()?;
         let wishes = self.db.read_with(|tx| {
             let mut q = tx.prepare("SELECT session,operation,caller FROM service_reloads")?;

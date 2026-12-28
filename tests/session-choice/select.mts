@@ -108,6 +108,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
@@ -264,6 +265,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "hibernate":
+      if (record(asked["automatic"])) return [200,{tag:"stored",session:id,operation}];
       asleep.add(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
@@ -384,6 +386,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
@@ -641,6 +644,18 @@ const cases: Readonly<
     await page.reload();
     await reading.waitFor();
     assert.equal(prompts().length, 1);
+  },
+  async automaticUpdates(context,url,phone){
+    const page=await opened(context,url,phone,["automatic_updates"]);
+    if(phone){
+      await settings(page,phone);
+      await page.getByRole("button",{name:"Expand session actions",exact:true}).click();
+      await page.getByRole("button",{name:"reload session from session settings"}).click();
+    }else await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
+    const box=page.getByRole("checkbox",{name:/Automatically load compatible Provider updates/});
+    await box.click();
+    await until("auto update saved",()=>box.isChecked());
+    assert.deepEqual(commands.filter(c=>record(c["automatic"])).map(c=>c["automatic"]),[{enabled:true,revision:0}]);
   },
   async sessionUpdate(context,url,phone){
     const page=await opened(context,url,phone,["session_provider_update"]);

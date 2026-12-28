@@ -222,3 +222,37 @@ async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> 
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn automatic_release_survives_restart_and_waits_for_idle() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    until_running(&l.host).await?;
+    let q = json!({"tag":"history","session":"n-a"});
+    let set = |op: &str, revision: u64, enabled: bool| json!({"tag":"hibernate","session":"n-a","operation":op,"automatic":{"revision":revision,"enabled":enabled}});
+    assert!(api(&l.host, &set("off", 0, true)).await.is_err());
+    let target = install_next(&l)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["automatic_updates"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let alive = vec![worker(&l.start, 3)];
+    again(&mut l, true, alive).await?;
+    api(&l.host, &set("enable", 0, true)).await?;
+    api(&l.host, &set("disable", 1, false)).await?;
+    assert!(api(&l.host, &set("stale", 0, true)).await.is_err());
+    api(&l.host, &set("enable2", 2, true)).await?;
+    assert_eq!(
+        api_reading(&l.host, &q, "automatic").await?["summary"]["automatic"],
+        json!({"enabled":true,"revision":3})
+    );
+    quiet(&mut l.ws).await?;
+    finish(&mut l).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    let gone = vec![slept(&l.start, 4)];
+    again(&mut l, true, gone).await?;
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    assert_eq!(next["session"]["provider_generation_digest"], target);
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}

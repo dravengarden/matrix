@@ -1,7 +1,22 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, refusal, array, type T_Id, decodeId, record, newer, type T_Detail, decodeDetail, brand, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, type T_Body, decodeBody } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, array, type T_Detail, decodeDetail, brand, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_AutoPolicy, decodeAutoPolicy, type T_Body, decodeBody } from "./contract.part1.generated.ts";
 
+
+export type T_ChangesAsk = { readonly session: T_Id; readonly base: T_CallFlag };
+
+export function decodeChangesAsk(raw: unknown): T_ChangesAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "base"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "base")) return new Refusal("base", "required");
+  const v_base = decodeCallFlag(raw["base"]);
+  if (v_base instanceof Refusal) return v_base.at("base");
+  return { session: v_session, base: v_base };
+}
 
 export type T_ClearTag = "clear";
 
@@ -325,15 +340,17 @@ export function decodeUpdateWish(raw: unknown): T_UpdateWish | Refusal {
   return { source: v_source, target: v_target, epoch: v_epoch, ...(v_when_idle === undefined ? {} : { when_idle: v_when_idle }) };
 }
 
-export type T_Hibernate = { readonly tag: T_HibernateTag; readonly update?: T_UpdateWish; readonly reload?: T_CallFlag; readonly operation: T_Id; readonly session: T_Id };
+export type T_Hibernate = { readonly tag: T_HibernateTag; readonly automatic?: T_AutoPolicy; readonly update?: T_UpdateWish; readonly reload?: T_CallFlag; readonly operation: T_Id; readonly session: T_Id };
 
 export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "update", "reload", "operation", "session"];
+  const keys: readonly string[] = ["tag", "automatic", "update", "reload", "operation", "session"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeHibernateTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_automatic = Object.hasOwn(raw, "automatic") ? decodeAutoPolicy(raw["automatic"]) : undefined;
+  if (v_automatic instanceof Refusal) return v_automatic.at("automatic");
   const v_update = Object.hasOwn(raw, "update") ? decodeUpdateWish(raw["update"]) : undefined;
   if (v_update instanceof Refusal) return v_update.at("update");
   const v_reload = Object.hasOwn(raw, "reload") ? decodeCallFlag(raw["reload"]) : undefined;
@@ -344,7 +361,7 @@ export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return v_session.at("session");
-  return { tag: v_tag, ...(v_update === undefined ? {} : { update: v_update }), ...(v_reload === undefined ? {} : { reload: v_reload }), operation: v_operation, session: v_session };
+  return { tag: v_tag, ...(v_automatic === undefined ? {} : { automatic: v_automatic }), ...(v_update === undefined ? {} : { update: v_update }), ...(v_reload === undefined ? {} : { reload: v_reload }), operation: v_operation, session: v_session };
 }
 
 export type T_InfoTag = "info";
@@ -764,19 +781,4 @@ export type T_QueueAction = "send_all" | "drop";
 
 export function decodeQueueAction(raw: unknown): T_QueueAction | Refusal {
   return raw === "send_all" || raw === "drop" ? raw : new Refusal("", "send_all | drop", raw);
-}
-
-export type T_QueueChoice = { readonly action: T_QueueAction; readonly prompts: T_StoppedQueue };
-
-export function decodeQueueChoice(raw: unknown): T_QueueChoice | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["action", "prompts"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "action")) return new Refusal("action", "required");
-  const v_action = decodeQueueAction(raw["action"]);
-  if (v_action instanceof Refusal) return v_action.at("action");
-  if (!Object.hasOwn(raw, "prompts")) return new Refusal("prompts", "required");
-  const v_prompts = decodeStoppedQueue(raw["prompts"]);
-  if (v_prompts instanceof Refusal) return v_prompts.at("prompts");
-  return { action: v_action, prompts: v_prompts };
 }

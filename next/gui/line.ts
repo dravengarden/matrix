@@ -1,3 +1,4 @@
+import { record } from "../crates/service/contract.generated.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
@@ -156,6 +157,7 @@ export class Matrix {
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
+  #automatic=false;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -313,7 +315,7 @@ export class Matrix {
       ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
       provider: summary.provider,
-      ...updateMeta(this.#updates ? summary.update : undefined),
+      ...updateMeta(this.#updates ? summary.update : undefined,this.#automatic && summary.automatic?.enabled===true),
       ...(summary.login_scope === undefined ? {} : {
         provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
       }),
@@ -448,6 +450,7 @@ export class Matrix {
     this.#actions.reset(offered);
     this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
+    this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
@@ -894,9 +897,15 @@ export class Matrix {
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
     const plan=this.#updates ? this.#actions.row(session)?.update : undefined;
-    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) return updateProvider(this.#service,session,req,plan);
-    if (method==="GET" && plan) return Response.json({current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
-    if (method === "GET") return Response.json({ current_version: "", upgrade_available: false });
+    const policy=this.#automatic ? this.#actions.row(session)?.automatic : undefined;
+    const automatic_updates=policy?.enabled;
+    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) {
+      const answer=await updateProvider(this.#service,session,req,plan,policy);
+      if(answer.ok) await this.changed(session).catch(()=>undefined);
+      return answer;
+    }
+    if (method==="GET" && plan) return Response.json({automatic_updates,current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
+    if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
     return reload(this.#service, session, confirm, prompt, () => this.#history(session))

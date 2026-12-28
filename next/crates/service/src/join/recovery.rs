@@ -246,6 +246,7 @@ impl Joined {
         if !owner.signed_in() {
             summary.login_scope = None;
             summary.update = None;
+            summary.automatic = None;
         }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue
