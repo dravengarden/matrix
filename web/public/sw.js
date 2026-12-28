@@ -451,7 +451,7 @@ function refreshShell(candidate, fresh = false) {
       const response = candidate ?? await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, response)) return false;
       const html = await response.clone().text();
-      self.matrixBundle?.learn(html);
+      self.matrixBundle?.learn(html, response);
       const urls = bootAssetUrls(html);
       if (!await cacheBootAssets(urls, fresh)) return false;
       // Re-checked: a rollback can land while this refresh is in flight, and
@@ -694,8 +694,12 @@ self.addEventListener("fetch", (event) => {
   // cache-first, populating the cache on first fetch. Safe to pin forever — a
   // new build produces new filenames.
   if (url.pathname.startsWith("/assets/")) {
-    // An unknown file belongs to another generation. Leave it to the origin.
-    if (self.matrixBundle && !self.matrixBundle.has(url.pathname)) return;
+    // A waiting update may have added files since this worker started.
+    // Never let an unknown URL fall through to an unchecked network load.
+    if (self.matrixBundle && !self.matrixBundle.has(url.pathname)) {
+      event.respondWith(self.matrixBundle.recover(url.pathname, wholeAsset));
+      return;
+    }
     event.respondWith(
       cachedBootAsset(request).then((cached) => {
         if (cached) return cached;
