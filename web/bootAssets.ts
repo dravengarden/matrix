@@ -29,9 +29,19 @@ export function looseStylesheets(helper: string): string {
   if (!wait || more.length > 0 || wait[1] !== "link" || helper.split(appended).length !== 2) {
     throw new Error("Unknown preload helper of Vite");
   }
+  // A failed link that stays would count as a loaded sheet at the next attempt.
+  const gone = 'if (isCss) link.addEventListener("error", () => link.remove());';
   return helper
-    .replace(appended, `if (isCss) link.media = "print";\n${appended}`)
+    .replace(appended, `if (isCss) link.media = "print";\n${gone}\n${appended}`)
     .replace(wait[0], `link.addEventListener("load", () => { link.media = "all"; ${wait[2]!}(); });`);
+}
+
+/** Puts lazyParts.ts around the helper through which every import() goes. */
+export function repeatedReads(helper: string, module: string): string {
+  const name = /export const (__vitePreload) = /g;
+  if ([...helper.matchAll(name)].length !== 1) throw new Error("Unknown preload helper of Vite");
+  return `import { lazyParts } from ${JSON.stringify(module)};\n${helper.replace(name, "const $1Once = ")}
+export const __vitePreload = /* @__PURE__ */ lazyParts(__vitePreloadOnce);`;
 }
 
 /** Lazy chunks the Desktop cockpit always mounts on its first screen. A swap

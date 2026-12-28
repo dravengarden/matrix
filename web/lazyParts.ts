@@ -1,0 +1,114 @@
+// Every import() of the app goes through this wrapper of Vite's preload helper
+// (vite.config.ts). The files of a view are read whole before it is imported.
+//
+// WebKit keeps a failed or unanswered module for as long as the page lives: a
+// second import() of it, or of anything that needs it, never asks again. A read
+// can be repeated, and the import after it finds every file on this device.
+
+type Load = () => Promise<unknown>;
+export type Preload = (load: Load, paths?: readonly string[], importer?: string) => Promise<unknown>;
+
+const TRIES = 4;
+const IMPORTS = 3;
+const MISSING = /importing a module script failed|dynamically imported module|unable to preload css/i;
+const QUIET_MS = 45_000;
+/** Only saves time, so it may not take any. */
+const LOOK_MS = 1000;
+const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
+
+/** Rejects when nothing was heard for a while: a cut line can stay silent. */
+export async function readWhole(path: string, quietMs = QUIET_MS): Promise<void> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const heard = <T>(step: Promise<T>): Promise<T> => {
+    clearTimeout(timer);
+    return Promise.race([
+      step,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("No answer."));
+          stop.abort();
+        }, quietMs);
+      }),
+    ]);
+  };
+  try {
+    const response = await heard(fetch(path, { credentials: "omit", signal: stop.signal }));
+    const type = response.headers.get("content-type") ?? "";
+    if (!response.ok || !/javascript|text\/css/i.test(type) || !response.body) throw new Error("No such file.");
+    const reader = response.body.getReader();
+    while (!(await heard(reader.read())).done);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The files the worker stored before it stored this page (public/sw.js). */
+async function storedParts(): Promise<ReadonlySet<string>> {
+  try {
+    const build = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
+    if (!build || !navigator.serviceWorker?.controller) return new Set();
+    const shell = caches.match("/", { cacheName: `${build}-shell` });
+    if (!await Promise.race([shell, wait(LOOK_MS)])) return new Set();
+    return new Set(JSON.parse(document.getElementById("cowboy-boot-assets")?.textContent ?? "[]") as string[]);
+  } catch {
+    return new Set();
+  }
+}
+
+/** Vite names no file for a view that is a single one. */
+export function ownPart(load: Load): string | undefined {
+  const name = /\bimport\(\s*["'`]\.\/([^"'`]+)["'`]\s*\)/.exec(String(load))?.[1];
+  return name && `/assets/${name}`;
+}
+
+export interface LazyPartsOptions {
+  readonly read?: (path: string) => Promise<void>;
+  readonly stored?: () => Promise<ReadonlySet<string>>;
+  readonly pause?: (ms: number) => Promise<void>;
+  readonly offline?: () => boolean;
+}
+
+export function lazyParts(preload: Preload, {
+  read = readWhole,
+  stored = storedParts,
+  pause = wait,
+  offline = () => navigator.onLine === false,
+}: LazyPartsOptions = {}): Preload {
+  const here = new Map<string, Promise<void>>();
+  const whole = async (path: string): Promise<void> => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await read(path);
+      } catch {
+        // The words of the browsers, which the app takes for a missing part.
+        if (attempt === TRIES || offline()) throw new Error(`Failed to fetch dynamically imported module: ${path}`);
+        await pause(1000 * 2 ** (attempt - 1));
+      }
+    }
+  };
+  const once = (path: string): Promise<void> => {
+    let part = here.get(path);
+    if (!part) {
+      part = whole(path);
+      here.set(path, part);
+      part.catch(() => here.delete(path));
+    }
+    return part;
+  };
+  return async (load, paths = [], importer) => {
+    const own = ownPart(load);
+    const files = new Set([...paths.map((path) => `/${path}`), ...(own ? [own] : [])]);
+    for (let attempt = 1; ; attempt++) {
+      const kept = attempt > 1 || [...files].every((path) => here.has(path)) ? undefined : await stored();
+      await Promise.all([...files].filter((path) => !kept?.has(path)).map(once));
+      try {
+        return await preload(load, paths, importer);
+      } catch (error) {
+        if (attempt === IMPORTS || !MISSING.test(String(error)) || offline()) throw error;
+        await pause(1000 * attempt);
+        for (const path of files) here.delete(path);
+      }
+    }
+  };
+}
