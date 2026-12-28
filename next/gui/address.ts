@@ -1,4 +1,5 @@
 import { mountPush } from "./push.ts";
+import { mountAccounts } from "./accounts.ts";
 // The existing account controls belong to the original service. Keep
 // this action separate. The service owns the sign-in refusal page.
 import type { Call } from "./service.ts";
@@ -59,6 +60,7 @@ export function accountAction(call: Call, ended: () => void): () => void {
     };
     box.append(note, button, status);
     panel.append(box);
+    mountAccounts(box, call, ended).catch(() => undefined);
     mountPush(box, call).catch(() => undefined);
     controls.set(panel, box);
   }

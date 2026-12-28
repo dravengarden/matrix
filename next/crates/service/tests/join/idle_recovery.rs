@@ -367,6 +367,56 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
     host.stop().await
 }
 
+/// A prompt sent during the hold stays in the queue. The worker can still give
+/// its place away, and the release starts it again for this prompt, once.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()> {
+    let mut l = lab_with(1500, false, false).await?;
+    let id = &l.start["turn"];
+    event(&mut l.ws,4,json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
+    let holds = wait_holds(&l.host).await?;
+    // The hold comes before the end of the refused turn is recorded.
+    timeout(Duration::from_secs(3), async {
+        while history(&l.host, "n-a").await?["items"][0]["state"]["tag"] == "running" {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    api(&l.host, &more("later")).await?;
+    let page = history(&l.host, "n-a").await?;
+    assert_eq!(page["items"][1]["state"]["tag"], "waiting", "{page}");
+    let reason = page["items"][1]["state"]["reason"]["reason"].as_str();
+    assert!(reason.is_some_and(|r| r.contains("on hold")), "{page}");
+    // No prompt command comes before the end of the idle worker.
+    let seen = frames(&mut l.ws, 2500).await?;
+    assert_eq!(kinds(&seen), ["hibernate_session"]);
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    quiet(&mut l.ws).await?;
+    l.host.child.kill().await?;
+    l.host = Process::start(&l.cfg).await?;
+    l.ws = line(&l.host, &l.key, &l.enc, vec![]).await?;
+    quiet(&mut l.ws).await?;
+    for h in holds {
+        account_request(
+            &l.host,
+            json!({"tag":"release","id":h["id"],"reason":h["reason"]}),
+        )
+        .await?;
+    }
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    let prompt = workers::ready(&mut l.ws, &next, "w2").await?;
+    assert_eq!(prompt["content"][0]["text"], "later");
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
 // Hold the test host between the durable idle decision and the first claim.
 #[tokio::test]
 #[ignore = "staged Pack"]

@@ -70,6 +70,13 @@ args = [str(resident), "--no-browser", "--spawn-mode", "systemd-user", "--max-se
         f"--state-dir={root}/state", f"--worktree-root={root}/worktrees",
         f"--workspace-config={workspaces}", f"--socket={sockets}/broker.sock",
         f"--provider-usage-socket={sockets}/usage.sock"]
+floor = os.environ.get("NEXT_FLOOR")
+if floor is not None:
+    if Path(floor).parent != Path("/nix/store"):
+        refuse("Machine floor must name a store file")
+    # A missing file or one for another key closes only the vendors that need
+    # it. The resident says so and keeps serving the others.
+    args.append("--machine-floor=" + floor)
 files = os.environ.get("NEXT_FILES")
 if files:
     if not Path(files).is_absolute() or not os.access(files, os.X_OK):

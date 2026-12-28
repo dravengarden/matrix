@@ -111,6 +111,16 @@ with tempfile.TemporaryDirectory() as tmp:
             assert error.code == 78
         else:
             raise AssertionError(wrong)
+    assert not any("floor" in arg for args in launched for arg in args)
+    launch(NEXT_FLOOR="/nix/store/fixture-floor.toml")
+    assert "--machine-floor=/nix/store/fixture-floor.toml" in launched[-1]
+    for floor in ("", "relative", "/etc/floor.toml", "/nix/store/a/b", "/nix/store/../floor"):
+        try:
+            launch(NEXT_FLOOR=floor)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(floor)
     for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
                     dict(NEXT_FILES=tmp + "/missing")):

@@ -32,7 +32,7 @@ in runCommand "matrix-next-install" {
   fi
   units=$out/lib/systemd/system
   share=$out/share/matrix-next
-  mkdir -p "$units" "$share"/{page,provider,session} "$out/lib/sysusers.d"
+  mkdir -p "$units" "$share"/{page,provider,provider-antigravity,session} "$out/lib/sysusers.d"
   ln -s ${rollback} "$share/rollback"
   ln -s "$package/bin" "$out/bin"
   ln -s ${machineUnits}/lib/systemd/user "$out/lib/systemd/user"
@@ -61,6 +61,7 @@ in runCommand "matrix-next-install" {
     cp ${../plugins/claude-code/account.json} "$share/claude/account.json"
     cp ${../host/accounts/claude-code.json} "$share/claude/policy.json"
   fi
+  cp ${../plugins/antigravity/manifest.json} "$share/provider-antigravity/manifest.json"
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
 ''

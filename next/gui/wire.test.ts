@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import { expect, test } from "bun:test";
 import { record, decodeEvent, Refusal } from "../crates/service/contract.generated.ts";
 import forms from "./fixture/forms.json";
-import { Matrix } from "./line.ts";
+import { Matrix, questionKey } from "./line.ts";
 import { Service } from "./service.ts";
 import { shown, type Json } from "./wire.ts";
 
@@ -460,7 +461,7 @@ test("an approval with the same request ID on two active entries cannot choose a
   });
   expect(calls).toEqual([]);
 });
-const asking = async (id: string, options: readonly string[]) => {
+const asking = async (id: string, options: readonly string[], request = id) => {
   const sent: Json[] = [];
   const out: Json[] = [];
   const line = client((body) => {
@@ -474,7 +475,7 @@ const asking = async (id: string, options: readonly string[]) => {
       tag: "approval",
       epoch: 1,
       sequence: 2,
-      request: id,
+      request,
       question: "ask",
       options,
     };
@@ -507,6 +508,18 @@ test("every recorded form and approval reaches the service as the person answere
       );
     }
   }
+});
+test("an answer finds its question when the worker's ID is no token", async () => {
+  // The digests are those of `question_key` in the service.
+  const quoted = '"ask-1"';
+  const key = await questionKey(quoted);
+  expect(key).toBe("acp-" + createHash("sha256").update(quoted).digest("hex"));
+  expect(await questionKey("ask-1")).toBe("ask-1");
+  expect(await questionKey(key)).not.toBe(key);
+  const { sent, errors, choose } = await asking(quoted, ["once", "reject"], key);
+  await choose("once");
+  expect(errors()).toEqual([]);
+  expect([sent[0]?.["request"], sent[0]?.["option"]]).toEqual([key, "once"]);
 });
 test("an answer fits in full or is refused before anything is sent", async () => {
   const of = (length: number) => "accept:" + JSON.stringify({ a: "\u754c".repeat(length - 8) });

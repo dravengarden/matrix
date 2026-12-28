@@ -114,6 +114,13 @@ impl Account {
         );
         Ok(())
     }
+    /// Only Antigravity has more than one usage group.
+    fn groups(&self, db: &Journal, session: &str) -> Option<std::collections::BTreeSet<String>> {
+        if self.provider != "antigravity" {
+            return None;
+        }
+        join::models::session_group(db, session).map(|group| [group.into()].into())
+    }
     fn generation(&self) -> Option<u64> {
         self.native.as_ref()?.current()
     }
@@ -190,6 +197,9 @@ pub(super) struct Route {
     authority: Arc<Authority>,
 }
 impl Route {
+    fn groups(&self, a: &Account, session: &str) -> Option<std::collections::BTreeSet<String>> {
+        a.groups(self.service.journal(), session)
+    }
     pub(super) fn login(&self) -> Option<&login::Login> {
         self.account.as_ref()?.native.as_deref()
     }
@@ -233,7 +243,10 @@ impl MachineRoute for Route {
                     .authority
                     .state(&self.scope)
                     .map_err(|_| Error::Account)?;
-                !state.holds.is_empty() || !protected::moved(&a.provider, &state)
+                state
+                    .hold_for(self.groups(a, &r.attempt.session).as_ref())
+                    .is_some()
+                    || !protected::moved(&a.provider, &state)
             })
             && !self.service.is_denial(r).unwrap_or(false)
         {
@@ -259,7 +272,7 @@ impl MachineRoute for Route {
             place: a.place.clone(),
             login: a.generation().ok_or(Error::Account)?,
             by: ticket.by(),
-            groups: None,
+            groups: self.groups(a, &r.attempt.session),
             write_ms: a.policy.write_ms,
         })
     }
@@ -273,7 +286,11 @@ impl MachineRoute for Route {
     }
 }
 
-fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> axum::Router {
+fn choices(
+    cfg: &Config,
+    db: Journal,
+    routes: &std::collections::BTreeMap<String, Route>,
+) -> axum::Router {
     use axum::{Extension, Json, http::StatusCode, routing::get};
     use serde_json::json;
     let projects: Vec<_> = cfg
@@ -288,8 +305,10 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
-            if cfg.access_modes && a.provider == "codex" {
-                row["access_modes"] = crate::join::modes::offer();
+            if cfg.access_modes
+                && let Some(modes) = crate::join::modes::offer(&a.provider)
+            {
+                row["access_modes"] = modes;
             }
             Some(row)
         })
@@ -307,14 +326,29 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.trash {
         list["trash"] = json!(true);
     }
+    let options = cfg.session_options;
     axum::Router::new().route(
         "/v1/projects",
         get(
             move |Extension(caller): Extension<crate::http::Caller>| async move {
-                match caller {
-                    crate::http::Caller::Person { .. } => Ok(Json(list)),
-                    _ => Err(StatusCode::FORBIDDEN),
+                let mut list = list;
+                if !matches!(caller, crate::http::Caller::Person { .. }) {
+                    return Err(StatusCode::FORBIDDEN);
                 }
+                if let Some(accounts) = list["accounts"].as_array_mut()
+                    && options
+                {
+                    let mut models = None;
+                    for row in accounts {
+                        if row["provider"] == "antigravity" {
+                            if models.is_none() {
+                                models = crate::join::models::offer(&db).ok();
+                            }
+                            row["models"] = models.clone().unwrap_or_default();
+                        }
+                    }
+                }
+                Ok(Json(list))
             },
         ),
     )
@@ -373,6 +407,7 @@ pub(super) fn connect(
         let account = account.map(Arc::new);
         let guard = Guard { stop: stop.clone() };
         let gate = guard.clone();
+        let gate_db = db.clone();
         let auth = authority.clone();
         let key = scope.clone();
         let configured = account.clone();
@@ -418,7 +453,7 @@ pub(super) fn connect(
                     },
                 )
             })
-            .with_admission(move |_| {
+            .with_admission(move |session| {
                 let Some(a) = &configured else {
                     return StartGate::Held;
                 };
@@ -440,7 +475,10 @@ pub(super) fn connect(
                 {
                     return StartGate::LoginPending;
                 }
-                if !state.holds.is_empty() {
+                if state
+                    .hold_for(a.groups(&gate_db, session).as_ref())
+                    .is_some()
+                {
                     return StartGate::AccountHold;
                 }
                 if state.brake_unseen {
@@ -534,7 +572,7 @@ pub(super) fn connect(
     if let Some(policy) = cfg.agent_calls {
         super::calls::install(cfg, policy, &machines, &service)?;
     }
-    let mut controls = choices(cfg, &routes);
+    let mut controls = choices(cfg, db.clone(), &routes);
     let mut tasks = Vec::new();
     for (scope, route) in routes {
         if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
@@ -680,11 +718,17 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
         tx.execute("INSERT INTO service_sessions VALUES(?,?)",(session,serde_json::to_vec(&registration)?))?;
         Ok(())
     })?;
-    let account: Account = serde_json::from_value(
+    let mut account: Account = serde_json::from_value(
         json!({"policy":settings::policy(),"place":settings::place(),
         "plugin":{},"provider_directory":"/test","provider_policy":"/policy","auth_contract_fingerprint":"contract","admitted":true,"provider":"fixture","provider_account_id":"default",
         "provider_version":"1","provider_generation_digest":"digest","generation":"build","cwd":"/"}),
     )?;
+    let rule = json!([{"reason":"rate_limited","lift":"person","least_ms":0,"untold_ms":0,"by_group":true}]);
+    let limited = serde_json::from_value(rule)?;
+    account
+        .policy
+        .signals
+        .insert("rate_limited".into(), limited);
     let time = Time::new();
     let authority = Arc::new(Authority::new(db.clone(), time.clone()));
     authority
@@ -767,6 +811,55 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
     }
     assert!(allowed(&route, Action::Start));
     assert!(db.unclaimed(0, 1)?.is_empty());
+    // One usage group of Antigravity leaves the other one open.
+    let mut google = route.clone();
+    Arc::make_mut(google.account.as_mut().unwrap()).provider = "antigravity".into();
+    let register = |provider: &str| {
+        db.write_with(|tx| {
+            let body = json!({"owner":{"Agent":"creator"},"provider":provider,"digest":"digest","creation":"setup"});
+            tx.execute("UPDATE service_sessions SET registration=?", [serde_json::to_vec(&body)?])?;
+            Ok(())
+        })
+    };
+    register("antigravity")?;
+    let choose = |model: &str| {
+        db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_options(session,name,desired,revision) VALUES(?,'model',?,1)
+                 ON CONFLICT(session,name) DO UPDATE SET desired=excluded.desired",
+                (session, json!(model).to_string()),
+            )?;
+            Ok(())
+        })
+    };
+    let refuse = |name: &str, group: Option<&str>| {
+        let signal = ac::Signal {
+            name: name.into(),
+            group: group.map(Into::into),
+            login: None,
+            for_ms: None,
+        };
+        google.authority.signal(scope, signal).unwrap();
+    };
+    refuse("rate_limited", Some("gemini"));
+    for (model, open) in [
+        ("gemini-4-neon", false),
+        ("claude-sonnet-5-5", true),
+        ("gemini-pro-orchestrator", false),
+    ] {
+        choose(model)?;
+        assert_eq!(allowed(&google, Action::Start), open, "{model}");
+    }
+    choose("claude-sonnet-5-5")?;
+    refuse("unknown_refusal", Some("gemini"));
+    assert!(!allowed(&google, Action::Start));
+    for hold in google.authority.state(scope).unwrap().holds {
+        google
+            .authority
+            .release(scope, hold.id, ac::By::Person)
+            .unwrap();
+    }
+    register("fixture")?;
     Arc::make_mut(route.account.as_mut().unwrap()).admitted = false;
     assert!(!allowed(&route, Action::Start));
     assert!(allowed(&route, Action::Cancel));

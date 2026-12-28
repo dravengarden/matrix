@@ -1,9 +1,9 @@
-"""Print the two release digests using pack-host Directory::read framing."""
+"""Print the release digests using pack-host Directory::read framing."""
 import hashlib
 import pathlib
 import sys
 
-for name in ("session", "provider", "provider-claude"):
+for name in ("session", "provider", "provider-antigravity", "provider-claude"):
     directory = pathlib.Path(sys.argv[1]) / name
     if name == "provider-claude" and not directory.is_dir():
         continue

@@ -31,6 +31,18 @@ test("a protected account appears only when the service offers it", () => {
   expect(placements({ projects, accounts }).some((x) => x.provider === "claude-code")).toBe(false);
 });
 
+test("the models of an account come from the service", () => {
+  const efforts = [{ value: "low", name: "Low" }];
+  const models = [
+    { value: "one", name: "One", efforts, default: "low" },
+    { value: "two", name: "Two", efforts: [] },
+  ];
+  const list = (given: unknown) =>
+    placements({ projects, accounts: [{ ...accounts[1], models: given }] })[0]?.models;
+  expect(list(models)).toEqual(models);
+  for (const bad of [undefined, null, [], [{ value: 1, name: "One" }]])
+    expect(list(bad)).toBeUndefined();
+});
 test("missing, ambiguous and malformed placement lists offer no default", () => {
   for (const bad of [
     null,

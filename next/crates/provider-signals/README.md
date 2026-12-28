@@ -19,9 +19,9 @@ that account. The library has no effects and returns no input strings.
 Matrix references below use 68e580ad7a unless specified. Account names come
 from `next/plugins/{codex,antigravity}/account.json` at c4c190622b.
 Both policies hold unlisted signals for a person. Unknown or malformed
-error endings become `unknown_refusal`. This includes a rate limit without
-a proven reset time. The configured Antigravity `rate_limited` rule remains
-available to the authority with independent evidence of an end time.
+error endings become `unknown_refusal`. An Antigravity rate limit carries no
+proven reset time. Its `rate_limited` rule holds the usage group of the
+turn for a person and leaves the other group open.
 Never retry the failed prompt.
 
 For Codex, httpConnectionFailed, responseStreamConnectionFailed,

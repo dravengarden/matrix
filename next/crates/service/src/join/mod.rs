@@ -15,6 +15,7 @@ mod dismiss;
 mod dispatch;
 mod machine;
 pub(crate) mod manage;
+pub(crate) mod models;
 pub(crate) mod modes;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
@@ -487,7 +488,20 @@ impl Joined {
                             body["defer"] = json!(epoch);
                             None
                         } else {
-                            self.restart_gate(session, reg)?
+                            let start = self.restart_gate(session, reg)?;
+                            let open = start
+                                .as_ref()
+                                .is_some_and(|s| s["admission"]["held"] != true);
+                            if !open
+                                && notice.is_none()
+                                && c.after_stop.is_none()
+                                && let Some(epoch) = self.held_epoch(session, reg)?
+                            {
+                                body["defer"] = json!(epoch);
+                                None
+                            } else {
+                                start
+                            }
                         }
                     };
                 if let Some(start) = start {

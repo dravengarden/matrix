@@ -98,7 +98,7 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
       project,
       matching().map((o) => o.project),
     );
-    settings.access(matching()[0]?.modes);
+    settings.account(matching()[0]);
   }
   function accounts() {
     fill(
