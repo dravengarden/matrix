@@ -308,7 +308,7 @@ export class Matrix {
       id: summary.session,
       provider: summary.provider,
       machine_id: this.#places.get(summary.project ?? "") ?? "local",
-      cwd: summary.project ?? "",
+      cwd: summary.worktree ?? summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
       title,

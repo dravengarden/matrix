@@ -24,6 +24,7 @@ export interface Offered {
   readonly tree: boolean;
   readonly changes: boolean;
   readonly repository?: boolean;
+  readonly worktree?: string;
 }
 const PARALLEL = 2;
 /** The list and the count beside it are asked for together. */
@@ -123,7 +124,10 @@ export class Checkout {
           decorations: row.oid === page.head ? [page.branch ? "HEAD -> " + page.branch : "HEAD"] : [],
         })),
         historyTruncated: page.truncated,
-        worktrees: [],
+        worktrees: (page.worktrees ?? []).map((tree) => ({
+          ...tree, current: tree.path === this.#offered(session).worktree,
+          bare: false, detached: tree.branch === undefined,
+        })),
       });
     }
     const oid = query.get("oid");

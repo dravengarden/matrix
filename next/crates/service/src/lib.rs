@@ -386,6 +386,7 @@ impl Response {
                             folder: None,
                             changes: None,
                             repository: None,
+                            worktree: None,
                             calls: None,
                             commands: None,
                             muted: None,

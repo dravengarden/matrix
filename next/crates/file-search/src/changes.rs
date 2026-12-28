@@ -669,6 +669,11 @@ mod tests {
             let root = &p.root;
             let roots = &p.roots;
             let first = log(root, roots, None).unwrap();
+            let page =
+                crate::history::snapshot(root, roots, None, &[root.to_str().unwrap().to_owned()])
+                    .unwrap();
+            assert_eq!(page["worktrees"].as_array().unwrap().len(), 1);
+            assert_eq!(page["worktrees"][0]["branch"], "one");
             assert_eq!(first["branch"], "one");
             let id = first["head"].as_str().unwrap();
             let row = commit(root, roots, id).unwrap();

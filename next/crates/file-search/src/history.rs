@@ -170,3 +170,45 @@ pub fn patch(root: &Path, roots: &[PathBuf], oid: &str, path: &str) -> Result<Va
     let text = String::from_utf8_lossy(&out.data);
     Ok(json!({"mark":oid,"text":text,"limited":out.cut}))
 }
+
+/// Git knows other worktrees, including ones outside the service. Only
+/// return rows whose exact directory the service admits for this person.
+pub fn snapshot(
+    root: &Path,
+    roots: &[PathBuf],
+    after: Option<&str>,
+    worktrees: &[String],
+) -> Result<Value> {
+    let mut page = log(root, roots, after)?;
+    if !worktrees.is_empty() {
+        let git = Repository::of(root, roots)?;
+        let data = git.worktrees()?;
+        let mut rows = Vec::new();
+        for record in data.split("\0\0") {
+            let mut fields = record.split('\0');
+            let Some(path) = fields.next().and_then(|s| s.strip_prefix("worktree ")) else {
+                continue;
+            };
+            if !worktrees.iter().any(|allowed| allowed == path) {
+                continue;
+            }
+            let Some(head) = fields.next().and_then(|s| s.strip_prefix("HEAD ")) else {
+                continue;
+            };
+            if !matches!(head.len(), 40 | 64) || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            let mut row = json!({"path":path,"head":head});
+            match fields.next() {
+                Some("detached") => {}
+                Some(name) if name.starts_with("branch refs/heads/") => {
+                    row["branch"] = name.trim_start_matches("branch refs/heads/").into();
+                }
+                _ => continue,
+            }
+            rows.push(row);
+        }
+        page["worktrees"] = rows.into();
+    }
+    Ok(page)
+}

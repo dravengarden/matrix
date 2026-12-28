@@ -117,7 +117,7 @@ function summary(id: string): Json {
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
-    ...(offers.has("repository") ? { repository: true } : {}),
+    ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
@@ -425,7 +425,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const oid = "a".repeat(40);
     const entry = { oid, parents: [], author: "A", date: "2025-01-01T00:00:00Z" };
     if (path.endsWith("/log")) return json({
-      commits: [{ ...entry, subject: "Initial sample" }], truncated: false, head: oid, branch: "main",
+      worktrees: [{path:"/trees/" + String(asked["session"]),head:oid,branch:"review-branch"}], commits: [{ ...entry, subject: "Initial sample" }], truncated: false, head: oid, branch: "main",
     });
     assert.equal(asked["oid"], oid);
     if (path.endsWith("/commit")) return json({
@@ -1384,6 +1384,8 @@ const cases: Readonly<
     }
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     await shown("fresh.txt").waitFor();
+    await page.locator(phone ? '[data-segmented-tab="worktrees"]' : '[data-review-navigator-tab="worktrees"]').filter({ visible: true }).first().click();
+    await shown("review-branch").waitFor();
     await page.locator(phone ? '[data-segmented-tab="history"]' : '[data-review-navigator-tab="history"]').filter({ visible: true }).first().click();
     await shown("Initial sample").click();
     await shown("history.txt").click();

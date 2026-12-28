@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderFileTag, decodeFolderFileTag, type T_PlacedSessions, decodePlacedSessions, type T_Id, decodeId, brand, array, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_CommitRows, decodeCommitRows, type T_CallFlag, decodeCallFlag, type T_FileName, decodeFileName, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_FolderFileTag, decodeFolderFileTag, type T_PlacedSessions, decodePlacedSessions, type T_Id, decodeId, brand, array, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
 
 export type T_FolderFile = { readonly tag: T_FolderFileTag; readonly sessions: T_PlacedSessions; readonly folder?: T_Id };
@@ -223,12 +223,45 @@ export function decodeLogAsk(raw: unknown): T_LogAsk | Refusal {
   return { session: v_session, ...(v_after === undefined ? {} : { after: v_after }) };
 }
 
-export type T_LogPage = { readonly commits: T_CommitRows; readonly truncated: T_CallFlag; readonly head: T_UploadDigest; readonly branch?: T_FileName };
+export type T_WorktreeHead = { readonly path: T_FileName; readonly head: T_UploadDigest; readonly branch?: T_FileName };
+
+export function decodeWorktreeHead(raw: unknown): T_WorktreeHead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["path", "head", "branch"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "path")) return new Refusal("path", "required");
+  const v_path = decodeFileName(raw["path"]);
+  if (v_path instanceof Refusal) return v_path.at("path");
+  if (!Object.hasOwn(raw, "head")) return new Refusal("head", "required");
+  const v_head = decodeUploadDigest(raw["head"]);
+  if (v_head instanceof Refusal) return v_head.at("head");
+  const v_branch = Object.hasOwn(raw, "branch") ? decodeFileName(raw["branch"]) : undefined;
+  if (v_branch instanceof Refusal) return v_branch.at("branch");
+  return { path: v_path, head: v_head, ...(v_branch === undefined ? {} : { branch: v_branch }) };
+}
+
+export type T_WorktreeHeads = readonly T_WorktreeHead[];
+
+export function decodeWorktreeHeads(raw: unknown): T_WorktreeHeads | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 500) return new Refusal("", "length <= 500", raw.length);
+  const values = new Array<T_WorktreeHead>();
+  for (const item of raw) {
+    const value = decodeWorktreeHead(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_LogPage = { readonly worktrees?: T_WorktreeHeads; readonly commits: T_CommitRows; readonly truncated: T_CallFlag; readonly head: T_UploadDigest; readonly branch?: T_FileName };
 
 export function decodeLogPage(raw: unknown): T_LogPage | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["commits", "truncated", "head", "branch"];
+  const keys: readonly string[] = ["worktrees", "commits", "truncated", "head", "branch"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_worktrees = Object.hasOwn(raw, "worktrees") ? decodeWorktreeHeads(raw["worktrees"]) : undefined;
+  if (v_worktrees instanceof Refusal) return v_worktrees.at("worktrees");
   if (!Object.hasOwn(raw, "commits")) return new Refusal("commits", "required");
   const v_commits = decodeCommitRows(raw["commits"]);
   if (v_commits instanceof Refusal) return v_commits.at("commits");
@@ -240,7 +273,7 @@ export function decodeLogPage(raw: unknown): T_LogPage | Refusal {
   if (v_head instanceof Refusal) return v_head.at("head");
   const v_branch = Object.hasOwn(raw, "branch") ? decodeFileName(raw["branch"]) : undefined;
   if (v_branch instanceof Refusal) return v_branch.at("branch");
-  return { commits: v_commits, truncated: v_truncated, head: v_head, ...(v_branch === undefined ? {} : { branch: v_branch }) };
+  return { ...(v_worktrees === undefined ? {} : { worktrees: v_worktrees }), commits: v_commits, truncated: v_truncated, head: v_head, ...(v_branch === undefined ? {} : { branch: v_branch }) };
 }
 
 export type T_Notice = { readonly session?: T_Id };

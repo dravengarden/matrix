@@ -35,6 +35,7 @@ pub(crate) struct Offers {
     /// Machines which can show what a checkout changed.
     pub changes: BTreeSet<String>,
     pub repository: BTreeSet<String>,
+    pub worktrees: BTreeSet<String>,
 }
 
 pub(crate) struct Place {
@@ -170,6 +171,39 @@ impl Joined {
             "person required"
         );
         Ok(())
+    }
+
+    /// Paths come only from successful preparations for this person on
+    /// this Machine and this source, never from a repository's own list.
+    pub(crate) fn worktrees(
+        &self,
+        caller: &Caller,
+        session: &str,
+        place: &Place,
+    ) -> Result<Vec<String>> {
+        if !self.offers.worktrees.contains(&place.machine) {
+            return Ok(Vec::new());
+        }
+        let Caller::Person { subject } = caller else {
+            anyhow::bail!("person required")
+        };
+        let owner = Principal::Person(subject.clone());
+        self.db.read_with(|tx| {
+            let mut stmt=tx.prepare("SELECT session,cwd FROM service_projects WHERE machine=?1 AND root=(SELECT root FROM service_projects WHERE session=?2) AND cwd IS NOT NULL ORDER BY session=?2 DESC,session LIMIT 501")?;
+            let mut rows=stmt.query((&place.machine,session))?;
+            let mut paths=Vec::new();
+            let mut bytes=0;
+            while let Some(row)=rows.next()? {
+                let id:String=row.get(0)?;
+                let Some(reg)=Self::registration_in(tx,&id)? else { continue; };
+                if reg.owner.signed_in() && reg.owner!=owner { continue; }
+                let path:String=row.get(1)?;
+                bytes+=serde_json::to_vec(&path)?.len()+1;
+                ensure!(bytes<12000 && paths.len()<500,"too many worktrees");
+                paths.push(path);
+            }
+            Ok(paths)
+        })
     }
 
     /// The Machine and checkout this person may look into.

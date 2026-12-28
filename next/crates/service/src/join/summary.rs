@@ -105,6 +105,8 @@ impl Joined {
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
             row.repository =
                 Self::place_in(tx, &row.session, &self.offers.repository)?.map(|_| true);
+            row.worktree =
+                Self::place_in(tx, &row.session, &self.offers.worktrees)?.map(|p| p.root);
             row.calls = self.offers.calls.then_some(true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)

@@ -195,6 +195,7 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = projects::config(root.path())?;
     let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["worktree_view"] = json!(["fixture"]);
     data["repository_view"] = json!(["fixture"]);
     data["change_view"] = json!(["fixture"]);
     data["call_view"] = json!(true);
@@ -218,12 +219,22 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     assert_eq!(current["summary"]["repository"], true);
     assert!(old["summary"].get("repository").is_none());
     let head = "a".repeat(40);
-    let log = json!({"commits":[],"head":head,"truncated":false});
+    let log = json!({"worktrees":[],"commits":[],"head":head,"truncated":false});
     let path = "/v1/repository/log";
     let request = json!({"session":"n-a"});
-    let asked = json!({"type":"log","root":"/worktrees/n-a"});
-    let (code, body) =
-        exchange(&host, &mut ws, (path, &request), asked, (true, log.clone())).await?;
+    let asked = json!({"type":"log","root":"/worktrees/n-a","worktrees":["/worktrees/n-a"]});
+    let (code, body) = exchange(
+        &host,
+        &mut ws,
+        (path, &request),
+        asked,
+        (true, {
+            let mut reply = log.clone();
+            reply["worktrees"] = json!([{"path":"/other","head":head}]);
+            reply
+        }),
+    )
+    .await?;
     assert_eq!(code, 200);
     assert_eq!(serde_json::from_str::<Value>(&body)?, log);
     let token = admin(&cfg, "issue", "session", "n-a").await?;

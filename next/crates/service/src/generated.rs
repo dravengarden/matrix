@@ -4475,6 +4475,8 @@ impl<'de> serde::Deserialize<'de> for LogAsk {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LogPage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktrees: Option<WorktreeHeads>,
     pub commits: CommitRows,
     pub truncated: CallFlag,
     pub head: UploadDigest,
@@ -4486,6 +4488,8 @@ impl<'de> serde::Deserialize<'de> for LogPage {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            worktrees: Option<WorktreeHeads>,
             commits: CommitRows,
             truncated: CallFlag,
             head: UploadDigest,
@@ -4493,6 +4497,14 @@ impl<'de> serde::Deserialize<'de> for LogPage {
             branch: Option<FileName>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.worktrees.as_slice() {
+            if value.len() > 500 {
+                return Err(serde::de::Error::custom(format!(
+                    "LogPage.worktrees: expected length <= 500, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         if wire.commits.len() > 64 {
             return Err(serde::de::Error::custom(format!(
                 "LogPage.commits: expected length <= 64, got {:?}",
@@ -4530,6 +4542,7 @@ impl<'de> serde::Deserialize<'de> for LogPage {
             }
         }
         Ok(Self {
+            worktrees: wire.worktrees,
             commits: wire.commits,
             truncated: wire.truncated,
             head: wire.head,
@@ -7771,6 +7784,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub worktree: Option<FileName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub calls: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Count>,
@@ -7837,6 +7852,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             changes: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             repository: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            worktree: Option<FileName>,
             #[serde(default, deserialize_with = "present")]
             calls: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
@@ -7945,6 +7962,21 @@ impl<'de> serde::Deserialize<'de> for Summary {
             if value.trim().is_empty() {
                 return Err(serde::de::Error::custom(format!(
                     "Summary.folder: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
+        for value in wire.worktree.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.worktree: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.worktree: expected nonblank text, got {:?}",
                     value.chars().count()
                 )));
             }
@@ -8083,6 +8115,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             folder: wire.folder,
             changes: wire.changes,
             repository: wire.repository,
+            worktree: wire.worktree,
             calls: wire.calls,
             commands: wire.commands,
             muted: wire.muted,
@@ -9172,3 +9205,72 @@ impl<'de> serde::Deserialize<'de> for WorkerView {
         })
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorktreeHead {
+    pub path: FileName,
+    pub head: UploadDigest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<FileName>,
+}
+impl<'de> serde::Deserialize<'de> for WorktreeHead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: FileName,
+            head: UploadDigest,
+            #[serde(default, deserialize_with = "present")]
+            branch: Option<FileName>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "WorktreeHead.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "WorktreeHead.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.head.len() > 64
+            || !wire
+                .head
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .head
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "WorktreeHead.head: expected UploadDigest token up to 64, got {:?}",
+                wire.head
+            )));
+        }
+        for value in wire.branch.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "WorktreeHead.branch: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "WorktreeHead.branch: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            path: wire.path,
+            head: wire.head,
+            branch: wire.branch,
+        })
+    }
+}
+
+pub type WorktreeHeads = Vec<WorktreeHead>;
