@@ -1,3 +1,6 @@
+import { newSession, Service, type Call } from "./service.ts";
+import { places } from "./placements.ts";
+import type { T_PageCursor } from "../crates/service/contract.generated.ts";
 import type { T_SettingsSnapshot } from "../crates/service/account/contract.generated.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 
@@ -26,4 +29,24 @@ export function maintenance(snapshot: T_SettingsSnapshot, sessions: readonly Loc
       })),
     };
   }));
+}
+
+// Never derive counts from an incomplete listing or from the old page cache.
+export async function located(call: Call, choice: unknown): Promise<Located[]> {
+  const service = new Service(call);
+  const machines = places(choice);
+  const rows = new Map<string, Located>();
+  let after: T_PageCursor | undefined;
+  for (;;) {
+    const answer = await service.command({ tag: "list", ...(after === undefined ? {} : { after }) });
+    if (answer.tag !== "ok" || answer.response.tag !== "listing") throw new Error("Listing unavailable");
+    for (const summary of answer.response.sessions) {
+      if (!newSession(summary.session) || rows.has(summary.session)) throw new Error("Invalid session");
+      rows.set(summary.session, { machine: machines.get(summary.project ?? ""), summary });
+    }
+    const next = answer.response.next;
+    if (next === undefined) return [...rows.values()];
+    if (next.position <= (after?.position ?? 0)) throw new Error("Invalid cursor");
+    after = next;
+  }
 }
