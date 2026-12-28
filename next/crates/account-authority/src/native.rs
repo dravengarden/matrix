@@ -8,7 +8,7 @@ use std::task::{Context, Poll, Waker};
 use std::time::{Duration, Instant};
 
 use crate::policy::{Extra, Policy};
-use crate::rules::{Answer, Op, Reason, Refusal, apply, left, look, see_brake};
+use crate::rules::{Answer, Op, Reason, Refusal, apply, left, look, over, see_brake};
 use crate::state::{Attempt, By, End, Login, Now, Report, Signal, Stamp, State, Step};
 
 /// What a new owner finds.
@@ -570,13 +570,18 @@ impl<S: Store, C: Clock> Authority<S, C> {
         closed
     }
 
-    /// The state as it is now, to show it. It changes nothing.
+    /// The state as it is now, to show it. It changes nothing. A hold whose
+    /// time is over is not in it, or whoever looks before asking would wait
+    /// for good. The next change stores that.
     ///
     /// # Errors
     /// The account is not open.
     pub fn state(&self, account: &str) -> Result<State, Refusal> {
         let account = self.account(account)?;
-        let state = lock(&account.inner).settled(&self.clock.now());
+        let now = self.clock.now();
+        let mut state = lock(&account.inner).settled(&now);
+        let over = over(&state, &now);
+        state.holds.retain(|hold| !over.contains(&hold.id));
         Ok(state)
     }
 }

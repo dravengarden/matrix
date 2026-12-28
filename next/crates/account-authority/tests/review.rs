@@ -369,6 +369,26 @@ fn a_plugin_that_names_another_end_takes_no_hold_away() {
 }
 
 #[test]
+fn a_hold_whose_time_is_over_is_not_shown_before_anybody_asks() {
+    let world = World::new();
+    let limit = Signal {
+        for_ms: Some(HOUR),
+        ..signal("limit")
+    };
+    world.accounts.signal(ACCOUNT, limit).unwrap();
+    let held = || {
+        let holds = world.accounts.state(ACCOUNT).unwrap().holds;
+        holds.iter().any(|it| it.reason == "usage_limit")
+    };
+    assert!(held());
+    world.time.pass(HOUR / 2);
+    assert!(held());
+    world.time.pass(2 * HOUR);
+    assert!(!held());
+    world.ask(&start("s", 1)).unwrap();
+}
+
+#[test]
 fn a_person_starts_a_session_once_in_a_loop_however_many_are_kept() {
     let mut few = policy();
     few.limits.sessions_kept = 1;
