@@ -1,3 +1,4 @@
+import { hasActivity } from "../api/workerActivity";
 import { useCallback, useEffect, useSyncExternalStore } from "react";
 import { type ObservedTaskKind, type SessionTasks, type TaskRow, type TaskStatus, listSessionTasks, taskStopTarget } from "../api/sessionTasks";
 import type { TaskSummary } from "../backgroundTaskSummaries";
@@ -9,6 +10,7 @@ import { elapsedLabel } from "../managedCalls";
 import { terminalGroup, type DisplayGroup } from "../subagents";
 
 interface ActiveRead {
+  timer?: ReturnType<typeof setInterval>;
   snapshot: SessionTasks | null;
   listeners: Set<() => void>;
   request: AbortController | null;
@@ -82,10 +84,13 @@ export function useUnifiedTasks(sessionId: string): SessionTasks | null {
         refreshUnifiedTasks(sessionId);
       }
       read.listeners.add(notify);
+        const timer = read.listeners.size === 1 && hasActivity(sessionId) ? setInterval(() => refreshUnifiedTasks(sessionId), 4000) : undefined;
+        if (timer !== undefined) read.timer = timer;
       return () => {
         read.listeners.delete(notify);
         if (read.listeners.size === 0) {
           read.request?.abort();
+          clearInterval(read.timer);
           reads.delete(sessionId);
         }
       };

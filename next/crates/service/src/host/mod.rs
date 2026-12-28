@@ -1,5 +1,6 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
+mod activity;
 mod calls;
 mod config;
 mod files;
@@ -82,6 +83,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let cfg_uploads = cfg.uploads;
     let routes = peers.clone().routes();
     let files = files::routes(service.clone(), peers.clone());
+    let activity = activity::routes(cfg, service.clone(), peers.clone());
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -103,6 +105,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(reviews::routes(cfg, service.clone()))
         .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(files)
+        .merge(activity)
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });

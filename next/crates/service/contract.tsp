@@ -105,6 +105,12 @@ alias CallFlag = Bool;
 model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose; title: Detail; text: Body; commit?: Id; base?: Id; }
 model ReviewStart { session: Id; operation: Id; request: CallStart; }
 model ReviewRead { session: Id; before?: Count; result?: CallResult; }
+model WorkRead { session: Id; }
+model WorkStop { session: Id; operation: Id; worker: Detail; position: Count; slot: Count; }
+enum WorkKind { tool, terminal, subagent }
+model WorkRow { kind: WorkKind; position: Count; slot: Count; title: Detail; changed: Count; fresh: CallFlag; stop: CallFlag; }
+alias WorkRows = List<WorkRow, 256>;
+model WorkList { worker: Detail; position: Count; background?: Count; rows: WorkRows; truncated: CallFlag; }
 model CallContinue { call: Id; text: Body; }
 model CallGet { call: Id; }
 model CallList { after?: Count; }

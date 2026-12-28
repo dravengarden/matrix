@@ -40,6 +40,7 @@ impl Joined {
             ) STRICT;")?;
 tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY KEY,media TEXT NOT NULL,data BLOB NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS service_prompt_more(session TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(session,id)) STRICT;")?;
             options::install(tx)?; modes::install(tx)?; manage::install(tx)?; reads::install(tx)?; commands::install(tx)?; form::install(tx)?;
+            activity::install(tx)?;
             Ok(())
         })
     }

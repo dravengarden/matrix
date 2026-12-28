@@ -5117,6 +5117,255 @@ impl TryFrom<String> for WithdrawTag {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
+pub enum WorkKind {
+    #[serde(rename = "tool")]
+    Tool,
+    #[serde(rename = "terminal")]
+    Terminal,
+    #[serde(rename = "subagent")]
+    Subagent,
+}
+impl TryFrom<String> for WorkKind {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "tool" => Ok(Self::Tool),
+            "terminal" => Ok(Self::Terminal),
+            "subagent" => Ok(Self::Subagent),
+            _ => Err(format!("expected WorkKind, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkList {
+    pub worker: Detail,
+    pub position: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub background: Option<Count>,
+    pub rows: WorkRows,
+    pub truncated: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for WorkList {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            worker: Detail,
+            position: Count,
+            #[serde(default, deserialize_with = "present")]
+            background: Option<Count>,
+            rows: WorkRows,
+            truncated: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.worker.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "WorkList.worker: expected length <= 512, got {:?}",
+                wire.worker.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.position) {
+            return Err(serde::de::Error::custom(format!(
+                "WorkList.position: expected 0..=9007199254740991, got {:?}",
+                wire.position
+            )));
+        }
+        for value in wire.background.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "WorkList.background: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.rows.len() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "WorkList.rows: expected length <= 256, got {:?}",
+                wire.rows.len()
+            )));
+        }
+        Ok(Self {
+            worker: wire.worker,
+            position: wire.position,
+            background: wire.background,
+            rows: wire.rows,
+            truncated: wire.truncated,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkRead {
+    pub session: Id,
+}
+impl<'de> serde::Deserialize<'de> for WorkRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "WorkRead.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkRow {
+    pub kind: WorkKind,
+    pub position: Count,
+    pub slot: Count,
+    pub title: Detail,
+    pub changed: Count,
+    pub fresh: CallFlag,
+    pub stop: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for WorkRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            kind: WorkKind,
+            position: Count,
+            slot: Count,
+            title: Detail,
+            changed: Count,
+            fresh: CallFlag,
+            stop: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=9007199254740991).contains(&wire.position) {
+            return Err(serde::de::Error::custom(format!(
+                "WorkRow.position: expected 0..=9007199254740991, got {:?}",
+                wire.position
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.slot) {
+            return Err(serde::de::Error::custom(format!(
+                "WorkRow.slot: expected 0..=9007199254740991, got {:?}",
+                wire.slot
+            )));
+        }
+        if wire.title.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "WorkRow.title: expected length <= 512, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.changed) {
+            return Err(serde::de::Error::custom(format!(
+                "WorkRow.changed: expected 0..=9007199254740991, got {:?}",
+                wire.changed
+            )));
+        }
+
+        Ok(Self {
+            kind: wire.kind,
+            position: wire.position,
+            slot: wire.slot,
+            title: wire.title,
+            changed: wire.changed,
+            fresh: wire.fresh,
+            stop: wire.stop,
+        })
+    }
+}
+
+pub type WorkRows = Vec<WorkRow>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct WorkStop {
+    pub session: Id,
+    pub operation: Id,
+    pub worker: Detail,
+    pub position: Count,
+    pub slot: Count,
+}
+impl<'de> serde::Deserialize<'de> for WorkStop {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            operation: Id,
+            worker: Detail,
+            position: Count,
+            slot: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "WorkStop.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "WorkStop.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.worker.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "WorkStop.worker: expected length <= 512, got {:?}",
+                wire.worker.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.position) {
+            return Err(serde::de::Error::custom(format!(
+                "WorkStop.position: expected 0..=9007199254740991, got {:?}",
+                wire.position
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.slot) {
+            return Err(serde::de::Error::custom(format!(
+                "WorkStop.slot: expected 0..=9007199254740991, got {:?}",
+                wire.slot
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+            worker: wire.worker,
+            position: wire.position,
+            slot: wire.slot,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
 pub enum WorkerState {
     #[serde(rename = "available")]
     Available,

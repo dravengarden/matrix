@@ -1,3 +1,5 @@
+import { workerActivity, stopWorkerTask } from "./workerActivity";
+import { joinedSession } from "../joinedSession";
 import { apiFetch, apiFetchJson, apiFetchStatus } from "./httpClient";
 
 export type TaskStatus =
@@ -62,6 +64,7 @@ function path(session: string, task?: string): string {
 }
 
 export async function listSessionTasks(session: string, signal: AbortSignal): Promise<SessionTasks> {
+  if (joinedSession(session)) return workerActivity(session, signal);
   const response = await apiFetch(path(session), {cache: "no-store", signal});
   if (!response.ok) throw new Error(`Tasks unavailable (${response.status})`);
   return apiFetchJson(response) as Promise<SessionTasks>;
@@ -85,6 +88,7 @@ export function taskStopTarget(task: TaskRow): TaskTarget {
 }
 
 export async function stopSessionTask(session: string, task: TaskRow, operationId: string): Promise<void> {
+  if (joinedSession(session)) return stopWorkerTask(session, task, operationId);
   const response = await apiFetchStatus(`${path(session, task.task_id)}/stop`, {
     method: "POST",
     headers: {"Content-Type": "application/json"},

@@ -19,6 +19,8 @@ pub struct Config {
     pub(super) agent_calls: Option<super::calls::Policy>,
     #[serde(default)]
     pub(super) reviews: bool,
+    #[serde(default)]
+    pub(super) activity: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,

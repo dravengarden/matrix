@@ -1,3 +1,4 @@
+import { hasActivity } from "../../api/workerActivity";
 import { reviewsAvailable } from "../../service/ReviewCalls";
 import { ServiceGate } from "../../service/ServiceGate";
 import { heldReason } from "../../service/serviceFunctions";
@@ -382,6 +383,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         <PaneHeaderBadge pane={pane} />
         <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
         {reviewsAvailable(root.id) && <Button size="small" aria-pressed={current?.id === "reviews"} onClick={() => stage.showTab(pane.id, { id: "reviews", surface: { kind: "review", itemId: "reviews", sessionId: root.id } })}>Review</Button>}
+        {hasActivity(root.id) && <Button size="small" aria-pressed={current?.id === "tasks:all"} onClick={() => stage.showTab(pane.id, { id: "tasks:all", surface: { kind: "tasks", itemId: "all", sessionId: root.id } })}>Tasks</Button>}
       </Stack>
       {!root.system && (
         <>

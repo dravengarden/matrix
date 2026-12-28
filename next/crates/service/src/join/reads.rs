@@ -56,6 +56,7 @@ pub(super) fn index(
             WHEN 'available_commands_update' THEN 'available_commands' END END END
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
+    activity::index(tx, session, worker, seq)?;
     Ok(())
 }
 pub(super) fn advance(

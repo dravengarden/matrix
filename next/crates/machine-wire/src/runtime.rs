@@ -228,6 +228,16 @@ pub struct SpanRecord {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
+    CancelAcpTerminal {
+        session_id: String,
+        command_id: String,
+        target: TerminalTarget,
+    },
+    CancelSubagent {
+        session_id: String,
+        command_id: String,
+        subagent_session_id: String,
+    },
     Steer {
         session_id: String,
         command_id: String,
@@ -479,4 +489,13 @@ fn colocated_launch_preserves_the_machine_attestation() {
     assert_eq!(serde_json::to_value(decoded).unwrap(), launch);
     launch["execution_binding"]["mode"] = "in_place_non_git".into();
     assert!(serde_json::from_value::<StartSession>(launch).is_err());
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalTarget {
+    pub worker_epoch: String,
+    pub owner: String,
+    pub terminal_id: String,
+    pub assignment_generation: u64,
 }
