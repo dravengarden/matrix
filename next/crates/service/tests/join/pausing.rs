@@ -1,0 +1,426 @@
+use super::*;
+use idle_recovery::*;
+use trash::{again, older, refused, soon};
+
+pub(super) fn pause(operation: &str, paused: bool) -> Value {
+    json!({"tag":"pause","session":"n-a","operation":operation,"paused":paused})
+}
+fn now(operation: &str, prompt: &str) -> Value {
+    json!({"tag":"send_now","session":"n-a","operation":operation,"prompt":prompt})
+}
+fn clear(operation: &str, expected: &[&str]) -> Value {
+    json!({"tag":"clear","session":"n-a","operation":operation,"expected":expected})
+}
+/// The worker at this position outlives a kill of the service.
+pub(super) async fn kill_host(l: &mut Lab, now: bool, seq: u64) -> Result<()> {
+    let alive = vec![worker(&l.start, seq)];
+    again(l, now, alive).await
+}
+async fn told(ws: &mut Socket, epoch: &str, seq: u64, body: Value) -> Result<()> {
+    send(ws, json!({"type":"worker_event","session_id":"n-a","worker_epoch":epoch,"runtime_seq":seq,"event":body})).await
+}
+pub(super) async fn begins(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<()> {
+    let id = &prompt["command_id"];
+    told(
+        ws,
+        epoch,
+        seq,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await
+}
+pub(super) async fn ends(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<()> {
+    let id = &prompt["command_id"];
+    told(
+        ws,
+        epoch,
+        seq,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await
+}
+pub(super) async fn sent(ws: &mut Socket, text: &str) -> Result<Value> {
+    let prompt = workers::next(ws, "prompt").await?;
+    assert_eq!(prompt["content"][0]["text"], text);
+    Ok(prompt)
+}
+pub(super) async fn state(l: &Lab, prompt: &str) -> Result<Value> {
+    let page = history(&l.host, "n-a").await?;
+    let items = page["items"].as_array().context("items")?;
+    Ok(items
+        .iter()
+        .find(|i| i["prompt"] == prompt)
+        .with_context(|| page.to_string())?["state"]
+        .clone())
+}
+pub(super) async fn running(l: &Lab, prompt: &str) -> Result<()> {
+    timeout(Duration::from_secs(5), async {
+        while state(l, prompt).await?["tag"] != "running" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok(())
+    })
+    .await?
+}
+pub(super) async fn queue(l: &Lab) -> Result<Value> {
+    Ok(history(&l.host, "n-a").await?["queue"]["prompts"].clone())
+}
+async fn paused(l: &Lab) -> Result<bool> {
+    Ok(history(&l.host, "n-a").await?["summary"]["paused"] == true)
+}
+
+/// The queue waits, one prompt goes in spite of that, the rest goes later.
+async fn holds(kill: usize) -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &more("third")).await?;
+    api(&l.host, &pause("hold", true)).await?;
+    kill_host(&mut l, kill == 0, 3).await?;
+    api(&l.host, &pause("hold", true)).await?;
+    refused(&l.host, &pause("hold", false), "operation conflict").await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    kill_host(&mut l, kill == 1, 4).await?;
+    quiet(&mut l.ws).await?;
+    assert!(paused(&l).await?);
+    assert_eq!(
+        state(&l, "second").await?["reason"]["reason"],
+        "the queue is paused"
+    );
+    assert!(older(l.root())?.contains("paused queues before rollback for n-a"));
+    // What a person adds waits as well.
+    soon(&l.host, &more("fourth")).await?;
+    quiet(&mut l.ws).await?;
+
+    soon(&l.host, &now("go", "third")).await?;
+    let prompt = sent(&mut l.ws, "third").await?;
+    begins(&mut l.ws, "w", 5, &prompt).await?;
+    running(&l, "third").await?;
+    kill_host(&mut l, kill == 2, 5).await?;
+    api(&l.host, &now("go", "third")).await?;
+    // Behind the running turn, and still in spite of the pause.
+    api(&l.host, &now("next", "fourth")).await?;
+    assert_eq!(queue(&l).await?, json!(["fourth", "second"]));
+    ends(&mut l.ws, "w", 6, &prompt).await?;
+    let prompt = sent(&mut l.ws, "fourth").await?;
+    begins(&mut l.ws, "w", 7, &prompt).await?;
+    ends(&mut l.ws, "w", 8, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    kill_host(&mut l, kill == 3, 8).await?;
+    assert_eq!(queue(&l).await?, json!(["second"]));
+
+    soon(&l.host, &pause("on", false)).await?;
+    let prompt = sent(&mut l.ws, "second").await?;
+    begins(&mut l.ws, "w", 9, &prompt).await?;
+    running(&l, "second").await?;
+    kill_host(&mut l, kill == 4, 9).await?;
+    api(&l.host, &pause("on", false)).await?;
+    ends(&mut l.ws, "w", 10, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    assert!(!paused(&l).await?);
+    assert_eq!(older(l.root())?, "");
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_holds_the_queue() -> Result<()> {
+    holds(usize::MAX).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_survives_a_kill_at_each_step() -> Result<()> {
+    for kill in 0..5 {
+        holds(kill).await.context(format!("kill {kill}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_belongs_to_a_person_and_an_offer() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &more("second")).await?;
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    for request in [
+        pause("a", true),
+        now("a", "second"),
+        clear("a", &["second"]),
+    ] {
+        let (status, body) = l
+            .host
+            .request(
+                service::PATH,
+                Some(&request.to_string()),
+                &format!("Authorization: Bearer {token}\r\n"),
+            )
+            .await?;
+        ensure!(status != 200, "{request} {body}");
+    }
+    let mut settings: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    settings["queue_control"] = json!(false);
+    fs::write(&l.cfg, settings.to_string())?;
+    let alive = vec![worker(&l.start, 3)];
+    again(&mut l, true, alive).await?;
+    for request in [
+        pause("b", true),
+        now("b", "second"),
+        clear("b", &["second"]),
+    ] {
+        refused(&l.host, &request, "not available").await?;
+    }
+    finish(&mut l).await?;
+    sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}
+
+/// A question of the running turn can still be answered.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_keeps_questions_open() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("hold", true)).await?;
+    told(&mut l.ws, "w", 4, json!({"event":"permission_request","request_id":"p","tool_call":{"title":"Run"},"options":[{"optionId":"yes"}]})).await?;
+    let question = timeout(Duration::from_secs(5), async {
+        loop {
+            let state = state(&l, "first").await?;
+            if state["approval"].is_object() {
+                return Ok::<_, anyhow::Error>(state["approval"].clone());
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    api(&l.host, &json!({"tag":"approve","session":"n-a","operation":"yes","epoch":question["epoch"],"sequence":question["sequence"],"request":question["request"],"option":"yes"})).await?;
+    workers::next(&mut l.ws, "permission").await?;
+    l.host.stop().await
+}
+
+/// A stopped queue keeps waiting behind the one prompt a person sends.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_after_a_stop() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &more("third")).await?;
+    soon(
+        &l.host,
+        &json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"}),
+    )
+    .await?;
+    refused(&l.host, &now("early", "third"), "previous turn").await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    finish(&mut l).await?;
+    soon(&l.host, &now("go", "third")).await?;
+    let prompt = sent(&mut l.ws, "third").await?;
+    begins(&mut l.ws, "w", 5, &prompt).await?;
+    ends(&mut l.ws, "w", 6, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    assert!(paused(&l).await?);
+    // A plain Resume says the same as continuing the queue.
+    soon(
+        &l.host,
+        &json!({"tag":"resume","session":"n-a","operation":"on"}),
+    )
+    .await?;
+    sent(&mut l.ws, "second").await?;
+    assert!(!paused(&l).await?);
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn clearing_keeps_every_text() -> Result<()> {
+    for kill in [false, true] {
+        let mut l = lab_with(600_000, false, true).await?;
+        api(&l.host, &more("second")).await?;
+        api(&l.host, &more("third")).await?;
+        refused(&l.host, &clear("c", &["second"]), "queue changed").await?;
+        api(&l.host, &clear("d", &["second", "third"])).await?;
+        kill_host(&mut l, kill, 3).await?;
+        api(&l.host, &clear("d", &["second", "third"])).await?;
+        refused(&l.host, &clear("d", &["second"]), "operation conflict").await?;
+        assert_eq!(queue(&l).await?, json!([]));
+        for prompt in ["second", "third"] {
+            let state = state(&l, prompt).await?;
+            assert_eq!(state["reason"], "Removed from the queue by a person.");
+        }
+        finish(&mut l).await?;
+        quiet(&mut l.ws).await?;
+        soon(&l.host, &more("fourth")).await?;
+        sent(&mut l.ws, "fourth").await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// What the pause held has left the queue. After it the next prompt goes.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn an_emptied_pause_holds_nothing_back() -> Result<()> {
+    for (rests, cleared) in [(false, true), (false, false), (true, true), (true, false)] {
+        let mut l = lab_with(if rests { 100 } else { 600_000 }, false, true).await?;
+        if rests {
+            finish(&mut l).await?;
+            workers::next(&mut l.ws, "hibernate_session").await?;
+            send(
+                &mut l.ws,
+                json!({"type":"snapshot","worker":slept(&l.start,4)}),
+            )
+            .await?;
+        }
+        soon(&l.host, &pause("hold", true)).await?;
+        api(&l.host, &more("second")).await?;
+        if !rests {
+            finish(&mut l).await?;
+        }
+        quiet(&mut l.ws).await?;
+        let empty = if cleared {
+            clear("c", &["second"])
+        } else {
+            json!({"tag":"withdraw","session":"n-a","operation":"c","prompt":"second"})
+        };
+        soon(&l.host, &empty).await?;
+        soon(&l.host, &pause("on", false)).await?;
+        quiet(&mut l.ws).await?;
+        soon(&l.host, &more("third")).await?;
+        if rests {
+            let start = workers::next(&mut l.ws, "ensure_session").await?;
+            let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
+            assert_eq!(prompt["content"][0]["text"], "third");
+        } else {
+            sent(&mut l.ws, "third").await?;
+        }
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// The worker is gone. The chosen prompt starts it, the others still wait.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sending_now_starts_the_worker() -> Result<()> {
+    for kill in 0..3 {
+        let mut l = lab_with(100, false, true).await?;
+        finish(&mut l).await?;
+        workers::next(&mut l.ws, "hibernate_session").await?;
+        send(
+            &mut l.ws,
+            json!({"type":"snapshot","worker":slept(&l.start,4)}),
+        )
+        .await?;
+        soon(&l.host, &pause("hold", true)).await?;
+        api(&l.host, &more("second")).await?;
+        api(&l.host, &more("third")).await?;
+        quiet(&mut l.ws).await?;
+        let gone = vec![slept(&l.start, 4)];
+        again(&mut l, kill == 1, gone).await?;
+        quiet(&mut l.ws).await?;
+        soon(&l.host, &now("go", "third")).await?;
+        let start = workers::next(&mut l.ws, "ensure_session").await?;
+        if kill == 2 {
+            let mut started = worker(&start, 0);
+            started["worker_epoch"] = json!("w2");
+            started["generation"] = start["session"]["generation"].clone();
+            again(&mut l, true, vec![started]).await?;
+        }
+        let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
+        assert_eq!(prompt["content"][0]["text"], "third");
+        api(&l.host, &now("go", "third")).await?;
+        refused(&l.host, &now("go", "second"), "operation conflict").await?;
+        begins(&mut l.ws, "w2", 2, &prompt).await?;
+        ends(&mut l.ws, "w2", 3, &prompt).await?;
+        quiet(&mut l.ws).await?;
+        assert_eq!(queue(&l).await?, json!(["second"]));
+        soon(&l.host, &pause("on", false)).await?;
+        sent(&mut l.ws, "second").await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// Paused before the worker answers, so its first prompt waits too.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pausing_holds_the_first_prompt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), None, 1)?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    settings["queue_control"] = json!(true);
+    fs::write(&cfg, settings.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    api(&host, &create("n-a")).await?;
+    api(&host, &pause("hold", true)).await?;
+    let mut ws = line(&host, &key, &enc, vec![]).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    let mut w = snapshot(&start);
+    w["generation"] = start["session"]["generation"].clone();
+    send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+    told(&mut ws, "w", 1, json!({"event":"status","state":"running"})).await?;
+    quiet(&mut ws).await?;
+    soon(&host, &pause("on", false)).await?;
+    sent(&mut ws, "hello").await?;
+    host.stop().await
+}
+
+fn first(operation: &str) -> Value {
+    json!({"tag":"prompt","session":"n-a","operation":operation,"text":operation,"front":true})
+}
+
+/// Before the waiting prompts, behind the running turn, and held by a pause.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sending_first_changes_only_the_order() -> Result<()> {
+    for kill in 0..3 {
+        let mut l = lab_with(600_000, false, true).await?;
+        api(&l.host, &more("second")).await?;
+        api(&l.host, &first("third")).await?;
+        kill_host(&mut l, kill == 1, 3).await?;
+        api(&l.host, &first("third")).await?;
+        refused(&l.host, &more("third"), "operation conflict").await?;
+        assert_eq!(queue(&l).await?, json!(["third", "second"]));
+        api(&l.host, &pause("hold", true)).await?;
+        finish(&mut l).await?;
+        quiet(&mut l.ws).await?;
+        soon(&l.host, &first("fourth")).await?;
+        quiet(&mut l.ws).await?;
+        kill_host(&mut l, kill == 2, 4).await?;
+        assert_eq!(queue(&l).await?, json!(["fourth", "third", "second"]));
+        soon(&l.host, &pause("on", false)).await?;
+        for (seq, text) in [(5, "fourth"), (7, "third"), (9, "second")] {
+            let prompt = sent(&mut l.ws, text).await?;
+            begins(&mut l.ws, "w", seq, &prompt).await?;
+            ends(&mut l.ws, "w", seq + 1, &prompt).await?;
+        }
+        quiet(&mut l.ws).await?;
+        // Nothing waits, so it goes at once.
+        soon(&l.host, &first("fifth")).await?;
+        sent(&mut l.ws, "fifth").await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sending_first_belongs_to_a_person_and_an_offer() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    let (status, body) = l
+        .host
+        .request(
+            service::PATH,
+            Some(&first("a").to_string()),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    ensure!(status != 200, "{body}");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    settings["send_first"] = json!(false);
+    fs::write(&l.cfg, settings.to_string())?;
+    kill_host(&mut l, true, 3).await?;
+    refused(&l.host, &first("a"), "not available").await?;
+    l.host.stop().await
+}

@@ -1,6 +1,8 @@
 import { expect, test } from "bun:test";
 import { inspect } from "./paths.ts";
 import { change, offered } from "./manage.ts";
+import { Actions } from "./actions.ts";
+import type { T_Summary } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -188,5 +190,135 @@ test("a muted session says so in its row", async () => {
   expect(asked[0]).toMatchObject({ tag: "mute", session: SESSION, muted: true });
   expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).toMatchObject({
     next_muted: true,
+  });
+});
+
+const update = (position: number, body: Json): Json => ({
+  position,
+  frame: JSON.stringify({
+    type: "runtime",
+    frame: {
+      type: "worker_event",
+      session_id: SESSION,
+      worker_epoch: "w",
+      runtime_seq: position,
+      event: body,
+    },
+  }),
+});
+const said = (position: number, text: string): Json =>
+  update(position, {
+    event: "update",
+    update: { sessionUpdate: "agent_message_chunk", content: { type: "text", text } },
+  });
+const compaction = (position: number, state: string): Json =>
+  update(position, {
+    event: "update",
+    update: { sessionUpdate: "compaction_update", status: state },
+  });
+const usage = (position: number, used: number): Json =>
+  update(position, { event: "context_usage", used, size: 100, raw: { used }, observed_at_ms: 5 });
+const marker = (position: number): Json =>
+  update(position, { event: "update", update: { sessionUpdate: "context_cleared", at: 7 } });
+
+/** A conversation the page reads whole and then follows. */
+function conversation(events: Json[], extra: () => Json, reply?: (asked: Json) => Response) {
+  const asked: Json[] = [];
+  const row = (): Json => ({ ...summary, last: events.length, ...extra() });
+  const it = new Service((path, init) => {
+    const body: Json = JSON.parse(String(init.body));
+    if (path === "/v1/transcript") {
+      const after = typeof body["after"] === "number" ? body["after"] : 0;
+      return Promise.resolve(
+        Response.json({ events: events.slice(after), first: 1, last: events.length }),
+      );
+    }
+    if (body["tag"] === "list")
+      return Promise.resolve(Response.json({ tag: "listing", sessions: [row()] }));
+    if (body["tag"] === "history")
+      return Promise.resolve(Response.json({ tag: "record", summary: row(), items: [] }));
+    asked.push(body);
+    return Promise.resolve((reply ?? stored)(body));
+  });
+  const sent: Json[] = [];
+  const line = new Matrix(it);
+  const rows = (): Json[] =>
+    sent.flatMap((m) => (m["type"] === "session_updated" ? [m["session"] as Json] : []));
+  return { line, sent, asked, rows, start: () => line.connect((m) => sent.push(m), { compact: true }) };
+}
+
+test("clear asks once, and a page opened later shows the same", async () => {
+  const events = [said(1, "old"), usage(2, 70)];
+  let context: Json = { context: { used: 70, size: 100 }, clear: true };
+  const c = conversation(
+    events,
+    () => context,
+    (asked) => {
+      events.push(marker(3));
+      context = { clear: true };
+      return stored(asked);
+    },
+  );
+  await c.start();
+  await c.line.bootstrap(SESSION);
+  await c.line.receive({ type: "reset_session", session_id: SESSION });
+  expect(c.asked.map((q) => q["tag"])).toEqual(["clear_conversation"]);
+  const live = c.sent.filter((m) => m["type"] === "event");
+  expect(JSON.stringify(live)).toContain("context_cleared");
+  expect(c.rows().at(-1)).toMatchObject({ next_clear: true });
+  expect(c.rows().at(-1)).not.toHaveProperty("context_used");
+  expect(c.rows().at(-1)).not.toHaveProperty("usage");
+
+  events.push(said(4, "new"));
+  const later = conversation(events, () => context);
+  await later.start();
+  const boot = await later.line.bootstrap(SESSION);
+  expect(JSON.stringify(boot)).not.toContain('"old"');
+  expect(JSON.stringify(boot)).toContain('"new"');
+  expect((boot?.["messages"] as Json[])[0]).toMatchObject({ reached_start: true });
+});
+
+test("a refused clear says why and is not repeated", async () => {
+  const c = conversation(
+    [said(1, "old")],
+    () => ({ clear: true, activity: "busy" }),
+    () => Response.json({ tag: "not_accepted", reason: "a turn is running" }, { status: 409 }),
+  );
+  await c.start();
+  await c.line.bootstrap(SESSION);
+  await c.line.receive({ type: "reset_session", session_id: SESSION });
+  expect(c.asked).toHaveLength(1);
+  expect(c.sent).toContainEqual({
+    type: "error",
+    session_id: SESSION,
+    message: "a turn is running",
+  });
+  expect(c.rows().at(-1)?.["next_clear"]).toBe("Wait until the turn ends, or stop it first");
+});
+
+test("figures from before a compaction are marked until the next report", async () => {
+  const events = [usage(1, 70), compaction(2, "in_progress"), compaction(3, "completed")];
+  const c = conversation(events, () => ({ context: { used: 70, size: 100 } }));
+  await c.start();
+  const boot = await c.line.bootstrap(SESSION);
+  const row = (boot?.["messages"] as Json[]).at(-1)?.["session"] as Json;
+  expect(row).toMatchObject({ context_used: 70, usage: { used: 70, observed_at_ms: 5 } });
+  expect(typeof (row["usage"] as Json)["compacted_at_ms"]).toBe("number");
+  events.push(usage(4, 9));
+  await c.line.changed(SESSION);
+  expect(c.rows().at(-1)?.["usage"]).not.toHaveProperty("compacted_at_ms");
+});
+
+test("compact follows the commands of the worker", () => {
+  const actions = new Actions(new Service(() => Promise.reject(new Error("cut"))));
+  const row = { ...summary } as unknown as T_Summary;
+  const list = [{ name: "compact", description: "" }];
+  expect(actions.conversation(row, list)).toEqual({});
+  actions.reset({ compact: true });
+  expect(actions.conversation(row, undefined)).toEqual({});
+  expect(actions.conversation(row, list)).toEqual({ next_compact: true });
+  expect(actions.conversation(row, "Reading")).toEqual({ next_compact: "Reading" });
+  expect(actions.conversation(row, [])).toEqual({
+    next_compact: "This agent has no compact command",
   });
 });

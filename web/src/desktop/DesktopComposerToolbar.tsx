@@ -109,7 +109,7 @@ export function DesktopComposerToolbar(props: DesktopComposerToolbarProps): Reac
       heldReference={heldReason("composer.mention", sessionId, row)}
       limited={joinedSession(sessionId)}
       joinedControls={joinedSession(sessionId) && <JoinedControls key={sessionId} id={sessionId} />}
-      cacheCue={!heldReason("session.context", sessionId) && <DesktopCacheGlanceButton sessionId={sessionId} />}
+      cacheCue={!joinedSession(sessionId) && <DesktopCacheGlanceButton sessionId={sessionId} />}
     />
   ), [props, stop, confirmation, sessionId, row]);
 }

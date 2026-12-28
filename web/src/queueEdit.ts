@@ -6,8 +6,22 @@ export type QueueEdit =
   | { readonly kind: "withdraw"; readonly prompt: string }
   | { readonly kind: "replace"; readonly prompt: string; readonly text: string }
   | { readonly kind: "reorder"; readonly expected: readonly string[]; readonly prompts: readonly string[] }
+  /** Goes before every other one, also while the queue is paused. */
+  | { readonly kind: "send_now"; readonly prompt: string }
+  | { readonly kind: "clear"; readonly expected: readonly string[] }
+  | { readonly kind: "pause"; readonly paused: boolean }
+  /** The prompt leaves the queue and is a draft in one step. */
+  | { readonly kind: "to_draft"; readonly prompt: string }
+  /** Each names the state of the draft this device shows. Attachments stay with it. */
+  | { readonly kind: "save_draft"; readonly draft: DraftMark; readonly text: string }
+  | { readonly kind: "drop_draft"; readonly draft: DraftMark }
+  | { readonly kind: "send_draft"; readonly draft: DraftMark; readonly text: string; readonly front?: true }
   /** Looks an unclear change up. It never sends the change again. */
   | { readonly kind: "check"; readonly operation: string };
+export interface DraftMark {
+  readonly id: string;
+  readonly revision: number;
+}
 export interface QueueResult {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
@@ -52,6 +66,8 @@ export function movedOrder(
  * the person still types, and the typed text must then stay readable. */
 export interface OpenEdit {
   readonly prompt: string;
+  /** Set when a draft is changed. The prompt is its ID then. */
+  readonly draft?: DraftMark;
   readonly text: string;
   readonly busy: boolean;
   readonly note?: string;
@@ -78,16 +94,21 @@ export function subscribeOpenEdit(listener: () => void): () => void {
 export async function saveOpenEdit(session: string, run: QueueEditor): Promise<void> {
   const edit = edits.get(session);
   if (!edit || edit.busy || !edit.text.trim()) return;
-  const { prompt, text, operation } = edit;
+  const { prompt, draft, text, operation } = edit;
   setOpenEdit(session, { ...edit, busy: true });
   const result = await run(
     session,
-    operation ? { kind: "check", operation } : { kind: "replace", prompt, text },
+    operation
+      ? { kind: "check", operation }
+      : draft
+        ? { kind: "save_draft", draft, text }
+        : { kind: "replace", prompt, text },
   ).catch((): QueueResult => ({ state: "unclear", ...(operation ? { operation } : {}) }));
   if (result.state === "done") return setOpenEdit(session, undefined);
   const unclear = result.state === "unclear" ? (result.operation ?? operation) : undefined;
   setOpenEdit(session, {
     prompt,
+    ...(draft ? { draft } : {}),
     text,
     busy: false,
     note: result.reason ?? "Not confirmed. Check before you change it again.",

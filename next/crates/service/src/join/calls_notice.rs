@@ -95,7 +95,7 @@ impl Notice {
 }
 
 fn available(tx: &Transaction<'_>, parent: &str) -> Result<bool> {
-    if manage::resting(tx, parent)? {
+    if manage::resting(tx, parent)? || pausing::mark(tx, parent)?.is_some() {
         return Ok(false);
     }
     if tx.query_row("SELECT EXISTS(SELECT 1 FROM service_runs r WHERE r.session=? AND
@@ -174,6 +174,8 @@ impl Joined {
             session: parent.into(),
             text: n.text.clone(),
             after_stop: None,
+            front: None,
+            draft: None,
         });
         let by = Principal::Agent(n.child.clone());
         let _submission = self

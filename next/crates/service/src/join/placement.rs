@@ -60,6 +60,7 @@ impl Joined {
             Request::Lookup(q) => &q.session,
             Request::History(q) => &q.session,
             Request::Reasons(q) => &q.session,
+            Request::Drafts(q) => &q.session,
             _ => req.key().context("missing session")?.1,
         };
         if let Some(reg) = self.find_registration(session)? {

@@ -52,6 +52,13 @@ fn id(field: &str, value: &str) -> Result<(), Problem> {
     }
 }
 
+fn ids(field: &str, values: &[Id]) -> Result<(), Problem> {
+    if values.len() > 128 {
+        return Err(problem(field, "queue too long", ""));
+    }
+    values.iter().try_for_each(|value| id(field, value))
+}
+
 const MAX_COUNT: u64 = 9_007_199_254_740_991;
 
 fn text(field: &str, value: &str) -> Result<(), Problem> {
@@ -79,6 +86,14 @@ fn prompt_text(value: &str, content: Option<&Attachments>) -> Result<(), Problem
     }
     Ok(())
 }
+fn draft_mark(mark: Option<&DraftMark>) -> Result<(), Problem> {
+    let Some(mark) = mark else { return Ok(()) };
+    id("draft", &mark.id)?;
+    if mark.revision > MAX_COUNT {
+        return Err(problem("draft", "expected a safe integer", ""));
+    }
+    Ok(())
+}
 impl Request {
     fn edited_order(&self, mut order: Vec<Id>) -> Option<Vec<Id>> {
         match self {
@@ -86,6 +101,11 @@ impl Request {
                 order.remove(order.iter().position(|id| id == &x.prompt)?);
             }
             Self::Replace(x) if order.contains(&x.prompt) => {}
+            Self::SendNow(x) => {
+                let at = order.iter().position(|id| id == &x.prompt)?;
+                order[..=at].rotate_right(1);
+            }
+            Self::Clear(x) if !order.is_empty() && order == x.expected => order.clear(),
             Self::Reorder(x) if order == x.expected => {
                 order.sort_unstable();
                 let mut sorted = x.prompts.clone();
@@ -106,6 +126,10 @@ impl Request {
             self,
             Self::Mute(_)
                 | Self::Hibernate(_)
+                | Self::ClearConversation(_)
+                | Self::SaveDraft(_)
+                | Self::DropDraft(_)
+                | Self::Pause(_)
                 | Self::Trash(_)
                 | Self::Restore(_)
                 | Self::Rename(_)
@@ -117,6 +141,12 @@ impl Request {
         match self {
             Self::Mute(x) => Some((&x.operation, &x.session)),
             Self::Hibernate(x) => Some((&x.operation, &x.session)),
+            Self::ClearConversation(x) => Some((&x.operation, &x.session)),
+            Self::SaveDraft(x) => Some((&x.operation, &x.session)),
+            Self::DropDraft(x) => Some((&x.operation, &x.session)),
+            Self::SendNow(x) => Some((&x.operation, &x.session)),
+            Self::Clear(x) => Some((&x.operation, &x.session)),
+            Self::Pause(x) => Some((&x.operation, &x.session)),
             Self::Trash(x) => Some((&x.operation, &x.session)),
             Self::Restore(x) => Some((&x.operation, &x.session)),
             Self::Rename(x) => Some((&x.operation, &x.session)),
@@ -135,6 +165,7 @@ impl Request {
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
             Self::Info(_)
+            | Self::Drafts(_)
             | Self::ReadReply(_)
             | Self::Lookup(_)
             | Self::ListSessions(_)
@@ -159,7 +190,16 @@ impl Request {
                 }
                 Ok(())
             }
-            Self::Prompt(x) => prompt_text(&x.text, x.content.as_ref()),
+            Self::Prompt(x) => {
+                draft_mark(x.draft.as_ref())?;
+                prompt_text(&x.text, x.content.as_ref())
+            }
+            Self::SaveDraft(x) => {
+                draft_mark(x.draft.as_ref())?;
+                prompt_text(&x.text, x.content.as_ref())
+            }
+            Self::DropDraft(x) => draft_mark(Some(&x.draft)),
+            Self::Drafts(x) => id("session", &x.session),
             Self::Reevaluate(Reevaluate { input_id, .. })
             | Self::Dismiss(Dismiss { input_id, .. }) => {
                 if valid_detail(input_id) {
@@ -180,20 +220,15 @@ impl Request {
             Self::SetOption(x) => id("option", &x.option),
             Self::Resume(_) => Ok(()),
             Self::Withdraw(x) => id("prompt", &x.prompt),
+            Self::SendNow(x) => id("prompt", &x.prompt),
+            Self::Clear(x) => ids("expected", &x.expected),
             Self::Replace(x) => {
                 id("prompt", &x.prompt)?;
                 text("text", &x.text)
             }
             Self::Reorder(x) => {
-                for (name, ids) in [("expected", &x.expected), ("prompts", &x.prompts)] {
-                    if ids.len() > 128 {
-                        return Err(problem(name, "queue too long", ""));
-                    }
-                    for value in ids {
-                        id(name, value)?;
-                    }
-                }
-                Ok(())
+                ids("expected", &x.expected)?;
+                ids("prompts", &x.prompts)
             }
             Self::Steer(x) => {
                 id("prompt", &x.prompt)?;
@@ -242,6 +277,8 @@ impl Request {
             Self::ListSessions(_)
             | Self::Mute(_)
             | Self::Hibernate(_)
+            | Self::ClearConversation(_)
+            | Self::Pause(_)
             | Self::Trash(_)
             | Self::Restore(_) => Ok(()),
         }
@@ -314,6 +351,15 @@ impl Response {
                 request.is_stored() && request.key() == Some((&x.operation, &x.session))
             }
             Self::SessionInfo(x) => matches!(request, Request::Info(q) if x.session == q.session),
+            Self::DraftPage(x) => {
+                matches!(request, Request::Drafts(q) if x.session == q.session)
+                    && x.items.len() <= 32
+                    && x.items.iter().all(|d| {
+                        id("draft", &d.id).is_ok()
+                            && prompt_text(&d.text, d.content.as_ref()).is_ok()
+                            && seen.insert(&d.id)
+                    })
+            }
             Self::ReplyPage(x) => {
                 matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
             }
@@ -334,6 +380,9 @@ impl Response {
                             files: None,
                             commands: None,
                             muted: None,
+                            paused: None,
+                            drafts: None,
+                            clear: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

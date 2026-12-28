@@ -11,8 +11,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 type SessionOffers = Pick<
   SessionMeta,
   "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands"
+  | "next_compact" | "next_clear"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
   | "settings_about"
@@ -21,7 +22,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -48,26 +49,26 @@ export const SERVICE_RULES = {
   "delivery.steer": { scope: "session", reason: "While a turn accepts guidance, use the Steer button beside the message" },
   "composer.slash": { scope: "session", offer: "commands" },
   "composer.mention": { scope: "session", offer: "files" },
-  "composer.sendFirst": session,
+  "composer.sendFirst": { scope: "session", offer: "send_first" },
   "composer.checkpoint": session,
-  "composer.sendAndPause": session,
-  "composer.saveDraft": session,
-  "composer.drafts": session,
+  "composer.sendAndPause": { scope: "session", offer: "queue_control" },
+  "composer.saveDraft": { scope: "session", offer: "drafts" },
+  "composer.drafts": { scope: "session", offer: "drafts" },
   "composer.sideQuestion": session,
   "composer.activity": session,
   // Queue rows
   "queue.edit": { scope: "session", offer: "queue" },
   "queue.withdraw": { scope: "session", offer: "queue" },
   "queue.reorder": { scope: "session", offer: "queue" },
-  "queue.sendNow": session,
-  "queue.toDraft": session,
-  "queue.pause": session,
-  "queue.clear": session,
+  "queue.sendNow": { scope: "session", offer: "queue_control" },
+  "queue.toDraft": { scope: "session", offer: "drafts" },
+  "queue.pause": { scope: "session", offer: "queue_control" },
+  "queue.clear": { scope: "session", offer: "queue_control" },
   // The running session
-  "session.context": session,
   "session.tools": session,
-  "session.compact": session,
-  "session.clear": session,
+  "session.context": { scope: "session", offer: "context" },
+  "session.compact": { scope: "session", offer: "compact" },
+  "session.clear": { scope: "session", offer: "clear" },
   "session.reload": session,
   "session.fork": session,
   "session.signIn": session,
@@ -125,7 +126,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -141,6 +142,8 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   queue: (row) => row.next_queue !== undefined,
   files: (row) => row.next_files === true,
   commands: (row) => Array.isArray(row.next_commands),
+  compact: (row) => row.next_compact === true,
+  clear: (row) => row.next_clear === true,
 };
 
 /** Why the function is held, or undefined when it works. */
@@ -156,8 +159,11 @@ export function heldReason(
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.
-  if (rule.offer === "commands" && typeof offers?.next_commands === "string")
-    return offers.next_commands;
+  const why =
+    rule.offer === "commands" || rule.offer === "compact" || rule.offer === "clear"
+      ? offers?.[`next_${rule.offer}`]
+      : undefined;
+  if (typeof why === "string") return why;
   return rule.reason ?? SERVICE_LATER;
 }
 

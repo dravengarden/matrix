@@ -94,6 +94,21 @@ describe("in the page of the new service", () => {
     expect(commandHeld("composer.attach", "n-1", {})).toBe(SERVICE_LATER);
   });
 
+  test("compact and clear follow the row, or its reason", () => {
+    alone(true);
+    expect(heldReason("session.compact", "n-1", {})).toBe(SERVICE_LATER);
+    for (const [id, field] of [
+      ["prompt.compact", "next_compact"],
+      ["prompt.clear", "next_clear"],
+    ] as const) {
+      expect(commandHeld(id, "n-1", { [field]: true })).toBeUndefined();
+      expect(commandHeld(id, "n-1", { [field]: "Why" })).toBe("Why");
+    }
+    expect(heldReason("session.context", "n-1")).toBe(SERVICE_LATER);
+    offer({ context: true });
+    expect(heldReason("session.context", "n-1")).toBeUndefined();
+  });
+
   test("an offer for every session needs no row", () => {
     alone(true);
     offer({ rename: false });
@@ -108,6 +123,21 @@ describe("in the page of the new service", () => {
     expect(heldReason("session.hibernate", "n-1")).toBeUndefined();
     offer({ mute: true });
     expect(heldReason("session.mute", "n-1")).toBeUndefined();
+    offer({ queue_control: true });
+    for (const id of ["prompt.pauseQueue", "pending.queued.clear-all"])
+      expect(commandHeld(id, "n-1")).toBeUndefined();
+    expect(heldReason("queue.sendNow", "n-1")).toBeUndefined();
+    expect(heldDelivery("pause", "n-1")).toBeUndefined();
+    expect(heldDelivery("front", "n-1")).toBe(SERVICE_LATER);
+    offer({ send_first: true });
+    expect(heldDelivery("front", "n-1")).toBeUndefined();
+    expect(heldReason("queue.toDraft", "n-1")).toBe(SERVICE_LATER);
+    offer({ drafts: true });
+    expect(heldReason("queue.toDraft", "n-1")).toBeUndefined();
+    expect(heldDelivery("save_draft", "n-1")).toBeUndefined();
+    for (const id of ["composer.savePending", "prompt.focusDrafts"])
+      expect(commandHeld(id, "n-1")).toBeUndefined();
+    expect(heldReason("page.drafts")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

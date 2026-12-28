@@ -1,3 +1,4 @@
+import { savedDrafts } from "../service/savedDrafts";
 import { desktopTopBarTimelineSlice, sameDesktopTopBarTimelineSlice } from "./desktopTopBarTimelineSlice";
 import type { ConfigOption, SessionMeta } from "../protocol";
 import { sameComposerSheetSession } from "../composerSessionSlice";
@@ -50,7 +51,7 @@ export function useDesktopSessionsLoaded(): boolean {
 
 export function useDesktopPromptRailCounts(sessionId: string): { queued: number; drafts: number } {
   const queued = useStoreSelector((state) => (state.queues.get(sessionId) ?? NO_MESSAGES).length);
-  const drafts = useStoreSelector((state) => (state.drafts.get(sessionId) ?? NO_MESSAGES).length);
+  const drafts = useStoreSelector((state) => savedDrafts(sessionId, state.drafts.get(sessionId) ?? []).length);
   return { queued, drafts };
 }
 

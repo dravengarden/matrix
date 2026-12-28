@@ -11,6 +11,14 @@ pub(crate) struct Offers {
     pub mute: bool,
     pub rename: bool,
     pub trash: bool,
+    /// Send one queued prompt now, pause and clear the queue.
+    pub queue_control: bool,
+    /// A new prompt before the waiting ones.
+    pub send_first: bool,
+    /// Texts a person keeps with the session for every device.
+    pub drafts: bool,
+    /// The next worker starts a new conversation.
+    pub clear: bool,
     /// The commands a worker names.
     pub commands: bool,
     pub usage: bool,
@@ -131,7 +139,7 @@ impl Joined {
     }
 
     /// Also a session created by another one: it has no person of its own.
-    fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
+    pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
         let reg = self.registration(session)?;
         ensure!(
             caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in()),
@@ -314,7 +322,7 @@ impl Joined {
     }
 
     /// Refuses what the end of the worker could interrupt or leave unclear.
-    fn check_rest(&self, tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<()> {
+    pub(super) fn check_rest(&self, tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<()> {
         let v = machine::view(tx, s)?.filter(|v| !v.exited);
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_cursor WHERE session=? AND active IS NOT NULL)",

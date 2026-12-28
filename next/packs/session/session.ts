@@ -140,7 +140,12 @@ function advance(
     return change(s, reasons[r.code]);
   return apply(s, r);
 }
-function submit(ctx: Context, s: S.T_State, prompt: S.T_Submission): Result {
+function submit(
+  ctx: Context,
+  s: S.T_State,
+  prompt: S.T_Submission,
+  front = false,
+): Result {
   if (s.prompts.some((p) => p.id === prompt.id))
     return decline(s, "Prompt ID already used.");
   if (prompt.text.trim() === "") return decline(s, "A prompt needs text.");
@@ -159,7 +164,19 @@ function submit(ctx: Context, s: S.T_State, prompt: S.T_Submission): Result {
   const r = decide(ctx, next, { operation: "submit", item: prompt.id });
   if (r instanceof S.Refusal) return r;
   if (r.code !== "accepted") return decline(s, reasons[r.code]);
-  const accepted = apply(next, r);
+  const { queue } = r.state;
+  const accepted = apply(
+    next,
+    front && queue.includes(prompt.id)
+      ? {
+          ...r,
+          state: {
+            ...r.state,
+            queue: [prompt.id, ...queue.filter((id) => id !== prompt.id)],
+          },
+        }
+      : r,
+  );
   // Control and terminal events must still fit at the intake boundary.
   if (
     !(accepted instanceof S.Refusal) &&
@@ -276,7 +293,7 @@ function startWorker(ctx: Context, s: S.T_State, c: S.T_RestartGate): Result {
 
 // Resume only inside this proposal. A denied start keeps the original hold.
 function afterIdle(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
-  const queued = submit(ctx, s, c.prompt);
+  const queued = submit(ctx, s, c.prompt, c.front);
   if (
     queued instanceof S.Refusal ||
     queued.declined === true ||
@@ -324,9 +341,7 @@ function afterStop(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
     );
   if (
     choice !== undefined &&
-    (queue.length === 0 ||
-      choice.prompts.length !== queue.length ||
-      queue.some((id, i) => choice.prompts[i] !== id))
+    (queue.length === 0 || !same(choice.prompts, queue))
   )
     return decline(s, "The queue changed. Review it again.");
   // Submit while still stopped. If either decision fails, publish neither.
@@ -338,7 +353,7 @@ function afterStop(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
           cursor: { ...s.cursor, queue: [] },
         }
       : s;
-  const queued = submit(ctx, base, c.prompt);
+  const queued = submit(ctx, base, c.prompt, c.front);
   if (queued instanceof S.Refusal) return queued;
   if (queued.declined === true) return decline(s, queued.reason);
   const resumed = advance(
@@ -348,6 +363,29 @@ function afterStop(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
   );
   if (resumed instanceof S.Refusal) return resumed;
   return resumed.declined === true ? decline(s, resumed.reason) : resumed;
+}
+
+const same = (a: readonly string[], b: readonly string[]) =>
+  a.length === b.length && a.every((id, i) => b[i] === id);
+
+// A person takes one prompt out of its turn. A running turn is never cut:
+// the prompt then goes first behind it.
+function sendNow(ctx: Context, s: S.T_State, c: S.T_SendNow): Result {
+  if (c.by !== "person") return decline(s, "Only a person can edit the queue.");
+  const { queue, phase, stop_id, stopped, missing_until } = s.cursor;
+  if (!queue.includes(c.prompt)) return decline(s, "Prompt is no longer queued.");
+  if (phase === "uncertain") return decline(s, reasons.uncertain);
+  if (missing_until !== 0) return decline(s, reasons.gap);
+  if (stop_id !== undefined || (stopped && phase !== "ready" && phase !== "cold"))
+    return decline(s, "Wait for the previous turn to stop.");
+  const first = {
+    ...s,
+    cursor: { ...s.cursor, queue: [c.prompt, ...queue.filter((id) => id !== c.prompt)] },
+  };
+  // The service follows a cold session with Resume and Start in one decision.
+  return phase === "ready"
+    ? advance(ctx, { ...first, normal_idle: false, paused_by_stop: false }, { operation: "resume" })
+    : change(first, "Prompt goes first.");
 }
 
 export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
@@ -361,7 +399,7 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
         return decline(s, "Worker changed during hibernation.");
       // Queue through the usual core limits without dispatching to a worker
       // whose final state is unknown. Preserve the person's Stop decision.
-      const queued = submit(ctx, { ...s, cursor: { ...s.cursor, stopped: true } }, c.prompt);
+      const queued = submit(ctx, { ...s, cursor: { ...s.cursor, stopped: true } }, c.prompt, c.front);
       if (queued instanceof S.Refusal || queued.declined === true) return queued;
       return change({ ...queued.state, cursor: { ...queued.state.cursor, stopped: s.cursor.stopped } },
         "Waiting for worker hibernation evidence.");
@@ -398,8 +436,7 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
       const queue = s.cursor.queue;
       if (c.tag === "reorder") {
         if (
-          c.expected.length !== queue.length ||
-          c.expected.some((id, i) => queue[i] !== id) ||
+          !same(c.expected, queue) ||
           c.prompts.length !== queue.length ||
           new Set(c.prompts).size !== queue.length ||
           c.prompts.some((id) => !queue.includes(id))
@@ -419,6 +456,17 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
         cursor: { ...s.cursor, queue: queue.filter((id) => id !== c.prompt) },
       }, "Prompt withdrawn.");
     }
+    case "send_now":
+      return sendNow(ctx, s, c);
+    case "clear":
+      if (c.by !== "person") return decline(s, "Only a person can edit the queue.");
+      if (c.expected.length === 0 || !same(c.expected, s.cursor.queue))
+        return decline(s, "The queue changed. Review it again.");
+      return change({
+        ...s,
+        prompts: s.prompts.filter((p) => !c.expected.includes(p.id)),
+        cursor: { ...s.cursor, queue: [] },
+      }, "Queue cleared.");
     case "stop":
       return c.prompt === s.cursor.current
         ? advance(ctx, s, { operation: "stop" })

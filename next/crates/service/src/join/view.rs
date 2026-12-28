@@ -174,6 +174,9 @@ impl Joined {
             files: None,
             commands: None,
             muted: None,
+            paused: None,
+            drafts: None,
+            clear: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -368,16 +371,10 @@ impl Joined {
         for (position, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
-            let Some(text) = data["first"]["text"]
-                .as_str()
-                .or_else(|| data["prompt"]["text"].as_str())
+            let Some(uploads::More { text, content }) = self.prompt_body(session, &id, &data)?
             else {
                 continue;
             };
-            let more = self.more(session, &id, text)?;
-            let text =
-                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
-            let content = more.and_then(|m| m.content);
             let steers = self.steers(session, op)?;
             let size = serde_json::to_vec(&(&text, &content, &steers))?.len();
             if size > budget && !items.is_empty() {
@@ -394,7 +391,12 @@ impl Joined {
                 None
             };
             if dropped {
+                let moved = self
+                    .db
+                    .read_with(|tx| drafts::holds(tx, session, op))?
+                    .then_some(true);
                 items.push(Entry {
+                    moved,
                     content,
                     origin,
                     steers: None,
@@ -402,7 +404,12 @@ impl Joined {
                     text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: "Removed from the queue by a person.".into(),
+                        reason: if moved.is_some() {
+                            "Moved to drafts by a person."
+                        } else {
+                            "Removed from the queue by a person."
+                        }
+                        .into(),
                     }),
                 });
                 continue;
@@ -414,6 +421,12 @@ impl Joined {
                 status = Status::Held(reason.clone());
             }
             let mut visible = match (&summary.start, &status) {
+                (_, Status::Waiting) if summary.paused.is_some() => {
+                    waiting(Wait::Unavailable(Unavailable {
+                        tag: UnavailableTag::Unavailable,
+                        reason: "the queue is paused".into(),
+                    }))
+                }
                 (Start::Refused(r), Status::Waiting) => Visible::Kept(Kept {
                     tag: KeptTag::Kept,
                     reason: r.reason.clone(),
@@ -450,6 +463,7 @@ impl Joined {
                 });
             }
             items.push(Entry {
+                moved: None,
                 content,
                 origin,
                 steers,
@@ -458,7 +472,10 @@ impl Joined {
                 state: visible,
             });
         }
-        let stopped_queue = if state["paused_by_stop"] == true && state["cursor"]["stopped"] == true
+        // A pause holds everything, so the Stop asks for no decision yet.
+        let stopped_queue = if summary.paused.is_none()
+            && state["paused_by_stop"] == true
+            && state["cursor"]["stopped"] == true
         {
             Some(QueueView {
                 prompts: serde_json::from_value(state["cursor"]["queue"].clone())?,
@@ -525,10 +542,10 @@ impl Joined {
 
     pub(super) fn check_action(&self, session: &str, r: &Request) -> Result<()> {
         match r {
-            Request::Withdraw(_) | Request::Reorder(_) => return Ok(()),
+            Request::Withdraw(_) | Request::Reorder(_) | Request::Clear(_) => return Ok(()),
             Request::Replace(x) => return self.check_prompt(session, &x.text),
             Request::Prompt(x) => return self.check_prompt(session, &x.text),
-            Request::Resume(_) => {
+            Request::Resume(_) | Request::SendNow(_) => {
                 ensure!(
                     !self.db.read_with(|tx| Ok(
                         machine::view(tx, session)?.is_some_and(|v| v.crashed && !v.exited)
@@ -611,6 +628,7 @@ impl Joined {
             Request::ListSessions(q) => {
                 return self.listing(owner, q.after.as_ref().map_or(0, |c| c.position));
             }
+            Request::Drafts(q) => return self.drafts(owner, q),
             Request::ReadReply(h) => &h.session,
             Request::History(h) => &h.session,
             Request::Lookup(h) => &h.session,
@@ -669,7 +687,10 @@ impl Joined {
                     && let a::Input::Message(m) = item.input
                 {
                     let body: Value = serde_json::from_str(&m.payload)?;
-                    if matches!(body["tag"].as_str(), Some("replace" | "withdraw")) {
+                    if matches!(
+                        body["tag"].as_str(),
+                        Some("replace" | "withdraw" | "send_now")
+                    ) {
                         target = command(body["prompt"].as_str().context("missing prompt")?);
                     }
                 }

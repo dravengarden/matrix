@@ -28,6 +28,9 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+mod clearing;
+mod drafts;
+mod pausing;
 mod queue;
 mod recovery;
 mod reply;
@@ -157,6 +160,7 @@ fn command(id: &str) -> String {
 #[derive(Clone)]
 struct Intake {
     more: Option<uploads::More>,
+    draft: Option<DraftMark>,
     answer: Option<String>,
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
@@ -399,7 +403,11 @@ impl Joined {
         }
         let editing = matches!(
             request,
-            Request::Withdraw(_) | Request::Replace(_) | Request::Reorder(_)
+            Request::Withdraw(_)
+                | Request::Replace(_)
+                | Request::Reorder(_)
+                | Request::SendNow(_)
+                | Request::Clear(_)
         );
         ensure!(!editing || caller.signed_in(), "person required");
         let reg = registration
@@ -423,7 +431,11 @@ impl Joined {
             .context("unknown session")?;
         if matches!(
             request,
-            Request::Create(_) | Request::Prompt(_) | Request::Resume(_) | Request::Approve(_)
+            Request::Create(_)
+                | Request::Prompt(_)
+                | Request::Resume(_)
+                | Request::SendNow(_)
+                | Request::Approve(_)
         ) {
             ensure!(
                 caller.signed_in() || !self.person_only(&reg.provider, Some(&reg.digest)),
@@ -432,12 +444,19 @@ impl Joined {
             self.check_provider(reg)?;
         }
         self.check_command(reg, request)?;
+        ensure!(
+            !matches!(request, Request::SendNow(_) | Request::Clear(_))
+                || self.offers.queue_control
+                || self.db.item(&key(session), &command(op))?.is_some(),
+            "not accepted: queue control is not available"
+        );
         let by = caller.sender();
         let more = self.prepare_more(&caller, request)?;
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;
         let submit =
             |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
         let mut restart = None;
+        let repeated = self.db.item(&key(session), &command(op))?.is_some();
         let message = match request {
             Request::Create(c) => {
                 ensure!(
@@ -463,6 +482,19 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if c.front == Some(true) {
+                    ensure!(by == "person", "person required");
+                    ensure!(
+                        self.offers.send_first
+                            || self.db.item(&key(session), &command(op))?.is_some(),
+                        "not accepted: sending first is not available"
+                    );
+                    body["front"] = json!(true);
+                }
+                if c.draft.is_some() {
+                    ensure!(by == "person", "person required");
+                    ensure!(self.offers.drafts || repeated, drafts::OFF);
+                }
                 if let Some(choice) = &c.after_stop {
                     ensure!(by == "person", "person required");
                     body["after_stop"] = json!(choice);
@@ -476,7 +508,18 @@ impl Joined {
                         old.get("start").cloned()
                     } else {
                         self.check_login(session, reg)?;
-                        if caller.signed_in() && notice.is_none() && self.rested(session)? {
+                        ensure!(
+                            !self.db.read_with(|tx| clearing::waits(tx, session))?
+                                || self.latest(session)?.1["cursor"]["stopped"] != true,
+                            clearing::WAIT
+                        );
+                        if self
+                            .db
+                            .read_with(|tx| pausing::mark(tx, session))?
+                            .is_some()
+                        {
+                            None
+                        } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));
                             restart.as_ref().map(|r| r.gate().clone())
                         } else if let Some(epoch) =
@@ -513,11 +556,23 @@ impl Joined {
                 }
                 body
             }
-            Request::Withdraw(c) => json!({"tag":"withdraw","by":by,"prompt":c.prompt}),
+            Request::Withdraw(c) => {
+                ensure!(
+                    c.to_draft != Some(true) || self.offers.drafts || repeated,
+                    drafts::OFF
+                );
+                json!({"tag":"withdraw","by":by,"prompt":c.prompt})
+            }
             Request::Replace(c) => json!({"tag":"replace","by":by,"prompt":c.prompt,"text":c.text}),
             Request::Reorder(c) => {
                 json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
             }
+            Request::SendNow(c) => {
+                let (body, cold) = self.send_now(reg, c)?;
+                restart = cold;
+                body
+            }
+            Request::Clear(c) => json!({"tag":"clear","by":by,"expected":c.expected}),
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
@@ -541,6 +596,10 @@ impl Joined {
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
             more,
+            draft: match request {
+                Request::Prompt(c) => c.draft.clone(),
+                _ => None,
+            },
             answer: match request {
                 Request::Approve(c) => c.answer.clone(),
                 _ => None,
@@ -549,7 +608,8 @@ impl Joined {
             notice,
             initial,
             limited,
-            edit: editing.then(|| request.clone()),
+            // A cold start is several decisions, each checked by its own rules.
+            edit: (editing && restart.is_none()).then(|| request.clone()),
             restart,
             input: a::Input::Message(a::Message {
                 tag: a::MessageTag::Message,
@@ -590,6 +650,8 @@ impl Joined {
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
             ensure!(result != a::Commit::Stale, CHANGED);
+        } else {
+            self.check_draft_receipt(request)?;
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -692,6 +754,14 @@ impl Joined {
                 Ok(None) => self.accept(owner, &request).await,
                 Err(e) => Err(e),
             }
+        } else if let Request::ClearConversation(q) = &request {
+            self.clear_conversation(&owner, q)
+        } else if let Request::SaveDraft(q) = &request {
+            self.save_draft(&owner, q, &request)
+        } else if let Request::DropDraft(q) = &request {
+            self.drop_draft(&owner, q)
+        } else if let Request::Pause(q) = &request {
+            self.pause(&owner, q).await
         } else if let Request::Trash(q) = &request {
             self.trash(&owner, q)
         } else if let Request::Restore(q) = &request {

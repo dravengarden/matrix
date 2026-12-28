@@ -41,7 +41,7 @@ pub(super) fn absent(
     Ok(())
 }
 pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
-    let waiting = unconfirmed(tx, s)?.is_some();
+    let waiting = unconfirmed(tx, s)?.is_some() || clearing::waits(tx, s)?;
     Ok(tx.query_row("SELECT epoch FROM service_runs r WHERE session=? AND
         (? OR EXISTS(SELECT 1 FROM service_idle_queue q WHERE q.session=r.session AND q.epoch=r.epoch))",
         (s,waiting),|r|r.get(0)).optional()?)
@@ -71,7 +71,10 @@ impl Joined {
         }
         let Some(cold) =
             self.db.read_with(|tx| {
-                if unconfirmed(tx, s)?.is_some() {
+                if unconfirmed(tx, s)?.is_some()
+                    || clearing::waits(tx, s)?
+                    || pausing::mark(tx, s)?.is_some()
+                {
                     return Ok(None);
                 }
                 let Some(v) = machine::view(tx, s)? else {
@@ -124,6 +127,7 @@ impl Joined {
         // Slash is outside the user operation alphabet. The actor revision
         // and epoch check make a stale wake harmless after an edit or restart.
         let i = Intake {
+            draft: None,
             more: None,
             answer: None,
             call: None,

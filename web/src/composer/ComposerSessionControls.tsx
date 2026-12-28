@@ -475,11 +475,13 @@ function useSessionControlsModel({ sessionId, status }: { sessionId: string; sta
         timelineState.availableCommands,
         session?.provider_version,
         session?.provider_generation_digest,
+        session?.next_compact,
       ),
     [
       session?.provider,
       session?.provider_version,
       session?.provider_generation_digest,
+      session?.next_compact,
       timelineState.availableCommands,
     ],
   );

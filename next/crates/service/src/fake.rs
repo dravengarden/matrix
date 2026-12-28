@@ -334,6 +334,9 @@ impl Session {
             options: None,
             mode: None,
             trashed_ms: None,
+            paused: None,
+            drafts: None,
+            clear: None,
             files: None,
             commands: None,
             muted: None,
@@ -433,6 +436,7 @@ impl Session {
                 },
             };
             items.push(Entry {
+                moved: None,
                 content: None,
                 origin: None,
                 steers: None,
@@ -518,6 +522,7 @@ impl Memory {
             }
             Request::Info(Info { session, .. }) => return Err(missing(session)),
             Request::ReadReply(x) => return Err(missing(&x.session)),
+            Request::Drafts(x) => return Err(missing(&x.session)),
             Request::History(x) => &x.session,
             Request::Reasons(x) => &x.session,
             _ => unreachable!("mutation"),
@@ -611,6 +616,12 @@ impl Memory {
                 });
             }
             Request::EndAnyway(_)
+            | Request::ClearConversation(_)
+            | Request::SaveDraft(_)
+            | Request::DropDraft(_)
+            | Request::SendNow(_)
+            | Request::Clear(_)
+            | Request::Pause(_)
             | Request::Steer(_)
             | Request::EndWorker(_)
             | Request::Dismiss(_)

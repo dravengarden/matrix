@@ -50,7 +50,8 @@ impl Joined {
                 .unwrap_or_default()
         };
         // They end at once, those in Trash also with waiting prompts or after a stop.
-        let leaving = self.leaving_workers().unwrap_or_default();
+        let mut leaving = self.leaving_workers().unwrap_or_default();
+        leaving.extend(self.clearing_workers().unwrap_or_default());
         if self.idle_delay.is_none() && owners.is_empty() && leaving.is_empty() {
             return;
         }
@@ -151,7 +152,7 @@ impl Joined {
             // A future lookup timer is not queued work. Any due input,
             // concurrent command or unprocessed frame invalidates this choice.
             let p = transcript::Stream::new(s, w)?.position(tx)?;
-            ensure!(!leaving || manage::leaving(tx, s)?, "wanted again");
+            ensure!(!leaving || manage::leaving(tx, s)? || clearing::waits(tx, s)?, "wanted again");
             ensure!(
                 p.through == v.position
                     && p.observed == v.position

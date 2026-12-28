@@ -175,6 +175,47 @@ queue even if the Machine has yet to acknowledge it. Before returning
 to a release without queue editing, finish or withdraw pending replacements
 and resolve outstanding writes. Earlier releases read the original text.
 
+The optional top-level `queue_control` flag defaults to false and is
+reported by `GET /v1/projects`. It adds three commands of a signed-in
+person. `send_now` puts one prompt before the others. A ready worker
+gets it at once, a running turn is never cut, and a cold session starts its
+worker for it. `clear` takes the observed order in `expected` and keeps every
+text as `kept`. `pause` with `paused` true holds the queue after the running
+turn, false lets it go on, and so does `resume`. A paused session has
+`paused` in its summary. New prompts wait too, call notices stay owed and a
+question of the running turn can still be answered. A prompt sent now goes in
+spite of the pause. When it leaves others behind which a stop had held, these
+stay paused. `--check-call-rollback` names paused sessions, because an
+earlier release would send what waits in them.
+
+The optional top-level `send_first` flag defaults to false. A person's
+`prompt` with `front` true then goes before the waiting ones. It cuts no turn
+and passes no pause.
+
+The optional top-level `drafts` flag defaults to false. A person can then keep
+up to 100 texts with a session: `save_draft` stores a new one, or replaces the
+one named with its revision. `drop_draft` deletes one. A `withdraw` with
+`to_draft` moves a waiting prompt to the drafts, and a `prompt` that names a
+draft takes it away, each in the write of its own receipt. A revision another
+device already changed is refused. `drafts` lists them, for persons only. An
+earlier release leaves the table alone and shows a moved prompt as kept.
+
+The optional top-level `clear_conversation` flag defaults to false. A person
+can then use `clear_conversation` on an idle Codex session whose worker may
+hibernate. Codex has no command for this. The worker ends as in hibernation
+and the next prompt starts a new conversation in the same workspace. From the
+receipt on nothing reaches the old worker, and prompts sent meanwhile wait.
+The transcript gets one marker, and pages show nothing from before it. The
+older rows stay in the ledger. `--check-call-rollback` names a session until
+the old worker has ended, because an earlier release would continue its
+conversation.
+
+The optional top-level `context` and `compact` flags default to false and only
+offer functions of the page. `context` shows the last figures a worker
+reported. After a compaction they are marked as old until its next report.
+`compact` sends the worker's own `/compact` as an ordinary prompt and needs
+`slash_commands`.
+
 ## Access modes
 
 The optional top-level `access_modes` flag defaults to false. When enabled,

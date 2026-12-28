@@ -1,6 +1,6 @@
 // What a person does with a session as a whole. The service keeps the receipt with
 // the change, so asking again under the same operation never changes it twice.
-import { record, type T_Request, type T_SessionInfo } from "../crates/service/contract.generated.ts";
+import { record, type T_SessionInfo } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -21,12 +21,16 @@ export interface Mute {
   readonly kind: "mute";
   readonly muted: boolean;
 }
-export type Change = Rename | Trash | Mute | Resume;
+/** The next message starts a new conversation in the same place. */
+export interface Clear {
+  readonly kind: "clear_conversation";
+}
+export type Change = Rename | Trash | Mute | Resume | Clear;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
 }
-const NAMES = ["info", "hibernate", "mute", "rename", "trash"] as const satisfies readonly T_Request["tag"][];
+const NAMES = ["info", "mute", "hibernate", "rename", "trash", "queue_control", "send_first", "drafts", "context"] as const;
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {

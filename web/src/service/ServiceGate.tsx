@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type ReactNode } from "react";
 import type { SessionMeta } from "../protocol";
 import { HeldControl } from "../ui/tooltip/heldControl";
 import { heldReason, type ServiceFunction } from "./serviceFunctions";
+export { useSessionMeta } from "./sessionOffers";
 
 export const CONTROLS =
   "button, a[href], input, select, textarea, [role='button'], [role='menuitem'], [role='tab'], [role='switch'], [role='checkbox'], [role='combobox'], [contenteditable='true']";

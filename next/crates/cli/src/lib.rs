@@ -138,6 +138,8 @@ impl From<Action> for Request {
                 content: None,
                 tag: PromptTag::Prompt,
                 after_stop: None,
+                front: None,
+                draft: None,
                 operation,
                 session,
                 text,

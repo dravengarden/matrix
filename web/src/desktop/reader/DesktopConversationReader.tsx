@@ -1,4 +1,4 @@
-import { ServiceGate } from "../../service/ServiceGate";
+import { ServiceGate, useSessionMeta } from "../../service/ServiceGate";
 import { heldReason, type ServiceFunction } from "../../service/serviceFunctions";
 import { DesktopBtwButton, DesktopBtwPanel } from "../../btw/DesktopBtwPanel";
 import {
@@ -409,6 +409,7 @@ function ContextManagementControls({
   inScope: boolean;
 }) {
   const compact = lifecycle?.compact;
+  const row = useSessionMeta(sessionId);
   const percent = compactContextPercent(compact);
   return (
     <Box
@@ -425,7 +426,7 @@ function ContextManagementControls({
         maxWidth: "100%",
       }}
     >
-      <ServiceGate fn="session.compact" session={sessionId}>
+      <ServiceGate fn="session.compact" session={sessionId} offers={row}>
       <Box data-dock-action="compact" sx={{ display: "flex" }}>
         <DockAction
           icon={
@@ -457,7 +458,7 @@ function ContextManagementControls({
         />
       </Box>
       </ServiceGate>
-      <ServiceGate fn="session.clear" session={sessionId}>
+      <ServiceGate fn="session.clear" session={sessionId} offers={row}>
       <Box data-dock-action="clear" sx={{ display: "flex" }}>
         <DockAction
           icon={<CleaningServicesOutlined />}

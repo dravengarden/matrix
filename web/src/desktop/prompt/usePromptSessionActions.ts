@@ -158,6 +158,7 @@ export function usePromptSessionActions(
       timeline.availableCommands,
       session?.provider_version,
       session?.provider_generation_digest,
+      session?.next_compact,
     );
   const compact = resolve("compact");
   const clear = resolve("clear");
