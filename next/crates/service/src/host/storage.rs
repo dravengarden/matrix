@@ -364,6 +364,9 @@ fn choices(
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
     let agent_settings = agents::settings(cfg, routes);
+    if cfg.tools_enabled() {
+        list["session_tools"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }

@@ -6,6 +6,7 @@ use rusqlite::{OptionalExtension, Transaction};
 use serde_json::{Value, json};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    super::session_tools::install(tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_agent_defaults(
       owner TEXT NOT NULL,provider TEXT NOT NULL,policy BLOB NOT NULL,PRIMARY KEY(owner,provider)) STRICT;
       CREATE TABLE IF NOT EXISTS service_agent_budget(
@@ -104,7 +105,8 @@ pub(super) fn admit(
     target: &str,
     open: u32,
 ) -> Result<()> {
-    let settings = effective(tx, owner, provider, open)?;
+    let mut settings = effective(tx, owner, provider, open)?;
+    super::session_tools::narrow(tx, caller, provider, &mut settings["calls"])?;
     let calls = &settings["calls"];
     ensure!(
         supported(provider)
@@ -152,10 +154,13 @@ impl super::Joined {
             let super::Principal::Person(owner) = reg.owner else {
                 return Ok(None);
             };
-            Ok(read(tx, &owner, &reg.provider)?
-                .settings
-                .filter(|s| s.enabled && s.preferred != "auto")
-                .map(|s| s.preferred))
+            let mut settings = effective(tx, &owner, &reg.provider, 1)?;
+            super::session_tools::narrow(tx, session, &reg.provider, &mut settings["calls"])?;
+            let c = &settings["calls"];
+            Ok(c["default"]
+                .as_str()
+                .filter(|s| c["enabled"] == true && *s != "auto")
+                .map(str::to_owned))
         })
     }
 }
@@ -190,6 +195,9 @@ mod tests {
         tx.execute("INSERT INTO agent_calls VALUES('s','open')", [])?;
         assert!(ask("antigravity").is_err());
         tx.execute("UPDATE agent_calls SET state='finished'", [])?;
+        tx.execute("INSERT INTO service_session_tools VALUES(?,?)",("s",json!({"session":"s","provider":"codex","base":1,"revision":1,"rules":{"enabled":false}}).to_string()))?;
+        assert!(ask("antigravity").is_err());
+        tx.execute("DELETE FROM service_session_tools", [])?;
         for _ in 0..4 {
             ask("antigravity")?
         }

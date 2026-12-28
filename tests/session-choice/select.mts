@@ -364,6 +364,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
       ...(id ? { login:{request_id:id,state:"sent",generation:1,verification_url:"https://auth.openai.com/codex/device",user_code:"TEST-ONLY",expires_at_ms:Date.now()+60000}} : {})});
   }
+  if (offers.has("session_tools") && path === "/v1/session-tools") {
+    const cmd:unknown=JSON.parse(body); assert(record(cmd));
+    if(record(cmd["change"])) { commands.push(cmd); return json({...cmd["change"],revision:1}); }
+    return json({session:cmd["session"],provider:"codex",base:0,revision:0});
+  }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
   if (path === "/v1/projects")
     return json({
@@ -377,6 +382,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...later(),
         },
       ],
+      ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
@@ -633,6 +639,14 @@ const cases: Readonly<
     await page.reload();
     await reading.waitFor();
     assert.equal(prompts().length, 1);
+  },
+  async sessionTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools"]);
+    await settings(page,phone);
+    const toggle=page.locator("[data-session-tools] input[aria-label='Allow agent calls']").filter({visible:true}).first();
+    await toggle.click({force:true});
+    await until("session policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
   },
   async sessionLogin(context, url, phone) {
     const page = await opened(context,url,phone,["session_login"]);

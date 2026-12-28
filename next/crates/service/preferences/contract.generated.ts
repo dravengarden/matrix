@@ -156,3 +156,59 @@ export function decodeProviders(raw: unknown): T_Providers | Refusal {
   }
   return values;
 }
+
+export type T_SessionPolicy = { readonly session: T_Id; readonly provider: T_Id; readonly base: T_Count; readonly revision: T_Count; readonly rules?: T_SessionRules };
+
+export function decodeSessionPolicy(raw: unknown): T_SessionPolicy | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "provider", "base", "revision", "rules"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
+  const v_provider = decodeId(raw["provider"]);
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  if (!Object.hasOwn(raw, "base")) return new Refusal("base", "required");
+  const v_base = decodeCount(raw["base"]);
+  if (v_base instanceof Refusal) return v_base.at("base");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  const v_rules = Object.hasOwn(raw, "rules") ? decodeSessionRules(raw["rules"]) : undefined;
+  if (v_rules instanceof Refusal) return v_rules.at("rules");
+  return { session: v_session, provider: v_provider, base: v_base, revision: v_revision, ...(v_rules === undefined ? {} : { rules: v_rules }) };
+}
+
+export type T_SessionRules = { readonly enabled?: T_Flag; readonly self_calls?: T_Flag; readonly targets?: T_Providers; readonly preferred?: T_Id; readonly per_turn?: T_Count };
+
+export function decodeSessionRules(raw: unknown): T_SessionRules | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["enabled", "self_calls", "targets", "preferred", "per_turn"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_enabled = Object.hasOwn(raw, "enabled") ? decodeFlag(raw["enabled"]) : undefined;
+  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
+  const v_self_calls = Object.hasOwn(raw, "self_calls") ? decodeFlag(raw["self_calls"]) : undefined;
+  if (v_self_calls instanceof Refusal) return v_self_calls.at("self_calls");
+  const v_targets = Object.hasOwn(raw, "targets") ? decodeProviders(raw["targets"]) : undefined;
+  if (v_targets instanceof Refusal) return v_targets.at("targets");
+  const v_preferred = Object.hasOwn(raw, "preferred") ? decodeId(raw["preferred"]) : undefined;
+  if (v_preferred instanceof Refusal) return v_preferred.at("preferred");
+  const v_per_turn = Object.hasOwn(raw, "per_turn") ? decodeCount(raw["per_turn"]) : undefined;
+  if (v_per_turn instanceof Refusal) return v_per_turn.at("per_turn");
+  return { ...(v_enabled === undefined ? {} : { enabled: v_enabled }), ...(v_self_calls === undefined ? {} : { self_calls: v_self_calls }), ...(v_targets === undefined ? {} : { targets: v_targets }), ...(v_preferred === undefined ? {} : { preferred: v_preferred }), ...(v_per_turn === undefined ? {} : { per_turn: v_per_turn }) };
+}
+
+export type T_ToolRead = { readonly session: T_Id; readonly change?: T_SessionPolicy };
+
+export function decodeToolRead(raw: unknown): T_ToolRead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "change"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  const v_change = Object.hasOwn(raw, "change") ? decodeSessionPolicy(raw["change"]) : undefined;
+  if (v_change instanceof Refusal) return v_change.at("change");
+  return { session: v_session, ...(v_change === undefined ? {} : { change: v_change }) };
+}

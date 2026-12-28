@@ -98,6 +98,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_login: bool,
     #[serde(default)]
+    pub(super) session_tools: bool,
+    #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
     pub(super) settings_usage: bool,
@@ -487,5 +489,14 @@ impl Plugin {
         );
         self.load(catalog, directory, approved, Some(old.digest()))
             .await
+    }
+}
+impl Config {
+    pub(super) fn tools_enabled(&self) -> bool {
+        self.session_tools
+            && self.settings_agents
+            && self
+                .agent_calls
+                .is_some_and(|p| p.mode != super::calls::Mode::List && p.limits.open > 0)
     }
 }

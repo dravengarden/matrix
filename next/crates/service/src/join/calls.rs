@@ -90,6 +90,10 @@ impl Record {
             ensure!(tx.execute("UPDATE agent_calls SET cancel_operation=?,cancel_digest=? WHERE caller=? AND call=? AND child=? AND state='open' AND cancel_operation IS NULL",(&self.operation,&self.input_digest,caller,id,child))?==1,"call is not running");
             return Ok(());
         }
+        ensure!(
+            self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
+            "session tools require owner defaults"
+        );
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
         }

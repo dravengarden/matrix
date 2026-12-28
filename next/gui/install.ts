@@ -1,3 +1,4 @@
+import { SessionTools } from "./sessionTools.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
@@ -88,6 +89,7 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  sessionTools = new SessionTools();
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
@@ -422,12 +424,15 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   );
 }
 
+let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
   const allowLinks = !migrating && linksOffered(choice);
+  if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
+    return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
   switch (await inspect(req.clone(), allowLinks)) {

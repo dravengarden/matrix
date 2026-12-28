@@ -16,6 +16,7 @@ type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
   | "session_login"
+  | "session_tools"
   | "create_context"
   | "settings_about"
   | "settings_agents"
@@ -67,7 +68,7 @@ export const SERVICE_RULES = {
   "queue.pause": { scope: "session", offer: "queue_control" },
   "queue.clear": { scope: "session", offer: "queue_control" },
   // The running session
-  "session.tools": session,
+  "session.tools": { scope: "session", offer: "session_tools" },
   "session.context": { scope: "session", offer: "context" },
   "session.compact": { scope: "session", offer: "compact" },
   "session.clear": { scope: "session", offer: "clear" },
@@ -156,6 +157,7 @@ export function newServiceOnly(): boolean {
 
 function isPageOffer(key: Offer): key is PageOffer {
   if (key === "session_login") return true;
+  if (key === "session_tools") return true;
   if (key === "create_context") return true;
   return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
