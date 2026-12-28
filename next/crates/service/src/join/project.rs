@@ -101,7 +101,7 @@ impl Joined {
                 [s],
                 |r| r.get::<_, bool>(0)
             )?,
-            "reserved worktree name"
+            "not accepted: session name unavailable"
         );
         if let Some(name) = reg.project() {
             let p = self
@@ -342,7 +342,7 @@ impl Joined {
                 None
             }
             ("retry", None) => None,
-            _ => bail!("wrong worktree decision"),
+            _ => bail!("not accepted: that checkout choice is unavailable"),
         };
         ensure!(tx.execute("UPDATE service_projects SET cwd=?, failure=NULL WHERE session=? AND cwd IS NULL AND failure IS NOT NULL",(cwd,s))?==1,"worktree changed");
         Ok(())

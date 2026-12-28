@@ -961,7 +961,6 @@ impl Joined {
             self.read(&owner, &request)
         };
         result.map_err(|err| {
-            crate::http::note_failure(&err);
             let reason = err.to_string();
             let reason = reason
                 .strip_prefix("not accepted: ")
@@ -985,6 +984,7 @@ impl Joined {
             let rule = if request.key().is_none() {
                 reason.to_owned()
             } else if reason.starts_with("unavailable,") {
+                crate::http::note_failure(&err);
                 "outcome unknown, look up the same operation ID before acting".into()
             } else {
                 format!("not accepted: {reason}")
