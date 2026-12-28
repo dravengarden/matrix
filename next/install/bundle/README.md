@@ -27,8 +27,10 @@ section before activation. Keep delivery off while any security finding
 remains open. Latency and recovery never justify skipping verification.
 
 - The service page and worker carry the same SHA-256 list. Unknown names
-  trigger a fresh request for the service index. Without a trusted hash
-  the worker refuses the request. The static host cannot supply hashes.
+  first restore the stored service shell and check cached bytes, then
+  consult the service if necessary. Verified releases refuse unknown names.
+  A complete service shell without the bundle switch restores ordinary
+  local delivery. A marked shell with a missing table is an error.
 - Lazy modules, fonts, cache hits and fallback responses pass through the
   same digest check. The recovery loader also supplies the page digest.
 - The publisher admits only declared files with matching bytes. Earlier
@@ -57,6 +59,14 @@ newest first, if already included in the assembled manifest. Use a fresh receipt
 python3 "$repo/next/install/bundle/publish.py" "$ASSET_ORIGIN" "$PAGE_ORIGIN" "$PAGE"
 ```
 
+The publisher checks the selected account's Worker, custom domain and DNS
+records with the active Wrangler profile. Missing read access or incomplete
+results stop deployment. Keep the private `.published-assets.json` creation
+receipt between releases. Existing names without an exact receipt require
+explicit `--allow-existing` after checking ownership. That flag does not
+claim the names for subsequent runs. Serialize publishes and changes to
+these names because the checks and Wrangler deploy are separate operations.
+
 The command stages only hashed assets and the header rules, writes
 `SHA256SUMS` outside that tree, deploys and checks every public file. A zero
 exit is required before installing the service. On an uncertain deploy, keep
@@ -84,3 +94,9 @@ paths. The two speed cases use a shared 100,000 byte/s gzip link with 300 ms
 latency for the service and a fast local static server. Times are from
 navigation start to the browser's paint entries and to the editor and
 selected history both being visible.
+
+
+Run `bash tests/session-choice/bundle-updates.sh "$web"` to test an installed
+release with a waiting successor, both offline and after disabling the bundle.
+Chromium stops its worker via CDP. WebKit resets the installed bundle's
+volatile state in the test server because it lacks a worker stop command.

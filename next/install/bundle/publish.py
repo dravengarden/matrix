@@ -14,6 +14,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 HERE = Path(__file__).parent
 LIMIT = 25 * 1024 * 1024
 COUNT = 20_000
+USER_AGENT = "Static-Asset-Verifier/1.0"
 TYPES = {
     ".js": ("application/javascript", "text/javascript"),
     ".css": ("text/css",),
@@ -89,7 +90,9 @@ class NoRedirect(HTTPRedirectHandler):
 
 def verify(remote, site, hashes):
     def check(path):
-        request = Request(f"{remote}/{path}", headers={"Origin": site, "Cache-Control": "no-cache"})
+        request = Request(f"{remote}/{path}", headers={
+            "User-Agent": USER_AGENT, "Origin": site, "Cache-Control": "no-cache",
+        })
         with build_opener(NoRedirect).open(request, timeout=20) as response:
             headers = response.headers
             exposed = {name.strip().lower() for name in
@@ -107,9 +110,73 @@ def verify(remote, site, hashes):
         list(pool.map(check, hashes))
 
 
+def inventory(root, env, host, worker):
+    # Use only the selected Wrangler profile. Never send its bearer token to
+    # a configurable origin, a redirect, a log or the deployment directory.
+    auth = subprocess.run(["wrangler", "auth", "token", "--json"], cwd=root, env=env,
+                          check=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+    token = json.loads(auth.stdout)["token"]
+    api = build_opener(NoRedirect())
+
+    def rows(path):
+        request = Request("https://api.cloudflare.com/client/v4/" + path, headers={
+            "User-Agent": USER_AGENT, "Authorization": "Bearer " + token,
+        })
+        with api.open(request, timeout=20) as response:
+            data = json.load(response)
+        info = data.get("result_info") or {}
+        if (data.get("success") is not True or not isinstance(data.get("result"), list)
+                or info.get("total_pages", 1) > 1 or info.get("cursor")
+                or info.get("total_count", 0) > len(data["result"])):
+            raise ValueError("incomplete name check")
+        return data["result"]
+
+    zone_name = host.split(".", 1)[1]
+    zone, = rows("zones?name=" + zone_name)
+    account = zone["account"]["id"]
+    if zone["name"] != zone_name or not all(re.fullmatch("[a-f0-9]{32}", key)
+                                            for key in (account, zone["id"])):
+        raise ValueError("unexpected zone")
+    prefix = f"accounts/{account}/workers/"
+    scripts = [s for s in rows(prefix + "scripts") if s["id"] == worker]
+    domains = rows(prefix + "domains?hostname=" + host)
+    records = rows(f"zones/{zone['id']}/dns_records?name={host}")
+    return {
+        "account": account, "worker": worker, "host": host,
+        "scripts": [[s.get("tag"), s["created_on"]] for s in scripts],
+        "domains": [[d["id"], d["service"]] for d in domains],
+        "records": sorted([r["id"], r["type"], hashlib.sha256(r.get("content", "").encode()).hexdigest()] for r in records),
+    }
+
+
+def deploy(root, env, host, allow_existing):
+    path = root / "wrangler.jsonc"
+    config = json.loads(path.read_text())
+    name = config["name"]
+    receipt = Path(".published-assets.json")
+    before = inventory(root, env, host, name)
+    occupied = any(before[k] for k in ("scripts", "domains", "records"))
+    owned = receipt.exists() and json.loads(receipt.read_text()) == before
+    if occupied and not owned and not allow_existing:
+        raise ValueError("Worker or DNS name already in use. Check ownership before --allow-existing")
+    # Bind deployment to exactly the account checked above.
+    config["account_id"] = before["account"]
+    path.write_text(json.dumps(config))
+    subprocess.run(["wrangler", "deploy", "--config", "wrangler.jsonc"],
+                   cwd=root, check=True, stdin=subprocess.DEVNULL, env=env)
+    if not occupied:
+        after = inventory(root, env, host, name)
+        if (after["account"] != before["account"] or len(after["scripts"]) != 1
+                or len(after["domains"]) != 1 or after["domains"][0][1] != name):
+            raise ValueError("cannot confirm the newly published names")
+        receipt.write_text(json.dumps(after))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--verify-only", action="store_true")
+    flags = parser.add_mutually_exclusive_group()
+    flags.add_argument("--verify-only", action="store_true")
+    flags.add_argument("--allow-existing", action="store_true")
     parser.add_argument("remote", type=origin)
     parser.add_argument("site", type=origin)
     parser.add_argument("pages", type=Path, nargs="+", help="newest first")
@@ -127,8 +194,7 @@ def main():
                 "PATH", "HOME", "XDG_CONFIG_HOME", "CLOUDFLARE_AUTH_PROFILE",
                 "WRANGLER_SEND_METRICS", "SSL_CERT_FILE", "LANG",
             ) if key in os.environ}
-            subprocess.run(["wrangler", "deploy", "--config", "wrangler.jsonc"],
-                           cwd=root, check=True, stdin=subprocess.DEVNULL, env=env)
+            deploy(root, env, args.remote.removeprefix("https://"), args.allow_existing)
         verify(args.remote, args.site, hashes)
         print(f"Verified {len(hashes)} public files")
 
