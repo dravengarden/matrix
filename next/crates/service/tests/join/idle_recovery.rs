@@ -373,6 +373,40 @@ async fn brake_expiry_cannot_release_an_account_hold() -> Result<()> {
     host.stop().await
 }
 
+/// Another session waits for the only place. The stopped one gives it away
+/// and starts again with the person's next prompt, never by itself.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_stopped_session_keeps_no_place_from_another_one() -> Result<()> {
+    let mut l = lab_with(600_000, false, false).await?;
+    let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
+    timeout(Duration::from_secs(3), async {
+        while api(&l.host, &stop).await.is_err() {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+    })
+    .await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    api(&l.host, &create("n-b")).await?;
+    let sleep = workers::next(&mut l.ws, "hibernate_session").await?;
+    assert_eq!(sleep["session_id"], "n-a");
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    let other = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(other["session"]["session_id"], "n-b");
+    quiet(&mut l.ws).await?;
+    api(&l.host, &more("later")).await?;
+    let page = wait_start(&l.host, "n-a", "waiting").await?;
+    let reason = page["summary"]["start"]["reason"].as_str();
+    assert!(reason.is_some_and(|r| r.contains("n-b")), "{page}");
+    l.host.stop().await
+}
+
 /// A prompt sent during the hold stays in the queue. The worker can still give
 /// its place away, and the release starts it again for this prompt, once.
 #[tokio::test]
