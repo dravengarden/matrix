@@ -973,3 +973,56 @@ async fn r10_public_names() -> Result<()> {
     }
     host.stop().await
 }
+
+#[tokio::test]
+async fn component_selection_precedes_recovery_and_survives_boot() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let root = tmp.path();
+    let initial = fresh(root).await?;
+    assert!(!root.join("component.sock").exists());
+    initial.stop().await?;
+    let cfg = root.join("config");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    let updates = root.join("updates");
+    settings["component_updates"] = json!(updates);
+    fs::write(&cfg, settings.to_string())?;
+    let page = "a".repeat(64);
+    let pack = "b".repeat(64);
+    let site = updates.join(&page).join("payload");
+    let plugin = updates.join(&pack).join("payload");
+    fs::create_dir_all(&site)?;
+    fs::create_dir_all(&plugin)?;
+    fs::create_dir_all(updates.join("chunks/assets"))?;
+    fs::write(updates.join("chunks/assets/prior.js"), "prior")?;
+    fs::write(updates.join("chunks/assets/empty-004.js"), "")?;
+    for name in ["index.html", "app.css", "app.js"] {
+        fs::write(site.join(name), "selected")?;
+    }
+    let manifest = fs::read_to_string(root.join("session/manifest.json"))?;
+    fs::write(
+        plugin.join("manifest.json"),
+        manifest.replace("\"version\":\"1\"", "\"version\":\"2\""),
+    )?;
+    fs::copy(root.join("session/index.js"), plugin.join("index.js"))?;
+    let base = format!(
+        "{:x}",
+        Sha256::digest(root.join("page").as_os_str().as_encoded_bytes())
+    );
+    let saved = updates.join(format!("{base}.json"));
+    let mut choice = json!({"page":page,"pack":pack,"operation":pack,"digest":Directory::read(&plugin)?.digest()});
+    fs::write(&saved, choice.to_string())?;
+    let running = Process::start(&cfg).await?;
+    assert_eq!(running.request("/", None, "").await?.1, "selected");
+    assert_eq!(
+        running.request("/assets/prior.js", None, "").await?.1,
+        "prior"
+    );
+    running.stop().await?;
+    choice["digest"] = json!("0".repeat(64));
+    fs::write(&saved, choice.to_string())?;
+    assert!(
+        Process::start(&cfg).await.is_err(),
+        "must not fall back to running the original Pack"
+    );
+    Ok(())
+}

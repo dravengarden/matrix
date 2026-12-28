@@ -1,4 +1,4 @@
-//! One immutable public directory per service start. Only static files get
+//! Immutable, pinned public assets. Only static files get
 //! routes. Unknown paths still go through the application's sign-in guard.
 use anyhow::{Result, ensure};
 use axum::{
@@ -96,6 +96,7 @@ fn mime(name: &str) -> Option<&'static str> {
 
 #[derive(Clone, Copy)]
 struct Asset {
+    cache: &'static str,
     mime: &'static str,
     device: u64,
     inode: u64,
@@ -117,41 +118,56 @@ impl Asset {
 
 type Files = BTreeMap<String, Asset>;
 
-fn collect(root: &Path, dir: &str, files: &mut Files) -> Result<()> {
+fn collect(root: &Path, dir: &str, files: &mut Files, archived: bool) -> Result<()> {
     for entry in fs::read_dir(root.join(dir))? {
-        let entry = entry?;
-        let name = entry.file_name();
-        let Some(name) = name.to_str() else { continue };
-        if name != ".well-known"
-            && (name.starts_with('.')
-                || !name
-                    .bytes()
-                    .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c)))
-        {
-            continue;
-        }
-        let relative = format!("{dir}{name}");
-        let kind = entry.file_type()?;
-        ensure!(!kind.is_symlink(), "unexpected link in page directory");
-        if kind.is_dir()
-            && (matches!(relative.as_str(), "assets" | "app-icons" | ".well-known")
-                || dir.starts_with("assets/")
-                || dir.starts_with("app-icons/"))
-        {
-            collect(root, &format!("{relative}/"), files)?;
-        } else if kind.is_file()
-            && let Some(content_type) = mime(&relative)
-        {
-            let meta = fs::File::open(entry.path())?.metadata()?;
-            ensure!(meta.len() > 0, "empty page file {relative}");
-            files.insert(
-                relative,
-                Asset {
-                    mime: content_type,
-                    device: meta.dev(),
-                    inode: meta.ino(),
-                },
-            );
+        let result = (|| -> Result<()> {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(name) = name.to_str() else {
+                return Ok(());
+            };
+            if name != ".well-known"
+                && (name.starts_with('.')
+                    || !name
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || b"-_.@".contains(&c)))
+            {
+                return Ok(());
+            }
+            let relative = format!("{dir}{name}");
+            let kind = entry.file_type()?;
+            ensure!(!kind.is_symlink(), "unexpected link in page directory");
+            if kind.is_dir()
+                && (matches!(relative.as_str(), "assets" | "app-icons" | ".well-known")
+                    || dir.starts_with("assets/")
+                    || dir.starts_with("app-icons/"))
+            {
+                collect(root, &format!("{relative}/"), files, archived)?;
+            } else if kind.is_file()
+                && let Some(content_type) = mime(&relative)
+            {
+                let meta = fs::File::open(entry.path())?.metadata()?;
+                ensure!(meta.len() > 0, "empty page file {relative}");
+                files.insert(
+                    relative,
+                    Asset {
+                        mime: content_type,
+                        cache: if dir.starts_with("assets/") {
+                            "public, max-age=31536000, immutable"
+                        } else {
+                            "no-cache"
+                        },
+                        device: meta.dev(),
+                        inode: meta.ino(),
+                    },
+                );
+            }
+            Ok(())
+        })();
+        if archived && let Err(error) = &result {
+            eprintln!("skipping archived chunk in {dir}: {error}");
+        } else {
+            result?;
         }
     }
     Ok(())
@@ -172,7 +188,7 @@ pub(super) fn index(root: &Path) -> Result<Index> {
 
 fn files(root: &Path) -> Result<Files> {
     let mut files = Files::new();
-    collect(root, "", &mut files)?;
+    collect(root, "", &mut files, false)?;
     ensure!(
         files.contains_key("index.html"),
         "missing page file index.html"
@@ -208,47 +224,117 @@ fn mount_index(mut router: Router, index: &Index) -> Result<Router> {
         // The directory can include many icons and chunks. Load only the
         // requested file, using the registered path, never the request URI.
         let path = index.root.join(name);
-        // Names below `assets/` hold a hash of the content.
-        let cache = if name.starts_with("assets/") {
-            "public, max-age=31536000, immutable"
-        } else {
-            "no-cache"
-        };
-        let asset = get(move || async move {
-            let (bytes, policy) = tokio::task::spawn_blocking(move || {
-                let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
-                // Without its policy a page is not sent at all.
-                let policy = (file.mime == HTML)
-                    .then(|| policy(&bytes))
-                    .transpose()
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                Ok::<_, StatusCode>((bytes, policy))
-            })
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
-            let mut response = (
-                [
-                    (header::CONTENT_TYPE, file.mime),
-                    (header::CACHE_CONTROL, cache),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ],
-                bytes,
-            )
-                .into_response();
-            if let Some(policy) = policy {
-                let headers = response.headers_mut();
-                headers.insert(header::CONTENT_SECURITY_POLICY, policy);
-                headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-            }
-            Ok::<_, StatusCode>(response)
-        });
+        let asset = get(move || async move { answer(file, path).await });
         if name == "index.html" {
             router = router.route("/", asset.clone());
         }
         router = router.route(&format!("/{name}"), asset);
     }
+    Ok(with_missing_assets(router))
+}
+
+fn with_missing_assets(router: Router) -> Router {
     // A part of an earlier release is gone, whoever asks. It is not a sign-in matter.
-    Ok(router.route("/assets/{*gone}", get(|| async { StatusCode::NOT_FOUND })))
+    router.route("/assets/{*gone}", get(|| async { StatusCode::NOT_FOUND }))
+}
+
+async fn answer(
+    file: Asset,
+    path: std::path::PathBuf,
+) -> Result<axum::response::Response, StatusCode> {
+    let (bytes, policy) = tokio::task::spawn_blocking(move || {
+        let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
+        // Without its policy a page is not sent at all.
+        let policy = (file.mime == HTML)
+            .then(|| policy(&bytes))
+            .transpose()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok::<_, StatusCode>((bytes, policy))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, file.mime),
+            (header::CACHE_CONTROL, file.cache),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response();
+    if let Some(policy) = policy {
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
+    Ok::<_, StatusCode>(response)
+}
+
+type Routes = BTreeMap<String, (std::path::PathBuf, Asset)>;
+#[derive(Clone)]
+pub(super) struct Pages(tokio::sync::watch::Sender<std::sync::Arc<Routes>>);
+
+impl Pages {
+    pub(super) fn new() -> Self {
+        Self(tokio::sync::watch::channel(Default::default()).0)
+    }
+
+    pub(super) fn mount(&self, router: Router) -> Router {
+        let current = self.clone();
+        with_missing_assets(router).layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let name = match req.uri().path() {
+                    "/" => "index.html",
+                    s => s.strip_prefix('/').unwrap_or(""),
+                };
+                let found = current.0.borrow().get(name).cloned();
+                async move {
+                    if let Some((path, file)) = found {
+                        if !matches!(
+                            *req.method(),
+                            axum::http::Method::GET | axum::http::Method::HEAD
+                        ) {
+                            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                        }
+                        let mut response = answer(file, path).await.into_response();
+                        if req.method() == axum::http::Method::HEAD {
+                            *response.body_mut() = axum::body::Body::empty();
+                        }
+                        return response;
+                    }
+                    next.run(req).await
+                }
+            },
+        ))
+    }
+
+    pub(super) async fn publish(
+        &self,
+        path: std::path::PathBuf,
+        archive: std::path::PathBuf,
+    ) -> Result<()> {
+        let files = tokio::task::spawn_blocking(move || -> Result<_> {
+            let index = index(&path)?;
+            policy(&index.files["index.html"].read(&index.root.join("index.html"))?)?;
+            let mut next = BTreeMap::new();
+            {
+                let mut chunks = Files::new();
+                if let Err(error) = collect(&archive, "assets/", &mut chunks, true) {
+                    eprintln!("skipping archived chunks: {error}");
+                }
+                for (name, file) in chunks {
+                    next.insert(name.clone(), (archive.join(name), file));
+                }
+            }
+            for (name, file) in index.files {
+                next.insert(name.clone(), (index.root.join(name), file));
+            }
+            Ok(next)
+        })
+        .await??;
+        self.0.send_replace(std::sync::Arc::new(files));
+        Ok(())
+    }
 }
 
 #[cfg(test)]

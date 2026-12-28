@@ -17,6 +17,7 @@ mod push;
 mod storage;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
 mod trust;
+mod updates;
 
 use crate::{http, join::Joined};
 use anyhow::{Result, ensure};
@@ -74,6 +75,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             })
             .transpose()?
     };
+    // Restore the selected Pack before recovery can pin it for a turn.
+    let selection = updates::prepare(cfg, catalog.clone()).await?;
     let (service, peers, account) =
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
     let notifications = if let Some(sender) = push {
@@ -112,7 +115,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.upload_routes())
         .merge(reviews::routes(cfg, service.clone()))
         .merge(service.pin_routes(cfg.message_pins))
-        .merge(service.read_routes().layer(axum::Extension(stop)))
+        .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)
         .merge(side)
@@ -124,7 +127,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(
-        page::mount(router, cfg)?,
+        updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
     ))
