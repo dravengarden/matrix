@@ -26,7 +26,8 @@ async function receipt(service: Service, session: string, operation: string): Pr
 
 export async function delivery(
   service: Service, row: T_Summary | undefined, path: string,
-  id: string | undefined, req: Request,
+  id: string | undefined, req: Request, posted: Set<string>,
+  receipts?: Pick<Storage, "getItem" | "setItem">,
 ): Promise<Response> {
   if (!row) return new Response(null, { status: 404 });
   if (path === "delivery" && id) return receipt(service, row.session, id);
@@ -39,19 +40,30 @@ export async function delivery(
       policy: { mode: "next_turn", revision: 0 },
     });
   }
-  // A hold must not make the page fall back to a fresh next-turn prompt.
-  if (hold) return Response.json({ status: "not_delivered" });
   const body: unknown = await req.json().catch(() => undefined);
-  if (!row.steer || !target || !record(body) || !record(body["target"]) ||
-      target.worker_epoch !== body["target"]["worker_epoch"] ||
-      target.turn_id !== body["target"]["turn_id"]) return unavailable();
-  const checkpoint = body["delivery"] === "next_checkpoint" && row.steer.checkpoint === true;
+  const reject = () => Response.json({ status: "not_delivered" });
+  if (!record(body) || typeof body["operation"] !== "string" || !body["operation"]) return reject();
   const { text, operation, content } = body;
-  if (typeof operation !== "string" || typeof text !== "string" ||
-      (!checkpoint && body["delivery"] !== "current_turn") || body["consume_source"] !== undefined ||
-      !array(content) || content.length > 1 ||
-      content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
-    return Response.json({ status: "not_delivered" });
+  const key = "matrix.steer." + JSON.stringify([row.session, operation]);
+  try {
+    const storage = receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
+    // Check before checking the current turn. A replay can arrive after it ended.
+    if (posted.has(key) || storage?.getItem(key)) return receipt(service, row.session, operation);
+    if (hold || typeof text !== "string" || !text.trim() || text.trimStart().startsWith("/") ||
+        body["consume_source"] !== undefined || !array(content) || content.length > 1 ||
+        content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
+      return reject();
+    if (!row.steer || !target || !record(body["target"]) ||
+        target.worker_epoch !== body["target"]["worker_epoch"] ||
+        target.turn_id !== body["target"]["turn_id"]) return unavailable();
+    if (body["delivery"] !== "current_turn" &&
+        !(body["delivery"] === "next_checkpoint" && row.steer.checkpoint === true)) return reject();
+    storage?.setItem(key, "1");
+    posted.add(key);
+  } catch {
+    return unknown();
+  }
+  const checkpoint = body["delivery"] === "next_checkpoint";
   const answer = await service.command({
     tag: "steer", ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
   });

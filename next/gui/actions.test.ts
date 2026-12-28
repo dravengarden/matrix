@@ -301,3 +301,37 @@ test("held delivery is visible and cannot fall back to the next turn", async () 
   expect(await response.json()).toEqual({ status: "not_delivered" });
   expect(sent.map(body => body["tag"])).toEqual(["list"]);
 });
+
+test("steering replay after reload checks only the original receipt even after the turn ends", async () => {
+  const writes: Json[] = [];
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const saved = new Map<string, string>();
+  const service = new Service(async (_path, init) => {
+    const body = parse(init.body);
+    if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [
+      writes.length ? summary : { ...summary, activity: "busy", steer: { prompt: "p", target } },
+    ] });
+    writes.push(body);
+    return new Response(null, { status: 502 });
+  });
+  const attempt = async (text: string, full = false) => {
+    const line = new Matrix(service, {
+      getItem: key => saved.get(key) ?? null,
+      setItem(key, value) {
+        if (full) throw new Error("full");
+        saved.set(key, value);
+      },
+    });
+    await line.connect(() => undefined);
+    return (await line.delivery(session, "prompt", undefined, new Request("https://example.invalid", {
+      method: "POST",
+      body: JSON.stringify({ text, operation: "hint", content: [], delivery: "current_turn", target }),
+    }))).json();
+  };
+  expect(await attempt(" /reset")).toEqual({ status: "not_delivered" });
+  expect(await attempt("hint", true)).toEqual({ status: "unknown" });
+  expect(writes).toEqual([]);
+  expect(await attempt("hint")).toEqual({ status: "unknown" });
+  expect(await attempt("hint")).toEqual({ status: "unknown" });
+  expect(writes.map(body => body["tag"])).toEqual(["steer", "lookup"]);
+});

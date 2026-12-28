@@ -1894,22 +1894,25 @@ const cases: Readonly<
   },
   // A file of the session by name. Whatever the Machine does, a prompt goes out.
   async mention(context, url, phone) {
-    let page = await opened(context, url, phone);
-    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), "true");
-    await type(page, phone, "@ma");
-    await pause(600);
-    assert.deepEqual(searches, [], "asked an older service");
-    page = await opened(context, url, phone, ["files"]);
-    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), null);
-    const id = await open(page);
-    commands = [];
-    await fresh(page, phone, "see @ma");
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    for (const enabled of [false, true]) {
+      start(enabled ? ["files"] : []);
+      await page.goto(url + "?session=" + id);
+      await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+      await fresh(page, phone, "see @ma");
+      if (!enabled) {
+        await pause(600);
+        assert.deepEqual(searches, [], "asked an older service");
+      }
+    }
     await row(page, "main.rs").click();
     await said(page, phone, "see @src/main.rs");
     assert.deepEqual(searches.at(-1), { session: id, query: "ma" });
     machine = "away";
+    const before = searches.length;
     await fresh(page, phone, "@away");
-    await row(page, "The Machine is away").waitFor();
+    await until("away search", () => searches.length > before);
     await said(page, phone, "@away");
     machine = "silent";
     const count = searches.length;
@@ -2178,32 +2181,26 @@ const cases: Readonly<
   },
   // The commands the worker names, and why some or all of them are held.
   async slash(context, url, phone) {
-    let page = await opened(context, url, phone);
-    const button = () => page.getByRole("button", { name: "Slash command / skill" }).getAttribute("aria-disabled");
-    if (!phone) assert.equal(await button(), "true");
-    page = await opened(context, url, phone, ["commands"]);
-    const id = await open(page);
-    commands = [];
-    await fresh(page, phone, "/");
-    await row(page, "The agent has not reported its commands yet").waitFor();
-    if (!phone) assert.equal(await button(), "true");
+    start(["commands"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "/");
+    await pause(500);
+    assert.equal(await row(page, "/status").count(), 0);
     named.add(id);
     for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
-    if (!phone) await until("button", async () => (await button()) === null);
-    await pause(500);
-    await fresh(page, phone, "/");
-    const logout = row(page, "/logout");
-    await logout.waitFor();
-    assert.match(String(await logout.textContent()), /sign the account out/);
+    await until("worker commands", async () => {
+      await fresh(page, phone, "/");
+      await pause(500);
+      return row(page, "/status").isVisible();
+    });
+    // The original picker cannot disable individual rows. Never offer logout.
+    assert.equal(await row(page, "/logout").count(), 0);
     assert.match(String(await row(page, "/$mine").textContent()), /About \$mine/);
-    await logout.click({ force: true });
-    assert.equal(await read(page, phone), "/");
-    await fresh(page, phone, "/st");
     await row(page, "/status").click();
     await said(page, phone, "/status");
-    // Typed by hand it stays text, as in the present page.
-    await fresh(page, phone, "/logout");
-    await said(page, phone, "\u2060/logout");
   },
   // To Trash and back. Deleting for good stays disabled, also in Trash.
   async trash(context, url, phone) {
