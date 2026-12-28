@@ -362,3 +362,25 @@ fn accepted_form_text_needs_a_unique_answer_in_this_worker() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+fn literal_digest_prompt_needs_no_upload_row() -> Result<()> {
+    let (_root, service) = fixture(0)?;
+    let literal = format!("prompt-sha256:{}", "a".repeat(64));
+    let more = uploads::More {
+        text: "stored separately".into(),
+        content: None,
+    };
+    service.db.write_with(|tx| more.save(tx, "n-a", "other"))?;
+    assert!(service.more("n-a", "plain", &literal)?.is_none());
+    assert!(service.more("n-b", "other", &literal)?.is_none());
+    assert!(service.more("n-a", "other", &literal).is_err());
+    assert_eq!(
+        service
+            .more("n-a", "other", &more.reference()?)?
+            .unwrap()
+            .text,
+        more.text
+    );
+    Ok(())
+}
