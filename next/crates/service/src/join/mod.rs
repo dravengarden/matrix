@@ -46,6 +46,7 @@ mod pausing;
 mod queue;
 mod receipt;
 mod recovery;
+mod reload;
 mod reply;
 mod resume;
 pub use dispatch::Reservation;

@@ -1,0 +1,76 @@
+//! A reload is an idle exit followed by one ordinary personal Resume. Bind
+//! that second step to the exact generation and cancel it on newer input.
+use super::*;
+use rusqlite::Transaction;
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS service_reloads(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL,operation TEXT NOT NULL,caller BLOB NOT NULL) STRICT;")?;
+    Ok(())
+}
+
+pub(super) fn guard(tx: &Transaction<'_>, session: &str, id: &str) -> Result<()> {
+    if let Some(op) = id.strip_prefix("command:reload/") {
+        ensure!(Joined::confirmed_idle(tx,session)? && !manage::resting(tx,session)?
+        && tx.query_row("SELECT EXISTS(SELECT 1 FROM service_reloads JOIN service_runs USING(session,epoch) WHERE session=? AND operation=?)",
+            (session,op), |r| r.get::<_,bool>(0))?, CHANGED);
+    }
+    Ok(())
+}
+
+impl Joined {
+    pub(super) async fn reload_ready(&self) -> Result<()> {
+        let wishes = self.db.read_with(|tx| {
+            let mut q = tx.prepare("SELECT session,operation,caller FROM service_reloads")?;
+            Ok(q.query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, Vec<u8>>(2)?,
+                ))
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (s, op, raw) in wishes {
+            if !self.owns(&s)? {
+                continue;
+            }
+            let gate = (self.gate)(&s);
+            if self.offers.session_reload
+                && !matches!(gate, StartGate::AccountHold | StartGate::LoginPending)
+                && !self.blocked(&s)?
+                && self.db.read_with(|tx| manage::leaving(tx, &s))?
+            {
+                if !matches!(gate, StartGate::Open)
+                    || !self.db.read_with(|tx| Self::confirmed_idle(tx, &s))?
+                    || self.finishing_end(&s)?
+                {
+                    continue;
+                }
+                let caller: Principal = serde_json::from_slice(&raw)?;
+                if self.latest(&s)?.1["cursor"]["queue"] == json!([])
+                    && self.check_person(&caller, &s).is_ok()
+                {
+                    let request = Request::Resume(Resume {
+                        tag: ResumeTag::Resume,
+                        session: s.clone(),
+                        operation: format!("reload/{op}"),
+                    });
+                    match self.accept_with(caller, &request, None, None, None).await {
+                        Ok(_) => continue,
+                        Err(e) if matches!(e.to_string().as_str(), BUSY | CHANGED) => continue,
+                        Err(_) => {}
+                    }
+                }
+            }
+            self.db.write_with(|tx| {
+                tx.execute(
+                    "DELETE FROM service_reloads WHERE session=? AND operation=?",
+                    (&s, &op),
+                )?;
+                Ok(())
+            })?;
+            self.changed(&s);
+        }
+        Ok(())
+    }
+}

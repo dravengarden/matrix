@@ -117,3 +117,25 @@ async fn hibernate_yields_to_a_newer_prompt() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    until_running(&l.host).await?;
+    let mut request = change("hibernate", "reload-one");
+    request["reload"] = json!(true);
+    refused(&l.host, &request, "a turn is running").await?;
+    finish(&mut l).await?;
+    let receipt = soon(&l.host, &request).await?;
+    let sleep = workers::next(&mut l.ws, "hibernate_session").await?;
+    assert_eq!(sleep["expected_worker_epoch"], "w");
+    quiet(&mut l.ws).await?;
+    let gone = vec![slept(&l.start, 4)];
+    again(&mut l, true, gone).await?;
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    assert_eq!(api(&l.host, &request).await?, receipt);
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}

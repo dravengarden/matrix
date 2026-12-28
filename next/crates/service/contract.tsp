@@ -86,7 +86,7 @@ alias InfoTag = "info";
 model Info { tag: InfoTag; session: Id; }
 model SessionInfo { tag: InfoTag; session: Id; machine?: Id; account: Id; source?: Body; directory?: Body; }
 alias HibernateTag = "hibernate";
-model Hibernate { tag: HibernateTag; operation: Id; session: Id; }
+model Hibernate { tag: HibernateTag; reload?: CallFlag; operation: Id; session: Id; }
 alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
 alias ForkTag = "fork";

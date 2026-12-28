@@ -394,6 +394,9 @@ fn choices(
     if cfg.session_info {
         list["info"] = json!(true);
     }
+    if cfg.session_reload {
+        list["session_reload"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }

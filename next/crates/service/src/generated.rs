@@ -3989,6 +3989,8 @@ impl TryFrom<String> for HeldTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Hibernate {
     pub tag: HibernateTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<CallFlag>,
     pub operation: Id,
     pub session: Id,
 }
@@ -3998,6 +4000,8 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: HibernateTag,
+            #[serde(default, deserialize_with = "present")]
+            reload: Option<CallFlag>,
             operation: Id,
             session: Id,
         }
@@ -4031,6 +4035,7 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         }
         Ok(Self {
             tag: wire.tag,
+            reload: wire.reload,
             operation: wire.operation,
             session: wire.session,
         })
