@@ -2,6 +2,7 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
 mod activity;
+mod call_visibility;
 pub mod calls;
 mod calls_notice;
 mod direct;

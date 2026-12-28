@@ -1,3 +1,4 @@
+import { dismissPath, dismissInput } from "./callVisibility.ts";
 import { stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
@@ -122,6 +123,8 @@ export async function inspect(req: Request): Promise<Destination> {
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (dismissPath(path))
+      return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
     if (stopPath(path))
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
     const child = childPath(path);

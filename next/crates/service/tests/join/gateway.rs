@@ -48,6 +48,7 @@ async fn setup(
     v["agent_calls"] = json!({"mode":mode});
     v["call_stop"] = json!(true);
     v["call_view"] = json!(true);
+    v["call_clear"] = json!(true);
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;
@@ -397,6 +398,48 @@ async fn person_stop_names_the_original_call() -> Result<()> {
             .request("/v1/calls/stop", Some(&q.to_string()), &headers)
             .await?;
         assert_eq!(response.0, status, "{response:?}");
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g, cfg, ..) = setup(root.path(), "tasks").await?;
+    let first = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    let id = &first["value"]["call"];
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let q = json!({"session":"n-a","operation":"clear","call_ids":[id,"other"],"dismissed":true});
+    let path = "/v1/calls/dismiss";
+    assert_eq!(
+        host.request(path, Some(&q.to_string()), &headers).await?.0,
+        409
+    );
+    drop(ws);
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.write_with(|tx|{
+        assert_eq!(tx.execute("UPDATE agent_calls SET state='finished',ended_ms=1,notice='queued',notice_text='done' WHERE call=?",[id.as_str().unwrap()])?,1);
+        Ok(())
+    })?;
+    let host = Process::start(&cfg).await?;
+    let read = json!({"session":"n-a","call_ids":[id]});
+    let mut undo = q.clone();
+    undo["operation"] = json!("undo");
+    undo["dismissed"] = json!(false);
+    for (request, hidden) in [(&q, true), (&undo, false), (&q, false)] {
+        let (code, body) = host
+            .request(path, Some(&request.to_string()), &headers)
+            .await?;
+        assert_eq!(code, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"call_ids":[id]})
+        );
+        let (_, list) = host
+            .request("/v1/calls/hidden", Some(&read.to_string()), &headers)
+            .await?;
+        assert_eq!(list.contains(id.as_str().unwrap()), hidden);
     }
     host.stop().await
 }

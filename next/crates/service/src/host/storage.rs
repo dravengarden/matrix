@@ -396,6 +396,9 @@ fn choices(
     {
         list["call_stop"] = json!(true);
     }
+    if cfg.call_clear && cfg.call_view {
+        list["call_clear"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }

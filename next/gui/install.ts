@@ -1,3 +1,4 @@
+import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents } from "./documents.ts";
@@ -436,6 +437,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       const called = callRead(decodeURIComponent(url.pathname));
+      if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
+      if (called !== undefined && called.call === undefined && clearOffered)
+        return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
       const parts = decodeURIComponent(url.pathname).split("/");
       const session = parts[3] ?? "";
@@ -473,6 +477,7 @@ Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
+let clearOffered = false;
 /** Sent on the page's global scope whenever the live line is complete. */
 const CONNECTED = "matrix-connected";
 /** How long the service may take for one answer while a line is opened. The
@@ -671,6 +676,7 @@ class Line extends EventTarget {
           if (this.#end.signal.aborted) return list;
           const told = offered(list, !migrating);
           infoOffered = told["info"] === true;
+          clearOffered = told["call_clear"] === true;
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           offerRead(list);
           return list;

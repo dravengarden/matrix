@@ -27,6 +27,7 @@ type SettingsOffer =
   | "documents"
   | "worker_subagents"
   | "call_stop"
+  | "call_clear"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -84,10 +85,10 @@ export const SERVICE_RULES = {
   },
   "session.signIn": session,
   "session.providerUpdate": session,
-  // The calls of the session: each one opens, none can be stopped or cleared.
+  // Call actions have separate offers from the read-only list.
   "session.subagents": { scope: "session", offer: "calls" },
   "call.stop": { scope: "session", offer: "call_stop" },
-  "call.clear": session,
+  "call.clear": { scope: "session", offer: "call_clear" },
   // Beside the conversation: files and changes, the other kinds of tab are held.
   "session.workTabs": { scope: "session", offer: "workTabs" },
   // The code screen of a phone, which shows files and changes but no calls.
@@ -163,7 +164,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key === "work_tabs" || key === "documents" || key === "worker_subagents" || key === "call_stop" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key === "work_tabs" || key === "documents" || key === "worker_subagents" || key === "call_stop" || key === "call_clear" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

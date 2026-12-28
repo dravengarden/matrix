@@ -273,3 +273,7 @@ model ChildEvent { position: Count; changed: Count; worker: Detail; sequence: Co
 alias ChildEvents = List<ChildEvent, 200>;
 model ChildPage { events: ChildEvents; more: CallFlag; }
 model PersonStop { session: Id; call: Id; operation: Id; }
+alias VisibilityIds = List<Id, 100>;
+model VisibilityRead { session: Id; call_ids: VisibilityIds; }
+model PersonDismiss { session: Id; operation: Id; call_ids: VisibilityIds; dismissed: CallFlag; }
+model VisibilityResult { call_ids: VisibilityIds; }

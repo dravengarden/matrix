@@ -4817,6 +4817,80 @@ impl TryFrom<String> for PendingTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PersonDismiss {
+    pub session: Id,
+    pub operation: Id,
+    pub call_ids: VisibilityIds,
+    pub dismissed: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for PersonDismiss {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            operation: Id,
+            call_ids: VisibilityIds,
+            dismissed: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PersonDismiss.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PersonDismiss.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.call_ids.len() > 100 {
+            return Err(serde::de::Error::custom(format!(
+                "PersonDismiss.call_ids: expected length <= 100, got {:?}",
+                wire.call_ids.len()
+            )));
+        }
+        for item in &wire.call_ids {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "PersonDismiss.call_ids[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+            call_ids: wire.call_ids,
+            dismissed: wire.dismissed,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PersonStop {
     pub session: Id,
     pub call: Id,
@@ -8552,6 +8626,102 @@ impl<'de> serde::Deserialize<'de> for UsageContext {
         Ok(Self {
             used: wire.used,
             size: wire.size,
+        })
+    }
+}
+
+pub type VisibilityIds = Vec<Id>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct VisibilityRead {
+    pub session: Id,
+    pub call_ids: VisibilityIds,
+}
+impl<'de> serde::Deserialize<'de> for VisibilityRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            call_ids: VisibilityIds,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "VisibilityRead.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.call_ids.len() > 100 {
+            return Err(serde::de::Error::custom(format!(
+                "VisibilityRead.call_ids: expected length <= 100, got {:?}",
+                wire.call_ids.len()
+            )));
+        }
+        for item in &wire.call_ids {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "VisibilityRead.call_ids[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            call_ids: wire.call_ids,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct VisibilityResult {
+    pub call_ids: VisibilityIds,
+}
+impl<'de> serde::Deserialize<'de> for VisibilityResult {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            call_ids: VisibilityIds,
+        }
+        let wire: Wire = object(d)?;
+        if wire.call_ids.len() > 100 {
+            return Err(serde::de::Error::custom(format!(
+                "VisibilityResult.call_ids: expected length <= 100, got {:?}",
+                wire.call_ids.len()
+            )));
+        }
+        for item in &wire.call_ids {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "VisibilityResult.call_ids[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            call_ids: wire.call_ids,
         })
     }
 }

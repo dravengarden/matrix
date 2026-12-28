@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderBindTag, decodeFolderBindTag, type T_Id, decodeId, type T_FolderProject, decodeFolderProject, array, brand, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_FolderBindTag, decodeFolderBindTag, type T_Id, decodeId, type T_FolderProject, decodeFolderProject, array, brand, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FileName, decodeFileName, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest } from "./contract.part4.generated.ts";
 
 
 export type T_FolderBind = { readonly tag: T_FolderBindTag; readonly id: T_Id; readonly project?: T_FolderProject };
@@ -255,6 +255,41 @@ export function decodeNotice(raw: unknown): T_Notice | Refusal {
   const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
   if (v_session instanceof Refusal) return v_session.at("session");
   return { ...(v_session === undefined ? {} : { session: v_session }) };
+}
+
+export type T_VisibilityIds = readonly T_Id[];
+
+export function decodeVisibilityIds(raw: unknown): T_VisibilityIds | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 100) return new Refusal("", "length <= 100", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_PersonDismiss = { readonly session: T_Id; readonly operation: T_Id; readonly call_ids: T_VisibilityIds; readonly dismissed: T_CallFlag };
+
+export function decodePersonDismiss(raw: unknown): T_PersonDismiss | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation", "call_ids", "dismissed"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "call_ids")) return new Refusal("call_ids", "required");
+  const v_call_ids = decodeVisibilityIds(raw["call_ids"]);
+  if (v_call_ids instanceof Refusal) return v_call_ids.at("call_ids");
+  if (!Object.hasOwn(raw, "dismissed")) return new Refusal("dismissed", "required");
+  const v_dismissed = decodeCallFlag(raw["dismissed"]);
+  if (v_dismissed instanceof Refusal) return v_dismissed.at("dismissed");
+  return { session: v_session, operation: v_operation, call_ids: v_call_ids, dismissed: v_dismissed };
 }
 
 export type T_PersonStop = { readonly session: T_Id; readonly call: T_Id; readonly operation: T_Id };
@@ -551,6 +586,33 @@ export function decodeUploadReceipt(raw: unknown): T_UploadReceipt | Refusal {
   const v_media = decodeDetail(raw["media"]);
   if (v_media instanceof Refusal) return v_media.at("media");
   return { digest: v_digest, bytes: v_bytes, media: v_media };
+}
+
+export type T_VisibilityRead = { readonly session: T_Id; readonly call_ids: T_VisibilityIds };
+
+export function decodeVisibilityRead(raw: unknown): T_VisibilityRead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "call_ids"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "call_ids")) return new Refusal("call_ids", "required");
+  const v_call_ids = decodeVisibilityIds(raw["call_ids"]);
+  if (v_call_ids instanceof Refusal) return v_call_ids.at("call_ids");
+  return { session: v_session, call_ids: v_call_ids };
+}
+
+export type T_VisibilityResult = { readonly call_ids: T_VisibilityIds };
+
+export function decodeVisibilityResult(raw: unknown): T_VisibilityResult | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["call_ids"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "call_ids")) return new Refusal("call_ids", "required");
+  const v_call_ids = decodeVisibilityIds(raw["call_ids"]);
+  if (v_call_ids instanceof Refusal) return v_call_ids.at("call_ids");
+  return { call_ids: v_call_ids };
 }
 
 export type T_WorkKind = "tool" | "terminal" | "subagent";

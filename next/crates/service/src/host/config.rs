@@ -43,6 +43,8 @@ pub struct Config {
     pub(super) documents: bool,
     #[serde(default)]
     pub(super) call_stop: bool,
+    #[serde(default)]
+    pub(super) call_clear: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,
