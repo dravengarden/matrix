@@ -762,7 +762,7 @@ export class Matrix {
   async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
     const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
-      : await fork(this.#service, source, body, linked);
+      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
