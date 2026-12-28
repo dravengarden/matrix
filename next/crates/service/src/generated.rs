@@ -11580,6 +11580,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_version: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_content: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_waited_ms: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_revision: Option<Count>,
@@ -11684,6 +11686,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trash_kept_reason: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             trash_version: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            trash_content: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             trash_waited_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
@@ -11798,6 +11802,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             if !(0..=9007199254740991).contains(value) {
                 return Err(serde::de::Error::custom(format!(
                     "Summary.trash_version: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.trash_content.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.trash_content: expected 0..=9007199254740991, got {:?}",
                     value
                 )));
             }
@@ -12095,6 +12107,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trash_kept: wire.trash_kept,
             trash_kept_reason: wire.trash_kept_reason,
             trash_version: wire.trash_version,
+            trash_content: wire.trash_content,
             trash_waited_ms: wire.trash_waited_ms,
             policy_revision: wire.policy_revision,
             memory_notice: wire.memory_notice,
@@ -12470,6 +12483,7 @@ pub type TrashDrafts = Vec<TrashDraft>;
 pub struct TrashItem {
     pub session: Id,
     pub version: Count,
+    pub content: Count,
 }
 impl<'de> serde::Deserialize<'de> for TrashItem {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -12478,6 +12492,7 @@ impl<'de> serde::Deserialize<'de> for TrashItem {
         struct Wire {
             session: Id,
             version: Count,
+            content: Count,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -12499,9 +12514,16 @@ impl<'de> serde::Deserialize<'de> for TrashItem {
                 wire.version
             )));
         }
+        if !(0..=9007199254740991).contains(&wire.content) {
+            return Err(serde::de::Error::custom(format!(
+                "TrashItem.content: expected 0..=9007199254740991, got {:?}",
+                wire.content
+            )));
+        }
         Ok(Self {
             session: wire.session,
             version: wire.version,
+            content: wire.content,
         })
     }
 }

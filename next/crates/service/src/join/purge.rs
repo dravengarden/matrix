@@ -38,13 +38,14 @@ const NO_UPLOADS: [&str; 6] = [
 
 /// What a table has to do with a session. One that is missing here refuses
 /// every deletion, because nobody said what it holds.
-enum Rule {
+#[derive(Clone, Copy)]
+pub(super) enum Rule {
     /// Rows that name it in one of these columns are its own.
     Own(&'static [&'static str]),
-    /// The rows that this condition finds.
-    Where(&'static str),
-    /// Handled on its own below.
-    Apart,
+    /// The rows that this condition finds, and the sessions that `row` is of.
+    Where(&'static str, &'static str),
+    /// Handled on its own below. Again with the sessions that `row` is of.
+    Apart(&'static str),
     /// Nothing of a session, or only its reserved ID.
     Not,
 }
@@ -53,22 +54,31 @@ use Rule::{Apart, Not, Own, Where};
 const SESSION: Rule = Own(&["session"]);
 const BY_ATTEMPT: &str = "attempt IN (SELECT attempt_id FROM attempts WHERE destination=?1)";
 const BY_EFFECT: &str = "effect IN (SELECT attempt_id FROM attempts WHERE destination=?1)";
+const OF_CALL: &str = "SELECT caller FROM agent_calls WHERE call=row.call UNION ALL SELECT child FROM agent_calls WHERE call=row.call";
+const NOBODY: &str = "SELECT NULL";
+const HERE: &str = "SELECT row.session";
+/// The wait goes on by itself. That is no change of the session.
+pub(super) const QUIET: [(&str, &str); 1] = [("service_trash_moves", "waited")];
 const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)";
 
 /// In this order, since some find what is theirs through rows that go later.
-const TABLES: &[(&str, Rule)] = &[
-    ("hidden_calls", Where(BY_CALL)),
+pub(super) const TABLES: &[(&str, Rule)] = &[
+    ("hidden_calls", Where(BY_CALL, OF_CALL)),
     (
         "selection_reviews",
-        Where("parent=?1 OR call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)"),
+        Where(
+            "parent=?1 OR call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)",
+            "SELECT row.parent UNION ALL SELECT caller FROM agent_calls WHERE call=row.call UNION ALL SELECT child FROM agent_calls WHERE call=row.call",
+        ),
     ),
-    ("agent_call_wait", Where(BY_ATTEMPT)),
+    ("agent_call_wait", Where(BY_ATTEMPT, "SELECT destination FROM attempts WHERE attempt_id=row.attempt")),
     ("agent_calls", Own(&["caller", "child"])),
     // The source of a deleted continuation can then be continued again.
     (
         "service_handoffs",
         Where(
             "session=?1 OR session IN (SELECT source FROM service_continuations WHERE session=?1)",
+            "SELECT row.session UNION ALL SELECT session FROM service_continuations WHERE source=row.session",
         ),
     ),
     ("service_handoff_receipts", Own(&["session", "destination"])),
@@ -77,27 +87,41 @@ const TABLES: &[(&str, Rule)] = &[
     ("child_positions", Own(&["session", "child"])),
     (
         "service_invalid_events",
-        Where("NOT EXISTS(SELECT 1 FROM service_unbound WHERE id=issue AND session<>?1)"),
+        Where(
+            "NOT EXISTS(SELECT 1 FROM service_unbound WHERE id=issue AND session<>?1)",
+            "SELECT session FROM service_unbound WHERE id=row.issue",
+        ),
     ),
     ("service_unbound", SESSION),
     (
         "link_targets",
-        Where("id IN (SELECT attempt_id FROM attempts WHERE destination=?1)"),
+        Where(
+            "id IN (SELECT attempt_id FROM attempts WHERE destination=?1)",
+            "SELECT destination FROM attempts WHERE attempt_id=row.id",
+        ),
     ),
     (
         "service_reasked",
-        Where("answer IN (SELECT attempt_id FROM attempts WHERE destination=?1)"),
+        Where(
+            "answer IN (SELECT attempt_id FROM attempts WHERE destination=?1)",
+            "SELECT destination FROM attempts WHERE attempt_id=row.answer",
+        ),
     ),
-    ("service_checkpoints", Where(BY_EFFECT)),
+    ("service_checkpoints", Where(BY_EFFECT, "SELECT destination FROM attempts WHERE attempt_id=row.effect")),
     (
         "push_queue",
-        Where("json_valid(CAST(body AS TEXT)) AND json_extract(CAST(body AS TEXT),'$.session')=?1"),
+        Where(
+            "json_valid(CAST(body AS TEXT)) AND json_extract(CAST(body AS TEXT),'$.session')=?1",
+            "SELECT CASE WHEN json_valid(CAST(row.body AS TEXT)) THEN json_extract(CAST(row.body AS TEXT),'$.session') END",
+        ),
     ),
     (
         "link_private",
         Where(
             "instr(raw,?1) AND json_valid(raw) AND (json_extract(raw,'$.frame.session_id')=?1
       OR json_extract(raw,'$.frame.worker.session_id')=?1)",
+            "SELECT CASE WHEN json_valid(row.raw) THEN json_extract(row.raw,'$.frame.session_id') END
+             UNION ALL SELECT CASE WHEN json_valid(row.raw) THEN json_extract(row.raw,'$.frame.worker.session_id') END",
         ),
     ),
     ("call_visibility_receipts", SESSION),
@@ -181,18 +205,20 @@ const TABLES: &[(&str, Rule)] = &[
     ("work_events", SESSION),
     ("work_scan", SESSION),
     ("work_stops", SESSION),
-    ("service_orders", Apart),
-    ("service_uploads", Apart),
+    // How a person ordered the list.
+    ("service_orders", Apart(NOBODY)),
+    // Named only by its content. What refers to it counts.
+    ("service_uploads", Apart(NOBODY)),
     // Kept as long as a copy shows them.
-    ("service_deletions", Apart),
-    ("service_frames", Apart),
-    ("transcript_events", Apart),
-    ("transcript_heads", Apart),
-    ("transcript_numbers", Apart),
-    ("transcript_opaque", Apart),
-    ("transcript_streams", Apart),
+    ("service_deletions", Apart(NOBODY)),
+    ("service_frames", Apart(HERE)),
+    ("transcript_events", Apart(HERE)),
+    ("transcript_heads", Apart(HERE)),
+    ("transcript_numbers", Apart(HERE)),
+    ("transcript_opaque", Apart(HERE)),
+    ("transcript_streams", Apart(HERE)),
     // Rows of the session go through `reader_sources`, before these links do.
-    ("reader_cache", Apart),
+    ("reader_cache", Apart("SELECT session FROM reader_sources WHERE owner=row.owner AND key=row.key")),
     ("reader_sources", SESSION),
     // The drafts of a person belong to no session.
     ("library_documents", Not),
@@ -442,13 +468,13 @@ fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Resu
     let has = |name: &str| tables.iter().any(|t| t.name == name);
     for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
         let sql = match rule {
-            Apart | Not => continue,
+            Apart(_) | Not => continue,
             Own(columns) => columns
                 .iter()
                 .map(|c| format!("{c}=?1"))
                 .collect::<Vec<_>>()
                 .join(" OR "),
-            Where(sql) => (*sql).to_owned(),
+            Where(sql, _) => (*sql).to_owned(),
         };
         tx.execute(&format!("DELETE FROM {name} WHERE {sql}"), [session])?;
     }
@@ -618,14 +644,17 @@ type Seen = (String, u64, Value);
 /// How the Trash was looked at before. Only a wait that this service saw counts.
 #[derive(Default)]
 pub(super) struct Looks {
-    last: Option<(u64, u64)>,
+    /// Both clocks, and the last number that was given out before.
+    last: Option<(u64, u64, u64)>,
     /// What was due at the last look, with its number.
-    due: BTreeMap<String, u64>,
+    due: Due,
 }
 pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
 
-/// A checked plan: each session with the number of its move to the Trash.
-type Plan = BTreeMap<String, u64>;
+/// A checked plan: each session with the number of its move to the Trash, and
+/// what a person saw of its content.
+type Plan = BTreeMap<String, (u64, Option<u64>)>;
+type Due = BTreeMap<String, u64>;
 #[derive(Default)]
 struct Outcome {
     gone: Vec<String>,
@@ -675,7 +704,7 @@ fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
 }
 
 impl Joined {
-    fn erases(&self) -> bool {
+    pub(super) fn erases(&self) -> bool {
         self.offers.delete_permanently || self.offers.empty_trash
     }
 
@@ -880,8 +909,13 @@ impl Joined {
             // The complete list first. Nothing below is written before.
             let wait = who.is_none().then(|| retention(tx)).transpose()?;
             for (s, revision, cursor) in &seen {
-                if version(tx, s)? != plan.get(s).copied() {
+                let (move_, saw) = *plan.get(s).context("plan")?;
+                if version(tx, s)? != Some(move_) {
                     keep(&mut kept, s, "it is no longer in Trash as it was shown")?;
+                    continue;
+                }
+                if saw != content::version(tx, s)? && who.is_some() {
+                    keep(&mut kept, s, "something in it changed since it was shown")?;
                     continue;
                 }
                 if let Some(wait) = &wait
@@ -1167,7 +1201,7 @@ impl Joined {
                 let mut plan = Plan::new();
                 for item in &q.sessions {
                     ensure!(
-                        plan.insert(item.session.to_string(), item.version)
+                        plan.insert(item.session.to_string(), (item.version, Some(item.content)))
                             .is_none(),
                         "not accepted: a session is named twice"
                     );
@@ -1258,18 +1292,27 @@ impl Joined {
     /// Counts the time since the last look and deletes what waited long enough.
     /// `steady` never jumps, unlike the clock of the day. Where both disagree
     /// nothing counts, and what is due must be due at two looks after that.
-    pub(crate) fn expire_trash(&self, steady: u64) -> Result<Vec<String>> {
+    pub(crate) fn expire_trash(&self, steady: impl Fn() -> u64) -> Result<Vec<String>> {
         if !self.offers.empty_trash || self.db.needs_review() {
             return Ok(vec![]);
         }
+        // Before the clocks are read: a later move is not in Trash yet.
+        let last = self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT coalesce(max(last),0) FROM service_trash_count",
+                [],
+                |r| r.get(0),
+            )?)
+        })?;
+        let steady = steady();
         let day = (self.now)();
         let before = {
             let mut looks = self.observed.lock().expect("looks at the Trash");
-            let last = looks.last.replace((steady, day));
+            let last = looks.last.replace((steady, day, last));
             let due = std::mem::take(&mut looks.due);
             last.map(|last| (last, due))
         };
-        let Some(((steady_before, day_before), before)) = before else {
+        let Some(((steady_before, day_before, there), before)) = before else {
             return Ok(vec![]);
         };
         let passed = steady.saturating_sub(steady_before);
@@ -1279,14 +1322,14 @@ impl Joined {
         }
         let due = self.db.write_with(|tx| {
             tx.execute(
-                "UPDATE service_trash_moves SET waited=waited+?",
-                [passed.min(STEP_MS)],
+                "UPDATE service_trash_moves SET waited=waited+? WHERE version<=?",
+                (passed.min(STEP_MS), there),
             )?;
             let wait = retention(tx)?.days * DAY_MS;
             Ok(tx
                 .prepare("SELECT session,version FROM service_trash_moves WHERE waited>=? ORDER BY session")?
                 .query_map([wait], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Plan>>()?)
+                .collect::<rusqlite::Result<Due>>()?)
         })?;
         self.observed.lock().expect("looks at the Trash").due = due.clone();
         let mut both = due;
@@ -1302,7 +1345,7 @@ impl Joined {
             seen.extend(circle.iter().cloned());
             let plan: Option<Plan> = circle
                 .into_iter()
-                .map(|s| both.get(&s).map(|version| (s, *version)))
+                .map(|s| both.get(&s).map(|version| (s, (*version, None))))
                 .collect();
             let Some(plan) = plan else { continue };
             match self.erase_all(None, &plan, &[]) {
@@ -1628,7 +1671,7 @@ pub(crate) mod tests {
                 .read_with(|tx| self.joined.describe_trash(tx, s, &cursor))?;
             Ok(ms.map(|ms| ms / DAY_MS))
         }
-        fn run(&self, sql: &str) -> Result<()> {
+        pub(crate) fn run(&self, sql: &str) -> Result<()> {
             self.joined.db.write_with(|tx| Ok(tx.execute_batch(sql)?))
         }
         fn call(&self, caller: &str, child: &str, notice: &str) -> Result<()> {
@@ -1637,12 +1680,14 @@ pub(crate) mod tests {
                  'scope','{child}','{caller}','t',1,'finished',2,'done','{notice}')"
             ))
         }
-        fn plan(&self, sessions: &[&str]) -> Result<Vec<Value>> {
+        pub(crate) fn plan(&self, sessions: &[&str]) -> Result<Vec<Value>> {
             sessions
                 .iter()
                 .map(|s| {
-                    let version = self.joined.db.read_with(|tx| version(tx, s))?;
-                    Ok(json!({"session":s,"version":version.unwrap_or(0)}))
+                    self.joined.db.read_with(|tx| {
+                        let (version, content) = (version(tx, s)?, content::version(tx, s)?);
+                        Ok(json!({"session":s,"version":version.unwrap_or(0),"content":content.unwrap_or(0)}))
+                    })
                 })
                 .collect()
         }
@@ -1653,7 +1698,7 @@ pub(crate) mod tests {
             self.joined
                 .trash_change(&who, &serde_json::from_value(ask.clone())?)
         }
-        fn erase_as(&self, operation: &str, plan: &[Value]) -> Result<TrashState> {
+        pub(crate) fn erase_as(&self, operation: &str, plan: &[Value]) -> Result<TrashState> {
             self.ask(&json!({"tag":"erase","operation":operation,"sessions":plan}))
         }
         pub(crate) fn erase(&self, sessions: &[&str]) -> Result<Vec<String>> {
@@ -1687,14 +1732,14 @@ pub(crate) mod tests {
             self.now
                 .store(self.now.load(Relaxed).saturating_add_signed(day), Relaxed);
             self.joined
-                .expire_trash(self.steady.fetch_add(steady, Relaxed) + steady)
+                .expire_trash(|| self.steady.fetch_add(steady, Relaxed) + steady)
         }
         fn count(&self, table: &str) -> Result<u64> {
             self.joined.db.read_with(|tx| {
                 Ok(tx.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
             })
         }
-        fn left(&self) -> Result<Vec<String>> {
+        pub(crate) fn left(&self) -> Result<Vec<String>> {
             self.joined.db.read_with(|tx| {
                 Ok(tx
                     .prepare("SELECT session FROM service_sessions ORDER BY session")?
@@ -1993,7 +2038,7 @@ pub(crate) mod tests {
                 let mut part = Plan::new();
                 for s in ["child", "grandchild", "parent"] {
                     if waited(tx, s)? >= Some(30 * DAY_MS) {
-                        part.insert(s.to_owned(), version(tx, s)?.context("in Trash")?);
+                        part.insert(s.to_owned(), (version(tx, s)?.context("in Trash")?, None));
                     }
                 }
                 Ok(part)
@@ -2086,13 +2131,50 @@ pub(crate) mod tests {
         assert!(shelf.jump(day, 60_000)?.is_empty());
         assert!(shelf.look()?.is_empty());
         // A longer time chosen meanwhile counts, also for what was due.
-        let shown = Plan::from([("a".to_owned(), 1)]);
+        let shown = Plan::from([("a".to_owned(), (1, None))]);
         shelf.ask(&json!({"tag":"keep_for","operation":"k","revision":0,"days":31}))?;
         assert!(shelf.joined.erase_all(None, &shown, &[])?.is_err());
         assert!(shelf.look()?.is_empty());
         shelf.waited("a", 31)?;
         assert!(shelf.look()?.is_empty());
         assert_eq!(shelf.look()?, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn no_time_counts_from_before_the_move() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("old", &json!([]), &json!([]))?;
+        assert!(shelf.look()?.is_empty());
+        // Between two looks, however short before the second one.
+        shelf.add("new", &json!([]), &json!([]))?;
+        shelf.jump(120_000, 120_000)?;
+        let ms = |s: &'static str| shelf.joined.db.read_with(move |tx| waited(tx, s));
+        assert_eq!((ms("old")?, ms("new")?), (Some(120_000), Some(0)));
+        shelf.look()?;
+        assert_eq!((ms("old")?, ms("new")?), (Some(180_000), Some(60_000)));
+        // Moved again: the same again, also at a look that counts nothing.
+        shelf.replace("old")?;
+        shelf.jump(-60_000, 60_000)?;
+        assert_eq!(ms("old")?, Some(0));
+        shelf.look()?;
+        assert_eq!(ms("old")?, Some(60_000));
+        // One that comes while the clocks are read has waited for nothing yet.
+        shelf.joined.expire_trash(|| {
+            shelf.add("late", &json!([]), &json!([])).expect("late");
+            shelf
+                .now
+                .fetch_add(60_000, std::sync::atomic::Ordering::Relaxed);
+            shelf
+                .steady
+                .fetch_add(60_000, std::sync::atomic::Ordering::Relaxed)
+                + 60_000
+        })?;
+        assert_eq!(ms("late")?, Some(0));
+        shelf.look()?;
+        assert_eq!(ms("late")?, Some(0));
+        shelf.look()?;
+        assert_eq!(ms("late")?, Some(60_000));
         Ok(())
     }
 
@@ -2196,8 +2278,8 @@ pub(crate) mod tests {
                         own.contains(&column.as_str())
                             || (column == "attempt" && own.contains(&"session"))
                     }
-                    Where(sql) => sql.contains(column.as_str()),
-                    Apart => true,
+                    Where(sql, _) => sql.contains(column.as_str()),
+                    Apart(_) => true,
                     Not => false,
                 };
                 if !covered && !OTHER.contains(&(name.as_str(), column.as_str())) {
@@ -2211,8 +2293,8 @@ pub(crate) mod tests {
                     .map(|c| format!("{c}=?1"))
                     .collect::<Vec<_>>()
                     .join(" OR "),
-                Where(sql) => (*sql).to_owned(),
-                Apart | Not => continue,
+                Where(sql, _) => (*sql).to_owned(),
+                Apart(_) | Not => continue,
             };
             db.prepare(&format!("DELETE FROM {name} WHERE {sql}"))?;
         }

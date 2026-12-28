@@ -241,11 +241,11 @@ export function decodeEraseTag(raw: unknown): T_EraseTag | Refusal {
   return raw === "erase" ? raw : refusal;
 }
 
-export type T_TrashItem = { readonly session: T_Id; readonly version: T_Count };
+export type T_TrashItem = { readonly session: T_Id; readonly version: T_Count; readonly content: T_Count };
 
 export function decodeTrashItem(raw: unknown): T_TrashItem | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "version"];
+  const keys: readonly string[] = ["session", "version", "content"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -253,7 +253,10 @@ export function decodeTrashItem(raw: unknown): T_TrashItem | Refusal {
   if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
   const v_version = decodeCount(raw["version"]);
   if (v_version instanceof Refusal) return v_version.at("version");
-  return { session: v_session, version: v_version };
+  if (!Object.hasOwn(raw, "content")) return new Refusal("content", "required");
+  const v_content = decodeCount(raw["content"]);
+  if (v_content instanceof Refusal) return v_content.at("content");
+  return { session: v_session, version: v_version, content: v_content };
 }
 
 export type T_TrashItems = readonly T_TrashItem[];

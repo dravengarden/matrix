@@ -42,6 +42,7 @@ pub(crate) mod models;
 pub(crate) mod modes;
 mod usage;
 pub use machine::{MachineJournal, MachineRoute};
+mod content;
 mod end;
 mod events;
 mod explain;

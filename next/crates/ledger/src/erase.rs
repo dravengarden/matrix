@@ -49,7 +49,7 @@ impl Journal {
                 "CREATE INDEX IF NOT EXISTS deliveries_origin ON deliveries(origin) WHERE origin IS NOT NULL;
                  CREATE INDEX IF NOT EXISTS deliveries_consumed ON deliveries(consumed) WHERE consumed IS NOT NULL;",
             )?;
-            let tables = attached(tx)?;
+            let tables = tables(tx, false)?;
             // The order of the deletes does not matter, a gap refuses the commit.
             tx.pragma_update(None, "defer_foreign_keys", true)?;
             let value = access.extension(|| apply(tx, &tables))?;
@@ -63,7 +63,7 @@ impl Journal {
     }
 }
 
-fn attached(tx: &Transaction<'_>) -> Result<Vec<Table>> {
+pub(crate) fn tables(tx: &Transaction<'_>, own: bool) -> Result<Vec<Table>> {
     let mut names = tx.prepare(
         "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite\\_%' ESCAPE '\\' ORDER BY name",
     )?;
@@ -71,7 +71,7 @@ fn attached(tx: &Transaction<'_>) -> Result<Vec<Table>> {
     let mut tables = Vec::new();
     for name in names.query_map([], |r| r.get::<_, String>(0))? {
         let name = name?;
-        if OWN.contains(&name.as_str()) {
+        if !own && OWN.contains(&name.as_str()) {
             continue;
         }
         tables.push(Table {

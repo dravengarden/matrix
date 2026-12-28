@@ -594,6 +594,9 @@ export class Matrix {
       view: this.#trash,
       title: (session) => this.#actions.row(session)?.title || session,
       removed: (items) => this.#removed(items),
+      again: (sessions) => {
+        for (const session of sessions) void this.changed(session).catch(() => undefined);
+      },
     });
   }
   trashWaits(dataset: unknown): Promise<Response | undefined> {
