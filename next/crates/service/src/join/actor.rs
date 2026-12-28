@@ -291,6 +291,10 @@ impl Ledger for Host {
             Ok(())
         };
         if let Some(i) = &self.intake {
+            ensure!(
+                i.registration.provider != super::direct::PROVIDER || i.restart.is_none(),
+                "fresh send required"
+            );
             if let Some(r) = &i.restart
                 && r.stage(p)?
             {
@@ -378,6 +382,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     n.save(tx,&service.scope,session)?;
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }
+                service.direct_send(tx,session,i,link.as_ref())?;
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });

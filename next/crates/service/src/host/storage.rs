@@ -79,6 +79,25 @@ impl Account {
         });
         ensure!(policy.unlisted_signal_holds, "unlisted signals must hold");
         policy.check().map_err(anyhow::Error::msg)?;
+        if matches!(
+            self.provider.as_str(),
+            "matrix-pi-openai" | "matrix-pi-anthropic"
+        ) {
+            ensure!(
+                policy.limits.turns_at_once <= 1
+                    && policy.limits.sessions_at_once <= 1
+                    && policy.limits.starts_per_hour <= 6
+                    && policy.alone.restarts == 0
+                    && policy.alone.account.full == 0
+                    && policy.aside.per_hour == 0
+                    && policy
+                        .signals
+                        .values()
+                        .flatten()
+                        .all(|rule| rule.lift == ac::Lift::Person),
+                "paid account limits required"
+            );
+        }
         Ok(policy)
     }
     pub fn validate(&self, cfg: &Config) -> Result<()> {
@@ -97,7 +116,13 @@ impl Account {
                 && !self.provider_account_id.is_default()
                 && matches!(
                     self.provider.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok" | "codex" | "antigravity"
+                    "matrix-pi-anthropic"
+                        | "matrix-pi-openai"
+                        | "codex-deepseek"
+                        | "deepseek-harness"
+                        | "grok"
+                        | "codex"
+                        | "antigravity"
                 )
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
@@ -117,6 +142,13 @@ impl Account {
             return None;
         }
         join::models::session_group(db, session).map(|group| [group.into()].into())
+    }
+    fn pi_ready(&self) -> bool {
+        self.admitted
+            && self
+                .native
+                .as_ref()
+                .is_some_and(|login| login.installed() && login.current().is_some())
     }
     fn generation(&self) -> Option<u64> {
         self.native.as_ref()?.current()
@@ -256,6 +288,13 @@ impl MachineRoute for Route {
             .map_err(|_| Error::Storage)?
             .filter(|t| t.request() == r)
             .ok_or(Error::Unclaimed)?;
+        if matches!(
+            a.provider.as_str(),
+            "matrix-pi-openai" | "matrix-pi-anthropic"
+        ) && (!matches!(ticket.by(), ac::By::Person) || !a.pi_ready())
+        {
+            return Err(Error::Account);
+        }
         Ok(Admission {
             account: self.scope.clone(),
             provider: a.provider.clone(),
@@ -301,7 +340,12 @@ fn choices(
                 row["access_modes"] = modes;
             }
             if let Some(login) = a.native.as_ref().filter(|l| l.portable()) {
-                portable.push((r.scope.clone(), login.clone()));
+                portable.push((
+                    r.scope.clone(),
+                    login.clone(),
+                    a.provider != "matrix-pi-openai" || a.admitted,
+                    (a.provider == "matrix-pi-openai").then(|| r.service.clone()),
+                ));
             }
             Some(row)
         })
@@ -379,13 +423,24 @@ fn choices(
                 if !matches!(caller, crate::http::Caller::Person { .. }) {
                     return Err(StatusCode::FORBIDDEN);
                 }
-                for (scope, login) in portable {
+                for (scope, login, admitted, pi) in portable {
                     if let Some(row) = list["accounts"]
                         .as_array_mut()
                         .and_then(|rows| rows.iter_mut().find(|row| row["scope"] == scope))
                     {
-                        row["ready"] = json!(login.ready());
+                        row["ready"] = json!(admitted && login.ready());
                         if options
+                            && row["ready"] == true
+                            && let Some(service) = pi.as_ref()
+                        {
+                            row["models"] = service
+                                .paid_models("matrix-pi-openai")
+                                .ok()
+                                .flatten()
+                                .unwrap_or_default();
+                        } else if options
+                            && row["ready"] == true
+                            && pi.is_none()
                             && let Some(generation) = login.current()
                             && let Some(provider) = row["provider"].as_str()
                             && let Ok(Some(models)) = crate::join::models::account_offer(
@@ -523,6 +578,7 @@ pub(super) fn connect(
                 };
                 if !gate.valid()
                     || !a.admitted
+                    || (a.provider == "matrix-pi-openai" && !a.pi_ready())
                     || state.admitted != Some(true)
                     || state.owner != ac::Owner::New
                 {
@@ -713,7 +769,11 @@ fn prepare(
     db: &Journal,
 ) -> Result<login::Login> {
     let pin = catalog.pin(&a.provider)?;
-    let kind = if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
+    let kind = if a.provider == "matrix-pi-anthropic" {
+        join::ProviderKind::PiAnthropic
+    } else if a.provider == "matrix-pi-openai" {
+        join::ProviderKind::PiOpenAi
+    } else if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
         join::ProviderKind::DeepSeek
     } else if matches!(a.provider.as_str(), "grok") {
         join::ProviderKind::Grok
@@ -736,7 +796,10 @@ fn prepare(
     );
     a.policy = a.effective()?;
     let login = login::Login::open(a, db.clone(), scope)?;
-    ensure!(cfg.settings_logout.is_empty(), "Account logout is unavailable");
+    ensure!(
+        cfg.settings_logout.is_empty(),
+        "Account logout is unavailable"
+    );
     Ok(login)
 }
 fn pin_routes(
@@ -972,5 +1035,29 @@ fn claude_requires_unknown_holds_before_admission() -> Result<()> {
     assert!(a.effective().is_err());
     a.plugin.unlisted_signal_holds = true;
     assert!(a.effective()?.unlisted_signal_holds);
+    Ok(())
+}
+
+#[test]
+fn pi_limits_require_a_person() -> Result<()> {
+    let mut policy: ac::Policy = serde_json::from_str(include_str!(
+        "../../../../host/accounts/matrix-pi-openai.json"
+    ))?;
+    policy.places.insert(settings::place());
+    let mut a: Account = serde_json::from_value(serde_json::json!({
+        "policy":policy, "place":settings::place(), "plugin":{},
+        "provider_directory":"/test","provider_policy":"/policy",
+        "auth_contract_fingerprint":"contract","admitted":false,
+        "provider":"matrix-pi-openai","provider_account_id":"default",
+        "provider_version":"1","provider_generation_digest":"digest",
+        "generation":"build","cwd":"/"
+    }))?;
+    a.effective()?;
+    assert!(!a.pi_ready());
+    a.policy.alone.restarts = 1;
+    assert!(a.effective().is_err());
+    a.policy.alone.restarts = 0;
+    a.policy.limits.turns_at_once = 2;
+    assert!(a.effective().is_err());
     Ok(())
 }

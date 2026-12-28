@@ -1,3 +1,4 @@
+import { PiUsage } from "./service/PiUsage";
 import { TranscriptBackgroundLine } from "./BackgroundTasksBar";
 // Paged transcript. One row per canonical `RenderItem`; every row remains in
 // normal layout so native scroll anchoring can track streamed markdown / code
@@ -410,6 +411,7 @@ export function Transcript({
         >
           <TranscriptBackgroundLine sessionId={sessionId} desktop={desktopNavigation} tasks={pres.background.tasks} />
           <DelegationWaitLine sessionId={sessionId} />
+          {liveTail && <PiUsage sessionId={sessionId} provider={provider} timeline={timeline} />}
           <TranscriptScaleContext.Provider value={scaleContext}>
             <TranscriptContent
               forkEligible={sessionForkEligible}

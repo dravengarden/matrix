@@ -31,7 +31,9 @@ function hold(name: string) {
 test("a hold of one model group says so", () => {
   const known = hold("rate_limited");
   expect(reason(known)).not.toContain("only");
-  expect(reason({ ...known, group: "gemini" })).toContain("closes only the Gemini models.");
+  const scoped = decodeAccountHold({ ...known, group: "gemini" });
+  if (scoped instanceof Refusal) throw new Error("fixture");
+  expect(reason(scoped)).toContain("closes only the Gemini models.");
 });
 
 test("only accounts that a person can sign in to are listed", () => {

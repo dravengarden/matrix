@@ -8,7 +8,7 @@ import {
   Refusal,
   fromService,
 } from "../crates/service/contract.generated.ts";
-import { choices } from "./chooser.ts";
+import { choices } from "./placements.ts";
 import type { Call } from "./service.ts";
 
 export function reviews(call: Call) {

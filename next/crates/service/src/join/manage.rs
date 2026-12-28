@@ -303,14 +303,6 @@ impl Joined {
         })
     }
 
-    fn latest(&self, s: &str) -> Result<(u64, Value)> {
-        let prior = self.db.read(&key(s), None)?.context("unknown session")?;
-        Ok((
-            prior.expected_rev + 1,
-            serde_json::from_str(&prior.proposal.state)?,
-        ))
-    }
-
     fn check_revision(tx: &Transaction<'_>, s: &str, revision: u64) -> Result<()> {
         ensure!(
             tx.query_row(

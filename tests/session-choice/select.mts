@@ -86,7 +86,7 @@ function summary(id: string): Json {
   return {
     session: id,
     title: titles.get(id) ?? "Title " + id,
-    provider: "codex",
+    provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -149,7 +149,9 @@ function transcript(id: string, after = 0, limit = 128): Json {
   for (const { operation, text } of sessions.get(id) ?? []) {
     put({ event: "turn_started", turn_id: operation, command_id: operation });
     put(say("user_message_chunk", text), operation);
-    put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn" });
+    put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn",
+      ...(offers.has("pi") ? { usage: { input_tokens: 12, output_tokens: 2, total_tokens: 14, cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 } } : {}),
+    });
   }
   return { events: events.slice(after, after + limit), first: 1, last: events.length };
 }
@@ -444,6 +446,18 @@ const cases: Readonly<
     await visible(/91 of 500 context tokens/).waitFor();
     assert(!requests.some(path => path.startsWith("/v1/account")));
   },
+  async piUsage(context, url, phone) {
+    const page = await opened(context, url, phone, ["pi"]);
+    commands = [];
+    await type(page, phone, "fixture");
+    await send(page, phone, 5000);
+    const reading = page.getByText(/Last turn tokens · 14 total · 12 in · 2 out.*Cost not reported/);
+    await reading.waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "pi-phone.png" : "pi-desktop.png") });
+    await page.reload();
+    await reading.waitFor();
+    assert.equal(prompts().length, 1);
+  },
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);
@@ -654,21 +668,25 @@ const cases: Readonly<
     }, [...key]);
     const panel = async (offered: readonly string[]): Promise<Page> => {
       const page = await opened(context, url, phone, offered);
-      await page.evaluate(() => {
-        const account = document.createElement("div");
-        account.setAttribute("data-mobile-account-sections", "");
-        account.style.cssText = "position:fixed;inset:0;z-index:9999;background:Canvas;overflow:auto";
-        document.body.append(account);
-      });
-      await page.getByRole("button", { name: "Turn off new session notifications" }).waitFor();
+      if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+      await (phone
+        ? page.getByRole("button", { name: "Settings", exact: true }).last()
+        : page.locator("[data-desktop-global-action=settings]")
+      ).click();
+      await page
+        .locator(phone ? "[data-mobile-settings-route=notifications]" : "[data-settings-section='3']")
+        .click();
+      const shown = page.getByRole("switch", { name: "Session notifications" });
+      await until("subscribed", async () => (await shown.count()) === 1 && (await shown.isChecked()));
       return page;
     };
     pushKey = key.toString("base64url");
     pushChoices = { input: true, error: true, completed: true };
     let page = await panel([]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).count(), 0);
+    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isDisabled(), true);
     page = await panel(["choices"]);
     const finished = page.getByRole("switch", { name: "Turns finished" });
+    await until("choices loaded", () => finished.isEnabled());
     assert.equal(await finished.isChecked(), true);
     await finished.click();
     await until("choice", () => pushChoices["completed"] === false);

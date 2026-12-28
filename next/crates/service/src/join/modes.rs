@@ -149,7 +149,9 @@ impl Joined {
             ProviderKind::DeepSeek => &reg.provider,
             ProviderKind::Grok => "grok",
             ProviderKind::Antigravity => "antigravity",
-            ProviderKind::Claude => return None,
+            ProviderKind::PiAnthropic | ProviderKind::PiOpenAi | ProviderKind::Claude => {
+                return None;
+            }
         })
     }
     fn has_modes(&self, reg: &Registration) -> bool {

@@ -1,7 +1,6 @@
 import { useSessionMeta } from "../../service/sessionOffers";
 import { reviewsAvailable, ReviewCalls } from "../../service/ReviewCalls";
 import { heldReason } from "../../service/serviceFunctions";
-import { useSessionMeta } from "../../service/sessionOffers";
 import { presentUiResponse } from "@cowboy/app-shell";
 import { noteStallInteraction } from "../../stallContext";
 import { useDraftRoute } from "../../documents/navigation";

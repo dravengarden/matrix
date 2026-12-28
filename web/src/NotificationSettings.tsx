@@ -253,6 +253,7 @@ function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element 
   const service = serviceNotices();
   const [state, setState] = useState<Notices>();
   const [choices, setChoices] = useState<NoticeChoices>();
+  const [unconfirmed, setUnconfirmed] = useState(false);
   useEffect(() => {
     if (!service || state !== "on") {
       setChoices(undefined);
@@ -321,13 +322,15 @@ function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element 
             const wish = { ...choices, [key]: on };
             setBusy(true);
             setAnswer(undefined);
+            setUnconfirmed(false);
             void service.select(wish).then(async (ok) => {
-              if (!ok) setAnswer("unclear");
+              if (!ok) setUnconfirmed(true);
               setChoices(ok ? wish : await service.preferences());
             }).catch(() => setAnswer("failed")).finally(() => setBusy(false));
           }}
         />
       ))}
+      {unconfirmed && <Alert severity="warning">Not confirmed. Check the choices before you try again.</Alert>}
       {(state === "away" || state === "other") && <Alert severity="warning">{held}</Alert>}
       {answer && (
         <Alert severity="error">

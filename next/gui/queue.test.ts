@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { record } from "../crates/service/contract.generated.ts";
+import { decodeDraftMark, Refusal, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -225,7 +225,9 @@ test("drafts are read once per change and stay apart from kept texts", async () 
     ],
   });
   sent.length = 0;
-  const draft = { id: "d", revision: 2 };
+  const draft = decodeDraftMark({ id: "d", revision: 2 });
+  const older = decodeDraftMark({ id: "d", revision: 1 });
+  if (draft instanceof Refusal || older instanceof Refusal) throw new Error("fixture");
   for (const edit of [
     { kind: "save_draft", draft, text: "new" },
     { kind: "drop_draft", draft },
@@ -233,7 +235,7 @@ test("drafts are read once per change and stay apart from kept texts", async () 
   ] as const)
     expect(await line.edit(session, edit)).toEqual({ state: "done" });
   expect(
-    (await line.edit(session, { kind: "drop_draft", draft: { id: "d", revision: 1 } })).state,
+    (await line.edit(session, { kind: "drop_draft", draft: older })).state,
   ).toBe("refused");
   expect(sent.map((body): Json => ({ ...body, operation: "" }))).toEqual([
     { operation: "", session, draft, text: "new", tag: "save_draft" },

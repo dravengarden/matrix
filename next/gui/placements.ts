@@ -10,7 +10,45 @@ export interface Mode {
   readonly name: string;
   readonly default: boolean;
 }
+interface Named {
+  readonly value: string;
+  readonly name: string;
+}
+export interface Model extends Named {
+  readonly efforts: readonly Named[];
+  /** The effort of the model that a new session starts with. */
+  readonly default?: string;
+}
+function modelList(given: unknown): { models?: readonly Model[] } {
+  const list = models(given);
+  return list ? { models: list } : {};
+}
+function named(raw: unknown): Named[] {
+  if (!array(raw)) return [];
+  return raw.flatMap((o) =>
+    record(o) && typeof o["value"] === "string" && typeof o["name"] === "string"
+      ? [{ value: o["value"], name: o["name"] }]
+      : [],
+  );
+}
+function models(raw: unknown): readonly Model[] | undefined {
+  if (!array(raw)) return undefined;
+  const list = raw.flatMap((m) =>
+    named([m]).map((model) => {
+      const more = record(m) ? m : {};
+      const start = more["default"];
+      return {
+        ...model,
+        efforts: named(more["efforts"]),
+        ...(typeof start === "string" ? { default: start } : {}),
+      };
+    }),
+  );
+  return list.length === 0 ? undefined : list;
+}
+
 export interface Choice {
+  readonly models?: readonly Model[];
   readonly provider: string;
   readonly account: string;
   readonly machine: string;
@@ -32,7 +70,7 @@ interface Offer {
 }
 
 import { NAMES as names } from "./accounts.ts";
-const providers = Object.keys(names);
+const providers = ["codex", "antigravity", "grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai"];
 export const supported = (provider: string): boolean => providers.includes(provider);
 const id = (x: unknown): x is string => typeof x === "string" && !(decodeId(x) instanceof Refusal);
 
@@ -65,7 +103,7 @@ function offer(raw: unknown): Offer {
     const offered = modes(a["access_modes"]);
     accounts.set(scope, {
       provider: a["provider"],
-      ready: a["ready"] !== false,
+      ready: a["provider"] === "matrix-pi-openai" ? a["ready"] === true : a["ready"] !== false,
       models: a["models"],
       scope,
       machine: a["machine"],
@@ -80,10 +118,10 @@ export function choices(raw: unknown, provider: string): Choice[] {
   const { accounts, projects } = offer(raw);
   return accounts
     .filter((a) => a.provider === provider)
-    .flatMap(({ scope, ready: _ready, models: _models, ...account }) =>
+    .flatMap(({ scope, ready: _ready, models: given, ...account }) =>
       projects
         .filter((p) => p.machine === account.machine)
-        .map((p) => ({ ...account, account: scope, project: p.name })),
+        .map((p) => ({ ...account, account: scope, project: p.name, ...modelList(given) })),
     );
 }
 

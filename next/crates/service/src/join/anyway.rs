@@ -37,7 +37,7 @@ impl Joined {
             v.binding.launch.provider == reg.provider
                 && matches!(
                     self.provider_kinds.get(&reg.digest),
-                    Some(ProviderKind::Codex | ProviderKind::Antigravity)
+                    Some(ProviderKind::PiOpenAi | ProviderKind::Codex | ProviderKind::Antigravity)
                 ),
             "not accepted: provider not admitted"
         );

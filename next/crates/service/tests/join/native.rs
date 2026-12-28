@@ -17,7 +17,17 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
         fs::write(root.join(name), text).unwrap();
         hash(text)
     };
-    let (manifest, program): (&[u8], &[u8]) = if provider == "codex-deepseek" {
+    let (manifest, program): (&[u8], &[u8]) = if provider == "matrix-pi-anthropic" {
+        (
+            include_bytes!("../../../../plugins/matrix-pi-anthropic/manifest.json"),
+            include_bytes!("../../../../plugins/matrix-pi-anthropic/program.json"),
+        )
+    } else if provider == "matrix-pi-openai" {
+        (
+            include_bytes!("../../../../plugins/matrix-pi-openai/manifest.json"),
+            include_bytes!("../../../../plugins/matrix-pi-openai/program.json"),
+        )
+    } else if provider == "codex-deepseek" {
         (
             include_bytes!("../../../../plugins/codex-deepseek/manifest.json"),
             include_bytes!("../../../../plugins/codex-deepseek/program.json"),

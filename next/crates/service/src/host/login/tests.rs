@@ -997,7 +997,12 @@ fn settings_logout_once_and_only_matching_cleanup_confirms() -> Result<()> {
 #[test]
 fn portable_key_requires_one_current_receipt() -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
-    for provider in ["codex-deepseek", "deepseek-harness"] {
+    for provider in [
+        "matrix-pi-anthropic",
+        "matrix-pi-openai",
+        "codex-deepseek",
+        "deepseek-harness",
+    ] {
         let root = tempfile::tempdir()?;
         let (route, _db) = provider_fixture(root.path(), provider)?;
         let login = route.login().unwrap();

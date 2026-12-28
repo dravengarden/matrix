@@ -108,9 +108,12 @@ impl Joined {
         );
         self.check_provider(reg)?;
         let effort = match self.provider_kinds.get(&reg.digest) {
-            Some(ProviderKind::Grok | ProviderKind::DeepSeek | ProviderKind::Codex) => {
-                "reasoning_effort"
-            }
+            Some(
+                ProviderKind::PiOpenAi
+                | ProviderKind::Grok
+                | ProviderKind::DeepSeek
+                | ProviderKind::Codex,
+            ) => "reasoning_effort",
             Some(ProviderKind::Antigravity) => "thought_level",
             _ => bail!("not accepted: options unavailable for provider"),
         };

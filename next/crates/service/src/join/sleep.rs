@@ -152,7 +152,10 @@ impl Joined {
             // A future lookup timer is not queued work. Any due input,
             // concurrent command or unprocessed frame invalidates this choice.
             let p = transcript::Stream::new(s, w)?.position(tx)?;
-            ensure!(!leaving || manage::leaving(tx, s)? || clearing::waits(tx, s)?, "wanted again");
+            ensure!(
+                !leaving || manage::leaving(tx, s)? || clearing::waits(tx, s)?,
+                "wanted again"
+            );
             ensure!(
                 p.through == v.position
                     && p.observed == v.position

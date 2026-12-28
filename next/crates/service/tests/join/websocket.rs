@@ -163,7 +163,12 @@ fn initialize_account(
     Ok(path)
 }
 async fn api(host: &Process, command: &Value) -> Result<Value> {
-    api_reading(host, command, "files,commands,muted,paused,drafts,clear,tree,changes,calls").await
+    api_reading(
+        host,
+        command,
+        "files,commands,muted,paused,drafts,clear,tree,changes,calls",
+    )
+    .await
 }
 /// The page says which newer fields of a row it can read.
 async fn api_reading(host: &Process, command: &Value, fields: &str) -> Result<Value> {

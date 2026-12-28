@@ -15,6 +15,7 @@ use transcript::Stream;
 mod upgrade;
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    super::direct::install(tx)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_past_workers(session TEXT, worker TEXT, body BLOB NOT NULL, PRIMARY KEY(session,worker)) STRICT;
         CREATE TABLE IF NOT EXISTS service_missing_output(session TEXT, worker TEXT, first INTEGER NOT NULL, last INTEGER NOT NULL, PRIMARY KEY(session,worker)) STRICT;
@@ -1020,6 +1021,19 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     if !available(tx, request, v, &candidate.item)? {
                         refused = Some(Error::Busy);
                         anyhow::bail!("pending attempt");
+                    }
+                    if v.binding.launch.provider == super::direct::PROVIDER {
+                        ensure!(
+                            !matches!(request.action, Action::Steer { .. }),
+                            "direct send required"
+                        );
+                        if matches!(request.action, Action::Prompt(_)) {
+                            self.service.take_direct(
+                                &candidate.item,
+                                a,
+                                v.binding.worker.as_deref(),
+                            )?;
+                        }
                     }
                     tx.execute(
                         "INSERT INTO link_targets(id,worker,action,turn) VALUES(?,?,?,?)",

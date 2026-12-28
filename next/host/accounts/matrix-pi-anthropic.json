@@ -1,0 +1,53 @@
+{
+  "start_gap_ms": 15000,
+  "first_start_ms": 15000,
+  "recovered_ms": 60000,
+  "brake_crashes": 2,
+  "brake_window_ms": 600000,
+  "brake_lets_person": true,
+  "limits": {
+    "sessions_at_once": 1,
+    "turns_at_once": 1,
+    "starts_per_hour": 6,
+    "sessions_kept": 200
+  },
+  "alone": {
+    "session": {
+      "full": 0,
+      "back_ms": 300000
+    },
+    "account": {
+      "full": 0,
+      "back_ms": 80000
+    },
+    "recovery_gap_ms": 30000,
+    "unasked_gap_ms": 30000,
+    "unasked_in_row": 0,
+    "restarts": 0
+  },
+  "aside": {
+    "gap_ms": 30000,
+    "after_failure_ms": 300000,
+    "per_hour": 0
+  },
+  "admission_needed": true,
+  "confirm_needed": false,
+  "places": [],
+  "signals": {
+    "unknown_refusal": [
+      {
+        "reason": "unknown_refusal",
+        "lift": "person",
+        "least_ms": 0,
+        "untold_ms": 0,
+        "by_group": false
+      }
+    ]
+  },
+  "unlisted_signal_holds": true,
+  "longest_hold_ms": 691200000,
+  "own_login_allowed": false,
+  "lease_ms": 10000,
+  "write_ms": 15000,
+  "cut_ms": 1000
+}

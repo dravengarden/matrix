@@ -1,5 +1,6 @@
+import { accounts, challenge } from "./accounts.ts";
 import { record } from "../crates/service/contract.generated.ts";
-import { decodeSettingsSnapshot, Refusal, type T_SettingsSnapshot } from "../crates/service/account/contract.generated.ts";
+import { decodeSettingsSnapshot, Refusal, type T_LoginView, type T_SettingsSnapshot } from "../crates/service/account/contract.generated.ts";
 
 const SETTINGS_KEYS = [
   "settings_about",
@@ -9,11 +10,11 @@ const SETTINGS_KEYS = [
   "settings_usage",
 ] as const;
 
-export function settingsOffers(raw: unknown) {
+export function settingsOffers(raw: unknown): Record<string, boolean> {
   return Object.fromEntries(SETTINGS_KEYS.filter(k => record(raw) && raw[k] === true).map(k => [k,true]));
 }
 
-export async function settings(key: keyof T_SettingsSnapshot, signal: AbortSignal) {
+export async function settings(key: keyof T_SettingsSnapshot, signal: AbortSignal): Promise<T_SettingsSnapshot[keyof T_SettingsSnapshot]> {
   if (!SETTINGS_KEYS.some(k => k === "settings_" + key)) throw new Error("Unavailable");
   const response = await fetch("/v1/settings/" + key, { cache: "no-store", redirect: "error", signal });
   if (!response.ok) throw new Error("Unavailable");
@@ -25,7 +26,7 @@ export async function settings(key: keyof T_SettingsSnapshot, signal: AbortSigna
 import { decodeAccountCommand, decodeAccountView, decodeProviderRow } from "../crates/service/account/contract.generated.ts";
 
 // Only direct gestures call this function. Never repeat a command after a cut.
-export async function accountActionForPerson(account: unknown, action: unknown) {
+export async function accountActionForPerson(account: unknown, action: unknown): Promise<T_LoginView | undefined> {
   const row = decodeProviderRow(account);
   const command = decodeAccountCommand(action);
   if (row instanceof Refusal || command instanceof Refusal) throw new Error("Unavailable");
@@ -48,5 +49,9 @@ export async function accountActionForPerson(account: unknown, action: unknown) 
   if (!reply.ok) throw new Error("Unconfirmed");
   const data = decodeAccountView(await reply.json());
   if (data instanceof Refusal) throw new Error("Unconfirmed");
+  if (data.login?.verification_url !== undefined) {
+    const [target] = accounts({ accounts: [{ provider: row.provider, scope: row.label, machine: "" }] });
+    if (!target || !challenge(target.provider, data.login, Date.now())) throw new Error("Unconfirmed");
+  }
   return data.login;
 }

@@ -177,6 +177,7 @@ export function ServiceAccounts() {
             </Text>
           )}
           <Action variant="ghost" disabled>Claude · DeepSeek — {SERVICE_LATER}</Action>
+          <Action variant="ghost" disabled>Pi · Anthropic — {SERVICE_LATER}</Action>
           {accounts?.map((row) => (
             <ProviderAccount key={row.label + ":" + row.generation} row={row} />
           ))}

@@ -24,7 +24,10 @@ impl Binding {
             adopted: false,
             method: if a.provider == "grok" {
                 "xai-account"
-            } else if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
+            } else if matches!(
+                a.provider.as_str(),
+                "matrix-pi-anthropic" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+            ) {
                 "api-key"
             } else if a.provider == "antigravity" {
                 "google-subscription"

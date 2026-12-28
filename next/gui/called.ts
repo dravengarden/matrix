@@ -35,8 +35,9 @@ function state({ approvals, call, questions }: Called): string {
 }
 
 function configuration({ options }: T_Summary): Json | null {
+  const rows: readonly unknown[] = array(options) ? options : [];
   const now = (...ids: string[]): Json =>
-    (array(options) ? options : [])
+    rows
       .filter(record)
       .find((option) => ids.some((id) => id === option["id"])) ?? {};
   const model = now("model")["currentValue"];

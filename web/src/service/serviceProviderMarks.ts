@@ -1,4 +1,6 @@
 import { display as antigravity } from "../../../plugins/antigravity/provider.json";
+import { display as piOpenai } from "../../../plugins/matrix-pi-openai/provider.json";
+import { display as piAnthropic } from "../../../plugins/matrix-pi-anthropic/provider.json";
 import { display as codex } from "../../../plugins/codex/provider.json";
 import { display as codexDeepSeek } from "../../../plugins/codex-deepseek/provider.json";
 import { display as harness } from "../../../plugins/deepseek-harness/provider.json";
@@ -34,6 +36,8 @@ const MARKS: ReadonlyMap<string, UiAsset> = new Map([
   ["grok", mark(grok)],
   ["codex-deepseek", mark(codexDeepSeek)],
   ["deepseek-harness", mark(harness)],
+  ["matrix-pi-openai", mark(piOpenai)],
+  ["matrix-pi-anthropic", mark(piAnthropic)],
   ["antigravity", mark(antigravity)],
 ]);
 
