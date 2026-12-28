@@ -733,12 +733,12 @@ const cases: Readonly<
     const text = "remember this exact prompt";
     await type(page, phone, text);
     assert.equal(await read(page, phone), text);
-    dropped = true;
+    lost = true;
     await send(page, phone, 5000);
     await until("one prompt", () => prompts().length > 0);
     const operation = prompts()[0]?.["operation"];
     assert(typeof operation === "string" && operation.length > 0);
-    dropped = false;
+    lost = false;
     await page.reload();
     await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
     await until("reconnected", () => commands.filter((row) => row["tag"] === "list").length >= 2);
