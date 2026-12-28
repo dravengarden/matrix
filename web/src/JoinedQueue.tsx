@@ -1,10 +1,11 @@
 import { JoinedQueueActions, JoinedQueueEditor, useOpenEdit } from "./JoinedQueueRow";
 import { serviceMark } from "./service/serviceFunctions";
 import { useSessionMeta } from "./service/sessionOffers";
-import { Box, Button, Typography } from "@mui/material";
-import { useEffect, useState } from "react";
+import { Box, Button, Stack, Typography } from "@mui/material";
+import { useContext, useEffect, useState } from "react";
 import { copyText } from "./clipboard";
 import type { QueuedMessage } from "./store/types";
+import { SurfaceContext } from "./surface/SurfaceProfile";
 
 const delivery = {
   committing: "Saving on this device",
@@ -12,6 +13,10 @@ const delivery = {
   sending: "Waiting for confirmation",
   failed: "Delivery unconfirmed",
 };
+
+/** The words of `next/gui/line.ts` for a prompt the service says it never got.
+ * Only then does a retry send, once and under the same ID. */
+const NOT_ARRIVED = "Your message did not arrive. Nothing was sent.";
 
 export function promptReason(reason: string | undefined, text: string): string {
   if (reason === "text: Body" && Array.from(text).length > 8192) {
@@ -31,6 +36,24 @@ export function CopyPrompt({ text }: { text: string }) {
     <Button size="small" onClick={async () => setResult({ text, ok: await copyText(text) })}>
       {result?.text !== text ? "Copy" : result.ok ? "Copied" : "Copy failed. Try again"}
     </Button>
+  );
+}
+
+/** Below a prompt in the conversation that was not sent. */
+export function UnsentPrompt({ message, retry }: {
+  message: Pick<QueuedMessage, "failure" | "text">;
+  retry: () => void;
+}) {
+  // The desktop offers the retry in its own notice.
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
+  return (
+    <Stack direction="row" spacing={0.5} alignItems="center">
+      <Typography variant="caption" color="error">{promptReason(message.failure, message.text)}</Typography>
+      <CopyPrompt text={message.text} />
+      {!desktop && message.failure === NOT_ARRIVED && (
+        <Button size="small" onClick={retry}>Retry send</Button>
+      )}
+    </Stack>
   );
 }
 

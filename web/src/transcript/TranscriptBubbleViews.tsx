@@ -22,7 +22,7 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { CopyPrompt, promptReason } from "../JoinedQueue";
+import { UnsentPrompt } from "../JoinedQueue";
 import { useLayoutEffect, useRef, useState } from "react";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "../attachments";
 import {
@@ -454,10 +454,7 @@ export function OptimisticUserBubble({
         </Stack>
       )}
       {failed && joinedSession(sessionId) ? (
-        <Stack direction="row" spacing={0.5} alignItems="center">
-          <Typography variant="caption" color="error">{promptReason(message.failure, message.text)}</Typography>
-          <CopyPrompt text={message.text} />
-        </Stack>
+        <UnsentPrompt message={message} retry={(): void => retryMessage(sessionId, cmid)} />
       ) : failed && (
         <Stack direction="row" spacing={0.25} alignItems="center">
           <Typography variant="caption" sx={{ color: "error.main" }}>

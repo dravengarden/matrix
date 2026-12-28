@@ -578,6 +578,24 @@ const cases: Readonly<
     assert.equal(context.pages().length, 1);
     assert.deepEqual(prompts(), []);
   },
+  // A tapped notice opens the app after its sign-in ended. The sign-in returns to
+  // the session of the notice, also after one that was cancelled.
+  async notice(context, url, phone) {
+    const page = await opened(context, url, phone);
+    signedIn = false;
+    issuer = "cancel";
+    await page.evaluate(() => localStorage.removeItem("cowboy:auth-status-cache"));
+    await page.goto(url + "?session=n-third#task=call-1");
+    const signIn = page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last();
+    for (const answer of ["cancel", "approve"] as const) {
+      issuer = answer;
+      await signIn.click();
+      await page.getByRole("link", { name: "Continue" }).click();
+      if (answer === "cancel") await page.getByText("Sign-in was cancelled. Nothing changed.").waitFor();
+    }
+    await page.getByText(history("n-third")).filter({ visible: true }).first().waitFor();
+    assert.deepEqual(prompts(), [], "sent by itself");
+  },
   // The first load ends before the live list arrives, so the cached list never
   // learns of the session. This is the ordinary reload.
   async reload(context, url, phone) {
@@ -1071,11 +1089,11 @@ async function early(
     assert(await seen(text).isVisible(), "gone after a reload");
     if (results !== undefined)
       await page.screenshot({ path: join(results, `refused-${phone ? "phone" : "desktop"}.png`) });
-    if (!phone) await page.getByRole("button", { name: /^Retry send/ }).first().click();
+    await page.getByRole("button", { name: /^Retry send/ }).filter({ visible: true }).first().click();
   }
-  if (!cut || !phone) await until("one prompt", () => prompts().length > 0);
+  await until("one prompt", () => prompts().length > 0);
   await pause(6000);
-  assert.deepEqual(prompts().map((row) => row["text"]), cut && phone ? [] : [text]);
+  assert.deepEqual(prompts().map((row) => row["text"]), [text]);
   await seen(text).waitFor();
 }
 
