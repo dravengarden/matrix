@@ -148,8 +148,8 @@ test("a fork names its exact agent and settings, a duplicate requests linked con
   const body={operation:"one", agent_id:"service:codex:fixture",overrides:{model:"large",effort:"low"}};
   expect((await fork(it,"n-a",body)).state).toBe("done");
   expect(asked[0]?.["target"]).toEqual({provider:"codex",account:"fixture",model:"large",effort:"low"});
-  expect((await fork(it,"n-a",{...body,operation:"two",project:"demo",inherit_settings:false},true)).state).toBe("done");
-  expect(asked[1]?.["target"]).toMatchObject({linked:true,project:"demo",inherit:false});
+  expect((await fork(it,"n-a",{...body,operation:"two",project:"demo",inherit_settings:false,before_seq:19},true)).state).toBe("done");
+  expect(asked[1]?.["target"]).toMatchObject({linked:true,project:"demo",inherit:false,before:19});
   expect((await fork(it,"n-a",{...body,include_uncommitted:true},true)).state).toBe("refused");
   expect(asked).toHaveLength(2);
 });

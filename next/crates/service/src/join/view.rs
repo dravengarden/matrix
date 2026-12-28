@@ -184,6 +184,10 @@ impl Joined {
             again: None,
             holds: None,
             forked: None,
+            fork_account: None,
+            handoff_version: None,
+            continued_from: None,
+            handoff_resumed: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -622,6 +626,7 @@ impl Joined {
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
                 let mut summary = service.summary(&session, &reg)?;
+                service.describe_handoff(owner, &reg, &mut summary)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })
@@ -728,6 +733,7 @@ impl Joined {
                 worker.state = WorkerState::Ending;
             }
         }
+        self.describe_handoff(owner, &reg, &mut page.summary)?;
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {

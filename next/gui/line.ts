@@ -435,6 +435,10 @@ export class Matrix {
     };
   }
 
+  #contexts(rows: readonly T_Summary[], send?: Send): void {
+    const value = Object.fromEntries(rows.flatMap(row => row.handoff_version ? [[`session_context:${row.session}`, row.handoff_version]] : []));
+    if (Object.keys(value).length) send?.({type:"sync_patch",state:"preferences",version:++this.#version,value,confirmed:[],resync:true});
+  }
   async connect(send: Send, offers?: unknown): Promise<void> {
     const generation = ++this.#generation;
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
@@ -445,6 +449,7 @@ export class Matrix {
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
     this.#send = send;
@@ -485,6 +490,7 @@ export class Matrix {
     const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
     this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#contexts(rows, this.#send);
     for (const row of rows) {
       if (signal.aborted) return;
       if (!this.#opened.has(row.session)) continue;
@@ -769,6 +775,7 @@ export class Matrix {
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
+      this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
     });
   }

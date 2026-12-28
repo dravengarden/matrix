@@ -2,7 +2,7 @@ import { array, record, type T_Summary } from "../crates/service/contract.genera
 import type { Offered } from "./checkout.ts";
 import { notForkable } from "./fork.ts";
 import type { Service } from "./service.ts";
-import type { Told } from "./placements.ts";
+import { agentId, type Told } from "./placements.ts";
 import type { Json } from "./wire.ts";
 
 type Receipts = Pick<Storage, "getItem" | "setItem">;
@@ -60,6 +60,9 @@ export class Actions {
     const reason = this.#fork ? notForkable(row) : undefined;
     return {
       ...(reason === undefined ? {} : { next_fork: reason }),
+      ...(row.fork_account ? {provider_account_id:row.fork_account,agent_id:agentId(row.provider,row.fork_account)} : {}),
+      ...(row.continued_from ? { continued_from: row.continued_from } : {}),
+      ...(row.handoff_resumed ? { handoff_resumed: true } : {}),
       ...(row.forked === undefined ? {} : { forked_from: row.forked.session }),
     };
   }

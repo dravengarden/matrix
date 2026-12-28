@@ -5,6 +5,7 @@ mod activity;
 pub mod calls;
 mod calls_notice;
 mod direct;
+mod handoff;
 mod linked;
 mod paid_models;
 mod pins;

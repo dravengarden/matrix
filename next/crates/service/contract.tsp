@@ -95,7 +95,7 @@ alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
 alias ForkTag = "fork";
 model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
-model ForkTarget { provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
+model ForkTarget { before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
 model Forked { session: Id; before: Count; }
 union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
@@ -195,6 +195,9 @@ alias CallFlag = Bool;
 model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose; title: Detail; text: Body; commit?: Id; base?: Id; }
 model ReviewStart { session: Id; operation: Id; request: CallStart; }
 model ReviewRead { session: Id; before?: Count; result?: CallResult; }
+enum HandoffAction { read, stage, send, resume }
+model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
+model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
 model SideAsk { session: Id; operation: Id; worker: Detail; question: Body; }
 model SideRead { session: Id; operation?: Id; }
@@ -230,7 +233,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

@@ -23,7 +23,7 @@ pub(super) fn ids(tx: &Transaction<'_>, session: &str) -> Result<Vec<String>> {
         .collect::<rusqlite::Result<_>>()?)
 }
 
-fn available(tx: &Transaction<'_>, owner: &Principal, source: &str) -> Result<bool> {
+pub(super) fn available(tx: &Transaction<'_>, owner: &Principal, source: &str) -> Result<bool> {
     Ok(owner.signed_in()
         && Joined::registration_in(tx, source)?.is_some_and(|r| r.owner == *owner)
         && !manage::resting(tx, source)?)
@@ -78,9 +78,13 @@ fn read(tx: &Transaction<'_>, session: &str, owner: &Principal) -> Result<Linked
 fn excerpt(tx: &Transaction<'_>, source: &LinkedSource, limit: usize) -> Result<String> {
     let mut stmt = tx.prepare(
         "SELECT frame FROM service_frames JOIN transcript_events USING(session,epoch,seq)
-        WHERE session=? AND position<=? ORDER BY position DESC LIMIT 64",
+        WHERE session=? AND position<=? AND position>? ORDER BY position DESC LIMIT 64",
     )?;
-    let mut rows = stmt.query((&source.session, source.before))?;
+    let mut rows = stmt.query((
+        &source.session,
+        source.before,
+        clearing::position(tx, &source.session)?,
+    ))?;
     let mut chunks = Vec::new();
     let mut left = limit;
     let mut bytes = 0;

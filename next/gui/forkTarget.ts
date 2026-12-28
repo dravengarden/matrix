@@ -6,7 +6,7 @@ import type { Json } from "./wire.ts";
 export function forkTarget(body: Json, linked: boolean): Json | false | undefined {
   const {
     agent_id, provider, provider_account_id, overrides, config, inherit_settings,
-    copy_workspace, include_uncommitted, project, ...rest
+    copy_workspace, include_uncommitted, project, before_seq, ...rest
   } = body;
   if (Object.keys(rest).length || (copy_workspace != null && copy_workspace !== false) ||
       (include_uncommitted != null && include_uncommitted !== false)) return false;
@@ -21,6 +21,10 @@ export function forkTarget(body: Json, linked: boolean): Json | false | undefine
     if (typeof provider !== "string" || typeof provider_account_id !== "string") return false;
     target["provider"] = provider;
     target["account"] = provider_account_id;
+  }
+  if (before_seq != null) {
+    if (!linked || typeof before_seq !== "number" || !Number.isSafeInteger(before_seq) || before_seq < 2) return false;
+    target["before"] = before_seq;
   }
   if (linked) {
     if (!target["account"]) return false;

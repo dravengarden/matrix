@@ -53,6 +53,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_reload: bool,
     #[serde(default)]
+    pub(super) session_replace: bool,
+    #[serde(default)]
     pub(super) fork_target: bool,
     #[serde(default)]
     pub(super) checkpoint: bool,
@@ -188,6 +190,11 @@ impl Config {
             info: self.session_info,
             hibernate: self.hibernate,
             session_reload: self.session_reload,
+            session_replace: self.fork
+                && self.fork_target
+                && self.create_context
+                && self.session_options
+                && self.session_replace,
             fork_target: self.fork
                 && self.fork_target
                 && self.create_context

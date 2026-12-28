@@ -406,6 +406,14 @@ fn choices(
     if cfg.fork && cfg.fork_target && cfg.create_context && cfg.session_options {
         list["fork_target"] = json!(true);
     }
+    if cfg.fork
+        && cfg.fork_target
+        && cfg.create_context
+        && cfg.session_options
+        && cfg.session_replace
+    {
+        list["session_replace"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }

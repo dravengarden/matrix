@@ -3962,6 +3962,8 @@ impl TryFrom<String> for ForkTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ForkTarget {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Id>,
@@ -3982,6 +3984,8 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            before: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
             provider: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             account: Option<Id>,
@@ -3997,6 +4001,14 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
             effort: Option<Detail>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.before.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ForkTarget.before: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.provider.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -4060,6 +4072,7 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
             }
         }
         Ok(Self {
+            before: wire.before,
             provider: wire.provider,
             account: wire.account,
             project: wire.project,
@@ -4112,6 +4125,317 @@ impl<'de> serde::Deserialize<'de> for Forked {
 }
 
 pub type FrameText = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Handoff {
+    pub session: Id,
+    pub action: HandoffAction,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<PromptText>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<ForkTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<LinkedSources>,
+}
+impl<'de> serde::Deserialize<'de> for Handoff {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            action: HandoffAction,
+            #[serde(default, deserialize_with = "present")]
+            revision: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            operation: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            text: Option<PromptText>,
+            #[serde(default, deserialize_with = "present")]
+            target: Option<ForkTarget>,
+            #[serde(default, deserialize_with = "present")]
+            machine: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            sources: Option<LinkedSources>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Handoff.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+
+        for value in wire.revision.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Handoff.revision: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.operation.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Handoff.operation: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.text.as_slice() {
+            if value.chars().count() > 262144 {
+                return Err(serde::de::Error::custom(format!(
+                    "Handoff.text: expected length <= 262144, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
+        for value in wire.machine.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Handoff.machine: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.sources.as_slice() {
+            if value.len() > 32 {
+                return Err(serde::de::Error::custom(format!(
+                    "Handoff.sources: expected length <= 32, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Handoff.sources[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            action: wire.action,
+            revision: wire.revision,
+            operation: wire.operation,
+            text: wire.text,
+            target: wire.target,
+            machine: wire.machine,
+            sources: wire.sources,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum HandoffAction {
+    #[serde(rename = "read")]
+    Read,
+    #[serde(rename = "stage")]
+    Stage,
+    #[serde(rename = "send")]
+    Send,
+    #[serde(rename = "resume")]
+    Resume,
+}
+impl TryFrom<String> for HandoffAction {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "read" => Ok(Self::Read),
+            "stage" => Ok(Self::Stage),
+            "send" => Ok(Self::Send),
+            "resume" => Ok(Self::Resume),
+            _ => Err(format!("expected HandoffAction, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct HandoffView {
+    pub available: LinkedSources,
+    pub revision: Count,
+    pub applied: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<ForkTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Id>,
+    pub sources: LinkedSources,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub destination: Option<Id>,
+    pub resumed: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for HandoffView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            available: LinkedSources,
+            revision: Count,
+            applied: Count,
+            #[serde(default, deserialize_with = "present")]
+            target: Option<ForkTarget>,
+            #[serde(default, deserialize_with = "present")]
+            machine: Option<Id>,
+            sources: LinkedSources,
+            #[serde(default, deserialize_with = "present")]
+            operation: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            destination: Option<Id>,
+            resumed: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.available.len() > 32 {
+            return Err(serde::de::Error::custom(format!(
+                "HandoffView.available: expected length <= 32, got {:?}",
+                wire.available.len()
+            )));
+        }
+        for item in &wire.available {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "HandoffView.available[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "HandoffView.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.applied) {
+            return Err(serde::de::Error::custom(format!(
+                "HandoffView.applied: expected 0..=9007199254740991, got {:?}",
+                wire.applied
+            )));
+        }
+
+        for value in wire.machine.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "HandoffView.machine: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.sources.len() > 32 {
+            return Err(serde::de::Error::custom(format!(
+                "HandoffView.sources: expected length <= 32, got {:?}",
+                wire.sources.len()
+            )));
+        }
+        for item in &wire.sources {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "HandoffView.sources[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        for value in wire.operation.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "HandoffView.operation: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.destination.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "HandoffView.destination: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            available: wire.available,
+            revision: wire.revision,
+            applied: wire.applied,
+            target: wire.target,
+            machine: wire.machine,
+            sources: wire.sources,
+            operation: wire.operation,
+            destination: wire.destination,
+            resumed: wire.resumed,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Held {
@@ -7840,6 +8164,14 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_version: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fork_account: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub continued_from: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_resumed: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<CallView>,
@@ -7905,6 +8237,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            handoff_version: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            fork_account: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            continued_from: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            handoff_resumed: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             call: Option<CallView>,
@@ -7965,6 +8305,45 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.handoff_version.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.handoff_version: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.fork_account.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.fork_account: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.continued_from.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.continued_from: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+
         for value in wire.parent.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -8160,6 +8539,10 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            handoff_version: wire.handoff_version,
+            fork_account: wire.fork_account,
+            continued_from: wire.continued_from,
+            handoff_resumed: wire.handoff_resumed,
             parent: wire.parent,
             call: wire.call,
             calls_open: wire.calls_open,

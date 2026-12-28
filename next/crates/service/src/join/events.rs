@@ -47,6 +47,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             side::install(tx)?;
             pins::install(tx)?;
             linked::install(tx)?;
+            handoff::install(tx)?;
             Ok(())
         })
     }

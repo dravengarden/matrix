@@ -186,6 +186,18 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("clear") {
             row.clear = None;
         }
+        if !reads("handoff") {
+            row.continued_from = None;
+            row.handoff_resumed = None;
+            row.fork_account = None;
+            row.handoff_version = None;
+        }
+        if !reads("delivery")
+            && let Some(steer) = &mut row.steer
+        {
+            steer.target = None;
+            steer.checkpoint = None;
+        }
         if !reads("forked") {
             row.forked = None;
         }

@@ -46,6 +46,7 @@ export function offered(offers: unknown, alone = true): Json {
     delivery_steer: on("delivery_steer"),
     checkpoint: on("checkpoint"),
     fork_target: alone && on("fork_target"),
+    session_replace: alone && on("session_replace"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),
   };

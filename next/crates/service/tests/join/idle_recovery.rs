@@ -704,3 +704,69 @@ async fn two_idle_refusals_wake_distinct_prompts_on_one_epoch() -> Result<()> {
     }
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path(), Some(600_000), 1)?;
+    let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for flag in ["steer", "delivery_steer", "checkpoint"] {
+        settings[flag] = json!(true);
+    }
+    fs::write(&cfg, settings.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    let id = &prompt["command_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        3,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    let target = json!({"worker_epoch":"w","turn_id":id});
+    let ask = json!({"tag":"steer","operation":"one","session":"n-a","text":"more","prompt":"first","checkpoint":true,"target":target});
+    let wait = async |offered: bool| {
+        timeout(Duration::from_secs(6), async {
+            loop {
+                let page =
+                    api_reading(&host, &json!({"tag":"history","session":"n-a"}), "delivery")
+                        .await?;
+                let steer = &page["summary"]["steer"];
+                if steer["target"] == target && (steer["checkpoint"] == true) == offered {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+        Ok::<_, anyhow::Error>(())
+    };
+    wait(false).await?;
+    assert!(api(&host, &ask).await.is_err());
+    let mut w = worker(&start, 3);
+    w["current_turn_id"] = id.clone();
+    w["delivery_controls"]["next_checkpoint"] = json!(true);
+    send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+    wait(true).await?;
+    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
+    let command = workers::next(&mut ws, "steer").await?;
+    assert_eq!(command["turn_id"], *id);
+    assert_eq!(command["next_checkpoint"], true);
+    assert_eq!(api(&host, &ask).await?["tag"], "accepted");
+    let mut changed = ask;
+    changed["checkpoint"] = json!(false);
+    assert!(api(&host, &changed).await.is_err());
+    host.stop().await
+}

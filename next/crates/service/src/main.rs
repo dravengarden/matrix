@@ -192,6 +192,14 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         &[],
     )?;
     // The older reader would send what a person paused.
+    let handoffs = if db.table_exists(None, "service_handoffs")? {
+        named(
+            "SELECT session FROM service_handoffs WHERE active=1 ORDER BY 1",
+            &[],
+        )?
+    } else {
+        vec![]
+    };
     let links = if db.table_exists(None, "service_links")? {
         named(
             "SELECT DISTINCT session FROM service_links WHERE carrier IS NULL ORDER BY 1",
@@ -222,6 +230,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
             "Wait until the worker with a cleared conversation has ended before rollback",
             cleared,
         ),
+        ("Resolve agent changes before rollback", handoffs),
         ("Deliver linked context before rollback", links),
         ("Continue the paused queues before rollback", paused),
         (

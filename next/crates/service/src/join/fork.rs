@@ -21,6 +21,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 /// What to copy, and the state of the source when it was asked for.
 #[derive(Clone)]
 pub(super) struct Order {
+    handoff: Option<Handoff>,
     q: Fork,
     revision: u64,
     cursor: Value,
@@ -32,17 +33,24 @@ pub(super) struct Order {
 type Point = (Option<String>, u64, String);
 
 /// The newest finished turn, or the one that this answer ended.
-fn point(tx: &Transaction<'_>, session: &str, wanted: Option<&str>) -> Result<Option<Point>> {
+fn point(
+    tx: &Transaction<'_>,
+    session: &str,
+    wanted: Option<&str>,
+    cut: Option<u64>,
+) -> Result<Option<Point>> {
     let mut frames = tx.prepare(
         "SELECT f.position,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
- WHERE f.session=? AND f.position>? AND (instr(e.frame,'turn_ended') OR instr(e.frame,'agent_message_chunk')) ORDER BY f.position DESC",
+ WHERE f.session=? AND f.position>? AND (instr(e.frame,'turn_ended') OR instr(e.frame,'turn_started') OR instr(e.frame,'agent_message_chunk')) ORDER BY f.position DESC",
     )?;
     let mut frames = frames.query((session, clearing::position(tx, session)?))?;
     let mut end = None;
     while let Some(row) = frames.next()? {
         let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
         let event = &raw["frame"]["event"];
-        if event["event"] == "turn_ended" {
+        if event["event"] == "turn_started" {
+            end = None;
+        } else if event["event"] == "turn_ended" {
             let turn = event["turn_id"].as_str().unwrap_or_default().to_owned();
             end = Some((row.get::<_, u64>(0)? + 1, turn));
         } else if event["event"] == "update"
@@ -50,7 +58,9 @@ fn point(tx: &Transaction<'_>, session: &str, wanted: Option<&str>) -> Result<Op
             && let Some((before, turn)) = end.take()
         {
             let message = event["update"]["messageId"].as_str();
-            if wanted.is_none() || wanted == message {
+            if (wanted.is_none() || wanted == message)
+                && cut.is_none_or(|n| row.get::<_, u64>(0).is_ok_and(|position| position + 1 == n))
+            {
                 return Ok(Some((message.map(str::to_owned), before, turn)));
             }
         }
@@ -78,6 +88,15 @@ impl Joined {
 
     /// The same request answers with the session it made, however often it comes.
     pub(super) async fn fork(&self, caller: Principal, q: &Fork) -> Result<Response> {
+        self.copy_to(caller, q, None).await
+    }
+
+    pub(super) async fn copy_to(
+        &self,
+        caller: Principal,
+        q: &Fork,
+        handoff: Option<Handoff>,
+    ) -> Result<Response> {
         self.check_person(&caller, &q.source)?;
         ensure!(self.offers.fork, "not accepted: forking is not available");
         let prior: Option<Vec<u8>> = self.db.read_with(|tx| {
@@ -91,6 +110,7 @@ impl Joined {
         })?;
         let source = self.registration(&q.source)?;
         if let Some(prior) = prior {
+            ensure!(handoff.is_none(), "operation conflict");
             ensure!(prior == Self::intent(&caller, q)?, "operation conflict");
             let reg = self.registration(&q.session)?;
             return Ok(Response::Accepted(Accepted {
@@ -135,28 +155,34 @@ impl Joined {
                         && t.project
                             .as_ref()
                             .is_none_or(|v| Some(v) == project.as_ref())
+                        && t.before.is_none()
                         && t.inherit != Some(false),
                     "not accepted: native fork requires the same agent and project"
                 );
             }
         }
         let create = Request::Create(Create {
-            sources: linked.then(|| vec![q.source.clone()]),
+            sources: handoff
+                .as_ref()
+                .and_then(|h| h.sources.clone())
+                .or_else(|| linked.then(|| vec![q.source.clone()])),
             tag: CreateTag::Create,
             operation: q.operation.clone(),
             session: q.session.clone(),
             provider,
             project,
-            first: None,
+            first: handoff.as_ref().and_then(|h| h.text.clone()),
             model: target.and_then(|t| t.model.clone()),
             effort: target.and_then(|t| t.effort.clone()),
             mode: None,
         });
+        ensure!(create.validate().is_ok(), "invalid creation");
         if q.message.is_some() && self.answers_a_command(q)? {
             bail!("not accepted: a fork cannot start at the answer to a command")
         }
         let (revision, mut state) = self.latest(&q.source)?;
         let order = Order {
+            handoff,
             q: q.clone(),
             revision,
             cursor: state["cursor"].take(),
@@ -172,7 +198,7 @@ impl Joined {
     /// The worker may answer a command itself, and its copy would not find that answer.
     fn answers_a_command(&self, q: &Fork) -> Result<bool> {
         let id: Option<String> = self.db.read_with(|tx| {
-            let Some((.., turn)) = point(tx, &q.source, q.message.as_deref())? else {
+            let Some((.., turn)) = point(tx, &q.source, q.message.as_deref(), None)? else {
                 return Ok(None);
             };
             Ok(tx
@@ -202,6 +228,7 @@ impl Joined {
         caller: &Principal,
     ) -> Result<()> {
         let Order {
+            handoff,
             q,
             revision,
             cursor,
@@ -219,6 +246,18 @@ impl Joined {
                 "not accepted: linked source or target unavailable"
             );
             Self::check_revision(tx, s, *revision)?;
+            if let Some(before) = t.before {
+                ensure!(
+                    handoff.is_none() && before > 1 && point(tx, s, None, Some(before))?.is_some(),
+                    "not accepted: select a finished answer"
+                );
+                ensure!(tx.execute("UPDATE service_links SET cutoff=?1 WHERE session=?2 AND source=?3 AND carrier IS NULL AND cutoff>=?1",(before-1,&q.session,s))?==1,"source changed");
+            }
+            if let Some(h) = handoff {
+                self.check_rest(tx, s, cursor)?;
+                ensure!(cursor["queue"] == json!([]), "queued prompts");
+                handoff::commit(tx, h, &q.session, (self.now)())?;
+            }
             tx.execute(
                 "INSERT INTO service_duplicates VALUES(?,?)",
                 (&q.session, Self::intent(caller, q)?),
@@ -274,7 +313,7 @@ impl Joined {
                 BUSY_SOURCE
             );
         }
-        let found = point(tx, s, q.message.as_deref())?;
+        let found = point(tx, s, q.message.as_deref(), None)?;
         let (message, before, _) = found.context(if q.message.is_some() {
             "not accepted: this answer did not end a finished turn"
         } else {

@@ -1,4 +1,5 @@
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
+import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -415,6 +416,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
   const allowLinks = !migrating && linksOffered(choice);
+  if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
+    const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
+    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req);
+  }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
   switch (await inspect(req.clone(), allowLinks)) {
