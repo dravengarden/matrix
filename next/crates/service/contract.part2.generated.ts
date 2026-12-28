@@ -343,11 +343,36 @@ export function decodeForkTag(raw: unknown): T_ForkTag | Refusal {
   return raw === "fork" ? raw : refusal;
 }
 
-export type T_Fork = { readonly tag: T_ForkTag; readonly operation: T_Id; readonly session: T_Id; readonly source: T_Id; readonly message?: T_Detail };
+export type T_ForkTarget = { readonly before?: T_Count; readonly provider?: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly linked?: T_CallFlag; readonly inherit?: T_CallFlag; readonly model?: T_Detail; readonly effort?: T_Detail };
+
+export function decodeForkTarget(raw: unknown): T_ForkTarget | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["before", "provider", "account", "project", "linked", "inherit", "model", "effort"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_before = Object.hasOwn(raw, "before") ? decodeCount(raw["before"]) : undefined;
+  if (v_before instanceof Refusal) return v_before.at("before");
+  const v_provider = Object.hasOwn(raw, "provider") ? decodeId(raw["provider"]) : undefined;
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  const v_account = Object.hasOwn(raw, "account") ? decodeId(raw["account"]) : undefined;
+  if (v_account instanceof Refusal) return v_account.at("account");
+  const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
+  const v_linked = Object.hasOwn(raw, "linked") ? decodeCallFlag(raw["linked"]) : undefined;
+  if (v_linked instanceof Refusal) return v_linked.at("linked");
+  const v_inherit = Object.hasOwn(raw, "inherit") ? decodeCallFlag(raw["inherit"]) : undefined;
+  if (v_inherit instanceof Refusal) return v_inherit.at("inherit");
+  const v_model = Object.hasOwn(raw, "model") ? decodeDetail(raw["model"]) : undefined;
+  if (v_model instanceof Refusal) return v_model.at("model");
+  const v_effort = Object.hasOwn(raw, "effort") ? decodeDetail(raw["effort"]) : undefined;
+  if (v_effort instanceof Refusal) return v_effort.at("effort");
+  return { ...(v_before === undefined ? {} : { before: v_before }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_linked === undefined ? {} : { linked: v_linked }), ...(v_inherit === undefined ? {} : { inherit: v_inherit }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }) };
+}
+
+export type T_Fork = { readonly tag: T_ForkTag; readonly operation: T_Id; readonly session: T_Id; readonly source: T_Id; readonly message?: T_Detail; readonly target?: T_ForkTarget };
 
 export function decodeFork(raw: unknown): T_Fork | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "source", "message"];
+  const keys: readonly string[] = ["tag", "operation", "session", "source", "message", "target"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeForkTag(raw["tag"]);
@@ -363,7 +388,9 @@ export function decodeFork(raw: unknown): T_Fork | Refusal {
   if (v_source instanceof Refusal) return v_source.at("source");
   const v_message = Object.hasOwn(raw, "message") ? decodeDetail(raw["message"]) : undefined;
   if (v_message instanceof Refusal) return v_message.at("message");
-  return { tag: v_tag, operation: v_operation, session: v_session, source: v_source, ...(v_message === undefined ? {} : { message: v_message }) };
+  const v_target = Object.hasOwn(raw, "target") ? decodeForkTarget(raw["target"]) : undefined;
+  if (v_target instanceof Refusal) return v_target.at("target");
+  return { tag: v_tag, operation: v_operation, session: v_session, source: v_source, ...(v_message === undefined ? {} : { message: v_message }), ...(v_target === undefined ? {} : { target: v_target }) };
 }
 
 export type T_SaveDraftTag = "save_draft";
@@ -742,34 +769,4 @@ export function decodeOptionValue(raw: unknown): T_OptionValue | Refusal {
     return true;
   }
   return valid(raw, 0) && new TextEncoder().encode(JSON.stringify(raw)).length <= 512 ? raw : refusal;
-}
-
-export type T_SetOption = { readonly tag: T_SetOptionTag; readonly operation: T_Id; readonly session: T_Id; readonly option: T_Id; readonly value: T_OptionValue };
-
-export function decodeSetOption(raw: unknown): T_SetOption | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "option", "value"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeSetOptionTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "option")) return new Refusal("option", "required");
-  const v_option = decodeId(raw["option"]);
-  if (v_option instanceof Refusal) return v_option.at("option");
-  if (!Object.hasOwn(raw, "value")) return new Refusal("value", "required");
-  const v_value = decodeOptionValue(raw["value"]);
-  if (v_value instanceof Refusal) return v_value.at("value");
-  return { tag: v_tag, operation: v_operation, session: v_session, option: v_option, value: v_value };
-}
-
-export type T_SteerTag = "steer";
-
-export function decodeSteerTag(raw: unknown): T_SteerTag | Refusal {
-  return raw === "steer" ? raw : refusal;
 }

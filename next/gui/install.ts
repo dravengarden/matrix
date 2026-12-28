@@ -12,6 +12,7 @@ import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
+import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -444,6 +445,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
+  if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
+    const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
+    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req);
+  }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
   switch (await inspect(req.clone(), allowLinks)) {
@@ -476,8 +481,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
-      if (parts[4] === "fork") {
-        const copied = await matrix.fork(session, await req.json().catch(() => undefined));
+      if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
+        return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "fork" || parts[4] === "duplicate") {
+        const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);

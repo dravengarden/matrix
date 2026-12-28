@@ -333,6 +333,7 @@ impl Session {
             call: None,
             calls_open: None,
             steer: None,
+            wrap: None,
             options: None,
             mode: None,
             trashed_ms: None,
@@ -353,6 +354,10 @@ impl Session {
             commands: None,
             muted: None,
             forked: None,
+            fork_account: None,
+            handoff_version: None,
+            continued_from: None,
+            handoff_resumed: None,
             title: self
                 .items
                 .first()

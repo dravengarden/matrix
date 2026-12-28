@@ -346,7 +346,7 @@ impl<L: Ledger> Inner<L> {
         }
         let report = matches!(
             r.request.action,
-            Action::Prompt(_) | Action::Steer { .. } | Action::Aside { .. }
+            Action::Prompt(_) | Action::Steer { .. } | Action::Wrap { .. } | Action::Aside { .. }
         )
         .then(|| Self::report(&view, a, Reported::NotWritten));
         self.ledger.settle(

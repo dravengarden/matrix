@@ -19,6 +19,10 @@ fn setup(root: &Path) -> Result<PathBuf> {
     for offer in [
         "review_explain",
         "fork",
+        "fork_target",
+        "session_replace",
+        "session_options",
+        "create_context",
         "folders",
         "trash",
         "access_modes",
@@ -145,7 +149,14 @@ async fn copied(kill: usize) -> Result<()> {
     refused(&host, &fork("n-c", Some("m-none")), "did not end").await?;
 
     // From the first answer while the second turn still runs.
-    let q = fork("n-b", Some("m-one"));
+    let mut q = fork("n-b", Some("m-one"));
+    if kill == 0 {
+        q["target"] =
+            json!({"provider":"codex","account":"fixture","model":"large","effort":"low"});
+        let mut wrong = q.clone();
+        wrong["target"]["project"] = json!("other");
+        refused(&host, &wrong, "same agent").await?;
+    }
     let receipt = api(&host, &q).await?;
     assert_eq!(receipt["session"], "n-b");
     let mut other = q.clone();
@@ -200,6 +211,16 @@ async fn copied(kill: usize) -> Result<()> {
         "{text}"
     );
     let mut born = snapshot(&copy);
+    if kill == 0 {
+        assert_eq!(
+            copy["session"]["initial_config_preferences"]["model"],
+            "large"
+        );
+        born["launch"]
+            .as_object_mut()
+            .unwrap()
+            .remove("initial_config_preferences");
+    }
     born["launch"]
         .as_object_mut()
         .context("launch")?
@@ -220,7 +241,19 @@ async fn copied(kill: usize) -> Result<()> {
             json!({"event":"agent_session_id","agent_session_id":"copy","materialized":true}),
         ),
         // Its worker offers a wider mode than the source has.
-        (2, mode("agent")),
+        (
+            2,
+            if kill == 0 {
+                let mut m = mode("agent");
+                m["options"].as_array_mut().unwrap().extend([
+                    json!({"id":"model","currentValue":"large"}),
+                    json!({"id":"reasoning_effort","currentValue":"low"}),
+                ]);
+                m
+            } else {
+                mode("agent")
+            },
+        ),
         (3, json!({"event":"status","state":"running"})),
     ] {
         send(&mut ws, tell(n, body)).await?;
@@ -261,7 +294,23 @@ async fn copied(kill: usize) -> Result<()> {
         (&change["session_id"], &change["value"]),
         (&json!("n-b"), &json!("read-only"))
     );
-    send(&mut ws, tell(4, mode("read-only"))).await?;
+    send(
+        &mut ws,
+        tell(
+            4,
+            if kill == 0 {
+                let mut m = mode("read-only");
+                m["options"].as_array_mut().unwrap().extend([
+                    json!({"id":"model","currentValue":"large"}),
+                    json!({"id":"reasoning_effort","currentValue":"low"}),
+                ]);
+                m
+            } else {
+                mode("read-only")
+            },
+        ),
+    )
+    .await?;
     let prompt = workers::next(&mut ws, "prompt").await?;
     assert_eq!(prompt["session_id"], "n-b");
     assert_eq!(prompt["content"][0]["text"], "own");
@@ -351,6 +400,29 @@ async fn copied(kill: usize) -> Result<()> {
         copy["session"]["native_fork"],
         json!({"agent_session_id":"thread","message_id":"m-own"})
     );
+    if kill == 0 {
+        let mut duplicate = fork("n-linked", None);
+        duplicate["target"] = json!({"linked":true,"provider":"codex","account":"fixture","project":"demo","inherit":false});
+        duplicate["target"]["before"] = json!(first_end + 1);
+        refused(&host, &duplicate, "finished answer").await?;
+        duplicate["target"]["before"] = json!(first_end);
+        let ok = api(&host, &duplicate).await?;
+        let (_, links) = host
+            .request(
+                "/v1/linked",
+                Some(&json!({"session":"n-linked"}).to_string()),
+                &person,
+            )
+            .await?;
+        assert_eq!(
+            serde_json::from_str::<Value>(&links)?["sources"][0]["before"],
+            first_end - 1
+        );
+        assert_eq!(ok["session"], "n-linked");
+        assert_eq!(api(&host, &duplicate).await?["session"], "n-linked");
+        duplicate["target"]["inherit"] = json!(true);
+        refused(&host, &duplicate, "conflict").await?;
+    }
     host.stop().await
 }
 
@@ -384,4 +456,90 @@ async fn fork_is_off_and_needs_a_worktree() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn clearing_a_fork_does_not_copy_its_source_again() -> Result<()> {
     copied(4).await
+}
+
+async fn handoff_call(host: &Process, q: Value) -> Result<(u16, String)> {
+    host.request(
+        "/v1/handoff",
+        Some(&q.to_string()),
+        &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+    )
+    .await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn agent_change_commits_the_first_prompt_and_destination_together() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = setup(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let id = projects::request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    send(
+        &mut ws,
+        json!({"type":"snapshot","worker":snapshot(&start)}),
+    )
+    .await?;
+    event(&mut ws, 1, mode("read-only")).await?;
+    event(
+        &mut ws,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(&mut ws, 3, json!({"event":"status","state":"running"})).await?;
+    let prompt = workers::next(&mut ws, "prompt").await?;
+    let mut seq = 3;
+    let turn = &prompt["command_id"];
+    let stage = json!({"action":"stage","session":"n-a","revision":0,"sources":["n-a"],"target":{"provider":"codex","account":"fixture","linked":true,"project":"demo"},"machine":"fixture"});
+    assert_eq!(handoff_call(&host, stage.clone()).await?.0, 409);
+    answer(&mut ws, &mut seq, turn, "m").await?;
+    ends(&mut ws, &mut seq, turn).await?;
+    until(&host, "n-a", |s| s["last"] == seq).await?;
+    let mut bad = stage.clone();
+    bad["machine"] = json!("wrong");
+    assert_eq!(handoff_call(&host, bad).await?.0, 409);
+    assert_eq!(handoff_call(&host, stage.clone()).await?.0, 200);
+    assert_eq!(handoff_call(&host, stage.clone()).await?.0, 409);
+    let cancel = json!({"action":"stage","session":"n-a","revision":1,"sources":[]});
+    assert_eq!(handoff_call(&host, cancel.clone()).await?.0, 200);
+    let mut restage = stage;
+    restage["revision"] = json!(2);
+    assert_eq!(handoff_call(&host, restage).await?.0, 200);
+    assert_eq!(handoff_call(&host, cancel).await?.0, 409);
+    let ordinary = json!({"tag":"prompt","session":"n-a","operation":"late","text":"no"});
+    assert!(api(&host, &ordinary).await.is_err());
+    let send =
+        json!({"action":"send","session":"n-a","revision":3,"operation":"take","text":"carry"});
+    let (code, body) = handoff_call(&host, send.clone()).await?;
+    assert_eq!(code, 200, "{body}");
+    let view: Value = serde_json::from_str(&body)?;
+    assert_eq!(view["operation"], "take");
+    assert_ne!(view["destination"], "n-a");
+    let read = json!({"tag":"history","session":view["destination"]});
+    assert!(api(&host, &read).await?["summary"]["continued_from"].is_null());
+    let destination = api_reading(&host, &read, "handoff").await?;
+    assert_eq!(destination["summary"]["fork_account"], "fixture");
+    assert_eq!(destination["summary"]["continued_from"], "n-a");
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(handoff_call(&host, send.clone()).await?.1, body);
+    let mut changed = send;
+    changed["text"] = json!("other");
+    assert_eq!(handoff_call(&host, changed).await?.0, 409);
+    assert_eq!(
+        handoff_call(
+            &host,
+            json!({"action":"resume","session":"n-a","revision":3})
+        )
+        .await?
+        .0,
+        200
+    );
+    let source = api_reading(&host, &json!({"tag":"history","session":"n-a"}), "handoff").await?;
+    assert_eq!(source["summary"]["handoff_resumed"], true);
+    host.stop().await
 }

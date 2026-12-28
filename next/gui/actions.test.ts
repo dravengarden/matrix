@@ -216,3 +216,66 @@ test("the chosen access mode is shown at once, and what the worker still reports
     session: { next_mode: true, next_mode_now: "agent-full-access" },
   });
 });
+
+test("delivery menu binds the worker and turn, then only observes the receipt", async () => {
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const writes: Json[] = [];
+  const line = new Matrix(new Service(async (_path, init) => {
+    const body = parse(init.body);
+    if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [
+      { ...summary, activity: "busy", steer: { prompt: "p", target } },
+    ] });
+    writes.push(body);
+    if (body["tag"] === "steer") return Response.json({ tag: "accepted", session, operation: "hint" });
+    return Response.json({ tag: "lookup_result", operation: "hint", record: { ...history, items: [{
+      prompt: "p", text: "hello", state: { tag: "running" },
+      steers: [{ operation: "hint", text: "note", state: "taken" }],
+    }] } });
+  }));
+  await line.connect(() => undefined);
+  const url = "https://example.invalid";
+  const post = (turn_id: string) => line.delivery(session, "prompt", undefined, new Request(url, {
+    method: "POST", body: JSON.stringify({ text: "note", content: [], operation: "hint",
+      delivery: "current_turn", target: { ...target, turn_id } }),
+  }));
+  expect(await (await post("other")).json()).toMatchObject({ status: "not_delivered" });
+  expect(writes).toEqual([]);
+  expect(await (await post("turn")).json()).toMatchObject({ status: "pending" });
+  expect(await (await line.delivery(session, "delivery", "hint", new Request(url))).json()).toMatchObject({ status: "injected" });
+  expect(writes.map((w) => w["tag"])).toEqual(["steer","lookup"]);
+  expect(writes[0]?.["target"]).toEqual(target);
+});
+
+test("the picker cannot silently downgrade checkpoint to immediate steering", async () => {
+  const target = { worker_epoch: "w", turn_id: "t" };
+  for (const checkpoint of [false, true]) {
+    const writes: Json[] = [];
+    const line = new Matrix(new Service(async (_path, init) => {
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [
+        { ...summary, activity: "busy", steer: { prompt: "p", target, checkpoint } },
+      ] });
+      writes.push(body);
+      return Response.json({ tag: "accepted", operation: "x", session });
+    }));
+    await line.connect(() => undefined);
+    const res = await line.delivery(session, "prompt", undefined, new Request("https://example.invalid", {
+      method: "POST", body: JSON.stringify({ target, text: "note", content: [], operation: "x", delivery: "next_checkpoint" }),
+    }));
+    expect(await res.json()).toMatchObject({ status: checkpoint ? "pending" : "not_delivered" });
+    if (checkpoint) expect(writes[0]).toMatchObject({ checkpoint, target });
+    else expect(writes).toHaveLength(0);
+  }
+});
+
+test("wrap-up advertises a pinned turn without promising text injection", async () => {
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const line = new Matrix(new Service(async (_path, init) => {
+    expect(parse(init.body)["tag"]).toBe("list");
+    return Response.json({ tag: "listing", sessions: [{...summary, activity:"busy",wrap:target}] });
+  }));
+  await line.connect(() => undefined);
+  const req=new Request("https://example.invalid");
+  const options=await line.delivery(session,"delivery-options",undefined,req);
+  expect(await options.json()).toMatchObject({target,steer:false,wrap_up_steering:true});
+});

@@ -171,6 +171,7 @@ impl Joined {
                 content: body.content,
                 after_stop: None,
                 draft: Some(mark.clone()),
+                wrap: None,
                 front: (plan.delivery == DraftDelivery::Front).then_some(true),
             });
             if permitted(self, &reg).is_ok()

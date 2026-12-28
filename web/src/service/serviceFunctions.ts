@@ -15,13 +15,14 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "create_context"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "session_replace" | "fork_target" | "checkpoint" | "delivery_steer" | "session_reload" | "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -45,11 +46,11 @@ export const SERVICE_RULES = {
     reason: "Steer is available only while a turn runs that accepts it",
   },
   // The delivery menu targets a turn the old way. The new Matrix has a button.
-  "delivery.steer": { scope: "session", reason: "While a turn accepts guidance, use the Steer button beside the message" },
+  "delivery.steer": { scope: "session", offer: "delivery_steer" },
   "composer.slash": { scope: "session", offer: "commands" },
   "composer.mention": { scope: "session", offer: "files" },
   "composer.sendFirst": { scope: "session", offer: "send_first" },
-  "composer.checkpoint": session,
+  "composer.checkpoint": { scope: "session", offer: "checkpoint" },
   "composer.sendAndPause": { scope: "session", offer: "queue_control" },
   "composer.saveDraft": { scope: "session", offer: "drafts" },
   "composer.drafts": { scope: "session", offer: "drafts" },
@@ -68,13 +69,10 @@ export const SERVICE_RULES = {
   "session.context": { scope: "session", offer: "context" },
   "session.compact": { scope: "session", offer: "compact" },
   "session.clear": { scope: "session", offer: "clear" },
-  "session.reload": session,
+  "session.reload": { scope: "session", offer: "session_reload" },
   "session.fork": { scope: "session", offer: "fork" },
-  "session.replace": session,
-  "session.forkTarget": {
-    scope: "session",
-    reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
-  },
+  "session.replace": { scope: "session", offer: "session_replace" },
+  "session.forkTarget": { scope: "session", offer: "fork_target", reason: "In the new Matrix a fork keeps the agent, project and settings of its source" },
   "session.signIn": session,
   "session.providerUpdate": session,
   // The calls of the session: each one opens, none can be stopped or cleared.
@@ -101,17 +99,17 @@ export const SERVICE_RULES = {
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
   "session.move": { scope: "session", offer: "folders" },
-  "session.detach": session,
+  "session.detach": { scope: "session", offer: "sidebar_detach" },
   "session.mute": { scope: "session", offer: "mute" },
   "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
   "session.deletePermanently": session,
   // The form for a new session
   "create.options": { scope: "page", offer: "createOptions" },
-  "create.context": page,
+  "create.context": { scope: "page", offer: "create_context" },
   // The rest of the page
   "page.folders": { scope: "page", offer: "folders" },
-  "folder.defaults": page,
+  "folder.defaults": { scope: "page", offer: "folder_defaults" },
   "page.trash": { scope: "page", offer: "trash" },
   "page.emptyTrash": page,
   "page.browsers": page,
@@ -152,7 +150,8 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  if (key === "create_context") return true;
+  return key === "delivery_steer" || key === "checkpoint" || key === "fork_target" || key === "session_replace" || key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

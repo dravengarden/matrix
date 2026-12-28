@@ -7,6 +7,7 @@ use machine_wire::RuntimeEvent;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    wrap::install(tx)?;
     tx.execute_batch("CREATE TABLE IF NOT EXISTS service_steers(
         session TEXT NOT NULL,operation TEXT NOT NULL,scope TEXT NOT NULL,person BLOB NOT NULL,
         prompt TEXT NOT NULL,epoch INTEGER NOT NULL,worker TEXT NOT NULL,turn TEXT NOT NULL,
@@ -18,11 +19,16 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         CREATE INDEX IF NOT EXISTS steer_history ON service_steers(session,prompt);
         CREATE INDEX IF NOT EXISTS steer_turn ON service_steers(session,turn);
         CREATE TABLE IF NOT EXISTS steer_live(session TEXT PRIMARY KEY,scope TEXT NOT NULL,turn TEXT NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS service_checkpoints(effect TEXT PRIMARY KEY) STRICT;
+        CREATE TABLE IF NOT EXISTS checkpoint_live(session TEXT PRIMARY KEY) STRICT;
+        DELETE FROM checkpoint_live;
         DELETE FROM steer_live;")?;
     offline(tx, None)
 }
 
 fn offline(tx: &Transaction<'_>, scope: Option<&str>) -> Result<()> {
+    wrap::offline(tx, scope)?;
+    tx.execute("DELETE FROM checkpoint_live WHERE session IN (SELECT session FROM steer_live WHERE scope=?)", [scope])?;
     tx.execute("DELETE FROM steer_live WHERE scope=?", [scope])?;
     let mut stmt = tx.prepare(
         "SELECT effect FROM service_steers WHERE state='sending' AND (?1 IS NULL OR scope=?1)",
@@ -37,7 +43,9 @@ fn offline(tx: &Transaction<'_>, scope: Option<&str>) -> Result<()> {
 }
 
 pub(super) fn observe(tx: &Transaction<'_>, v: &View) -> Result<()> {
+    wrap::observe(tx, v)?;
     let s = &v.binding.launch.session_id;
+    tx.execute("DELETE FROM checkpoint_live WHERE session=?", [s])?;
     if let Some(turn) = v.turn().filter(|t| {
         Some(*t) == v.steer_turn.as_deref()
             && v.ready.is_some()
@@ -52,6 +60,9 @@ pub(super) fn observe(tx: &Transaction<'_>, v: &View) -> Result<()> {
             "INSERT OR REPLACE INTO steer_live VALUES(?,?,?)",
             (s, &v.binding.account, turn),
         )?;
+        if v.checkpoint {
+            tx.execute("INSERT INTO checkpoint_live VALUES(?)", [s])?;
+        }
     } else {
         tx.execute("DELETE FROM steer_live WHERE session=?", [s])?;
     }
@@ -68,6 +79,14 @@ pub(super) fn observe(tx: &Transaction<'_>, v: &View) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn checkpoint_live(tx: &Transaction<'_>, s: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM checkpoint_live WHERE session=?)",
+        [s],
+        |r| r.get(0),
+    )?)
 }
 
 // Require both the committed session cursor and current authenticated line.
@@ -97,6 +116,13 @@ fn room(tx: &Transaction<'_>, s: &str, prompt: &str) -> Result<bool> {
 }
 
 impl Joined {
+    /// Front-of-queue steering still requires the account's steering switch.
+    pub fn with_front_steering(mut self, enabled: bool) -> Self {
+        self.offers.delivery_steer = enabled && self.steering;
+        self.offers.send_first = enabled;
+        self
+    }
+
     pub fn with_steer(mut self, enabled: bool) -> Self {
         self.steering = enabled;
         self
@@ -126,10 +152,17 @@ impl Joined {
             return Ok(None);
         }
         self.db.read_with(|tx| {
-            let Some((prompt, ..)) = target(tx, s)? else {
+            let Some((prompt, turn_id, _, worker_epoch)) = target(tx, s)? else {
                 return Ok(None);
             };
-            Ok(room(tx, s, &prompt)?.then_some(SteerTarget { prompt }))
+            Ok(room(tx, s, &prompt)?.then_some(SteerTarget {
+                prompt,
+                checkpoint: (self.offers.checkpoint && checkpoint_live(tx, s)?).then_some(true),
+                target: self.offers.delivery_steer.then_some(DeliveryTarget {
+                    turn_id,
+                    worker_epoch,
+                }),
+            }))
         })
     }
 
@@ -144,8 +177,8 @@ impl Joined {
             start: None,
         });
         if let Some(same)=self.db.read_with(|tx| Ok(tx.query_row(
-            "SELECT person=? AND prompt=? AND text=? FROM service_steers WHERE session=? AND operation=?",
-            (&person,&q.prompt,&q.text,s,&q.operation),|r|r.get::<_,bool>(0)).optional()?))?{
+            "SELECT person=? AND prompt=? AND text=? AND (?4 IS NULL OR (worker=?4 AND turn=?5)) AND EXISTS(SELECT 1 FROM service_checkpoints c WHERE c.effect=service_steers.effect)=?8 FROM service_steers WHERE session=?6 AND operation=?7",
+            (&person,&q.prompt,&q.text,q.target.as_ref().map(|t| &t.worker_epoch),q.target.as_ref().map(|t| &t.turn_id),s,&q.operation,q.checkpoint==Some(true)),|r|r.get::<_,bool>(0)).optional()?))?{
             ensure!(same,"operation conflict");return Ok(receipt)
         }
         let reg = self.registration(s)?;
@@ -172,6 +205,13 @@ impl Joined {
         )?;
         let result=self.db.clone().command_with(turn,&a::Input::Message(a::Message{tag:a::MessageTag::Message,payload:input}),|tx|{
             let (prompt,turn,epoch,worker)=target(tx,s)?.context("turn changed")?;
+            if q.checkpoint == Some(true) {
+                ensure!(q.target.is_some() && self.offers.checkpoint && checkpoint_live(tx,s)?, "not accepted: checkpoint unavailable");
+                tx.execute("INSERT INTO service_checkpoints VALUES(?)",[&effect])?;
+            }
+            if let Some(named) = &q.target {
+                ensure!(self.offers.delivery_steer && named.turn_id == turn && named.worker_epoch == worker,"not accepted: turn unavailable");
+            }
             ensure!(prompt==q.prompt && machine::pending_review(tx,s)?.is_none(),"turn changed");
             ensure!(room(tx,s,&prompt)?,"steer unavailable");
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",(s,command(&q.operation)),|r|r.get::<_,bool>(0))?,"operation conflict");
@@ -199,7 +239,7 @@ impl Joined {
     }
     pub(super) fn steers(&self, s: &str, prompt: &str) -> Result<Option<Vec<SteerView>>> {
         self.db.read_with(|tx|{
-            let mut stmt=tx.prepare("SELECT operation,text,state FROM service_steers WHERE session=? AND prompt=? ORDER BY rowid")?;
+            let mut stmt=tx.prepare("SELECT operation,text,state FROM service_steers WHERE session=? AND prompt=? AND operation NOT GLOB 'wrap/*' ORDER BY rowid")?;
             let mut items=vec![];
             let mut rows=stmt.query((s,prompt))?;
             while let Some(r)=rows.next()?{
@@ -210,8 +250,8 @@ impl Joined {
     }
 
     pub(super) fn pending_steer(&self, id: &str) -> Result<Option<(a::AttemptRef, Action)>> {
-        self.db.read_with(|tx|Ok(tx.query_row("SELECT session,epoch,worker,turn,text FROM service_steers WHERE effect=? AND scope=? AND state='waiting'",
-            (id,&self.scope),|r| Ok((a::AttemptRef{session:r.get(0)?,epoch:r.get(1)?,attempt_id:id.into()},Action::Steer{worker:r.get(2)?,turn:r.get(3)?,text:r.get(4)?}))).optional()?))
+        self.db.read_with(|tx|Ok(tx.query_row("SELECT session,epoch,worker,turn,text,operation GLOB 'wrap/*',EXISTS(SELECT 1 FROM service_checkpoints WHERE effect=?1) FROM service_steers WHERE effect=?1 AND scope=?2 AND state='waiting'",
+            (id,&self.scope),|r| Ok((a::AttemptRef{session:r.get(0)?,epoch:r.get(1)?,attempt_id:id.into()},if r.get::<_,bool>(5)? {Action::Wrap{worker:r.get(2)?,turn:r.get(3)?}}else{Action::Steer{checkpoint:r.get(6)?,worker:r.get(2)?,turn:r.get(3)?,text:r.get(4)?}}))).optional()?))
     }
 
     pub(super) fn steer_offline(&self) -> Result<()> {
@@ -224,10 +264,19 @@ impl Joined {
 
 pub(super) fn claim(tx: &Transaction<'_>, request: &machine_link::Request, v: &View) -> Result<()> {
     let a = &request.attempt;
-    if let Action::Steer { worker, turn, text } = &request.action {
+    if let Action::Wrap { worker, turn } = &request.action {
+        wrap::claim(tx, a, worker, turn, v)?;
+    } else if let Action::Steer {
+        worker,
+        turn,
+        text,
+        checkpoint,
+    } = &request.action
+    {
         ensure!(
-            target(tx, &a.session)?
-                .is_some_and(|(_, t, e, w)| t == *turn && e == a.epoch && w == *worker)
+            (!*checkpoint || checkpoint_live(tx, &a.session)?)
+                && target(tx, &a.session)?
+                    .is_some_and(|(_, t, e, w)| t == *turn && e == a.epoch && w == *worker)
                 && v.turn() == Some(turn)
                 && v.binding.worker.as_ref() == Some(worker),
             "turn changed"
@@ -264,6 +313,7 @@ fn finish(tx: &Transaction<'_>, id: &str, state: &str, negative: bool) -> Result
         (negative,state,negative,id),|r|r.get(0))?;
     if prior == "sending" {
         let what = match actual.as_str() {
+            "unclear" if tx.query_row("SELECT operation GLOB 'wrap/*' AND ended IS NOT NULL FROM service_steers WHERE effect=?",[id],|r|r.get::<_,bool>(0))? => Reported::Ended,
             "taken" => Reported::Began,
             "not_delivered" => Reported::NotWritten,
             _ => Reported::Unclear,
@@ -346,6 +396,10 @@ pub(super) fn event(tx: &Transaction<'_>, s: &Source<'_>, v: &View, now: u64) ->
         }
         tx.execute("UPDATE service_steers SET ended=coalesce(ended,?) WHERE session=? AND worker=? AND epoch=? AND turn=? AND state='sending'",(now,s.session,s.epoch,v.binding.epoch,turn_id))?;
     }
+    if let Some(RuntimeEvent::TurnEnded{turn_id,..})=s.event &&
+        let Some(id)=tx.query_row("SELECT effect FROM service_steers WHERE session=? AND worker=? AND turn=? AND epoch=? AND state='sending' AND operation GLOB 'wrap/*'",(s.session,s.epoch,turn_id,v.binding.epoch),|r|r.get::<_,String>(0)).optional()? {
+        finish(tx,&id,"unclear",false)?;
+    }
     let Some((id, state, negative)) = answer(s.event) else {
         return Ok(());
     };
@@ -368,6 +422,9 @@ impl Joined {
             } else {
                 let valid=self.steer_allowed(&session,&self.registration(&session)?)? &&
                     self.db.read_with(|tx|{
+                        if tx.query_row("SELECT operation GLOB 'wrap/*' FROM service_steers WHERE effect=?",[&id],|r|r.get::<_,bool>(0))? {
+                            return Ok(self.offers.delivery_steer && self.offers.send_first && wrap::valid(tx,&session,&id)?);
+                        }
                         let Some((_,turn,e,worker))=target(tx,&session)? else{return Ok(false)};
                         Ok(e==epoch && tx.query_row("SELECT EXISTS(SELECT 1 FROM service_steers
                             WHERE effect=? AND turn=? AND worker=? AND stopped=0 AND state='waiting')",
@@ -392,6 +449,7 @@ impl Joined {
             attempt_id: id.into(),
         };
         let result=self.db.claim_with(&self.scope,&format!("steer:{s}"),None,&reference,|tx,_|{
+            tx.execute("DELETE FROM service_wrap_pending WHERE effect=?",[id])?;
             ensure!(tx.execute("UPDATE service_steers SET state='not_delivered' WHERE effect=? AND state='waiting'",[id])?==1,"already claimed");
             tx.execute("INSERT INTO service_retired VALUES(?,?,?,'steer-not-sent',1)",(id,s,id))?;
             Ok(())

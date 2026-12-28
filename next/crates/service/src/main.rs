@@ -208,6 +208,14 @@ fn check_call_rollback(path: &Path) -> Result<()> {
     } else {
         vec![]
     };
+    let handoffs = if db.table_exists(None, "service_handoffs")? {
+        named(
+            "SELECT session FROM service_handoffs WHERE active=1 ORDER BY 1",
+            &[],
+        )?
+    } else {
+        vec![]
+    };
     let links = if db.table_exists(None, "service_links")? {
         named(
             "SELECT DISTINCT session FROM service_links WHERE carrier IS NULL ORDER BY 1",
@@ -246,6 +254,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         ),
         ("Resolve scheduled provider updates before rollback",updates),
         ("Reset session tool restrictions before rollback", tools),
+        ("Resolve agent changes before rollback", handoffs),
         ("Deliver linked context before rollback", links),
         ("Continue the paused queues before rollback", paused),
         (
