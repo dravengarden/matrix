@@ -5,7 +5,7 @@ import { joinedSession } from "../joinedSession";
 export type SessionChange =
   | { readonly kind: "rename"; readonly title: string }
   | { readonly kind: "mute"; readonly muted: boolean }
-  | { readonly kind: "hibernate" | "trash" | "restore" };
+  | { readonly kind: "hibernate" | "trash" | "restore" | "resume" };
 type Manage = (
   session: string,
   change: SessionChange,

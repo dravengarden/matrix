@@ -9,6 +9,8 @@ import {
   useDesktopToastPlacement,
 } from "./ui/toast";
 import { DesktopPanel } from "./desktop/DesktopPanel";
+import { Held } from "./service/ServiceGate";
+import { type NoticeChoices, type Notices, NOTICES_HELD, serviceNotices } from "./service/serviceNotices";
 import { isNativeShell } from "./nativeShell";
 import {
   disableSystemNotifications,
@@ -246,6 +248,105 @@ function LegacyBrowserNotifications({
   );
 }
 
+/** Notices of the new Matrix, with one switch for this browser. */
+function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element | null {
+  const service = serviceNotices();
+  const [state, setState] = useState<Notices>();
+  const [choices, setChoices] = useState<NoticeChoices>();
+  const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState<"unclear" | "failed" | "choice">();
+  useEffect(() => {
+    if (!service) return undefined;
+    let shown = true;
+    const read = (): void =>
+      void service
+        .read()
+        .then(async (next) => {
+          const wanted = next === "on" ? await service.choices() : undefined;
+          if (!shown) return;
+          setState(next);
+          setChoices(wanted);
+        })
+        .catch(() => shown && setState("away"));
+    read();
+    globalThis.addEventListener("matrix-connected", read);
+    return () => {
+      shown = false;
+      globalThis.removeEventListener("matrix-connected", read);
+    };
+  }, [service]);
+  if (!service) return null;
+  const change = (on: boolean): void => {
+    setBusy(true);
+    setAnswer(undefined);
+    void service
+      .change(on ? "subscribe" : "remove")
+      .then(async (result) => {
+        if (result !== "done") setAnswer(result);
+        const next = await service.read();
+        setState(next);
+        setChoices(next === "on" ? await service.choices() : undefined);
+      })
+      .catch(() => setAnswer("failed"))
+      .finally(() => setBusy(false));
+  };
+  const choose = (wish: NoticeChoices): void => {
+    setBusy(true);
+    setAnswer(undefined);
+    void service
+      .choose(wish)
+      .then(async (ok) => {
+        if (!ok) setAnswer("choice");
+        // Without a confirmation the switches show what is true.
+        const now = ok ? wish : await service.choices();
+        if (now) setChoices(now);
+      })
+      .catch(() => setAnswer("choice"))
+      .finally(() => setBusy(false));
+  };
+  const held = state && NOTICES_HELD[state];
+  const row = (
+    <PreferenceRow
+      label="Session notifications"
+      description="When a session needs your input, fails or finishes, also while Matrix is closed"
+      checked={state === "on"}
+      disabled={busy || state === undefined || held !== undefined}
+      onChange={change}
+    />
+  );
+  return (
+    <NotificationGroup
+      embedded={embedded}
+      label="Browser notifications"
+      description="Notifications of this browser while Matrix is closed."
+    >
+      {held === undefined ? row : <Held reason={held} block>{row}</Held>}
+      {choices &&
+        CATEGORIES.map(({ key, label, description }) => key !== "permission" && (
+          <PreferenceRow
+            key={key}
+            // The service tells about the turns of a session, not of its subagents.
+            label={key === "completed" ? "Turns finished" : label}
+            description={key === "completed" ? "A session finished its turn" : description}
+            checked={choices[key]}
+            disabled={busy}
+            onChange={(checked): void => choose({ ...choices, [key]: checked })}
+          />
+        ))}
+      {(state === "away" || state === "other") && <Alert severity="warning">{held}</Alert>}
+      {answer && (
+        <Alert severity="error">
+          {answer === "choice"
+            ? "Not confirmed. Check the choices before you try again."
+            : answer === "unclear"
+            ? "Change unconfirmed. Use the switch again to check."
+            : "Could not change this. Check the notification permission and the connection."}
+        </Alert>
+      )}
+    </NotificationGroup>
+  );
+}
+
 export function NotificationSettingsContent({
   embedded = false,
 }: {
@@ -288,6 +389,7 @@ export function NotificationSettingsContent({
         />
         {desktop && <ToastPlacementRow />}
       </NotificationGroup>
+      <ServiceNotices embedded={embedded} />
       {hasLegacyEnrollment && (
         <>
           {embedded && <Divider />}

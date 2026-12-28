@@ -12,6 +12,8 @@ export interface ServiceRow {
   /** The mode the worker still reports when it differs from the chosen one. */
   next_mode_now?: string;
   next_uploads?: boolean;
+  /** Its start was refused and a person can start it again. */
+  next_resume?: boolean;
   /** File names of its checkout can be searched. */
   next_files?: boolean;
   /** The commands of its worker, or why there are none now. */

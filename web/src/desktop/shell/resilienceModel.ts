@@ -1,3 +1,4 @@
+import { newServiceOnly } from "../../service/serviceFunctions";
 import {
   connectionDiagnosticMeta,
   connectionNotice,
@@ -193,7 +194,7 @@ export function shellConnectionNotice(
       : presented === "connecting"
         ? {
             tone: "warning",
-            title: "Reconnecting…",
+            title: newServiceOnly() ? "Connecting to Matrix…" : "Reconnecting…",
             hint: "Trying to reach Matrix.",
             meta: connectionDiagnosticMeta(status, now),
             countdown: connectionRetryCountdown(status, now),

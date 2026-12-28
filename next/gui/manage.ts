@@ -17,7 +17,11 @@ export interface Mute {
   readonly kind: "mute";
   readonly muted: boolean;
 }
-export type Change = Rename | Trash | Mute;
+/** Starts the worker again after a refused start. The kept prompt then goes first. */
+export interface Resume {
+  readonly kind: "resume";
+}
+export type Change = Rename | Trash | Mute | Resume;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
@@ -61,7 +65,7 @@ export async function change(service: Service, session: string, wish: Change): P
   if (answer.tag === "signed_out")
     return { state: "refused", reason: "Sign in again. Nothing was changed." };
   return answer.tag === "ok" &&
-    answer.response.tag === "stored" &&
+    answer.response.tag === (kind === "resume" ? "accepted" : "stored") &&
     answer.response.operation === operation &&
     answer.response.session === session
     ? { state: "done" }

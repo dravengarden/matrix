@@ -28,8 +28,10 @@ const START = Date.UTC(2026, 11, 3, 6, 0, 0);
 const requests: string[] = [];
 const commands: Json[] = [];
 const watchers = new Set<(session: string) => void>();
+const ends = new Set<() => void>();
 const conversations = new Map<string, Conversation>();
 let lose: string | undefined;
+let signedOut = boot.signedOut === true;
 
 const MODES = [
   { value: "read-only", name: "Read-only" },
@@ -229,7 +231,12 @@ function watch(signal: AbortSignal | null | undefined): Response {
         controller.enqueue(encoder.encode(`${JSON.stringify(value)}\n`));
       const notify = (session: string): void => line({ session });
       watchers.add(notify);
-      stop = () => watchers.delete(notify);
+      const end = (): void => controller.close();
+      ends.add(end);
+      stop = () => {
+        watchers.delete(notify);
+        ends.delete(end);
+      };
       signal?.addEventListener("abort", () => {
         stop();
         controller.error(signal.reason);
@@ -245,6 +252,13 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
   const body = (
     typeof init?.body === "string" && init.body !== "" ? JSON.parse(init.body) : {}
   ) as Json;
+  if (path === "/auth/sign-out") {
+    signedOut = true;
+    return new Response(null, { status: 204 });
+  }
+  if (signedOut) return Response.json({}, { status: 401 });
+  if (path === "/v1/commands" && body["tag"] === "list" && boot.silent === true)
+    return new Promise(() => undefined);
   if (path === "/v1/me") return Response.json({ person: "demo", expires_ms: Date.now() + 3.6e6 });
   if (path === "/v1/projects")
     return Response.json({
@@ -282,7 +296,7 @@ globalThis.fetch = async (input, init) => {
   const request = input instanceof Request ? input : undefined;
   const url = new URL(request?.url ?? String(input), location.href);
   const api = url.pathname.startsWith("/api/");
-  if (url.origin !== location.origin || !(api || url.pathname.startsWith("/v1/")))
+  if (url.origin !== location.origin || !(api || /^\/(v1|auth)\//.test(url.pathname)))
     return network(input, init);
   let named = `${init?.method ?? request?.method ?? "GET"} ${url.pathname}`;
   if (url.pathname === "/v1/commands") {
@@ -304,6 +318,10 @@ globalThis.WebSocket = new Proxy(globalThis.WebSocket, {
 page.matrixNewService = {
   requests: () => requests,
   commands: () => commands,
+  signOut: () => {
+    signedOut = true;
+    for (const end of ends) end();
+  },
   loseNext: (tag) => {
     lose = tag;
   },

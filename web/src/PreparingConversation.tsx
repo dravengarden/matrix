@@ -1,11 +1,10 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
-import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Paper, Stack, Typography } from "@mui/material";
 
 import { ErrorOutline } from "@mui/icons-material";
 import { SessionContinuedFrom } from "./SessionContextCue";
 import { prettifyCrashDetail } from "./crashDetail";
-import { reloadSession } from "./sessionReload";
+import { useStartRetry } from "./service/startRetry";
 import { SessionHandoffCancel } from "./SessionHandoffCancel";
 import { bottomEdgeLoadingSx } from "./thoughtSurface";
 import { usePreparingHandoffOperation } from "./useTranscriptAuxStore";
@@ -115,15 +114,7 @@ function BlockedStartup({ sessionId, location, detail }: {
   location: string;
   detail: string | null;
 }): React.JSX.Element {
-  const [retrying, setRetrying] = useState(false);
-  const [error, setError] = useState("");
-  const retry = (): void => {
-    setRetrying(true);
-    setError("");
-    void reloadSession(sessionId)
-      .catch((failure: unknown) => setError(failure instanceof Error ? failure.message : "Retry did not start"))
-      .finally(() => setRetrying(false));
-  };
+  const { held, retrying, error, retry } = useStartRetry(sessionId);
   return (
     <Stack role="alert" spacing={1} alignItems="center" sx={{ width: "100%" }}>
       <Stack direction="row" spacing={1} alignItems="center">
@@ -134,9 +125,11 @@ function BlockedStartup({ sessionId, location, detail }: {
       <Typography variant="body2" color="text.secondary" sx={{ overflowWrap: "anywhere" }}>
         {detail ? prettifyCrashDetail(detail) : "The agent stopped before its first turn."}
       </Typography>
-      <Button data-session-start-retry variant="contained" size="small" disableElevation disabled={retrying} onClick={retry}>
-        {retrying ? "Retrying…" : "Retry"}
-      </Button>
+      {held === undefined ? (
+        <Button data-session-start-retry variant="contained" size="small" disableElevation disabled={retrying} onClick={retry}>
+          {retrying ? "Retrying…" : "Retry"}
+        </Button>
+      ) : <Typography variant="body2">{held}</Typography>}
       {error && <Alert severity="error" sx={{ width: "100%", textAlign: "left" }}>{error}</Alert>}
     </Stack>
   );

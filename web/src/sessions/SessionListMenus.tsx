@@ -391,7 +391,6 @@ function desktopSessionPrimaryActions(
   return [
     <DesktopSessionMenuItem
       key="settings"
-      {...mark("session.settings")}
       data-session-shortcut=","
       icon={<SettingsIcon />}
       onClick={finish(() => {

@@ -1,4 +1,4 @@
-import { serviceMark } from "../service/serviceFunctions";
+import { heldReason } from "../service/serviceFunctions";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Compress, Stop, Tune, VerticalAlignBottom } from "@mui/icons-material";
 import {
@@ -466,7 +466,7 @@ function useSessionControlsModel({ sessionId, status }: { sessionId: string; sta
     });
   }, [configOptions, optionPresentations, session?.provider]);
   const showSkeleton =
-    !dead && options.length === 0 && (status === "starting" || status === "running");
+    !dead && options.length === 0 && !heldReason("composer.model", sessionId, session) && (status === "starting" || status === "running");
   const compactAction = useMemo(
     () =>
       resolveSessionAction(
@@ -563,7 +563,6 @@ export function SessionControls({
         >
           <IconButton
             aria-label={providerUpdate ? "options, Provider update available" : "options"}
-            {...serviceMark("session.settings", sessionId, session ?? undefined)}
             onPointerDown={(event): void => {
               // Session settings lives in the navbar, outside the Composer's
               // focus region. Release the active Mobile editor while the

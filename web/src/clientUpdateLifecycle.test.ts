@@ -10,13 +10,13 @@ const lifecycle = new Bun.Transpiler({ loader: "ts" }).transformSync(
   source.slice(source.indexOf("  const installChecks ="), source.lastIndexOf("\n}")),
 );
 
-test("lifecycle signals use one authority without waiting for worker updates", async () => {
+for (const late of [false, true]) test(`lifecycle signals use one authority without waiting for worker updates${late ? ", also when the module starts after load" : ""}`, async () => {
   const worker = Object.assign(new EventTarget(), {
     controller: {},
     register: async () => ({ update: () => new Promise<void>(() => {}) }),
   });
   const window = new EventTarget();
-  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible", readyState: late ? "complete" : "interactive" });
   const signals: string[] = [];
   const failures: unknown[][] = [];
   let probeSucceeded = true;
@@ -40,7 +40,7 @@ test("lifecycle signals use one authority without waiting for worker updates", a
     (...args: unknown[]) => failures.push(args), () => {}, () => "Error",
   );
   const settle = () => new Promise((resolve) => setTimeout(resolve, 0));
-  window.dispatchEvent(new Event("load"));
+  if (!late) window.dispatchEvent(new Event("load"));
   await settle();
   assertEquals(signals, ["periodic"]);
   worker.dispatchEvent(new MessageEvent("message", { data: { type: "cowboy.cache-failure", cause: "QuotaExceededError" } }));

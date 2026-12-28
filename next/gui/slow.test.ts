@@ -77,8 +77,6 @@ test("a slow answer to each request still connects, a missing one does not", asy
         if (type === "DOMContentLoaded") start = run;
       },
       hidden: true,
-      // Counts as a dialog that is there already: this test draws nothing.
-      querySelector: () => true,
     },
     dispatchEvent: target.dispatchEvent.bind(target),
     localStorage: {
@@ -128,7 +126,8 @@ test("a slow answer to each request still connects, a missing one does not", asy
     // Another test may have loaded the joined form of the same module already.
     // @ts-expect-error The query only makes this a second copy of the module.
     await import("./install.ts?old-off");
-    start();
+    // The questions of the page start before its bundle, which this test has not.
+    expect(start).toThrow("Missing GUI entry.");
     while (Reflect.get(globalThis, "matrixNewAccess") !== "ready")
       await new Promise((resolve) => wait(resolve, 5));
     for (const [ms, count, slowest] of [

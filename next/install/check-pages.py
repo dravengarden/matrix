@@ -14,7 +14,7 @@ def check(root, joined):
     assets, = re.findall(r'<script type="application/json" id="cowboy-boot-assets">(.*?)</script>', html)
     boot = json.loads(assets)
     adapter, = re.findall(r'<script data-old="(?:on|off)"[^>]* src="(/assets/adapter-[a-f0-9]+.js)"></script>', html)
-    main, = re.findall(r'(?:src|data-main)="(/assets/main-[^"]+.js)"', html)
+    main, = set(re.findall(r'(?:src|data-main)="(/assets/main-[^"]+.js)"', html))
     assert main in boot and adapter in boot and (root / main[1:]).is_file()
     digest = hashlib.sha256((root / adapter[1:]).read_bytes()).hexdigest()
     assert adapter == f"/assets/adapter-{digest}.js"
@@ -23,7 +23,9 @@ def check(root, joined):
         assert html.index(proof) < html.index('data-old="on"') < html.index('<script type="module"')
         assert "/device-proof.js" in boot and (root / "device-proof.js").is_file()
     else:
-        assert proof not in html and '<script type="module"' not in html
+        # The module tag is only named for update checks. It must not start here.
+        assert proof not in html and html.count('<script type="module"') == 1
+        assert re.search(rf'<template><script type="module"[^>]* src="{main}"></script></template>', html)
         assert f'data-old="off" data-main="{main}"' in html
         assert 'navigator.serviceWorker.register("/sw.js")' in html
         assert worker.index('url.pathname.startsWith("/api/")') < worker.index("importScripts(")

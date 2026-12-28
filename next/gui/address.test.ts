@@ -1,8 +1,18 @@
 import { expect, test } from "bun:test";
-import { endHere, scopeNote } from "./address.ts";
+import { endHere, me, status } from "./address.ts";
 
-test("new sign-out names this address, sends once and requires a confirmed answer", async () => {
-  expect(scopeNote).toContain("only at this address");
+test("nobody gets the login page, an ended sign-in the lock of the open page", () => {
+  const { me: nobody, session, providers } = status(undefined);
+  expect([nobody, session]).toEqual([undefined, undefined]);
+  expect(providers).toMatchObject([{ start_url: "/auth/sign-in" }]);
+  expect(status(me("u", 5, true))).toMatchObject({
+    me: { user_id: "u", session_reauth_kind: "primary", primary_reauth_due_at_ms: 5 },
+    session: { primary_warning_ms: 0 },
+  });
+  expect(me("u", 5, false)["session_reauth_kind"]).toBeNull();
+});
+
+test("sign-out sends once and requires a confirmed answer", async () => {
   for (const status of [204, 401, 503, 0]) {
     const sent: string[] = [];
     const done = await endHere(async (path, init) => {

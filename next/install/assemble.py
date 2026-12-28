@@ -25,7 +25,10 @@ def assemble(base, adapter, output, generation, guard=None):
         startup = proof + f'<script data-old="on" src="{path}"></script>' + module
         assets.append("/device-proof.js")
     else:
-        startup = f'<script data-old="off" data-main="{main}" src="{path}"></script>'
+        # An open page and its recovery find the deployed build by its module
+        # tag. A template never runs it.
+        startup = f"<template>{module}</template>"
+        startup += f'<script data-old="off" data-main="{main}" src="{path}"></script>'
         # The adapter waits for /v1/me. The main module's load listener can
         # therefore arrive too late to register the old-off fetch guard.
         startup += (

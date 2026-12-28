@@ -1,3 +1,4 @@
+import { newServiceOnly } from "../service/serviceFunctions";
 import { desktopSize } from "../surface/desktopSize";
 import {
   Alert,
@@ -475,7 +476,7 @@ export function ProductRecentAuthSheet({
                   ? "Waiting for approval…"
                   : selectedProvider.button_label}
               </ExternalSignInButton>
-              {!useProviderHandoff && (
+              {!useProviderHandoff && !newServiceOnly() && (
                 <Typography variant="body2" color="text.secondary">
                   After the secure redirect returns, repeat the Passkey change.
                 </Typography>

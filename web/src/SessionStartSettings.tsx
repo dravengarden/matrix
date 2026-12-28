@@ -13,6 +13,8 @@ import {
 import { ExpandMore } from "@mui/icons-material";
 import { SessionToolsSection } from "./AgentToolsPanel";
 import { SessionContextSettings } from "./SessionContextSettings";
+import { OptionGate } from "./service/OptionGate";
+import { ServiceGate } from "./service/ServiceGate";
 import { desktopSize } from "./surface/desktopSize";
 import { useNetworkActionState } from "./NetworkActionFeedback";
 import { isManagedChild } from "./managedCalls";
@@ -343,7 +345,7 @@ export function SessionStartSettings(
             </Select>
           </FormControl>
         )}
-        {core.map((option) => renderOption(option, true))}
+        {core.map((option) => <OptionGate key={option.id} session={sessionId} option={option}>{renderOption(option, true)}</OptionGate>)}
       </Box>
       <StartStatus connected={connected} saving={action.progress} />
       <Box
@@ -386,19 +388,25 @@ export function SessionStartSettings(
               gap: 1.5,
             }}
           >
-            {advanced.map((option) => renderOption(option, false))}
+            {advanced.map((option) => <OptionGate key={option.id} session={sessionId} option={option}>{renderOption(option, false)}</OptionGate>)}
           </Box>
         )}
       </Box>
       <Box id={`${id}-tools`} hidden={!showTools}>
         {showTools && session && (
-          <SessionToolsSection sessionId={sessionId} disabled={!connected} />
+          <ServiceGate fn="session.tools" session={sessionId} block>
+            <SessionToolsSection sessionId={sessionId} disabled={!connected} />
+          </ServiceGate>
         )}
       </Box>
       {
         /* The empty conversation above already shows the handoff. */
       }
-      {session && <SessionContextSettings session={session} provenance={false} allowFork={false} />}
+      {session && (
+        <ServiceGate fn="session.context" session={sessionId} block>
+          <SessionContextSettings session={session} provenance={false} allowFork={false} />
+        </ServiceGate>
+      )}
     </Box>
   );
 }

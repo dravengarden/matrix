@@ -18,8 +18,9 @@ Do not forward unmatched paths to the retired service.
    navigation exceptions. Verify worker control and reload before retiring the
    joined endpoint. The page uses a local socket facade. The worker guard
    covers requests made by elements outside the page fetch adapter.
-3. Check that a signed-out visit offers sign-in and loads no GUI module.
-   Check that a signed-in visit calls `/v1/me` and never opens a remote socket
+3. Check that a signed-out visit shows the login page of the GUI and asks
+   only `/v1/me`. When a sign-in ends while the page is open, its lock sheet
+   appears and typed text stays. Check that a signed-in visit calls `/v1/me` and never opens a remote socket
    or sends any request to the retired service. A previously joined browser
    reuses the dataset bound to that same person. A fresh browser gets its own
    stable local dataset. Confirm the same drafts and pending text on reload.
@@ -38,15 +39,37 @@ Do not forward unmatched paths to the retired service.
    Verify controller replacement and reload. Check both lists, the dataset,
    drafts and pending operations. Never clear site data to change builds.
 
+## Updates
+
+An open page compares its main module with the deployed `index.html` when it
+starts, connects or comes to the front, and once a minute. The assembled shell
+names that module in an inert template, because its only script is the adapter.
+The page has the running worker store the new release and then reloads once: by
+itself while nothing is being typed or sent, otherwise from the update button.
+
+The new worker does not call `skipWaiting`. It starts after the last page of
+the old worker is closed. Chromium stops a busy old worker at the next
+navigation and can lose that navigation, which then stays open for good. A new
+page therefore has to work with the previous worker.
+
+The page asks `/version` only for a diagnostic record. The service does not
+serve it, and no function depends on it.
+
 ## Optional notifications
 
 Prepend `gui/push-worker.js` to the root worker in both builds, before its
 existing push listener. Keep the existing notification click handler. Use a
-new generation. With push enabled, check the new-session notification actions
-in Account, then enable and remove the subscription with a test sender. A
+new generation. With push enabled, check **Session notifications** in Settings,
+Notifications: switch it on and off with a test sender. A
 browser registered with another sender keeps its original subscription.
 Without the service offer the control is visible and disabled in the old-off
 page, and absent in the joined page.
+
+## What the adapter may draw
+
+Nothing. It answers the requests of the GUI with the data of the service, and
+every form, dialog, button and notice is the GUI's own. `next/tools/check-ts`
+refuses code in `gui/` that creates or changes elements.
 
 ## Functions the service does not have yet
 
@@ -66,6 +89,10 @@ that the saved list lacks. It compares the session of each arriving prompt with
 the conversation on the screen. It also opens the page with 1.5 and 3 seconds
 for every answer, with four seconds for every third answer, and with a list
 that never comes. Run it for every changed page.
+
+`PAGE_BEFORE=/path/to/the/previous/page` adds the updates from that page to
+this one: idle, with text in the editor and a prompt whose answer was lost,
+with a stored part missing, and with loads at random moments.
 
 While the page connects, each answer of the service has 15 seconds. The
 sign-in, the watch and the offers do not wait for each other. A sign-in that

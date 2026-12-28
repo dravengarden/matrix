@@ -1,3 +1,4 @@
+import { newServiceOnly } from "../service/serviceFunctions";
 import { addDualEventListener } from "../nativeBridge";
 import {
   closeAuthenticationBrowser,
@@ -33,7 +34,8 @@ export function nativeOidcFlowSupported(): boolean {
 }
 
 export function browserOidcFlowSupported(): boolean {
-  return typeof window !== "undefined" && typeof window.open === "function";
+  // The new Matrix signs in by a redirect of this window alone.
+  return !newServiceOnly() && typeof window !== "undefined" && typeof window.open === "function";
 }
 
 export function nativeOidcStartUrl(

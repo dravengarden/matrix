@@ -59,6 +59,10 @@ export interface Boot {
 export interface NewServiceBoot {
   /** The service offers model and effort, uploads and Steer. */
   readonly offers?: boolean;
+  /** Nobody is signed in. */
+  readonly signedOut?: boolean;
+  /** The list of sessions never comes. */
+  readonly silent?: boolean;
   /** A turn runs in the open session. */
   readonly running?: boolean;
   /** Prompts that wait in the open session. */
@@ -68,6 +72,8 @@ export interface NewServiceBoot {
 }
 
 export interface NewServiceControls {
+  /** The sign-in ends on the service, and the live line with it. */
+  signOut(): void;
   /** Everything that left the page, as `<method> <path> <command>`. */
   requests(): readonly string[];
   /** The bodies of the commands that change something. */

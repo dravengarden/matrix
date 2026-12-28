@@ -2,6 +2,7 @@ import { Divider } from "@mui/material";
 import { SessionToolsSection } from "../AgentToolsPanel";
 import { isManagedChild } from "../managedCalls";
 import type { SessionMeta } from "../protocol";
+import { ServiceGate } from "../service/ServiceGate";
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionSupervisorSettings } from "../supervisor/SessionSupervisorSettings";
 
@@ -18,11 +19,17 @@ export function SessionBehaviorSections({
     <>
       {/* Right under the Agent block: model and reasoning apply in place;
           another subscription or Provider is a Switch with Back. */}
-      <SessionContextSettings session={session} />
+      <ServiceGate fn="session.context" session={session.id} block>
+        <SessionContextSettings session={session} />
+      </ServiceGate>
       <Divider />
-      <SessionSupervisorSettings sessionId={session.id} />
+      <ServiceGate fn="session.tools" session={session.id} block>
+        <SessionSupervisorSettings sessionId={session.id} />
+      </ServiceGate>
       <Divider />
-      <SessionToolsSection sessionId={session.id} />
+      <ServiceGate fn="session.tools" session={session.id} block>
+        <SessionToolsSection sessionId={session.id} />
+      </ServiceGate>
     </>
   );
 }

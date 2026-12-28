@@ -160,3 +160,33 @@ test("a muted session says so in its row", async () => {
     next_muted: true,
   });
 });
+
+test("a refused start is resumed once under one operation", async () => {
+  const accepted = (asked: Json): Response =>
+    Response.json({ tag: "accepted", session: SESSION, operation: asked["operation"] });
+  const { it, asked } = service([cut, accepted]);
+  expect(await change(it, SESSION, { kind: "resume" })).toEqual({ state: "done" });
+  expect(asked).toHaveLength(2);
+  expect(asked[1]).toEqual(asked[0]);
+  expect(Object.keys(asked[0] ?? {}).sort()).toEqual(["operation", "session", "tag"]);
+  const other = service([stored]);
+  expect((await change(other.it, SESSION, { kind: "resume" })).state).toBe("unclear");
+});
+
+test("Resume is offered only while the service would take it", async () => {
+  const rows: Json[] = [
+    { ...summary, start: { tag: "refused", reason: "Machine full" } },
+    { ...summary, start: { tag: "refused", reason: "Machine full" }, trashed_ms: 5 },
+    { ...summary, start: { tag: "unknown", attempt_id: "a", link: "l" } },
+    summary,
+  ];
+  const shown: unknown[] = [];
+  for (const row of rows) {
+    const matrix = new Matrix(service([], () => row).it);
+    await matrix.connect((message) => {
+      if (message["type"] === "sessions") shown.push(message["sessions"]);
+    });
+  }
+  expect(shown).toMatchObject([[{ next_resume: true }], [{}], [{}], [{}]]);
+  expect(shown.slice(1).some((list) => JSON.stringify(list).includes("next_resume"))).toBe(false);
+});

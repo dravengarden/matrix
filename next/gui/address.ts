@@ -1,10 +1,7 @@
-import { mountPush } from "./push.ts";
-// The existing account controls belong to the original service. Keep
-// this action separate. The service owns the sign-in refusal page.
+// The sign-in of the new Matrix in the words of the present GUI. Its own
+// login page, its lock after the end of a sign-in and its sign-out show it.
 import type { Call } from "./service.ts";
-
-export const scopeNote =
-  "This ends your new-service sign-in only at this address. Other addresses and your original Matrix sign-in stay active.";
+import type { Json } from "./wire.ts";
 
 export async function endHere(call: Call): Promise<boolean> {
   try {
@@ -20,67 +17,41 @@ export async function endHere(call: Call): Promise<boolean> {
   }
 }
 
-const panels = "[data-mobile-account-sections], [data-section-8-account]";
-export function accountAction(call: Call, ended: () => void): () => void {
-  const controls = new Map<Element, HTMLElement>();
-  let busy = false;
-  function mount(panel: Element): void {
-    if (controls.has(panel)) return;
-    const box = document.createElement("section");
-    const note = document.createElement("p");
-    note.textContent = scopeNote;
-    const button = document.createElement("button");
-    button.type = "button";
-    button.textContent = "Sign out of new sessions";
-    button.style.cssText =
-      "font:inherit;color:inherit;background:transparent;border:1px solid currentColor;border-radius:8px;min-height:44px;padding:0 12px;cursor:pointer";
-    const status = document.createElement("p");
-    status.setAttribute("role", "status");
-    button.onclick = () => {
-      if (busy) return;
-      busy = true;
-      button.disabled = true;
-      status.textContent = "Signing out…";
-      endHere(call)
-        .then((ok) => {
-          busy = false;
-          if (ok) {
-            ended();
-            return;
-          }
-          button.disabled = false;
-          status.textContent =
-            "Sign-out could not be confirmed. Check your connection and try again.";
-        })
-        .catch(() => {
-          busy = false;
-          button.disabled = false;
-        });
-    };
-    box.append(note, button, status);
-    panel.append(box);
-    mountPush(box, call).catch(() => undefined);
-    controls.set(panel, box);
-  }
-  function scan(root: Element): void {
-    if (root.matches(panels)) mount(root);
-    root.querySelectorAll(panels).forEach(mount);
-  }
-  scan(document.documentElement);
-  const observer = new MutationObserver((changes) => {
-    for (const [panel, box] of controls)
-      if (!panel.isConnected) {
-        box.remove();
-        controls.delete(panel);
-      }
-    for (const change of changes)
-      for (const node of change.addedNodes)
-        if (node instanceof Element && node.isConnected) scan(node);
-  });
-  observer.observe(document.documentElement, { childList: true, subtree: true });
-  return () => {
-    observer.disconnect();
-    for (const box of controls.values()) box.remove();
-    controls.clear();
-  };
-}
+const METHOD = "matrix";
+/** The one way to sign in: the page of the service, in the same window. */
+const ways: Json = {
+  providers: [
+    { id: METHOD, display_name: "Matrix", button_label: "Sign in", start_url: "/auth/sign-in" },
+  ],
+  password_enabled: false,
+  login_method_order: [METHOD],
+  registration: { enabled: false, mode: "disabled", accepts_registration: false },
+  logout: { provider_logout: "never", backchannel_logout: false },
+};
+/** With this the GUI locks the open page and keeps everything typed in it. */
+const DAY_MS = 86_400_000;
+const session: Json = {
+  activity_sliding_enabled: false,
+  idle_timeout_ms: DAY_MS,
+  passkey_max_age_ms: DAY_MS,
+  passkey_warning_ms: 0,
+  primary_max_age_ms: DAY_MS,
+  primary_warning_ms: 0,
+};
+
+/** Who is signed in. An ended sign-in locks the page that is open. */
+export const me = (user: unknown, expires: number, ended: boolean): Json => ({
+  user_id: user,
+  account: "Signed in",
+  role: "operator",
+  auth_enabled: true,
+  primary_auth_method: METHOD,
+  primary_reauth_due_at_ms: expires,
+  session_reauth_kind: ended ? "primary" : null,
+});
+/** `GET /api/auth/status`. Without a person the GUI shows its login page. */
+export const status = (person: Json | undefined): Json => ({
+  ...ways,
+  ...(person === undefined ? {} : { me: person, session }),
+  product_capabilities: ["cards_query_v1", "agent_placement_v1"],
+});
