@@ -20,8 +20,11 @@ interface Prompt {
   readonly operation: string;
   readonly text: string;
 }
-const dist = process.env["PAGE"] ?? "";
-assert(dist !== "", "PAGE is the assembled page directory");
+const newest = process.env["PAGE"] ?? "";
+assert(newest !== "", "PAGE is the assembled page directory");
+/** An earlier assembled page. The cases with an update need it. */
+const before = process.env["PAGE_BEFORE"];
+let dist = newest;
 const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
 
@@ -47,6 +50,10 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
+/** The service takes prompts and answers none of them. */
+let lost = false;
+/** The session whose worker did not start, and what is known about it. */
+let failedStart: { readonly id: string; readonly start: Json } | undefined;
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
 /** Every file search, and what the Machine does with it. */
@@ -65,7 +72,7 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    last: 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id ? 0 : 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
@@ -73,7 +80,7 @@ function summary(id: string): Json {
     approvals: 0,
     questions: 0,
     queued: 0,
-    start: { tag: "ready" },
+    start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -102,6 +109,7 @@ function transcript(id: string, after = 0, limit = 128): Json {
     event: "update",
     update: { sessionUpdate, content: { type: "text", text } },
   });
+  if (id === failedStart?.id) return { events, first: 0, last: 0 };
   put(say("agent_message_chunk", history(id)));
   if (named.has(id))
     put({
@@ -123,7 +131,7 @@ function page(id: string): Json {
   const items: Json[] = (sessions.get(id) ?? []).map(({ operation, text }) => ({
     prompt: operation,
     text,
-    state: { tag: "ended", reason: "done" },
+    state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
@@ -160,6 +168,12 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       running = undefined;
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "resume":
+      if (failedStart?.start["tag"] !== "refused")
+        return [409, { tag: "error", field: "operation", rule: "not accepted: session is not stopped", value: "" }];
+      failedStart = undefined;
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "set_option":
       chosenModes.set(id, String(asked["value"]));
       changed();
@@ -185,6 +199,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "prompt":
       prompts.push({ operation, text: String(asked["text"]) });
       changed();
+      if (lost) {
+        while (lost) await pause(50);
+        return [502, {}];
+      }
       return [200, { tag: "accepted", session: id, operation }];
     default:
       return [200, { tag: "lookup_result", operation, record: page(id) }];
@@ -247,7 +265,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const file = path === "/" ? "/index.html" : normalize(path);
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
-  if (bytes === undefined) return json({}, 404);
+  if (bytes === undefined) return json({}, 401);
   reply
     .writeHead(200, {
       "content-type": types[extname(file)] ?? "application/octet-stream",
@@ -604,6 +622,112 @@ const cases: Readonly<
     assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
     assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
+  // A refused start: Retry resumes, and the kept prompt runs once. Where the
+  // service would not resume, there is no button but a sentence.
+  async retry(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-refused";
+    sessions.set(id, [{ operation: "p-first", text: "kept first" }]);
+    failedStart = { id, start: { tag: "unknown", attempt_id: "a", link: "fixture" } };
+    commands = [];
+    await page.goto(url + "?session=" + id);
+    await page.getByText("Session didn't start").first().waitFor();
+    await page.getByText("This session cannot be started again now", { exact: false }).waitFor();
+    const button = page.locator("[data-session-start-retry]");
+    assert.equal(await button.count(), 0);
+    failedStart = { id, start: { tag: "refused", reason: "Machine full" } };
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await button.click();
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await button.waitFor({ state: "detached" });
+    assert.deepEqual(commands.map((row) => row["tag"]).filter((tag) => tag === "resume" || tag === "prompt"), ["resume"]);
+    assert.equal(sessions.get(id)?.length, 1);
+    assert.equal(await page.getByText(/\{"error"/).count(), 0);
+  },
+  // The service restarts with a newer page while the page is open and idle.
+  async update(context, url, phone) {
+    const page = await old(context, url, phone);
+    let loads = 0;
+    page.on("domcontentloaded", () => loads++);
+    renew();
+    await until("the new page", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    // The new worker waits. Replacing the busy old one can hang a load.
+    await page.waitForFunction(async () => {
+      const it = await navigator.serviceWorker.getRegistration();
+      return it?.waiting?.state === "installed" && it.active === navigator.serviceWorker.controller;
+    });
+    await pause(5000);
+    assert.equal(loads, 1, "one reload");
+    assert.deepEqual(prompts(), []);
+  },
+  // Text in the editor holds the reload back until a person asks for it. A
+  // prompt whose answer was lost with the old service is not sent again.
+  async updateTyped(context, url, phone) {
+    const page = await old(context, url, phone);
+    lost = true;
+    await type(page, phone, "answer lost");
+    await send(page, phone, 5000);
+    await until("prompt", () => prompts().length === 1);
+    await type(page, phone, "still typing");
+    let loads = 0;
+    page.on("domcontentloaded", () => loads++);
+    renew();
+    const button = updateButton(page);
+    await button.waitFor();
+    await pause(6000);
+    assert.equal(loads, 0, "no reload while there is text");
+    await button.click();
+    await until("the new page", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    await pause(4000);
+    assert.equal(loads, 1, "one reload");
+    assert.equal(await read(page, phone), "still typing");
+    assert.deepEqual(prompts().map((row) => row["text"]), ["answer lost"]);
+  },
+  // The stored old page asks for a part that is gone, and recovers by itself.
+  async updateMissing(context, url, phone) {
+    const page = await old(context, url, phone);
+    await type(page, phone, "kept");
+    await pause(700);
+    const part = phone ? "/assets/MobileApp" : "/assets/DesktopCockpitShell";
+    const cut = await page.evaluate(async (part) => {
+      const gone: string[] = [];
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const { url } of await cache.keys())
+          if (new URL(url).pathname.startsWith(part) && (await cache.delete(url)))
+            gone.push(new URL(url).pathname);
+      }
+      return gone;
+    }, part);
+    assert(cut.length > 0, "nothing was stored");
+    renew();
+    requests = [];
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    if (requests.some((path) => cut.includes(path))) await until("the new page", () => runs(page, newest));
+    else {
+      // WebKit can hold the part in memory. The old page then works as a whole
+      // and offers the update, because there is text.
+      assert(!(await page.evaluate(() => "userAgentData" in navigator)), "Chromium asks for it");
+      if (!(await runs(page, newest))) await updateButton(page).click();
+      await until("the new page", () => runs(page, newest));
+    }
+    await editorOf(page, phone).waitFor();
+    assert.equal(await read(page, phone), "kept");
+  },
+  // Loads at random moments while the new release arrives. None may hang.
+  async updateLoads(context, url, phone) {
+    const page = await old(context, url, phone);
+    renew();
+    for (let load = 0; load < 12; load++) {
+      await [() => page.goto(url), () => page.goBack(), () => page.goForward(), () => page.reload()][load % 4]?.();
+      await editorOf(page, phone).waitFor();
+      await pause(Math.random() * 900);
+    }
+    assert(await runs(page, newest));
+  },
   async missing(context, url, phone) {
     const page = await opened(context, url, phone);
     commands = [];
@@ -634,6 +758,39 @@ const cases: Readonly<
     await settle(two, phone, "n-third");
   },
 };
+
+const build = (html: string): string =>
+  /name="cowboy-web-build" content="([^"]+)"/.exec(html)?.[1] ?? "no build";
+const runs = async (page: Page, dist: string): Promise<boolean> => {
+  const wanted = build(await readFile(join(dist, "index.html"), "utf8"));
+  return (await page.content().then(build, () => "")) === wanted;
+};
+/** The earlier page, stored as after some days of use. */
+async function old(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
+  assert(before !== undefined);
+  dist = before;
+  const page = await opened(context, url, phone);
+  for (let load = 0; load < 2; load++) {
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    await pause(1500);
+  }
+  assert(await runs(page, before));
+  commands = [];
+  return page;
+}
+const updateButton = (page: Page) =>
+  page
+    .locator("[data-update-action]")
+    .or(page.getByRole("button", { name: /is ready\. Reload/ }))
+    .filter({ visible: true })
+    .first();
+/** The service restarts with the new page. */
+function renew(): void {
+  dist = newest;
+  lost = false;
+  for (const watcher of pages) watcher.end();
+}
 
 async function line(
   context: BrowserContext,
@@ -738,8 +895,10 @@ async function opened(
   searches = [];
   machine = "here";
   running = undefined;
+  failedStart = undefined;
   held = 0;
   slow = undefined;
+  lost = false;
   requests = [];
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
@@ -840,6 +999,8 @@ try {
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
+        if (name.startsWith("update") && before === undefined) continue;
+        dist = newest;
         if (chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {

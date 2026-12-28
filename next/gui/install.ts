@@ -38,7 +38,8 @@ declare global {
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
-const json = (error: string, status = 503): Response => Response.json({ error }, { status });
+// Plain text, like the refusals of the old server. The page shows it as it is.
+const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
@@ -184,7 +185,7 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       const read = await readChoice(req.signal).catch(() => false);
       const list = read ? agents(choice) : [];
       return list.length === 0
-        ? json("No account of this service takes new sessions now.")
+        ? no("No account of this service takes new sessions now.")
         : Response.json({ agents: list });
     }
     case "GET /api/agents/options":
@@ -201,17 +202,17 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   if (path === "/api/auth/status") {
     // The login and retry pages ask again and again. One question at a time.
     if (state !== "ready" || Date.now() >= expires) await (opening ??= open());
-    return state === "away" && !started ? json(away("new")) : Response.json(status(person()));
+    return state === "away" && !started ? no(away("new")) : Response.json(status(person()));
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
     if (!(await endHere(network)) && state !== "signed-out")
-      return json("Sign-out could not be confirmed. Check your connection and try again.");
+      return no("Sign-out could not be confirmed. Check your connection and try again.");
     signedOut();
     return Response.json({ ok: true });
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
-    return state === "away" ? json(away("new")) : json("Sign in to open sessions.", 401);
+    return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
   if (req.method === "GET")
     switch (path) {
       case "/api/auth/me":
@@ -232,7 +233,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
 async function old(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
   if (!migrating)
-    return (await local(req, path)) ?? json("Only the copy on this device is available.", 410);
+    return (await local(req, path)) ?? no("Only the copy on this device is available.", 410);
   const keep = req.method === "GET" && boot.has(path);
   const response = await network(req).catch(() => undefined);
   if (req.signal.aborted) req.signal.throwIfAborted();
@@ -260,7 +261,7 @@ async function old(req: Request): Promise<Response> {
         return new Response(text, { headers: { "content-type": "application/json" } });
     }
   }
-  return response ?? json(away("old"));
+  return response ?? no(away("old"));
 }
 
 async function check(signal: AbortSignal): Promise<boolean> {
@@ -288,16 +289,16 @@ async function check(signal: AbortSignal): Promise<boolean> {
 }
 
 async function call(path: string, init: RequestInit): Promise<Response> {
-  if (path === "/api/agents") return migrating ? network(path, init) : json(LATER);
+  if (path === "/api/agents") return migrating ? network(path, init) : no(LATER);
   if (path === "/v1/projects" && !(await check(init.signal ?? AbortSignal.timeout(4000))))
-    return json("Sign in to the new Matrix.", 401);
+    return no("Sign in to the new Matrix.", 401);
   if (
     (path === "/v1/projects" || path.startsWith("/accounts/")) &&
     active?.connected() === undefined
   )
-    return json(away("new"));
+    return no(away("new"));
   if (state !== "ready" || Date.now() >= expires)
-    return json("New service unavailable.", state === "away" ? 503 : 401);
+    return no("New service unavailable.", state === "away" ? 503 : 401);
   const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
   if (reply.status === 401) publish("signed-out", true);
   return reply;
@@ -387,14 +388,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       return old(req);
     case "refused":
       return (
-        noneYet(req.method, url.pathname) ??
-        json("This action is unavailable for new sessions.", 409)
+        noneYet(req.method, url.pathname) ?? no("This action is unavailable for new sessions.", 409)
       );
     case "create":
-      return create(req).catch(() => json("Cannot confirm creation."));
+      return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
       const matrix = active?.connected();
-      if (matrix === undefined) return json(away("new"));
+      if (matrix === undefined) return no(away("new"));
       const parts = decodeURIComponent(url.pathname).split("/");
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
@@ -404,9 +404,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
           parts[2] === "history"
             ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
             : await matrix.bootstrap(session);
-        return body === undefined ? json("Conversation unavailable.", 404) : Response.json(body);
+        return body === undefined ? no("Conversation unavailable.", 404) : Response.json(body);
       } catch {
-        return json(away("new"));
+        return no(away("new"));
       }
     }
   }
