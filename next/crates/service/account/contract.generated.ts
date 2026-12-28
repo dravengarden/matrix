@@ -396,6 +396,45 @@ export function decodeLogoutTag(raw: unknown): T_LogoutTag | Refusal {
   return raw === "logout" ? raw : refusal;
 }
 
+export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly maximum?: T_Count; readonly used: T_Count };
+
+export function decodeMachineRow(raw: unknown): T_MachineRow | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["machine", "connected", "since_ms", "version", "maximum", "used"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
+  const v_machine = decodeId(raw["machine"]);
+  if (v_machine instanceof Refusal) return v_machine.at("machine");
+  if (!Object.hasOwn(raw, "connected")) return new Refusal("connected", "required");
+  const v_connected = decodeFlag(raw["connected"]);
+  if (v_connected instanceof Refusal) return v_connected.at("connected");
+  if (!Object.hasOwn(raw, "since_ms")) return new Refusal("since_ms", "required");
+  const v_since_ms = decodeCount(raw["since_ms"]);
+  if (v_since_ms instanceof Refusal) return v_since_ms.at("since_ms");
+  const v_version = Object.hasOwn(raw, "version") ? decodeDetail(raw["version"]) : undefined;
+  if (v_version instanceof Refusal) return v_version.at("version");
+  const v_maximum = Object.hasOwn(raw, "maximum") ? decodeCount(raw["maximum"]) : undefined;
+  if (v_maximum instanceof Refusal) return v_maximum.at("maximum");
+  if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
+  const v_used = decodeCount(raw["used"]);
+  if (v_used instanceof Refusal) return v_used.at("used");
+  return { machine: v_machine, connected: v_connected, since_ms: v_since_ms, ...(v_version === undefined ? {} : { version: v_version }), ...(v_maximum === undefined ? {} : { maximum: v_maximum }), used: v_used };
+}
+
+export type T_MachineRows = readonly T_MachineRow[];
+
+export function decodeMachineRows(raw: unknown): T_MachineRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_MachineRow>();
+  for (const item of raw) {
+    const value = decodeMachineRow(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_OpenAccount = { readonly tag: T_OpenTag; readonly number: T_Count; readonly approval: T_Detail };
 
 export function decodeOpenAccount(raw: unknown): T_OpenAccount | Refusal {
@@ -531,17 +570,19 @@ export function decodeReleaseTag(raw: unknown): T_ReleaseTag | Refusal {
   return raw === "release" ? raw : refusal;
 }
 
-export type T_SettingsSnapshot = { readonly providers?: T_ProviderRows; readonly usage?: T_Readings };
+export type T_SettingsSnapshot = { readonly machines?: T_MachineRows; readonly providers?: T_ProviderRows; readonly usage?: T_Readings };
 
 export function decodeSettingsSnapshot(raw: unknown): T_SettingsSnapshot | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["providers", "usage"];
+  const keys: readonly string[] = ["machines", "providers", "usage"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_machines = Object.hasOwn(raw, "machines") ? decodeMachineRows(raw["machines"]) : undefined;
+  if (v_machines instanceof Refusal) return v_machines.at("machines");
   const v_providers = Object.hasOwn(raw, "providers") ? decodeProviderRows(raw["providers"]) : undefined;
   if (v_providers instanceof Refusal) return v_providers.at("providers");
   const v_usage = Object.hasOwn(raw, "usage") ? decodeReadings(raw["usage"]) : undefined;
   if (v_usage instanceof Refusal) return v_usage.at("usage");
-  return { ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
+  return { ...(v_machines === undefined ? {} : { machines: v_machines }), ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
 }
 
 export type T_StatusTag = "status";

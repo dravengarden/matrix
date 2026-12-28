@@ -283,6 +283,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.settings_machines {
+        list["settings_machines"] = json!(true);
+    }
     if cfg.settings_providers {
         list["settings_providers"] = json!(true);
     }
@@ -528,7 +531,12 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, &routes);
-    controls = controls.merge(dashboard::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(dashboard::routes(
+        cfg,
+        &routes,
+        db.clone(),
+        machines.clone(),
+    ));
     let mut tasks = Vec::new();
     for (scope, route) in routes {
         if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {

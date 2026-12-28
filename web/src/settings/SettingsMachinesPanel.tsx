@@ -1,3 +1,4 @@
+import { ServiceMachines } from "./ServiceMachines";
 import { ServiceAccounts } from "./ServiceAccounts";
 import { newServiceOnly } from "../service/serviceFunctions";
 import { ChevronRightRounded, DeleteOutline, Refresh as RefreshIcon } from "@mui/icons-material";
@@ -61,7 +62,11 @@ export function ProvidersContent({
   );
 }
 
-export function MachinesContent({
+export function MachinesContent(props: Parameters<typeof ManagedMachines>[0] = {}) {
+  return newServiceOnly() ? <ServiceMachines /> : <ManagedMachines {...props} />;
+}
+
+function ManagedMachines({
   embedded = false,
   showHeading,
   onInspectUpgrades = openUpgradesSettings,

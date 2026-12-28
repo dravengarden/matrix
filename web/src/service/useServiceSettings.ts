@@ -10,6 +10,14 @@ interface Turn {
   reasoning?: number;
 }
 interface Settings {
+  machines: {
+    machine: string;
+    connected: boolean;
+    since_ms: number;
+    version?: string;
+    maximum?: number;
+    used: number;
+  }[];
   providers: ProviderRow[];
   usage: { label: string; turn?: Turn }[];
 }

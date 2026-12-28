@@ -110,6 +110,9 @@ mod workspace;
 pub(super) use search::Refusal;
 
 struct Presence {
+    version: Option<String>,
+    maximum: Option<u32>,
+    connected_since: u64,
     preparing: workspace::Pending,
     searches: search::Searches,
     active: Option<Connection>,
@@ -148,6 +151,9 @@ impl Machines {
                         link: Link::new(id.clone(), adapter, keys.clone()),
                         routes,
                         presence: Mutex::new(Presence {
+                            version: None,
+                            maximum: None,
+                            connected_since: 0,
                             preparing: Default::default(),
                             searches: Default::default(),
                             active: None,
@@ -193,6 +199,22 @@ impl Machines {
         login.operate(route, cmd, who, online, &|c| {
             active.is_some_and(|id| peer.link.login(id, c).is_ok())
         })
+    }
+    pub(super) fn inventory(&self) -> Vec<crate::account_contract::MachineRow> {
+        self.peers
+            .iter()
+            .map(|(machine, peer)| {
+                let p = peer.presence.lock().unwrap();
+                crate::account_contract::MachineRow {
+                    machine: machine.clone(),
+                    connected: p.away.is_none(),
+                    since_ms: p.away.unwrap_or(p.connected_since),
+                    version: p.version.clone(),
+                    maximum: p.maximum.map(u64::from),
+                    used: 0,
+                }
+            })
+            .collect()
     }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
@@ -291,6 +313,12 @@ impl Machines {
             }
             state.preparing.clear();
             state.searches.disconnected();
+            state.version = Some(hello.host_build).filter(|v| {
+                !v.is_empty()
+                    && v.len() <= 64
+                    && v.bytes().all(|b| b.is_ascii_digit() || b".-+".contains(&b))
+            });
+            state.maximum = Some(hello.capacity.max_sessions);
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -334,6 +362,7 @@ impl Machines {
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{
                                     if matches!(frame,machine_wire::Frame::Welcome{..}) {
+                                        if state.away.is_some(){state.connected_since=now();}
                                         state.away=None;
                                         for login in peer.routes.iter().filter_map(Route::login){
                                             let _=login.reconnect(&|c|peer.link.login(id,c).is_ok());

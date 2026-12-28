@@ -32,7 +32,7 @@ fn read(
     )
 }
 
-pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal) -> Router {
+pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
     let mut api = Router::new();
     if cfg.settings_usage {
         let accounts = all.clone();
@@ -58,6 +58,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal) -> Router {
                 });
             }
             Ok(SettingsSnapshot {
+                machines: None,
                 providers: None,
                 usage: Some(usage),
             })
@@ -78,12 +79,43 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal) -> Router {
                 .map(|r| provider(r, &primary, sign_in))
                 .collect::<Result<Vec<_>>>()?;
             Ok(SettingsSnapshot {
+                machines: None,
                 providers: Some(providers),
                 usage: None,
             })
         }));
     }
+    if cfg.settings_machines {
+        let accounts = all.clone();
+        api = api.merge(read("/v1/settings/machines", move || {
+            let mut rows = machines.inventory();
+            for account in accounts.values().filter(|r| r.account.is_some()) {
+                if let Some(row) = rows.iter_mut().find(|m| m.machine == account.machine) {
+                    row.used += holders(account)?.len() as u64;
+                }
+            }
+            Ok(SettingsSnapshot {
+                machines: Some(rows),
+                providers: None,
+                usage: None,
+            })
+        }));
+    }
     api
+}
+
+// Same reservation as account-authority's sessions_at_once, including
+// uncertain starts that have no positive end evidence.
+fn holders(route: &Route) -> Result<Vec<String>> {
+    let state = route
+        .authority
+        .state(&route.scope)
+        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+    Ok(state
+        .sessions
+        .into_iter()
+        .filter_map(|(id, s)| s.start.map(|_| id))
+        .collect())
 }
 
 fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
@@ -175,6 +207,7 @@ mod tests {
         ] {
             let response = read("/test", || {
                 Ok(SettingsSnapshot {
+                    machines: None,
                     providers: None,
                     usage: Some(Vec::new()),
                 })

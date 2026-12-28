@@ -730,6 +730,87 @@ impl TryFrom<String> for LogoutTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MachineRow {
+    pub machine: Id,
+    pub connected: Flag,
+    pub since_ms: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub version: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub maximum: Option<Count>,
+    pub used: Count,
+}
+impl<'de> serde::Deserialize<'de> for MachineRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            machine: Id,
+            connected: Flag,
+            since_ms: Count,
+            #[serde(default, deserialize_with = "present")]
+            version: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            maximum: Option<Count>,
+            used: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.machine.len() > 128
+            || !wire.machine.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.machine.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "MachineRow.machine: expected Id token up to 128, got {:?}",
+                wire.machine
+            )));
+        }
+
+        if !(0..=9007199254740991).contains(&wire.since_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "MachineRow.since_ms: expected 0..=9007199254740991, got {:?}",
+                wire.since_ms
+            )));
+        }
+        for value in wire.version.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "MachineRow.version: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.maximum.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "MachineRow.maximum: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        if !(0..=9007199254740991).contains(&wire.used) {
+            return Err(serde::de::Error::custom(format!(
+                "MachineRow.used: expected 0..=9007199254740991, got {:?}",
+                wire.used
+            )));
+        }
+        Ok(Self {
+            machine: wire.machine,
+            connected: wire.connected,
+            since_ms: wire.since_ms,
+            version: wire.version,
+            maximum: wire.maximum,
+            used: wire.used,
+        })
+    }
+}
+
+pub type MachineRows = Vec<MachineRow>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct OpenAccount {
     pub tag: OpenTag,
     pub number: Count,
@@ -960,6 +1041,8 @@ impl TryFrom<String> for ReleaseTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SettingsSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub machines: Option<MachineRows>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<ProviderRows>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub usage: Option<Readings>,
@@ -970,11 +1053,21 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            machines: Option<MachineRows>,
+            #[serde(default, deserialize_with = "present")]
             providers: Option<ProviderRows>,
             #[serde(default, deserialize_with = "present")]
             usage: Option<Readings>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.machines.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SettingsSnapshot.machines: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         for value in wire.providers.as_slice() {
             if value.len() > 1024 {
                 return Err(serde::de::Error::custom(format!(
@@ -992,6 +1085,7 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             }
         }
         Ok(Self {
+            machines: wire.machines,
             providers: wire.providers,
             usage: wire.usage,
         })
