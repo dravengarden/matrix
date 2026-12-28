@@ -486,7 +486,9 @@ impl Joined {
                             None
                         } else {
                             let start = self.restart_gate(session, reg)?;
-                            let open = start.as_ref().is_some_and(|s| s["admission"]["held"] != true);
+                            let open = start
+                                .as_ref()
+                                .is_some_and(|s| s["admission"]["held"] != true);
                             if !open
                                 && notice.is_none()
                                 && c.after_stop.is_none()
