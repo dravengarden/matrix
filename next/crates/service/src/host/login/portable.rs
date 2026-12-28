@@ -110,8 +110,14 @@ impl Login {
         live: &mut Live,
         send: &SendFrame,
     ) -> Result<()> {
-        let (begin, _) = self.pending(row, live)?;
+        let (mut begin, _) = self.pending(row, live)?;
         if self.binding.method == "xai-account" {
+            // Named accounts sign in with the identity-bearing method. The
+            // package's portable twin describes only the sealed projection.
+            let Out::BeginLogin { auth_method, .. } = &mut begin else {
+                anyhow::bail!("unexpected login command");
+            };
+            *auth_method = Some("xai-subscription".into());
             if send(begin) {
                 live.device = Some(row.id.clone());
                 self.records.mark(row, "sent")?;
@@ -229,7 +235,13 @@ impl Login {
         {
             return self.fail(row, live, None);
         }
-        let hash = format!("{:x}", Sha256::digest(request_id.as_bytes()));
+        let hash = if self.binding.method == "xai-account" {
+            live.device_identity
+                .take()
+                .context("missing device identity")?
+        } else {
+            format!("{:x}", Sha256::digest(request_id.as_bytes()))
+        };
         self.records.complete(&route.authority, row, hash)?;
         route
             .authority
@@ -348,12 +360,38 @@ impl Login {
                         && bundle.contains_key("auth_json"),
                     "invalid device reply"
                 );
-                let MachineFrame::Event { event } =
+                let MachineFrame::Event { mut event } =
                     machine_wire::decode(raw).map_err(|_| anyhow::anyhow!("invalid candidate"))?
                 else {
                     anyhow::bail!("invalid candidate")
                 };
+                let Event::ServiceAuthCandidate {
+                    auth_method,
+                    native_identity,
+                    ..
+                } = &mut event
+                else {
+                    anyhow::bail!("unexpected device reply");
+                };
+                let identity = native_identity
+                    .take()
+                    .context("missing subscription identity")?;
+                ensure!(
+                    auth_method == "xai-subscription"
+                        && identity.authority == "x-ai"
+                        && !identity.subject.trim().is_empty()
+                        && identity
+                            .tenant
+                            .as_ref()
+                            .is_some_and(|t| !t.trim().is_empty()),
+                    "invalid subscription identity"
+                );
+                let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+                self.records.check_identity(&hash)?;
+                // Only the portable method enters the Machine's credential bundle.
+                auth_method.clone_from(&self.binding.method);
                 let sealed = self.seal(row, live, event)?;
+                live.device_identity = Some(hash);
                 live.device = None;
                 live.challenge = None;
                 let id = nonce()?;
@@ -363,7 +401,7 @@ impl Login {
                         request_id: id,
                         provider_id: provider_id.clone(),
                         account_id: account_id.clone(),
-                        auth_method: self.binding.method.clone(),
+                        auth_method: "xai-subscription".into(),
                         candidate_request_id: request_id.clone()
                     }),
                     "cleanup unconfirmed"

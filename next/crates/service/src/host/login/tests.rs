@@ -994,6 +994,47 @@ fn settings_logout_once_and_only_matching_cleanup_confirms() -> Result<()> {
     Ok(())
 }
 
+// Observe the command after the Machine link has checked and encoded it.
+// A sender that only serializes the enum misses provider admission failures.
+fn login_delivery() -> impl Fn(Out) -> Value {
+    let store = machine_fake::Store::default();
+    let link = store.link();
+    let peer = machine_fake::Machine::new(&store, None);
+    link.enroll(machine_wire::MachineEnrollRequest {
+        token: "ticket".into(),
+        public_key: "public".into(),
+        encryption_public_key: "box".into(),
+    })
+    .unwrap();
+    let challenge = machine_link::Challenge {
+        id: "test".into(),
+        nonce: "test".into(),
+        expires_at_ms: 100,
+    };
+    let conn = link.connect(peer.clone(), challenge, 0).unwrap();
+    let hello = json!({"type":"hello","hello":{
+        "machine_id":"node","display_name":"test","platform":"linux","arch":"fixture",
+        "connection_mode":"outbound_tls","min_protocol":1,"max_protocol":81,
+        "components":[],"plugins":[],"workspace_identities":[],"workspaces":[],
+        "capacity":{"max_sessions":2,"draining":false},
+        "min_runtime_protocol":1,"max_runtime_protocol":13,"host_build":"0.1.0",
+        "challenge_id":"test","challenge_signature":"fake-test","encryption_public_key":"box"
+    }});
+    let inventory = json!({"type":"runtime","frame":{
+        "type":"welcome","protocol":13,"controller_epoch":1,"workers":[]
+    }});
+    peer.deliver(&link, conn, &hello.to_string(), 1).unwrap();
+    peer.deliver(&link, conn, &inventory.to_string(), 2).unwrap();
+    move |command| {
+        let before = peer.sent().len();
+        link.login(conn, command).unwrap();
+        let sent = peer.sent();
+        assert_eq!(sent.len(), before + 1);
+        assert_eq!(sent[before]["type"], "command");
+        sent[before]["command"].clone()
+    }
+}
+
 #[test]
 fn portable_key_requires_one_current_receipt() -> Result<()> {
     use base64::{Engine, engine::general_purpose::STANDARD};
@@ -1014,8 +1055,13 @@ fn portable_key_requires_one_current_receipt() -> Result<()> {
             Some(true)
         );
         let frames = RefCell::new(Vec::new());
+        let deliver = login_delivery();
         let send = |f| {
-            frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+            let frame = match provider {
+                "codex-deepseek" | "deepseek-harness" => deliver(f),
+                _ => serde_json::to_value(f).unwrap(),
+            };
+            frames.borrow_mut().push(frame);
             true
         };
         let v = op(&route, code(), &send)?;
@@ -1055,8 +1101,9 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
     let login = route.login().unwrap();
     login.recipient(Some(&STANDARD.encode([7; 32])));
     let frames = RefCell::new(Vec::new());
+    let deliver = login_delivery();
     let send = |f| {
-        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        frames.borrow_mut().push(deliver(f));
         true
     };
     assert!(
@@ -1080,7 +1127,7 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
         };
         login.receive(&route, &event, &raw, &send)
     };
-    assert_eq!(frames.borrow()[0]["auth_method"], "xai-account");
+    assert_eq!(frames.borrow()[0]["auth_method"], "xai-subscription");
     let challenge = |code: &str| json!({"event":"login_challenge","request_id":"first","provider":"grok","verification_url":format!("https://accounts.x.ai/oauth2/device?user_code={code}"),"user_code":"FAKE","input_required":false,"secret_input":false,"expires_at_ms":now()+30000});
     assert!(receive(challenge("other")).is_err());
     receive(challenge("FAKE"))?;
@@ -1091,7 +1138,10 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
         Some("FAKE")
     );
     let b = &login.binding;
-    let candidate = json!({"event":"service_auth_candidate","request_id":"first","provider_id":"grok","account_id":UUID,"auth_method":"xai-account","provider_version":b.provider_version,"generation_digest":b.generation_digest,"auth_contract_fingerprint":"native","portable_schema":"grok-auth-v1","bundle":{"auth_json":STANDARD.encode("fixture")}});
+    let candidate = json!({"event":"service_auth_candidate","request_id":"first","provider_id":"grok","account_id":UUID,"auth_method":"xai-subscription","provider_version":b.provider_version,"generation_digest":b.generation_digest,"auth_contract_fingerprint":"native","portable_schema":"grok-auth-v1","bundle":{"auth_json":STANDARD.encode("fixture")}});
+    assert!(receive(candidate.clone()).is_err());
+    let mut candidate = candidate;
+    candidate["native_identity"] = json!({"authority":"x-ai","subject":"user","tenant":"team"});
     receive(candidate.clone())?;
     receive(candidate)?;
     assert_eq!(frames.borrow().len(), 2);
@@ -1099,6 +1149,7 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
         frames.borrow()[1]["command"],
         "finalize_provider_auth_candidate"
     );
+    assert_eq!(frames.borrow()[1]["auth_method"], "xai-subscription");
     let id = frames.borrow()[1]["request_id"].clone();
     receive(json!({"event":"command_result","accepted":true,"request_id":id}))?;
     assert_eq!(frames.borrow()[2]["command"], "apply_provider_auth");
@@ -1108,5 +1159,6 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
         json!({"event":"provider_auth_receipt","request_id":id,"provider_id":"grok","account_id":UUID,"auth_generation":1,"replica_state":"current","materialization_state":"current"}),
     )?;
     assert_eq!(login.current(), Some(1));
+    assert!(login.records.check_identity("different").is_err());
     Ok(())
 }

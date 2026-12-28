@@ -367,6 +367,9 @@ impl Machine {
                 value["command"]["command"].as_str(),
                 Some(
                     "begin_native_login"
+                        | "begin_login"
+                        | "finalize_provider_auth_candidate"
+                        | "apply_provider_auth"
                         | "execution"
                         | "managed_call_reply"
                         | "query_native_profile"
