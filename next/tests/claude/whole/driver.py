@@ -573,7 +573,7 @@ def first(world):
 
 def cuts(world, count):
     """T5. Each part is lost while the answer is on its way. Nothing repeats."""
-    for name in ("service", "worker line", "code line", "worker Machine", "code Machine", "worker"):
+    for name in ("service", "worker line", "code line", "worker Machine", "code Machine"):
         session = "n-" + name.replace(" ", "-").lower()
         write(messages / "wait", b"")
         world.restart(FRESH)
@@ -585,11 +585,8 @@ def cuts(world, count):
             world.stop(hard=True)
         elif name.endswith("line"):
             world.lines[side].cut()
-        elif name.endswith("Machine"):
-            world.kill_machine(side)
         else:
-            for unit in world.units():
-                user("systemctl", "--user", "kill", "--signal=KILL", unit)
+            world.kill_machine(side)
         (messages / "wait").unlink()
         time.sleep(1)
         if name == "service":
@@ -605,6 +602,35 @@ def cuts(world, count):
         done(f"T5 {name} lost during the answer, one request, {states}")
         finish(world, session)
     return count
+
+
+def crash(world, count):
+    """T5, T13. Nobody can prove how a killed worker ended, so the account closes."""
+    write(messages / "wait", b"")
+    world.restart(FRESH)
+    create(world, "n-worker", "cut")
+    count += 1
+    until(lambda: world.requests() == count, 60, lambda: world.view("n-worker"))
+    for unit in world.units():
+        user("systemctl", "--user", "kill", "--signal=KILL", unit)
+    (messages / "wait").unlink()
+    until(lambda: world.account()["holds"], 30, "no hold after a lost worker")
+    world.quiet(count, 8)
+    until(lambda: not world.units(), 20, world.units)
+    world.restart(FRESH)
+    held, = world.items("n-worker")
+    assert held["state"]["tag"] in ("held", "unknown"), held
+    for hold in world.account()["holds"]:
+        world.account(tag="release", id=hold["id"], reason=hold["reason"])
+    worker = until(lambda: world.page("n-worker")["summary"].get("worker"), 20, lambda: world.page("n-worker"))
+    world.do("end_worker", "n-worker", attempt_id=worker["attempt_id"])
+    time.sleep(65)
+    # Even now a second worker could meet the first one.
+    for session in ("n-first", "n-other"):
+        tag, more = ("create", dict(NEW, first="x")) if session == "n-other" else ("prompt", dict(text="x"))
+        world.refused("/v1/commands", world.command(tag, session, **more))
+    world.quiet(count, 3)
+    done("T5 T13 a killed worker: one request, nothing again, the account stays closed without a proven end")
 
 
 def finish(world, session):
@@ -751,6 +777,8 @@ def main():
             # Control. The shared package repeats, so the counter must see two.
             return empty(world, 0)
         first(world)
+        if paths["scenario"] == "crash":
+            return crash(world, 2)
         count = cuts(world, 2)
         count = empty(world, count)
         floor(world)

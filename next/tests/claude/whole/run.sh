@@ -1,4 +1,4 @@
-# From the repository root in the pinned shell. $1 is whole or shared, $2 an
+# From the repository root in the pinned shell. $1 is whole, crash or shared, $2 an
 # opened installation, $3 a private file with the other built release inputs
 # (pkgs, previous, machine, worker, executor). Nothing runs on this host.
 set -euo pipefail

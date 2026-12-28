@@ -54,13 +54,16 @@ Supply the opened installation and a private Nix file with `pkgs`, `previous`
 
 ```sh
 bash next/tests/claude/whole/run.sh whole "$installation" "$inputs"
+bash next/tests/claude/whole/run.sh crash "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh shared "$installation" "$inputs"
 ```
 
-`shared` is the control. It keeps the repeat of the shared package, and the
-run succeeds only when the counter reports the duplicate request. The page
-cases `closed` and `retry` of `tests/session-choice/select.sh` cover phone
-and desktop. The broken variants of the service rules run with
+`crash` kills the worker during its turn. The account stays closed after it,
+because no Machine can prove how that worker ended. `shared` is the control.
+It keeps the repeat of the shared package, and the run succeeds only when
+the counter reports the duplicate request. The page cases `closed`, `retry`
+and `moved` of `tests/session-choice/select.sh` cover phone and desktop. The
+broken variants of the service rules run with
 `next/crates/service/test-claude-open.sh --breaks`.
 
 ## Evidence required for each case

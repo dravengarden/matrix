@@ -49,6 +49,8 @@ const trashed = new Map<string, number>();
 let running: string | undefined;
 /** Sends that the service holds back until a person presses Retry. */
 const unsent = new Map<string, string>();
+/** What still holds the moved account. Empty when the list has no such account. */
+const moved = new Set<string>();
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
 /** Every file search, and what the Machine does with it. */
@@ -226,6 +228,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
+        ...(moved.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -241,6 +244,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
+  if (path === "/v1/account/moved") {
+    commands.push(asked);
+    if (asked["tag"] === "release") moved.delete(String(asked["reason"]));
+    const holds = [...moved].map((reason, n) => ({ id: String(n + 1), reason, releasable: true }));
+    return json({ owner: "new", login_confirmed: true, brake_unseen: false, holds });
+  }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128)));
   if (path === "/v1/files") {
     searches.push(asked);
@@ -358,6 +367,31 @@ const cases: Readonly<
     await form.getByRole("button", { name: "Create session", exact: true }).click();
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     assert.equal(commands.find((row) => row["tag"] === "create")?.["provider"], "codex");
+  },
+  // A person reads what holds the moved account and lifts it with two presses.
+  // The card offers no sign-in, and looking sends nothing but the question.
+  async moved(context, url, phone) {
+    const page = await opened(context, url, phone);
+    moved.add("account_on_hold").add("rate_limited");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    if (phone) await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    else await page.locator("[data-desktop-global-action=settings]").click();
+    await page.locator(phone ? "[data-mobile-settings-route=account]" : "[data-settings-section='10']").first().click();
+    const card = page.locator("[data-provider-account=moved]");
+    const release = card.getByRole("button", { name: "Release", exact: true });
+    await release.first().waitFor();
+    await whole(page, card);
+    assert.equal(await card.locator("[role=alert]").count(), 2);
+    assert.deepEqual(await card.getByRole("button").allTextContents(), ["Release", "Release", "Check again"]);
+    assert(((await release.first().boundingBox())?.height ?? 0) >= 44, "touch target");
+    const changes = () => commands.filter((row) => ["release", "begin_login", "brake_seen"].includes(String(row["tag"])));
+    await release.first().click();
+    await pause(500);
+    assert.deepEqual(changes(), []);
+    await shot(page, "moved", phone);
+    await card.getByRole("button", { name: /^Release now/ }).click();
+    await until("released", async () => (await card.locator("[role=alert]").count()) === 1);
+    assert.deepEqual(changes(), [{ tag: "release", id: "1", reason: "account_on_hold" }]);
   },
   // A send that the service holds back leaves by one press, never by itself.
   async retry(context, url, phone) {
@@ -785,6 +819,7 @@ async function opened(
   titles.clear();
   trashed.clear();
   unsent.clear();
+  moved.clear();
   named.clear();
   searches = [];
   machine = "here";
