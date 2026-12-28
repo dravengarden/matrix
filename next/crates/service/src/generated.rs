@@ -3032,6 +3032,7 @@ impl TryFrom<String> for FolderBindTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum FolderChange {
+    SidebarDetach(SidebarDetach),
     FolderDefaults(FolderDefaults),
     FolderCreate(FolderCreate),
     FolderRename(FolderRename),
@@ -3680,6 +3681,8 @@ impl TryFrom<String> for FolderSortTag {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Folders {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached: Option<PlacedSessions>,
     pub revision: Count,
     pub folders: FolderList,
     pub places: FolderPlaces,
@@ -3691,6 +3694,8 @@ impl<'de> serde::Deserialize<'de> for Folders {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            detached: Option<PlacedSessions>,
             revision: Count,
             folders: FolderList,
             places: FolderPlaces,
@@ -3698,6 +3703,30 @@ impl<'de> serde::Deserialize<'de> for Folders {
             rows: RowKeys,
         }
         let wire: Wire = object(d)?;
+        for value in wire.detached.as_slice() {
+            if value.len() > 4096 {
+                return Err(serde::de::Error::custom(format!(
+                    "Folders.detached: expected length <= 4096, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Folders.detached[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
         if !(0..=9007199254740991).contains(&wire.revision) {
             return Err(serde::de::Error::custom(format!(
                 "Folders.revision: expected 0..=9007199254740991, got {:?}",
@@ -3757,6 +3786,7 @@ impl<'de> serde::Deserialize<'de> for Folders {
             }
         }
         Ok(Self {
+            detached: wire.detached,
             revision: wire.revision,
             folders: wire.folders,
             places: wire.places,
@@ -6914,6 +6944,60 @@ impl TryFrom<String> for SideState {
             "refused" => Ok(Self::Refused),
             "unclear" => Ok(Self::Unclear),
             _ => Err(format!("expected SideState, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SidebarDetach {
+    pub tag: SidebarDetachTag,
+    pub session: Id,
+    pub detached: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for SidebarDetach {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: SidebarDetachTag,
+            session: Id,
+            detached: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SidebarDetach.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            detached: wire.detached,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum SidebarDetachTag {
+    #[serde(rename = "sidebar_detach")]
+    SidebarDetach,
+}
+impl TryFrom<String> for SidebarDetachTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "sidebar_detach" => Ok(Self::SidebarDetach),
+            _ => Err(format!("expected SidebarDetachTag, got {:?}", value)),
         }
     }
 }

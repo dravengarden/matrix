@@ -302,6 +302,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
       ...this.#actions.conversation(summary, commands["next_commands"]),
@@ -879,6 +880,12 @@ export class Matrix {
     return result;
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
+  async detach(session: string, body: unknown): Promise<Response> {
+    const response = await this.#folders.detach(session, body);
+    if (response.ok) await this.changed(session).catch(() => undefined);
+    return response;
+  }
+
   async manage(session: string, wish: Change): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const result = await change(this.#service, session, wish);

@@ -35,6 +35,7 @@ pub(crate) mod form;
 mod idle;
 mod obsolete;
 mod provider;
+mod sidebar;
 mod sleep;
 mod wait;
 mod waking;

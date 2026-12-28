@@ -111,6 +111,7 @@ function patches(now: T_Folders, confirmed?: { state: unknown; id: string }, res
 export class Folders {
   readonly #service: Service;
   readonly #send: (message: Json) => void;
+  #detach = false;
   #defaults = false;
   #offered = false;
   #known: T_Folders | undefined;
@@ -123,6 +124,7 @@ export class Folders {
 
   /** The start of a line. Without an answer the page keeps what it last knew. */
   async open(offers: unknown): Promise<readonly Json[]> {
+    this.#detach = record(offers) && offers["sidebar_detach"] === true;
     this.#defaults = record(offers) && offers["folder_defaults"] === true;
     this.#offered = record(offers) && offers["folders"] === true;
     this.#known = undefined;
@@ -133,6 +135,28 @@ export class Folders {
     }
     this.#known = await this.#service.folders();
     return this.#known === undefined ? [] : patches(this.#known, undefined, true);
+  }
+
+  detached(session: string): boolean {
+    return this.#detach && this.#known?.detached?.some((id) => id === session) === true;
+  }
+
+  async detach(session: string, body: unknown): Promise<Response> {
+    if (!this.#offered || !this.#detach) return new Response(LATER, { status: 409 });
+    if (!record(body) || typeof body["detached"] !== "boolean" || Object.keys(body).length !== 1)
+      return new Response("Invalid sidebar change.", { status: 400 });
+    const asked = decodeFolderAsk({
+      operation: "d-" + crypto.randomUUID(),
+      change: { tag: "sidebar_detach", session, detached: body["detached"] },
+    });
+    if (asked instanceof Refusal) return new Response("Invalid session.", { status: 400 });
+    const answer = await this.#service.arrange(asked);
+    if (answer.tag !== "ok") return new Response("Sidebar change unconfirmed.", { status: 409 });
+    if (!this.#known || answer.folders.revision >= this.#known.revision) {
+      this.#known = answer.folders;
+      for (const patch of patches(answer.folders)) this.#send(patch);
+    }
+    return new Response(null, { status: 204 });
   }
 
   /** What another device changed. */

@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -101,7 +101,7 @@ export const SERVICE_RULES = {
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
   "session.move": { scope: "session", offer: "folders" },
-  "session.detach": session,
+  "session.detach": { scope: "session", offer: "sidebar_detach" },
   "session.mute": { scope: "session", offer: "mute" },
   "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
@@ -152,7 +152,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

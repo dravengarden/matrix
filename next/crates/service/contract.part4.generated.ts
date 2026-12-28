@@ -557,6 +557,30 @@ export function decodeFolder(raw: unknown): T_Folder | Refusal {
   return { id: v_id, name: v_name, ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_defaults === undefined ? {} : { defaults: v_defaults }) };
 }
 
+export type T_SidebarDetachTag = "sidebar_detach";
+
+export function decodeSidebarDetachTag(raw: unknown): T_SidebarDetachTag | Refusal {
+  return raw === "sidebar_detach" ? raw : refusal;
+}
+
+export type T_SidebarDetach = { readonly tag: T_SidebarDetachTag; readonly session: T_Id; readonly detached: T_CallFlag };
+
+export function decodeSidebarDetach(raw: unknown): T_SidebarDetach | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "session", "detached"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeSidebarDetachTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "detached")) return new Refusal("detached", "required");
+  const v_detached = decodeCallFlag(raw["detached"]);
+  if (v_detached instanceof Refusal) return v_detached.at("detached");
+  return { tag: v_tag, session: v_session, detached: v_detached };
+}
+
 export type T_FolderDefaultsTag = "defaults";
 
 export function decodeFolderDefaultsTag(raw: unknown): T_FolderDefaultsTag | Refusal {
@@ -753,42 +777,4 @@ export function decodePlacedSessions(raw: unknown): T_PlacedSessions | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_FolderFile = { readonly tag: T_FolderFileTag; readonly sessions: T_PlacedSessions; readonly folder?: T_Id };
-
-export function decodeFolderFile(raw: unknown): T_FolderFile | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "sessions", "folder"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderFileTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "sessions")) return new Refusal("sessions", "required");
-  const v_sessions = decodePlacedSessions(raw["sessions"]);
-  if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
-  const v_folder = Object.hasOwn(raw, "folder") ? decodeId(raw["folder"]) : undefined;
-  if (v_folder instanceof Refusal) return v_folder.at("folder");
-  return { tag: v_tag, sessions: v_sessions, ...(v_folder === undefined ? {} : { folder: v_folder }) };
-}
-
-export type T_FolderRemoveTag = "remove";
-
-export function decodeFolderRemoveTag(raw: unknown): T_FolderRemoveTag | Refusal {
-  return raw === "remove" ? raw : refusal;
-}
-
-export type T_FolderRemove = { readonly tag: T_FolderRemoveTag; readonly id: T_Id };
-
-export function decodeFolderRemove(raw: unknown): T_FolderRemove | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "id"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderRemoveTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  return { tag: v_tag, id: v_id };
 }

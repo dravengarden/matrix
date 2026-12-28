@@ -146,6 +146,8 @@ alias DefaultText = NonBlankText<1024>;
 model FolderSetting { field: DefaultField; value?: DefaultText; }
 alias FolderSettings = List<FolderSetting, 8>;
 alias InheritedFields = List<DefaultField, 8>;
+alias SidebarDetachTag = "sidebar_detach";
+model SidebarDetach { tag: SidebarDetachTag; session: Id; detached: CallFlag; }
 alias FolderDefaultsTag = "defaults";
 model FolderDefaults { tag: FolderDefaultsTag; id: Id; values: FolderSettings; inherit: InheritedFields; }
 model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
@@ -156,7 +158,7 @@ alias FolderPlaces = List<FolderPlace, 4096>;
 alias RowKey = NonBlankText<512>;
 alias RowKeys = List<RowKey, 4096>;
 alias PlacedSessions = List<Id, 4096>;
-model Folders { revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+model Folders { detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
 alias FolderCreateTag = "create";
 model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderRenameTag = "rename";
@@ -175,7 +177,7 @@ alias SortSessionsTag = "sort_sessions";
 model SortSessions { tag: SortSessionsTag; order: RowKeys; }
 alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
-union FolderChange { FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+union FolderChange { SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }

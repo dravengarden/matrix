@@ -58,6 +58,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) folder_defaults: bool,
     #[serde(default)]
+    pub(super) sidebar_detach: bool,
+    #[serde(default)]
     pub(super) fork: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
@@ -178,6 +180,7 @@ impl Config {
             mute: self.mute,
             folders: self.folders,
             folder_defaults: self.folder_defaults,
+            sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,

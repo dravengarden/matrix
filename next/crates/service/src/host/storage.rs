@@ -402,6 +402,9 @@ fn choices(
     }
     if cfg.folders {
         list["folders"] = json!(true);
+        if cfg.sidebar_detach {
+            list["sidebar_detach"] = json!(true);
+        }
         if cfg.folder_defaults {
             list["folder_defaults"] = json!(true);
         }

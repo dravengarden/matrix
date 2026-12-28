@@ -434,6 +434,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "sidebar-detach")
+        return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "fork") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined));
         return copied.state === "done"

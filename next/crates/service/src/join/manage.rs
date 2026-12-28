@@ -12,6 +12,7 @@ pub(crate) struct Offers {
     pub mute: bool,
     pub folders: bool,
     pub folder_defaults: bool,
+    pub sidebar_detach: bool,
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,

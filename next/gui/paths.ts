@@ -132,6 +132,8 @@ export async function inspect(req: Request): Promise<Destination> {
           .join() === "limit,q"
         ? "new"
         : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/sidebar-detach$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")

@@ -171,3 +171,14 @@ test("folder preferences distinguish inherited and blocked values", async () => 
   await it.receive(sync("folders", "defaults", { id: "f1", values: { machine: null }, inherit: ["project"] }, "c-2"));
   expect(asked[1]?.["change"]).toEqual({ tag: "defaults", id: "f1", values: [{ field: "machine" }], inherit: ["project"] });
 });
+
+test("detach is a separate preference on the shared list", async () => {
+  const before = await line(() => now(0), []);
+  expect((await before.it.detach("n-one", { detached: true })).ok).toBe(false);
+  expect(before.asked).toHaveLength(0);
+  const { it, asked } = await line(() => now(0), [() => Response.json(now(1, { detached: ["n-one"] }))],
+    { folders: true, sidebar_detach: true });
+  expect((await it.detach("n-one", { detached: "true" })).status).toBe(400);
+  expect((await it.detach("n-one", { detached: true })).ok).toBe(true);
+  expect(asked[0]?.["change"]).toEqual({ tag: "sidebar_detach", session: "n-one", detached: true });
+});
