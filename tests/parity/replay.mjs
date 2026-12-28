@@ -15,7 +15,7 @@ function add(name,title,events,{busy=false,request,queue=[],child=false}={}){
  const created=Date.UTC(2026,11,3,6)-sessions.size*60000;
  const approvals=Number(name==="approval"), questions=Number(name==="question");
  const summary={session,provider:"codex",title,project:"demo",created_ms:created,changed_ms:created,last:events.length,activity:busy?"busy":"idle",approvals,questions,queued:queue.length,start:{tag:"ready"},tree:true,changes:true,calls:true,
- ...(child?{parent:"n-recorded",call:{id:"c-test",purpose:"task",state:"completed",notice:"none"}}:{})};
+ ...(child?{parent:"n-recorded",call:{id:"c-test",purpose:"task",state:"finished",notice:"none"}}:{})};
  const row={id:session,provider:"codex",title,cwd:"demo",workspace_name:"demo",workspace_id:"demo",machine_id:"studio",created_at_ms:created,origin:"web",status:busy?"busy":"running",...(child?{parent_session_id:"n-recorded",parent_relation:"spawned"}:{}),...(request?{attention:{approvals,questions}}:{})};
  const transcript=[],envelopes=[],items=[];
  for(const [i,event] of events.entries()){

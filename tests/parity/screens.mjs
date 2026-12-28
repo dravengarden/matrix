@@ -26,6 +26,7 @@ async function capture(browser,phone,theme,i,screen){
  try{
  page.on("pageerror",e=>console.warn(prefix,i,e.message.slice(0,130)));
  if(screen==="slow")await page.route("**/*",async r=>{await wait(150);await r.continue()});
+ if(!i)await page.addInitScript(()=>{globalThis.CowboyDeviceProof={install(){},resetChallenge(){},proof:async()=>"fixture"}});
  await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
  await page.goto(urls[i]+"?session=n-"+(ids.has(screen)?screen:"recorded"));
  const ready=async()=>{await page.locator(phone?"textarea:visible":".cm-content:visible").first().waitFor();await wait(400)};
