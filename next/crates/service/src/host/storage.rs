@@ -326,6 +326,7 @@ impl MachineRoute for Route {
 }
 
 fn choices(
+    pins: &super::extension::Catalog,
     cfg: &Config,
     db: Journal,
     routes: &std::collections::BTreeMap<String, Route>,
@@ -367,7 +368,9 @@ fn choices(
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }
-    if !cfg.extension_catalog.is_empty() && !db.needs_review() {
+    if let Some(reason) = pins.reason {
+        list["extension_management_reason"] = json!(reason);
+    } else if pins.available() && !db.needs_review() {
         list["settings_extension_management"] = json!(true);
     }
     if cfg.settings_sign_out_all {
@@ -664,6 +667,7 @@ pub(super) fn connect(
     db: Journal,
     catalog: Arc<pack_host::Catalog>,
     stop: watch::Receiver<bool>,
+    pins: &super::extension::Catalog,
 ) -> Result<(Joined, Arc<Machines>, axum::Router)> {
     let time = Time::new();
     let mut configured = cfg.accounts.clone();
@@ -913,7 +917,7 @@ pub(super) fn connect(
     if let Some(policy) = cfg.agent_calls {
         super::calls::install(cfg, policy, &machines, &service)?;
     }
-    let mut controls = choices(cfg, db.clone(), &routes);
+    let mut controls = choices(pins, cfg, db.clone(), &routes);
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));

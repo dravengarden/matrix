@@ -726,3 +726,6 @@ mod uploads;
 
 #[path = "join/replacement.rs"]
 mod replacement;
+
+#[path = "join/command_outcomes.rs"]
+mod command_outcomes;

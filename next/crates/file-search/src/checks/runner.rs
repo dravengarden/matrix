@@ -199,56 +199,20 @@ pub(crate) fn unit() -> Result<()> {
             }
         }
     });
+    let (mut command, mounts) = launch(&sandbox()?, Path::new("."), &check)?;
+    // Preparing mounts can span several renewals. Only a heartbeat
+    // received after preparation can authorize starting the command.
+    let ready = Instant::now();
     let mut last = rx.recv_timeout(Duration::from_secs(1))?;
-    let mut child = Command::new(sandbox()?)
-        .args([
-            "--die-with-parent",
-            "--new-session",
-            "--unshare-all",
-            "--clearenv",
-            "--cap-drop",
-            "ALL",
-            "--ro-bind",
-            "/nix/store",
-            "/nix/store",
-            "--ro-bind",
-            "/run/current-system/sw",
-            "/run/current-system/sw",
-            "--dev",
-            "/dev",
-            "--proc",
-            "/proc",
-            "--tmpfs",
-            "/tmp",
-            "--dir",
-            "/tmp/home",
-            "--symlink",
-            "/run/current-system/sw/bin/sh",
-            "/bin/sh",
-            "--symlink",
-            "/run/current-system/sw/bin/env",
-            "/usr/bin/env",
-            "--setenv",
-            "PATH",
-            "/run/current-system/sw/bin",
-            "--setenv",
-            "HOME",
-            "/tmp/home",
-            "--setenv",
-            "LANG",
-            "C.UTF-8",
-            "--bind",
-            ".",
-            "/work",
-            "--chdir",
-            "/work",
-            "--",
-        ])
-        .args(&check.argv)
+    while last < ready {
+        last = rx.recv_timeout(Duration::from_secs(1))?;
+    }
+    let mut child = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
+    drop(mounts);
     let stdout = child.stdout.take().unwrap();
     let stderr = child.stderr.take().unwrap();
     let out = thread::spawn(move || capture(stdout));
@@ -307,4 +271,161 @@ pub(crate) fn unit() -> Result<()> {
     }
     println!("{value}");
     Ok(())
+}
+
+fn launch(program: &Path, root: &Path, check: &Check) -> Result<(Command, Vec<File>)> {
+    let mut command = Command::new(program);
+    command.current_dir(root).args([
+        "--die-with-parent",
+        "--new-session",
+        "--unshare-all",
+        "--clearenv",
+        "--cap-drop",
+        "ALL",
+        "--ro-bind",
+        "/nix/store",
+        "/nix/store",
+        "--ro-bind",
+        "/run/current-system/sw",
+        "/run/current-system/sw",
+        "--dev",
+        "/dev",
+        "--proc",
+        "/proc",
+        "--tmpfs",
+        "/tmp",
+        "--dir",
+        "/tmp/home",
+        "--symlink",
+        "/run/current-system/sw/bin/sh",
+        "/bin/sh",
+        "--symlink",
+        "/run/current-system/sw/bin/env",
+        "/usr/bin/env",
+        "--setenv",
+        "PATH",
+        "/run/current-system/sw/bin",
+        "--setenv",
+        "HOME",
+        "/tmp/home",
+        "--setenv",
+        "LANG",
+        "C.UTF-8",
+        // No writable host bind, even if a check creates a repository,
+        // renames a module or writes through a hard link.
+        "--overlay-src",
+        ".",
+        "--tmp-overlay",
+        "/work",
+    ]);
+    #[cfg(not(test))]
+    {
+        let git = std::env::current_exe()?
+            .with_file_name("matrix-checkout-git")
+            .canonicalize()?;
+        ensure!(
+            git.starts_with("/nix/store") && git.is_file(),
+            "checkout Git unavailable"
+        );
+        command.arg("--symlink").arg(git).arg("/tools/git").args([
+            "--setenv",
+            "PATH",
+            "/tools:/run/current-system/sw/bin",
+        ]);
+    }
+    let mut mounts = Vec::new();
+    if !check.git_write {
+        protect_git(root, &mut command, &mut mounts)?;
+    }
+    command.args(["--chdir", "/work", "--"]).args(&check.argv);
+    Ok((command, mounts))
+}
+
+// Pin each object beneath the checkout. Never follow a .git pointer or
+// symlink into another working tree or the user's home. Keep the descriptors
+// until bubblewrap has inherited them in this single-check supervisor.
+fn protect_git(root: &Path, cmd: &mut Command, mounts: &mut Vec<File>) -> Result<()> {
+    use std::os::fd::AsRawFd;
+    let dir = File::open(root)?;
+    let walk = ignore::WalkBuilder::new(root)
+        .standard_filters(false)
+        .filter_entry(|entry| {
+            entry.file_name() != ".git" || !entry.file_type().is_some_and(|t| t.is_dir())
+        })
+        .build();
+    for entry in walk {
+        let entry = entry?;
+        if !entry.file_type().is_some_and(|t| t.is_dir()) {
+            continue;
+        }
+        let path = entry.path().strip_prefix(root)?.join(".git");
+        let fd = match openat2(
+            &dir,
+            &path,
+            OFlags::PATH | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS | ResolveFlags::NO_XDEV,
+        ) {
+            Ok(fd) => File::from(fd),
+            Err(rustix::io::Errno::NOENT) => continue,
+            Err(e) => return Err(e.into()),
+        };
+        let kind = fd.metadata()?.file_type();
+        ensure!(kind.is_file() || kind.is_dir(), "invalid Git metadata");
+        ensure!(mounts.len() < 512, "too many repositories");
+        rustix::io::fcntl_setfd(&fd, rustix::io::FdFlags::empty())?;
+        cmd.arg("--ro-bind-fd")
+            .arg(fd.as_raw_fd().to_string())
+            .arg(Path::new("/work").join(path));
+        mounts.push(fd);
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    #[test]
+    #[ignore = "requires bubblewrap and user namespaces"]
+    fn checkout_is_disposable_and_git_metadata_is_read_only() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        let command = |git_write: bool, script: &str| -> Result<()> {
+            let check: Check = serde_json::from_value(
+                json!({"id":"test","gitWrite":git_write,"format":"lines","argv":["sh","-ec",script]}),
+            )?;
+            let (mut cmd, _mounts) =
+                launch(Path::new("/run/current-system/sw/bin/bwrap"), root, &check)?;
+            let status = cmd.status()?;
+            ensure!(status.success(), "sandbox check failed");
+            Ok(())
+        };
+        fs::create_dir(root.join("module"))?;
+        fs::write(root.join("module/.git"), "gitdir: ../.git/modules/module")?;
+        fs::create_dir_all(root.join(".git/modules/module"))?;
+        fs::write(root.join(".git/config"), "fixture")?;
+        command(
+            false,
+            "echo built > build; test -f build; test ! -w .git/config; test ! -w module/.git; ! rm module/.git; ! mv .git replaced",
+        )?;
+        assert!(!root.join("build").exists());
+        command(true, "echo temporary > .git/config; test -w .git/config")?;
+        assert_eq!(fs::read_to_string(root.join(".git/config"))?, "fixture");
+        fs::rename(root.join(".git"), root.join("other"))?;
+        fs::write(root.join(".git"), "gitdir: /unmounted/worktree")?;
+        command(false, "test ! -w .git; ! rm .git; ! mv .git replaced")?;
+        assert_eq!(
+            fs::read_to_string(root.join(".git"))?,
+            "gitdir: /unmounted/worktree"
+        );
+        fs::remove_file(root.join(".git"))?;
+        command(
+            false,
+            "mkdir -p nested/.git; echo test > nested/.git/marker; echo test > .git || true",
+        )?;
+        assert!(!root.join(".git").exists() && !root.join("nested").exists());
+        Ok(())
+    }
 }

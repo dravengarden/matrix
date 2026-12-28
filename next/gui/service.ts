@@ -76,7 +76,7 @@ export class Service {
   upload(session: string, item: Parameters<typeof put>[1]): ReturnType<typeof put> {
     if (!this.#link) return put(this.#call, item);
     return this.#cache.run(async () => {
-      const accepted = await put(this.#call, item, session);
+      const accepted = await put(this.#call, item, session, this.#cache);
       if (accepted) this.#cache.remember(session, item);
       return accepted;
     });
@@ -132,6 +132,13 @@ export class Service {
       receipt.draft.id === q.draft.id && receipt.draft.revision === q.draft.revision;
   }
 
+  /** A failed read says nothing about the original change. Never submit it again. */
+  async confirmed(session: string, operation: string): Promise<boolean> {
+    const answer = await this.command({ tag: "lookup", operation, session });
+    return answer.tag === "ok" && answer.response.tag === "lookup_result" &&
+      answer.response.operation === operation && answer.response.record.summary.session === session;
+  }
+
   async command(raw: unknown): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
@@ -147,6 +154,7 @@ export class Service {
         const answer = decodeCommandAnswer(rawReply);
         if (
           !(answer instanceof ContractRefusal) &&
+          request.tag !== "lookup" &&
           answer.tag === "not_accepted" &&
           (reply.ok || reply.status === 409 || reply.status === 422)
         )
@@ -169,7 +177,7 @@ export class Service {
         )
           return { tag: "refused", reason: "never accepted" };
       }
-      return (reply.status === 409 || reply.status === 422) &&
+      return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
         body.rule.startsWith("not accepted: ")
         ? { tag: "refused", reason: body.rule }
         : { tag: "unknown" };

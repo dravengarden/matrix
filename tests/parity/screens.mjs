@@ -76,6 +76,28 @@ async function capture(browser, phone, theme, i, screen) {
       })));
     }
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
+    if (phone && name === "settings-account") {
+      // Both recordings have zero CLI clients. Only the new browser grant
+      // panel precedes the original Sign out card.
+      const cards = page.locator("[data-mobile-account-sections]:visible > *");
+      await cards.getByText("Sign out", { exact: true }).waitFor();
+      if (i) {
+        await cards.first().getByText("Signed-in browsers", { exact: true }).waitFor();
+        await cards.first().getByText("Continue to Cardea", { exact: true }).waitFor();
+      }
+      if ((await cards.count()) !== (i ? 2 : 1)) throw Error("Unexpected Account section");
+      await cards.last().getByText("Sign out", { exact: true }).waitFor();
+    }
+    if (screen === "update") {
+      // Keep the immediate picture even when the two builds are at different
+      // stages. Record what was ready without waiting for a later frame.
+      console.log(name, prefix, i, await page.evaluate(() => ({
+        elapsedMs: Math.round(performance.now()),
+        restoring: Boolean(document.querySelector("[data-transcript-viewport-restore]")),
+        transcript: document.body.innerText.includes("I read the file first."),
+        table: Boolean(document.querySelector("table")?.getClientRects().length),
+      })));
+    }
     const path = base.replace("-" + screen + "-", "-" + name + "-");
     const options = {
       animations: "disabled",
@@ -341,7 +363,13 @@ for (const [engine, phone] of [
               [phone ? "phone" : "desktop", theme, screen].join("-"),
             )
           )
-            jobs.push(capture(browser, phone, theme, i, screen));
+            if (screen === "update") {
+              // A second simultaneous worker update competes for the same
+              // browser process during the first paint.
+              await capture(browser, phone, theme, i, screen);
+            } else {
+              jobs.push(capture(browser, phone, theme, i, screen));
+            }
       await Promise.all(jobs);
     }
   } finally {

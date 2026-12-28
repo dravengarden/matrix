@@ -395,10 +395,17 @@ async fn sleep_parent(
     .await?;
     let history = json!({"tag":"history","session":"n-a"});
     timeout(Duration::from_secs(5), async {
-        while api(host, &history).await?["summary"]["worker"]["state"] != "available" {
+        // The worker is also available before turn_started reaches the ledger.
+        // Wait for the parent prompt to finish before requesting sleep.
+        loop {
+            let page = api(host, &history).await?;
+            if page["summary"]["worker"]["state"] == "available"
+                && page["items"][0]["state"]["tag"] == "ended"
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        Ok::<_, anyhow::Error>(())
     })
     .await??;
     api(
@@ -813,4 +820,137 @@ async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() 
         host.stop().await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn agent_defaults_route_requires_proof_for_wider_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["agent_calls"] = json!({"mode":"tasks"});
+    v["settings_agents"] = json!(true);
+    fs::write(&cfg, v.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    for (revision, limit, status) in [(0, 4, 200), (1, 8, 409), (1, 4, 200)] {
+        let row = json!({"provider":"codex","revision":revision,"settings":{"enabled":true,"targets":["codex"],"preferred":"auto","concurrent":1,"per_turn":limit}});
+        let (code, reply) = host
+            .request_method(
+                "PUT",
+                NAME,
+                "/v1/settings/agent-defaults",
+                Some(&row.to_string()),
+                &headers,
+            )
+            .await?;
+        ensure!(
+            code == status,
+            "revision {revision} limit {limit}: {code} {reply}"
+        );
+    }
+    host.stop().await
+}
+
+pub(super) async fn start_memory_child(ws: &mut Socket, g: &Value) -> Result<String> {
+    let a = ask(ws, g, invoke("calls.start", task())).await?;
+    let child = a["value"]["child"].as_str().context("child")?.to_owned();
+    Ok(child)
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn preset_withdrawn_offer_and_agent() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for field in [
+        "settings_agents",
+        "session_tools",
+        "session_tiers",
+        "session_options",
+    ] {
+        v[field] = json!(true);
+    }
+    v["agent_calls"] = json!({"mode":"tasks"});
+    fs::write(&cfg, v.to_string())?;
+    let open = || Journal::open(&root.path().join("ledger"), &root.path().join("witness"));
+    let put = |rev: u64, preset: &str| {
+        open()?.write_with(|tx|{
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS service_session_tools(session TEXT PRIMARY KEY, policy TEXT NOT NULL) STRICT;")?;
+        tx.execute("INSERT OR REPLACE INTO service_session_tools VALUES('n-a',?)",[json!({"session":"n-a","provider":"codex","revision":rev,"base":0,"rules":{"targets":["codex"],"codex_preset":preset}}).to_string()])?;
+        Ok(())
+    })
+    };
+    put(1, "astra-6-3-medium")?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let me = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let ch = |rev: u64, rules: Value| {
+        json!({"session":"n-a","change":{"session":"n-a","provider":"codex","base":0,"revision":rev,"rules":rules}}).to_string()
+    };
+    let send = |body: String, who: String| {
+        let host = &host;
+        async move {
+            Ok::<_, anyhow::Error>(
+                host.request("/v1/session-tools", Some(&body), &who)
+                    .await?
+                    .0,
+            )
+        }
+    };
+    ensure!(send(ch(1, json!({"targets":["codex"]})), bearer).await? == 403);
+    // a session file without a recent proof
+    for rules in [
+        json!({"targets":["codex"]}),
+        json!({"targets":["codex"],"codex_preset":"astra-6-3-max"}),
+        json!({}),
+        json!({"targets":["antigravity"],"antigravity_preset":"gemini-neon-high"}),
+        json!({"targets":["codex"],"codex_preset":"astra-6-3-medium","memory_tools":true}),
+    ] {
+        ensure!(
+            send(ch(1, rules.clone()), me.clone()).await? == 409,
+            "changed {rules}"
+        );
+    }
+    // narrowing with the same preset needs no proof
+    ensure!(
+        send(
+            ch(
+                1,
+                json!({"targets":["codex"],"codex_preset":"astra-6-3-medium","per_turn":4})
+            ),
+            me.clone()
+        )
+        .await?
+            == 200
+    );
+    host.child.kill().await?;
+    drop(ws);
+    // the offer is withdrawn: the child must not start with another model
+    v["session_tiers"] = json!(false);
+    fs::write(&cfg, v.to_string())?;
+    host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, {
+        let mut worker = snapshot(&start);
+        worker["generation"] = start["session"]["generation"].clone();
+        worker
+    })
+    .await?;
+    let g2 = grant(&mut ws).await?;
+    let a = ask(&mut ws, &g2, invoke("calls.start", task())).await?;
+    ensure!(a["state"] == "error", "{a}");
+    assert_eq!(
+        ask(&mut ws, &g2, invoke("calls.list", json!({}))).await?["value"]["calls"],
+        json!([])
+    );
+    host.stop().await
 }

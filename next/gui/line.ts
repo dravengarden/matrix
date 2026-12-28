@@ -23,11 +23,12 @@ import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.
 import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
-import { prepare } from "./uploads.ts";
+import { prepare, UnavailablePicture } from "./uploads.ts";
 import type {
   T_Approval,
   T_Draft,
   T_Entry,
+  T_Response,
   T_RecordPage,
   T_PageCursor,
   T_Summary,
@@ -116,19 +117,36 @@ const unclear = (item: T_Entry): boolean =>
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
-const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => ({
-  id: item.prompt,
-  text: item.text,
-  content: await Promise.all((item.content ?? []).map((part) => service.attachment(session, part))),
-  ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
-  ...(item.state.tag === "held" ? { wait_reason: item.state.reason } : {}),
-  ...(item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
-    ? { wait_reason: item.state.reason.reason }
-    : {}),
-  ...(item.origin === undefined
-    ? { cmid: item.prompt }
-    : { origin: { kind: "cowboy", source: "call" } }),
-});
+const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => {
+  const kept = item.state.tag === "kept";
+  const reason = item.state.tag === "kept" || item.state.tag === "held"
+    ? item.state.reason
+    : item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
+      ? item.state.reason.reason
+      : undefined;
+  // Only the preview is optional. Keep the service record (including all
+  // attachment references) intact for queue operations.
+  let unavailable = false;
+  const parts = await Promise.all((item.content ?? []).map(async (part) => {
+    try {
+      return await service.attachment(session, part);
+    } catch (error) {
+      if (!(error instanceof UnavailablePicture)) throw error;
+      unavailable = true;
+      return undefined;
+    }
+  }));
+  const detail = unavailable ? [reason, "Attachment unavailable"].filter(Boolean).join(" · ") : reason;
+  return {
+    id: item.prompt,
+    text: item.text,
+    content: parts.filter((part) => part !== undefined),
+    ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
+    ...(item.origin === undefined
+      ? { cmid: item.prompt }
+      : { origin: { kind: "cowboy", source: "call" } }),
+  };
+};
 
 // A doubtful send is neither a draft nor a queued prompt. Keep its text
 // beside the warning without making it available to the queue dispatcher.
@@ -634,6 +652,9 @@ export class Matrix {
   // A metadata-only page must not make earlier rows unreachable.
   async #window(session: string, before?: number, bootstrap = false) {
     const pages: Page[] = [];
+    const opening = before === undefined;
+    let prefix: Envelope | undefined;
+    let budget = 4 * 1024 * 1024;
     for (;;) {
       const read = await this.#service.transcript(session, before === undefined ? {} : { before });
       // Nothing before a clear is shown again, here as on a page that saw it happen.
@@ -650,6 +671,23 @@ export class Matrix {
         return result.tag === "envelope" ? [result.envelope] : [];
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
+      // A tail can start in the middle of the reply. Its first fragment
+      // may already fill the phone, so viewport paging cannot be relied on
+      // to fetch the rest. Walk back only across that reply, within budget.
+      if (opening && rows.length > 0 && pages.length < 8) {
+        budget -= page.events.reduce((n, event) => n + event.frame.length, 0);
+        const head = rows[0];
+        if (head?.kind === "update" && updateOf(head) === "agent_message_chunk" && budget > 0) {
+          const id = head.update["messageId"];
+          if (!prefix || (prefix.kind === "update" && prefix.update["messageId"] === id &&
+            rows.every((row) => row.kind === "update" && updateOf(row) === "agent_message_chunk" &&
+              row.update["messageId"] === id))) {
+            prefix = head;
+            before = from;
+            continue;
+          }
+        }
+      }
       if (rows.length > 0) {
         const missing = priorEdges(rows);
         const phaseOnly = missing.size === 1 && missing.has("phase");
@@ -1333,7 +1371,9 @@ export class Matrix {
     if (!sent() && pending() !== undefined && !hasParts)
       return reject("Missing attachments. Nothing sent.");
     const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
-    if (parts === undefined || (parts.length && !this.#actions.uploads))
+    if (parts === undefined && sent())
+      return this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+    if (parts === undefined || (!sent() && parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
     const refs = parts.map((p) => p.part);
     if (!sent()) {
@@ -1389,32 +1429,28 @@ export class Matrix {
     }
     if (!already && answer.tag === "refused") return reject(answer.reason);
     const response = answer.tag === "ok" ? answer.response : undefined;
-    const confirmed = already
-      ? response?.tag === "lookup_result" &&
-        response.operation === operation &&
-        response.record.summary.session === session &&
-        response.record.items.some(
-          (item) =>
-            item.prompt === operation &&
-            item.text === message["text"] &&
-            JSON.stringify(item.content ?? []) === JSON.stringify(refs),
-        )
-      : response?.tag === "accepted" &&
-        response.operation === operation &&
-        response.session === session;
+    const matches = (receipt: T_Response | undefined): boolean =>
+      receipt?.tag === "lookup_result" && receipt.operation === operation &&
+      receipt.record.summary.session === session &&
+      receipt.record.items.some(item => item.prompt === operation &&
+        item.text === message["text"] &&
+        JSON.stringify(item.content ?? []) === JSON.stringify(refs));
+    const confirmPrompt = () => this.#serial(session, async () => {
+      const history = await this.#history(session);
+      this.#send?.(await this.#queue(history, [operation]));
+    });
+    const confirmed = already ? matches(response) :
+      response?.tag === "accepted" && response.operation === operation && response.session === session;
     if (!confirmed) {
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
       const back = (reason: string): void => {
         release();
         reject(reason);
       };
-      this.#settle(session, operation, key, back, message).catch(() => undefined);
+      this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
       return;
     }
-    await this.#serial(session, async () => {
-      const history = await this.#history(session);
-      this.#send?.(await this.#queue(history, [operation]));
-    });
+    await confirmPrompt();
   }
 
   /** A prompt that never reached the service goes back to its person. Only the
@@ -1425,7 +1461,8 @@ export class Matrix {
     operation: string,
     key: string,
     reject: (reason: string) => void,
-    message: Json,
+    matches: (response: T_Response) => boolean,
+    confirmPrompt: () => Promise<void>,
   ): Promise<void> {
     if (this.#settling.has(key)) return;
     this.#settling.add(key);
@@ -1436,12 +1473,13 @@ export class Matrix {
         if (generation !== this.#generation) return;
         const answer = await this.#service.command({ tag: "lookup", operation, session });
         if (generation !== this.#generation) return;
-        if (answer.tag === "ok") break;
+        if (answer.tag === "ok") {
+          if (matches(answer.response)) await confirmPrompt();
+          return;
+        }
         never = answer.tag === "refused" && answer.reason === "never accepted" ? never + 1 : 0;
         if (never === 2) return reject("Your message did not arrive. Nothing was sent.");
       }
-      // It is there: the ordinary way compares and confirms it.
-      await this.#submit(session, message);
     } finally {
       this.#settling.delete(key);
     }

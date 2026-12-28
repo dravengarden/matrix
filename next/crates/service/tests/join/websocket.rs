@@ -315,7 +315,7 @@ async fn no_account_stays_held() -> Result<()> {
     );
     host.stop().await
 }
-async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
+pub(super) async fn enroll(host: &Process, root: &Path) -> Result<(PathBuf, String)> {
     let key = root.join("key");
     let encryption = STANDARD.encode([1; 32]);
     let enrollment = serde_json::to_string(&EnrollmentRequest {

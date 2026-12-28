@@ -12,7 +12,7 @@ const table = {
 };
 test("passive observations need sustained improvement and obey bounds", () => {
   const link = policy({ link_v2: table });
-  if (!link) throw new Error("bad policy");
+  if (link === undefined) throw new Error("bad policy");
   link.observe(300, 50);
   expect(Number(link.step.frames)).toBe(64);
   link.observe(500, 32000);
@@ -24,7 +24,7 @@ test("passive observations need sustained improvement and obey bounds", () => {
   link.failed();
   expect(Number(link.step.frames)).toBe(32);
   const fixed = policy({ link_v2: { ...table, min: 2 } });
-  if (!fixed) throw new Error("bad policy");
+  if (fixed === undefined) throw new Error("bad policy");
   fixed.failed();
   expect(Number(fixed.step.frames)).toBe(128);
 });
@@ -42,7 +42,7 @@ test("only redundant notices in the same batch collapse, never across a heartbea
 
 test("a confirmed upload survives reconnect only in the same enabled page cache", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing image");
+  if (file === undefined) throw new Error("missing image");
   let reads = 0;
   const cache = new Attachments();
   const connect = (on: boolean) => {
@@ -74,8 +74,9 @@ test("a confirmed upload survives reconnect only in the same enabled page cache"
 test("bad offers stay off, fixed limits only shrink the initial window", async () => {
   const limits: number[] = [];
   const service = new Service(async (_, init) => {
-    const body: unknown = JSON.parse(String(init.body));
-    if (typeof body === "object" && body && "limit" in body)
+    if (typeof init.body !== "string") throw new Error("Expected a JSON request");
+    const body: unknown = JSON.parse(init.body);
+    if (typeof body === "object" && body !== null && "limit" in body)
       limits.push(Number(body.limit));
     return Response.json({ first: 0, last: 0, events: [] });
   });
@@ -102,7 +103,7 @@ test("failed writes are never retried by the policy", async () => {
 
 test("cached bytes need fresh permission and a matching whole digest", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing file");
+  if (file === undefined) throw new Error("missing file");
   for (const status of [401, 403, 404, 206, 200, 304]) {
     const cache = new Attachments();
     cache.remember("n-a", { ...file, bytes: new Uint8Array([3, 2, 1]) });
@@ -116,7 +117,7 @@ test("cached bytes need fresh permission and a matching whole digest", async () 
 
 test("sign-out drops in-flight data and queued reads cannot repopulate storage", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing file");
+  if (file === undefined) throw new Error("missing file");
   const cache = new Attachments();
   const pending = Promise.withResolvers<Response>();
   let calls = 0;
@@ -137,7 +138,7 @@ test("sign-out drops in-flight data and queued reads cannot repopulate storage",
 
 test("the page evicts at 32 objects or eight MiB", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing file");
+  if (file === undefined) throw new Error("missing file");
   const cache = new Attachments();
   for (let i = 0; i <= 32; i++) cache.remember(String(i), file);
   expect(cache.read("0", file.part.digest)).toBeUndefined();
@@ -161,7 +162,7 @@ test("no logging of request data in link, transport or transfer code", async () 
 test("busy refusal under the scoped offer never resubmits the prompt", async () => {
   let posts = 0;
   const line = new Matrix(new Service(async (_, init) => {
-    if (String(init.body).includes('"tag":"list"')) return Response.json({tag:"listing",sessions:[]});
+    if (typeof init.body === "string" && init.body.includes('"tag":"list"')) return Response.json({tag:"listing",sessions:[]});
     posts++;
     return Response.json({
       tag:"error", field:"session", value:"n-one",
@@ -171,4 +172,74 @@ test("busy refusal under the scoped offer never resubmits the prompt", async () 
   await line.connect(() => {}, { link_v2: table });
   await line.receive({type:"submit", session_id:"n-one", cmid:"once",text:"hello"});
   expect(posts).toBe(1);
+});
+
+const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
+if (file === undefined) throw new Error();
+
+function requestTag(body: unknown): unknown {
+  if (typeof body !== "string") throw new Error("Expected a JSON request");
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== "object" || parsed === null || !("tag" in parsed)) throw new Error("Missing tag");
+  return parsed.tag;
+}
+test("right cached bytes stay closed on 401/403/404/429", async () => {
+  for (const status of [401, 403, 404, 429, 500]) {
+    const cache = new Attachments(); cache.remember("n-a", file);
+    const s = new Service(async () => new Response(null, { status, headers: { "content-type": file.media } }), cache);
+    s.configure({ link_v2: table });
+    await expect(s.attachment("n-a", file.part)).rejects.toThrow();
+  }
+});
+const summary = { session: "n-a", title: "t", provider: "codex", created_ms: 1, changed_ms: 2, last: 0, activity: "idle", approvals: 0, questions: 0, queued: 0, start: { tag: "ready" } };
+for (const state of [{ tag: "kept", reason: "stopped" }, { tag: "waiting", reason: {tag: "unavailable", reason: "offline"} }])
+for (const status of [200, 403, 404, 429]) test(state.tag + " picture GET " + status, async () => {
+  const s = new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/")) return new Response(status === 200 ? file.bytes : null, { status, headers: { "content-type": file.media } });
+    if (path === "/v1/transcript") return Response.json({ first: 0, last: 0, events: [] });
+    const tag = requestTag(init.body);
+    if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    return Response.json({ tag: "record", summary, items: [{ prompt: "p", text: "look", content: [file.part], state }] });
+  });
+  const m = new Matrix(s, undefined, 10, 0); await m.connect(() => {}, { link_v2: table, uploads: true });
+  const page = JSON.stringify(await m.bootstrap("n-a"));
+  expect(page).toContain('"text":"look"');
+  expect(page.includes("AQID")).toBe(status === 200);
+  expect(page.includes("Attachment unavailable")).toBe(status !== 200);
+});
+
+for (const failures of [1, 3]) test("only hash PUT repeats after " + failures + " cuts", async () => {
+  const puts: string[] = [];
+  let prompts = 0;
+  const m = new Matrix(new Service(async (path, init) => {
+    if (init.method === "PUT") {
+      puts.push(path);
+      expect(init.body).toEqual(file.bytes);
+      if (puts.length <= failures) throw new Error("cut");
+      return Response.json({digest:file.part.digest, bytes:3, media:file.media});
+    }
+    const tag = requestTag(init.body);
+    if (tag === "list") return Response.json({tag:"listing",sessions:[]});
+    if (tag === "prompt") prompts++;
+    throw new Error("lost answer");
+  }), undefined, 10, 0);
+  await m.connect(() => {}, {link_v2:table, uploads:true});
+  await m.receive({type:"submit", session_id:"n-a", cmid:"once", text:"look",
+    content:[{type:"image",mimeType:"image/png",data:"AQID"}]});
+  expect(puts).toEqual(Array<string>(Math.min(3, failures + 1)).fill("/v1/uploads/" + file.part.digest));
+  expect(prompts).toBe(failures === 1 ? 1 : 0);
+});
+
+test("a file picked in the original composer occupies its named inline slot", async () => {
+  const text = "read attachment\n![sample.txt](matrix-att:f)";
+  const block = {
+    type: "resource",
+    resource: { uri: "attachment:///sample.txt", mimeType: "text/plain", text: "example" },
+  };
+  const prefix = { type: "text", text: "read attachment\n" };
+  const parts = await prepare([prefix, block], text);
+  expect(parts.map(({ part }) => part)).toMatchObject([{ type: "file", name: "sample.txt" }]);
+  expect(new TextDecoder().decode(parts[0]?.bytes)).toBe("example");
+  await expect(prepare([prefix], text)).rejects.toThrow("Incomplete prompt");
+  await expect(prepare([prefix, block], text.replace("sample.txt", "other.txt"))).rejects.toThrow("Incomplete prompt");
 });

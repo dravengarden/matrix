@@ -372,6 +372,7 @@ impl Machine {
                         | "apply_provider_auth"
                         | "execution"
                         | "managed_call_reply"
+                        | "memory_relay_reply"
                         | "query_native_profile"
                         | "cancel_login_request"
                         | "submit_login_code"

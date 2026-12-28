@@ -15,7 +15,6 @@ use std::{
     fs::{self, File},
     io::Write,
     path::PathBuf,
-    process::{Command, Stdio},
     sync::{Arc, Mutex},
 };
 use tempfile::NamedTempFile;
@@ -30,7 +29,6 @@ struct Identity {
 #[derive(Clone)]
 pub(super) struct Keys {
     service: String,
-    keygen: PathBuf,
     path: PathBuf,
     spent: PathBuf,
     allowed: BTreeMap<String, String>,
@@ -73,16 +71,7 @@ impl Keys {
         Ok(())
     }
     pub fn open(cfg: &Config) -> Result<Self> {
-        // Verification changes directory and clears PATH. Resolve the
-        // packaged verifier once, before entering the proof directory.
-        let path = std::env::var_os("PATH").context("missing PATH")?;
-        let keygen = std::env::split_paths(&path)
-            .filter(|dir| dir.is_absolute())
-            .map(|dir| dir.join("ssh-keygen"))
-            .find(|file| file.is_file())
-            .context("missing ssh-keygen")?;
         let keys = Self {
-            keygen,
             path: Self::registry(cfg),
             spent: Self::registry(cfg).with_extension("spent"),
             service: cfg.service_id.clone(),
@@ -94,15 +83,6 @@ impl Keys {
             "missing spent-token directory"
         );
         keys.read()?;
-        ensure!(
-            Command::new(&keys.keygen)
-                .args(["-?"])
-                .stdout(Stdio::null())
-                .stderr(Stdio::null())
-                .status()
-                .is_ok(),
-            "missing ssh-keygen"
-        );
         Ok(keys)
     }
     fn read(&self) -> Result<BTreeMap<String, Identity>> {
@@ -175,7 +155,7 @@ impl Keys {
                 && h.encryption_public_key.as_ref() == Some(&id.encryption),
             "identity mismatch"
         );
-        signing_key(&id.public_key)?;
+        let blob = signing_key(&id.public_key)?;
         let signature = h
             .challenge_signature
             .as_deref()
@@ -184,41 +164,13 @@ impl Keys {
             signature.len() <= 8192 && signature.starts_with("-----BEGIN SSH SIGNATURE-----"),
             "invalid signature"
         );
-        let dir = tempfile::tempdir()?;
-        fs::write(
-            dir.path().join("allowed"),
-            format!("machine {}\n", id.public_key),
-        )?;
-        fs::write(dir.path().join("signature"), signature)?;
-        let mut child = Command::new(&self.keygen)
-            .current_dir(dir.path())
-            .env_clear()
-            .args([
-                "-Y",
-                "verify",
-                "-f",
-                "allowed",
-                "-I",
-                "machine",
-                "-n",
-                "cowboy-machine-v1",
-                "-s",
-                "signature",
-            ])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .context("start Machine proof verifier")?;
-        let written = child
-            .stdin
-            .take()
-            .context("missing proof pipe")?
-            .write_all(&challenge_proof_v3(&c.id, &c.nonce, c.expires_at_ms, h));
-        ensure!(
-            child.wait()?.success() && written.is_ok(),
-            "invalid Machine proof"
-        );
+        machine_floor::verify_machine(
+            &id.public_key,
+            &format!("{:x}", Sha256::digest(blob)),
+            &challenge_proof_v3(&c.id, &c.nonce, c.expires_at_ms, h),
+            signature,
+        )
+        .context("invalid Machine proof")?;
         let keys = self.clone();
         let machine = h.machine_id.clone();
         let enrolled = id.clone();

@@ -59,6 +59,7 @@ const area = ["activity", "side_questions", "conversation_pages", "conversation_
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
 let loseFork = false;
+const forkReceipts = new Map<string, string>();
 let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
@@ -72,6 +73,7 @@ let pushRefuses = false;
 let running: string | undefined;
 /** The service takes prompts and answers none of them. */
 let lost = false;
+let commandFailure: "before" | "after" | "refused" | undefined;
 /** The session whose worker did not start, and what is known about it. */
 let failedStart: { readonly id: string; readonly start: Json } | undefined;
 /** Sessions whose worker has named its commands. */
@@ -234,6 +236,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   if (asked["tag"] === "fork") {
     if (!copies.has(id)) {
       const source = String(asked["source"]);
+      forkReceipts.set(id, operation);
       copies.set(id, { session: source, before: asked["message"] === "m-1" ? 6 : 10 });
       titles.set(id, `Title ${source} (fork)`);
       sessions.set(id, []);
@@ -309,7 +312,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       }
       return [200, { tag: "accepted", session: id, operation }];
     default:
-      if (operation.startsWith("c-") && !prompts.some((row) => row.operation === operation))
+      if (forkReceipts.get(id) !== operation && operation.startsWith("c-") && !prompts.some((row) => row.operation === operation))
         return [422, { tag: "error", field: "operation", rule: "never accepted", value: "" }];
       return [200, { tag: "lookup_result", operation, record: page(id) }];
   }
@@ -640,6 +643,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path.endsWith("/v1/commands")) {
     if (dropped && asked["tag"] === "prompt") return void reply.destroy();
     commands.push(asked);
+    if (commandFailure !== undefined && asked["tag"] === "prompt") {
+      if (commandFailure === "refused")
+        return json({tag:"error",field:"operation",rule:"not accepted: previous input still pending, command not sent",value:""},409);
+      if (commandFailure === "after") await command(asked);
+      return json({tag:"error",field:"operation",rule:"outcome unknown, look up the same operation ID before acting",value:""},500);
+    }
+    if (commandFailure === "before" && asked["tag"] === "lookup")
+      return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
     const [status, answer] = await command(asked);
     return json(answer, status);
   }
@@ -833,6 +844,38 @@ async function askAboutSelection(context: BrowserContext, url: string, phone: bo
   assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
 }
 
+async function commandOutcome(
+  context: BrowserContext, url: string, phone: boolean, fault: NonNullable<typeof commandFailure>,
+): Promise<void> {
+  const page = await opened(context, url, phone);
+  await page.goto(url + "?session=n-second");
+  const seen = (text:string) => page.getByText(text).filter({visible:true}).first();
+  await seen(history("n-second")).waitFor();
+  commandFailure = fault;
+  beats = setInterval(() => {
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+  }, 8000);
+  commands = [];
+  const text = "command " + fault;
+  await type(page, phone, text);
+  await send(page, phone, 5000);
+  if (fault === "refused") await seen("command not sent").waitFor();
+  else {
+    await seen("Delivery unconfirmed").waitFor();
+    if (fault === "before")
+      await seen("Your message did not arrive. Nothing was sent.").waitFor({timeout:35000});
+    else await until("receipt", () => commands.some(c => c["tag"] === "lookup"));
+  }
+  await seen(text).waitFor();
+  const writes = prompts();
+  assert.equal(writes.length,1);
+  const reads = commands.filter(c => c["tag"] === "lookup");
+  assert.equal(reads.length, fault === "refused" ? 0 : fault === "after" ? 1 : 2);
+  for (const r of reads) assert.equal(r["operation"],writes[0]?.["operation"]);
+  assert.equal(sessions.get("n-second")?.length,fault === "after" ? 1 : 0);
+  if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
@@ -938,12 +981,16 @@ const cases: Readonly<
     await page.locator("[data-new-session-editor]").waitFor();
     loseFork = true;
     await page.getByRole("dialog").getByRole("button", { name: /^Fork( to new session)?(?! with)/ }).last().click();
-    await until("fork retry", () => commands.filter(q => q["tag"] === "fork").length === 2);
+    await until("fork receipt", () => commands.some(q => q["tag"] === "lookup" && copies.has(String(q["session"]))));
+    await page.locator("[data-new-session-editor]").waitFor({ state: "hidden" });
     assert.equal(copies.size, 1);
+    const [session] = copies.keys();
     const forks = commands.filter(q => q["tag"] === "fork");
-    assert.equal(forks.length, 2);
-    assert.deepEqual(forks[0], forks[1]);
+    assert.equal(forks.length, 1);
     assert.equal(forks[0]?.["source"], "n-second");
+    assert.equal(forks[0]?.["session"], session);
+    assert.deepEqual(commands.filter(q => q["tag"] === "lookup" && q["session"] === session),
+      [{ tag: "lookup", session, operation: forks[0]?.["operation"] }]);
     assert.equal(prompts().length, 0);
   },
   async legacyList(context, url, phone) {
@@ -1774,6 +1821,9 @@ const cases: Readonly<
   earlyCutStay: (...it) => early(...it, "stay", true),
   earlyCutReload: (...it) => early(...it, "reload", true),
   earlyCutClose: (...it) => early(...it, "close", true),
+  commandBefore: (...args) => commandOutcome(...args, "before"),
+  commandAfter: (...args) => commandOutcome(...args, "after"),
+  commandRefused: (...args) => commandOutcome(...args, "refused"),
   // Without a live list the page says so and sends nothing.
   async unanswered(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -2012,8 +2062,9 @@ const cases: Readonly<
       for (const text of not) assert.equal(await lines.getByText(text).count(), 0, text);
     };
     await inherited(whole, [history("n-second"), "Answer 1 of n-second", "Answer 2 of n-second"], []);
-    assert.equal(forks().length, 2, "the lost answer is asked for once more");
-    assert.deepEqual(forks()[0], forks()[1]);
+    assert.equal(forks().length, 1);
+    assert.deepEqual(commands.filter(one => one["tag"] === "lookup" && one["session"] === whole),
+      [{ tag: "lookup", session: whole, operation: forks()[0]?.["operation"] }]);
     assert.equal(forks()[0]?.["message"], undefined);
     assert.deepEqual(commands.filter((one) => ["prompt", "create"].includes(String(one["tag"]))), []);
     await page.reload();
@@ -3001,6 +3052,7 @@ function start(offered: readonly string[]): void {
   muted.clear();
   arranged = new Arrangement();
   copies.clear();
+  forkReceipts.clear();
   loseFork = false;
   named.clear();
   searches = [];
@@ -3012,6 +3064,7 @@ function start(offered: readonly string[]): void {
   unreachable = false;
   hanging = false;
   dropped = false;
+  commandFailure = undefined;
   clearInterval(beats);
   devices = [];
   held = 0;

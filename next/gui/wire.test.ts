@@ -947,3 +947,61 @@ test("the bootstrap boundary read never extends the snapshot across a clear", as
   if (!Array.isArray(events)) throw new Error("missing events");
   expect(events[0]).toMatchObject({ seq: 129 });
 });
+
+test("reopening mid-reply restores its leading chunks within a bounded snapshot", async () => {
+  for (const count of [700, 3000]) {
+    const frames = Array.from({ length: count }, (_, i) => frame(i + 1, {
+      event: "update",
+      update: { ...update.update, messageId: "same", content: {type: "text", text: String(i)} },
+    }));
+    let reads = 0;
+    const line = client((body) => {
+      if (body["tag"] === "history") return history;
+      const end = Number(body["before"] ?? count + 1) - 1;
+      reads++;
+      return page(frames.slice(Math.max(0, end - 128), end), count);
+    });
+    const messages = (await line.bootstrap(session))?.["messages"];
+    if (!Array.isArray(messages)) throw new Error("missing snapshot");
+    const events = object(messages[0])["events"];
+    if (!Array.isArray(events)) throw new Error("missing events");
+    expect(events.map((event) => object(event)["seq"])).toEqual(
+      frames.slice(-1024).map((event) => event.position),
+    );
+    expect(reads).toBeLessThanOrEqual(8);
+    expect(object(messages[0])["reached_start"]).toBe(count <= 1024);
+  }
+});
+
+test("HTTP 500 keeps a prompt unconfirmed until its first matching receipt, without replay", async () => {
+  const calls: unknown[] = [];
+  const messages: Json[] = [];
+  const record = { ...history, items: [{prompt:"op", text:"body", state:{tag:"waiting", reason:{tag:"queued"}}}] };
+  const line = new Matrix(new Service(async (_, init) => {
+    const request = parse(init.body);
+    if (request["tag"] === "list") return Response.json(listing);
+    if (request["tag"] === "history") return Response.json(record);
+    calls.push(request["tag"]);
+    if (calls.length === 2) return Response.json({tag:"lookup_result", operation:"op", record});
+    return Response.json({tag:"error", field:"operation", rule:"not accepted: unavailable", value:""}, {status:500});
+  }), { getItem: () => null, setItem: () => undefined }, 1);
+  await line.connect(m => messages.push(m));
+  try {
+    await line.receive({type:"submit",session_id:session,cmid:"op",text:"body"});
+    expect(messages.some(m => String(m["message"]).includes("unconfirmed"))).toBe(true);
+    for (let i = 0; i < 100 && !messages.some(m => JSON.stringify(m["confirmed"]) === '["op"]'); i++)
+      await new Promise(resolve => setTimeout(resolve, 2));
+    expect(calls).toEqual(["prompt", "lookup"]);
+    expect(messages.some(m => JSON.stringify(m["confirmed"]) === '["op"]')).toBe(true);
+    expect(messages.some(m => m["outcome"] === "rejected")).toBe(false);
+  } finally {
+    line.close();
+  }
+});
+
+test("a refused lookup cannot prove the original write was refused", async () => {
+  const service = new Service(async () => Response.json({
+    tag:"error", field:"account", rule:"not accepted: account unavailable or ambiguous", value:"",
+  }, {status:409}));
+  expect((await service.command({tag:"lookup",session,operation:"op"})).tag).toBe("unknown");
+});

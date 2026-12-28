@@ -191,6 +191,39 @@ impl Joined {
             summary::record(tx, s, (self.now)(), None)
         })
     }
+    // The worker only receives stored choices before a prompt. Keep its
+    // reported currentValue intact, including for the admission check.
+    pub(super) fn describe_choices(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        options: &mut Value,
+    ) -> Result<()> {
+        let Some(items) = options.as_array_mut() else {
+            return Ok(());
+        };
+        let saved = if self.session_options {
+            desired(tx, session, false, "service_options")?
+        } else {
+            Map::new()
+        };
+        for item in items.iter_mut().filter_map(Value::as_object_mut) {
+            item.remove("nextValue");
+            if let Some(name) = item.get("id").and_then(Value::as_str)
+                && let Some(value) = saved.get(name)
+            {
+                item.insert("nextValue".into(), value.clone());
+            }
+        }
+        // A full legacy summary must not lose its picker just because
+        // annotating the choices would exceed the wire limit.
+        if !saved.is_empty() && serde_json::to_vec(items)?.len() > 8192 {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.remove("nextValue");
+            }
+        }
+        Ok(())
+    }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
         let options = self
             .db

@@ -38,9 +38,9 @@ export async function fork(service: Service, source: string, body: unknown, link
     source,
     ...(typeof message === "string" ? { message } : {}),
   };
-  let answer = await service.command(request);
-  // The first answer was lost. This asks for the same receipt again.
-  if (answer.tag === "unknown") answer = await service.command(request);
+  const answer = await service.command(request);
+  if (answer.tag === "unknown" && await service.confirmed(session, operation))
+    return { state: "done", session };
   if (answer.tag === "refused") return refused(answer.reason.replace(/^not accepted: /, "Not forked: "));
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
   return answer.tag === "ok" &&
@@ -50,7 +50,7 @@ export async function fork(service: Service, source: string, body: unknown, link
     ? { state: "done", session }
     : {
         state: "unclear",
-        reason: "Not confirmed. Look for the new session in the list, or fork again to check.",
+        reason: "Not confirmed. Look for the new session in the list before acting.",
       };
 }
 

@@ -49,15 +49,21 @@ test("an older service offers nothing", () => {
   expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });
 
-test("a lost answer is asked for again under the same operation", async () => {
-  const { it, asked } = service([cut, stored]);
+const found = (asked: Json): Response =>
+  Response.json({ tag: "lookup_result", operation: asked["operation"], record: { tag: "record", summary, items: [] } });
+
+test("a lost change uses lookup only", async () => {
+  const { it, asked } = service([cut, found]);
   expect(await change(it, SESSION, { kind: "rename", title: "New" })).toEqual({ state: "done" });
   expect(asked).toHaveLength(2);
-  expect(asked[1]).toEqual(asked[0]);
+  expect(asked[1]).toEqual({ tag: "lookup", session: SESSION, operation: asked[0]?.["operation"] });
   expect(asked[0]).toMatchObject({ tag: "rename", session: SESSION, title: "New" });
 });
 
 test("nothing is called done without its receipt", async () => {
+  const lost = service([() => new Response(null, { status: 500 }), () => new Response(null, { status: 401 })]);
+  expect((await change(lost.it, SESSION, { kind: "resume" })).state).toBe("unclear");
+  expect(lost.asked.map((request) => request["tag"])).toEqual(["resume", "lookup"]);
   const silent = service([cut, cut, stored]);
   expect((await change(silent.it, SESSION, { kind: "rename", title: "New" })).state).toBe("unclear");
   expect(silent.asked).toHaveLength(2);
@@ -118,12 +124,10 @@ test("a session moves to Trash and back under its own receipts", async () => {
 });
 
 test("a refused start is resumed once under one operation", async () => {
-  const accepted = (asked: Json): Response =>
-    Response.json({ tag: "accepted", session: SESSION, operation: asked["operation"] });
-  const { it, asked } = service([cut, accepted]);
+  const { it, asked } = service([cut, found]);
   expect(await change(it, SESSION, { kind: "resume" })).toEqual({ state: "done" });
   expect(asked).toHaveLength(2);
-  expect(asked[1]).toEqual(asked[0]);
+  expect(asked[1]).toEqual({ tag: "lookup", session: SESSION, operation: asked[0]?.["operation"] });
   expect(Object.keys(asked[0] ?? {}).sort()).toEqual(["operation", "session", "tag"]);
   const other = service([stored]);
   expect((await change(other.it, SESSION, { kind: "resume" })).state).toBe("unclear");

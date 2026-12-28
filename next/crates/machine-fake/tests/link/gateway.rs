@@ -208,3 +208,98 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
         });
     }
 }
+
+#[test]
+fn memory_answer_waits_for_partial_prompt_on_its_own_line() {
+    for disconnect in [false, true] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let c = open(&link, &peer, "live", vec![worker(0)]).unwrap();
+        let a = commit(&store, "prompt", Action::Prompt("hello".into()));
+        peer.stall_after(1);
+        run(async {
+            let mut write = std::pin::pin!(link.write(&a, "hello"));
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert_eq!(peer.bytes(), 1);
+            let grant = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(true));
+            let check = grant.clone();
+            link.memory(
+                c,
+                machine_wire::MachineCommand::MemoryRelayReply {
+                    request_id: "answer".into(),
+                    response: machine_wire::MemoryResponse {
+                        status: 200,
+                        body: "private".into(),
+                    },
+                },
+            )
+            .unwrap();
+            link.memory_reply(c, "revoked".into(), move || {
+                assert!(
+                    !check.load(std::sync::atomic::Ordering::SeqCst),
+                    "checked before flush"
+                );
+                machine_wire::MemoryResponse {
+                    status: 403,
+                    body: "denied".into(),
+                }
+            })
+            .unwrap();
+            for n in 2..32 {
+                link.memory_reply(
+                    c,
+                    format!("busy{n}"),
+                    machine_wire::MemoryResponse::unavailable,
+                )
+                .unwrap();
+            }
+            link.memory_reply(c, "overflow".into(), || panic!("overflow retained"))
+                .unwrap();
+            grant.store(false, std::sync::atomic::Ordering::SeqCst);
+            assert!(
+                !peer
+                    .sent()
+                    .iter()
+                    .any(|v| v["command"]["request_id"] == "answer")
+            );
+            if !disconnect {
+                peer.resume();
+                unknown(write.await);
+            }
+        });
+        if disconnect {
+            let next = Machine::new(&store, None);
+            open(&link, &next, "next", vec![worker(0)]).unwrap();
+            assert!(
+                !next
+                    .sent()
+                    .iter()
+                    .any(|v| v.to_string().contains("private"))
+            );
+        } else {
+            let frames = peer.sent();
+            let offset = frames
+                .iter()
+                .position(|v| v["frame"]["command"]["command"] == "prompt")
+                .unwrap();
+            assert_eq!(frames[offset + 1]["command"]["response"]["body"], "private");
+            assert_eq!(frames[offset + 2]["command"]["response"]["status"], 403);
+            let overflow = frames
+                .iter()
+                .find(|f| f["command"]["request_id"] == "overflow")
+                .unwrap();
+            assert_eq!(overflow["command"]["response"]["status"], 503);
+            assert_eq!(
+                frames
+                    .iter()
+                    .filter(|v| v["command"]["request_id"] == "answer")
+                    .count(),
+                1
+            );
+        }
+    }
+}
