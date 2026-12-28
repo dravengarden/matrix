@@ -90,9 +90,12 @@ model SetOption { tag: SetOptionTag; operation: Id; session: Id; option: Id; `va
 alias RenameTag = "rename";
 alias Title = NonBlankText<160>;
 alias TrashTag = "trash";
-model Trash { tag: TrashTag; operation: Id; session: Id; }
+model Trash { tag: TrashTag; operation: Id; session: Id; children?: CallFlag; }
 alias RestoreTag = "restore";
-model Restore { tag: RestoreTag; operation: Id; session: Id; }
+alias RestoreShownTag = "restore_shown";
+// Without a version it restores whatever is there. An undo names the move it takes back.
+model Restore { tag: RestoreTag; operation: Id; session: Id; version?: Count; }
+model RestoreShown { tag: RestoreShownTag; operation: Id; session: Id; }
 model Rename { tag: RenameTag; operation: Id; session: Id; title: Title; }
 alias InfoTag = "info";
 model Info { tag: InfoTag; session: Id; }
@@ -108,7 +111,7 @@ alias ForkTag = "fork";
 model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
 model ForkTarget { before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
 model Forked { session: Id; before: Count; }
-union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, RestoreShown, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -232,6 +235,32 @@ alias FolderRestoreTag = "folder_restore";
 model FolderRestore { tag: FolderRestoreTag; id: Id; revision: Count; receipt?: Id; }
 union FolderChange { FolderTrash, FolderRestore, SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
+// Permanent deletion from Trash, for the signed-in person only. The plan names every
+// session, also those that another one started, each with the number of the move to
+// the Trash that the person saw. Anything else in it refuses the whole plan.
+model TrashItem { session: Id; version: Count; }
+alias TrashItems = List<TrashItem, 1000>;
+model TrashDraft { id: Id; revision: Count; trashed_ms: Count; }
+alias TrashDrafts = List<TrashDraft, 500>;
+alias EraseTag = "erase";
+model Erase { tag: EraseTag; operation: Id; sessions: TrashItems; drafts?: TrashDrafts; }
+// What became of a plan. One that did not arrive until now never will.
+alias ErasedTag = "erased";
+model Erased { tag: ErasedTag; operation: Id; }
+alias KeepForTag = "keep_for";
+model KeepFor { tag: KeepForTag; operation: Id; revision: Count; days: Count; }
+alias GoneTag = "gone";
+model Gone { tag: GoneTag; sessions: PlacedSessions; }
+union TrashAsk { Erase, Erased, KeepFor, Gone }
+// A deleted session. A copy still shows the part it began with.
+model GoneItem { session: Id; archived: CallFlag; forked?: Forked; }
+alias GoneItems = List<GoneItem, 4096>;
+model KeptItem { session: Id; reason: Detail; }
+alias KeptItems = List<KeptItem, 1000>;
+model DraftGone { id: Id; revision: Count; }
+alias DraftsGone = List<DraftGone, 500>;
+model Retention { revision: Count; days: Count; }
+model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
 model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
@@ -295,7 +324,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { trash_root?: Count; trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
@@ -333,7 +362,7 @@ model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 alias StoredTag = "stored";
-model Stored { tag: StoredTag; session: Id; operation: Id; }
+model Stored { tag: StoredTag; session: Id; operation: Id; trash_version?: Count; }
 union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }

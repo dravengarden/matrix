@@ -95,6 +95,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) folder_defaults: bool,
     #[serde(default)]
+    pub(super) trash_children: bool,
+    #[serde(default)]
     pub(super) folder_trash: bool,
     #[serde(default)]
     pub(super) sidebar_detach: bool,
@@ -111,6 +113,15 @@ pub struct Config {
     pub(super) rename: bool,
     #[serde(default)]
     pub(super) trash: bool,
+    /// A person can delete a session in Trash for good. It cannot come back.
+    #[serde(default)]
+    pub(super) delete_permanently: bool,
+    /// The same for all of Trash, and by itself after the chosen days.
+    #[serde(default)]
+    pub(super) empty_trash: bool,
+    /// The page can take back its own last changes.
+    #[serde(default)]
+    pub(super) undo: bool,
     #[serde(default)]
     pub(super) queue_control: bool,
     #[serde(default)]
@@ -297,11 +308,14 @@ impl Config {
             mute: self.mute,
             folders: self.folders,
             folder_defaults: self.folder_defaults,
+            trash_children: self.trash && self.trash_children,
             folder_trash: self.folders && self.trash && self.folder_trash,
             sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,
+            delete_permanently: self.trash && self.delete_permanently,
+            empty_trash: self.trash && self.empty_trash,
             queue_control: self.queue_control,
             queue_lease: self.queue_lease,
             steer_source: self.steer && self.delivery_steer && self.steer_source,

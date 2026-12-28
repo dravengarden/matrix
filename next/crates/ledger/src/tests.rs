@@ -1,5 +1,6 @@
 mod backup;
 mod callbacks;
+mod erase;
 mod hold;
 mod recovery;
 use crate::{Item, Journal, Status};
@@ -320,6 +321,9 @@ fn child() {
             db.settle("s", &db.attempt("e").unwrap().unwrap().1, &written())
                 .unwrap();
         }
+        "erase" => {
+            db.erase_with(&["a".into()], |_, _| Ok(())).unwrap();
+        }
         "save" => {
             let owner = db.take("s").unwrap().owner;
             db.save("s", owner, &snapshot(1)).unwrap();
@@ -331,7 +335,9 @@ fn child() {
 
 #[test]
 fn stop_at_each_boundary() {
-    for op in ["accept", "commit", "claim", "recover", "settle", "save"] {
+    for op in [
+        "accept", "commit", "claim", "recover", "settle", "save", "erase",
+    ] {
         for point in ["before", "published", "committed", "after", "result"] {
             if point == "result" && !matches!(op, "recover" | "settle") {
                 continue;
@@ -340,13 +346,13 @@ fn stop_at_each_boundary() {
             if op == "commit" {
                 db.accept("a", "i", &input()).unwrap();
             }
-            if matches!(op, "claim" | "settle" | "recover") {
+            if matches!(op, "claim" | "settle" | "recover" | "erase") {
                 prepared(&mut db);
             }
             if op == "recover" {
                 claim(&db);
             }
-            if op == "settle" {
+            if matches!(op, "settle" | "erase") {
                 // Make recovery a no-op so this cut targets the evidence commit.
                 db.settle("s", &claim(&db), &unknown()).unwrap();
             }
@@ -392,6 +398,20 @@ fn stop_at_each_boundary() {
                     db.attempt("e").unwrap().unwrap().2,
                     Some(if applied { written() } else { unknown() })
                 ),
+                // All of it or nothing, whenever the process ends.
+                "erase" => {
+                    let gone = db
+                        .read("a", None)
+                        .unwrap()
+                        .unwrap()
+                        .proposal
+                        .state
+                        .is_empty();
+                    assert_eq!(gone, applied, "{point}");
+                    let item = db.item("a", "i").unwrap().unwrap().input;
+                    assert_eq!(item == input(), !applied, "{point}");
+                    assert!(db.next("b", 0).unwrap().is_some());
+                }
                 "save" if !db.needs_review() => {
                     assert_eq!(db.take("s").unwrap().state.is_some(), applied)
                 }

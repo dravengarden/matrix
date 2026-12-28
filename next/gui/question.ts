@@ -1,0 +1,122 @@
+// What the person saw and asked for on the unchanged page. The page says neither
+// when a confirmation opened nor whether a Restore is an Undo, so both are told
+// by the buttons that were used. Without them nothing is deleted or restored.
+
+/** Each item of the Trash as the page was told of it, with its state. */
+export type Shelf = ReadonlyMap<string, string>;
+/** One item, or all of the Trash. */
+export type Kind = "item" | "all";
+export interface Confirmed {
+  readonly kind: Kind;
+  /** The Trash when the confirmation opened, and as it is now. */
+  readonly seen: Shelf;
+  readonly now: Shelf;
+}
+interface Watched {
+  readonly shelf: () => Shelf;
+  /** The changes that the page takes back at the moment. */
+  readonly undoing: () => readonly string[];
+}
+/** What the page asks for follows its button at once. */
+const FRESH_MS = 10_000;
+
+export class Question {
+  readonly #drafts = new Map<string, string>();
+  #watched: Watched = { shelf: () => new Map(), undoing: () => [] };
+  #open: { readonly kind: Kind; readonly seen: Shelf } | undefined;
+  #confirmed = 0;
+  #before: ReadonlySet<string> | undefined;
+  #restore: { readonly at: number; readonly around: string } | undefined;
+
+  watch(watched: Watched): void {
+    this.#watched = watched;
+  }
+  /** Drafts as the page was given them. The Trash holds the deleted ones. */
+  drafts(list: readonly { readonly id: string; readonly state: string | undefined }[], all: boolean): void {
+    if (all) this.#drafts.clear();
+    for (const { id, state } of list)
+      if (state === undefined) this.#drafts.delete(id);
+      else this.#drafts.set(id, state);
+  }
+  #now(): Shelf {
+    const now = new Map(this.#watched.shelf());
+    for (const [id, state] of this.#drafts) now.set("draft:" + id, state);
+    return now;
+  }
+
+  // Each of these comes before the page itself hears of the button.
+  /** The confirmation shows what is there now. Later news change no answer. */
+  opens(kind: Kind): void {
+    this.#open = { kind, seen: this.#now() };
+    this.#confirmed = 0;
+  }
+  confirms(): void {
+    this.#confirmed = Date.now();
+  }
+  undoes(): void {
+    this.#before = new Set(this.#watched.undoing());
+    this.#restore = undefined;
+  }
+  restores(around: string): void {
+    this.#restore = { at: Date.now(), around };
+  }
+
+  /** What the person said yes to, once for each time. */
+  confirmed(): Confirmed | undefined {
+    const fresh = Date.now() - this.#confirmed <= FRESH_MS;
+    this.#confirmed = 0;
+    return fresh && this.#open !== undefined ? { ...this.#open, now: this.#now() } : undefined;
+  }
+  /** Whether this change is one that the last Undo button started. */
+  undone(entry: string): boolean {
+    return this.#before?.has(entry) === false;
+  }
+  /** Once for each time the button was used, and only for the item beside it. */
+  restored(title: string): boolean {
+    const found = this.#restore;
+    if (found === undefined || Date.now() - found.at > FRESH_MS || !found.around.includes(title)) return false;
+    this.#restore = undefined;
+    return true;
+  }
+}
+export const question: Question = new Question();
+
+const words = (element: Element | null | undefined): string => (element?.textContent ?? "").trim();
+const DIALOG = '[role="dialog"]';
+
+/** An ellipsis means that the button only opens the confirmation. */
+function used(button: Element, asked: Question): void {
+  const name = words(button) || (button.getAttribute("aria-label") ?? "");
+  if (name.startsWith("Delete permanently…")) asked.opens("item");
+  else if (name.startsWith("Empty Trash…")) asked.opens("all");
+  else if (name.startsWith("Delete permanently")) asked.confirms();
+  else if (/^Undo(?! history)/.test(name)) asked.undoes();
+  else if (name.startsWith("Restore"))
+    asked.restores(words(button.closest(DIALOG) ?? button.parentElement?.parentElement));
+}
+if (typeof document !== "undefined") {
+  const first = { capture: true };
+  globalThis.addEventListener(
+    "click",
+    ({ target }) => {
+      const button = target instanceof Element ? target.closest("button") : null;
+      if (button !== null) used(button, question);
+    },
+    first,
+  );
+  // The page takes this key for the main button of an open dialog.
+  globalThis.addEventListener(
+    "keydown",
+    (event) => {
+      if (!(event instanceof KeyboardEvent)) return;
+      const { key, metaKey, ctrlKey, target } = event;
+      if (key !== "Enter" || !(metaKey || ctrlKey)) return;
+      const dialog = target instanceof Element ? target.closest(DIALOG) : null;
+      const main = [...(dialog?.querySelectorAll("button") ?? [])].find((it) =>
+        /^(Delete permanently(?!…)|Restore(?! (and open|as draft)))/.test(words(it)),
+      );
+      if (main !== undefined) used(main, question);
+    },
+    first,
+  );
+}

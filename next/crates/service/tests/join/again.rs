@@ -189,7 +189,7 @@ async fn trash_ends_a_dead_worker_and_restore_offers_resume() -> Result<()> {
     release(&l.host, &holds).await?;
     let other = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(other["session"]["session_id"], "n-b");
-    api(&l.host, &change("restore", "back")).await?;
+    api(&l.host, &change("restore_shown", "back")).await?;
     wait_again(&l.host, "offered").await?;
     quiet(&mut l.ws).await?;
     l.host.stop().await

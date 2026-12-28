@@ -85,7 +85,7 @@ async fn rv_reload_then_trash_and_kill_between() -> Result<()> {
     quiet(&mut l.ws).await?;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
-    soon(&l.host, &change("restore", "back")).await?;
+    soon(&l.host, &change("restore_shown", "back")).await?;
     tokio::time::sleep(Duration::from_millis(1500)).await;
     quiet(&mut l.ws).await?;
     println!("RV trash cancels reload");

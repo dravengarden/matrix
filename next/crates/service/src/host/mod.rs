@@ -14,6 +14,7 @@ mod reviews;
 mod side;
 mod skills;
 mod translation;
+mod trash;
 pub use access::credential;
 pub use config::Config;
 pub(crate) use translation::install_reader_schema;
@@ -110,6 +111,17 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
+    let deletes = trash::offered(cfg) && !blocked;
+    let trash = trash::routes(service.clone(), deletes);
+    if deletes {
+        trash::run(
+            cfg,
+            service.clone(),
+            peers.clone(),
+            auth.clone(),
+            stop.clone(),
+        );
+    }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
     let health = move || async move {
         let blocked = db.needs_review();
@@ -161,6 +173,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(activity)
         .merge(side)
         .merge(folders)
+        .merge(trash)
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
@@ -207,6 +220,8 @@ fn requests(
                 256 * 1024
             } else if path == folders::PATH {
                 folders::LIMIT
+            } else if path == trash::PATH {
+                trash::LIMIT
             } else {
                 65536
             };

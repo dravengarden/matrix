@@ -2,6 +2,7 @@
 // in-memory editor. Never forward credentials supplied by a document.
 import { array, record } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
+import { learnDrafts } from "./trash.ts";
 import type { Json } from "./wire.ts";
 
 export class Library {
@@ -36,12 +37,15 @@ export class Library {
     const change = req.method === "POST" && (path === "/mutations" || path === "/purge");
     if (url.search || (!read && !change)) return new Response(null, { status: 404 });
     this.#active = true;
-    return this.#call("/v1/drafts/library" + path, {
+    const reply = await this.#call("/v1/drafts/library" + path, {
       headers: { "matrix-library": this.#binding, "content-type": "application/json" },
       method: req.method,
       signal: req.signal,
       ...(change ? { body: await req.text() } : {}),
     });
+    if (reply.ok && (path === "" || path === "/mutations"))
+      learnDrafts(await reply.clone().json().catch(() => undefined));
+    return reply;
   }
 
   async announce(send: (message: Json) => void, signal: AbortSignal): Promise<void> {
@@ -59,6 +63,7 @@ export class Library {
         if (!reply.ok) return;
         const list: unknown = await reply.json();
         if (signal.aborted || !record(list) || !array(list["entries"]) || !array(list["purged"])) return;
+        learnDrafts(list);
         send({ type: "sync_patch", state: "drafts", version: ++this.#version,
           value: [...list["entries"], ...list["purged"]], confirmed: [] });
       }

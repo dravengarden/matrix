@@ -49,6 +49,11 @@ test("an older service offers nothing", () => {
   expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });
 
+test("Undo is a function of its own", () => {
+  expect(offered({ trash: true })["undo"]).toBeUndefined();
+  expect(offered({ undo: true })["undo"]).toBe(true);
+});
+
 const found = (asked: Json): Response =>
   Response.json({ tag: "lookup_result", operation: asked["operation"], record: { tag: "record", summary, items: [] } });
 
@@ -119,6 +124,7 @@ test("a session moves to Trash and back under its own receipts", async () => {
   expect(asked[0]).toEqual({ tag: "trash", session: SESSION, operation: asked[0]?.["operation"] });
   expect(shown()).toMatchObject({ trashed_at_ms: 9 });
   expect((await line.manage(SESSION, { kind: "trash" })).state).toBe("refused");
+  question.restores(`${summary["title"]} Restore`);
   expect(await line.manage(SESSION, { kind: "restore" })).toEqual({ state: "done" });
   expect(shown()).not.toHaveProperty("trashed_at_ms");
 });
@@ -360,6 +366,7 @@ test("reload needs its offer and an explicit confirmation bound to a known turn"
 
 import { route } from "./both.ts";
 import { machines } from "./placements.ts";
+import { question } from "./question.ts";
 
 test("the session menu only offers and posts hibernation when supported", async () => {
   const offer = { accounts: [], projects: [{ name: "demo", machine: "worker" }] };
@@ -408,7 +415,10 @@ test("Trash and Undo validate the whole selection before changing any session", 
   expect(asked).toHaveLength(0);
   await line.receive(message);
   await line.receive({ ...message, type: "restore_items" });
-  expect(asked.map((q) => q["tag"])).toEqual(["trash", "restore"]);
+  expect(sent.at(-1)).toMatchObject({ type: "error" });
+  question.restores(`${summary["title"]} Restore`);
+  await line.receive({ ...message, type: "restore_items" });
+  expect(asked.map((q) => q["tag"])).toEqual(["trash", "restore_shown"]);
 });
 
 test("the original retry route resumes a refused start only after all holds clear", async () => {
@@ -445,4 +455,15 @@ test("offline Zion reports each outage once and does not park the session", asyn
   await line.changed(SESSION);
   expect(sent.filter((m) => m["type"] === "error")).toEqual([{ type: "error", message }]);
   expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).not.toHaveProperty("resource_wait");
+});
+
+test("the old Trash action requests an atomic family move only when offered", async () => {
+  const { it, asked } = service([stored, stored]);
+  const line = new Matrix(it);
+  await line.connect(() => undefined, offered({ trash: true, trash_children: true }));
+  await line.receive({ type: "delete_session", session_id: SESSION });
+  await line.receive({ type: "restore_items", session_ids: [SESSION], folder_ids: [] });
+  expect(asked[0]).toMatchObject({ tag: "trash", children: true });
+  expect(asked[1]).not.toHaveProperty("children");
+  expect(offered({ trash: true, trash_children: true }, false)).not.toHaveProperty("trash_children");
 });

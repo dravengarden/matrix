@@ -55,9 +55,10 @@ const legacy = new Set([
   "web-push",
   "workspaces",
 ]);
-type Kind = "old" | "session" | "read" | "files" | "info" | "fork" | "lineage" | "inherited" | "create" | "unknown";
+type Kind = "old" | "purge" | "session" | "read" | "files" | "info" | "fork" | "lineage" | "inherited" | "create" | "unknown";
 export function classify(path: string): Kind {
   if (path === "/api/sessions" || path === "/api/execution-sessions") return "create";
+  if (path === "/api/trash/purge-plan") return "purge";
   if (/^\/api\/(history\/[^/]+|sessions\/[^/]+\/bootstrap)$/.test(path)) return "read";
   if (/^\/api\/sessions\/[^/]+\/files$/.test(path)) return "files";
   if (/^\/api\/sessions\/[^/]+\/info$/.test(path)) return "info";
@@ -198,6 +199,13 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
     )
       return "refused";
     const body = await payload(req);
+    // One plan never deletes on both sides.
+    if (kind === "purge" && req.method === "POST" && query.length === 0 && record(body)) {
+      const sessions = body["sessions"];
+      const refs = array(sessions) ? sessions.map((it) => (record(it) ? it["id"] : undefined)) : [];
+      if (refs.length > 0 && refs.every((id) => typeof id === "string" && id.startsWith("n-")))
+        return "new";
+    }
     if (allowLinks && kind === "create" && req.method === "POST" && record(body)) {
       const { context_sources, ...rest } = body;
       if (linkedIds(context_sources) && !namesNew(rest)) return "create";

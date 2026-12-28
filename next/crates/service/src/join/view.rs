@@ -169,6 +169,11 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            trash_root: None,
+            trash_kept: None,
+            trash_kept_reason: None,
+            trash_version: None,
+            trash_waited_ms: None,
             login_scope: None,
             update: None,
             agent: if self.agent_profiles {

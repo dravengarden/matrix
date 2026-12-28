@@ -312,6 +312,10 @@ impl Ledger for Host {
             queue_lease::Decision::new(&p.state, self.editing.as_ref(), self.edit_stopped)?;
         let unsent = self.unsent.clone();
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            ensure!(
+                Joined::registration_in(tx, session)?.is_some(),
+                "unknown session"
+            );
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             decision.commit(
                 tx,

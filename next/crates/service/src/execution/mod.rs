@@ -516,15 +516,16 @@ impl Expected {
 }
 
 pub(crate) fn reserved(db: &Journal, s: &str) -> Result<bool> {
-    db.read_with(|tx| {
-        if !tx
-            .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
-            .exists([])?
-        {
-            return Ok(false);
-        }
-        Ok(tx
-            .prepare("SELECT 1 FROM execution_routes WHERE session=?")?
-            .exists([s])?)
-    })
+    db.read_with(|tx| reserved_in(tx, s))
+}
+pub(crate) fn reserved_in(tx: &rusqlite::Transaction<'_>, s: &str) -> Result<bool> {
+    if !tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_routes'")?
+        .exists([])?
+    {
+        return Ok(false);
+    }
+    Ok(tx
+        .prepare("SELECT 1 FROM execution_routes WHERE session=?")?
+        .exists([s])?)
 }

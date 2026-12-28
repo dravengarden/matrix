@@ -25,10 +25,12 @@ import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare, UnavailablePicture } from "./uploads.ts";
+import { gone, keepFor, purge, TrashView, waits } from "./trash.ts";
 import type {
   T_Approval,
   T_Draft,
   T_Entry,
+  T_GoneItem,
   T_Response,
   T_RecordPage,
   T_PageCursor,
@@ -196,6 +198,10 @@ export class Matrix {
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
+  #deletes = false;
+  #library = false;
+  readonly #trash: TrashView;
+  readonly #deleted = new Map<string, T_GoneItem>();
   readonly #pending = new Map<string, string>();
   #leases: QueueLeases | undefined;
   #steerSource = false;
@@ -232,6 +238,9 @@ export class Matrix {
     this.busyMs = busyMs;
     this.review = review;
     this.#receipts = receipts;
+    this.#trash = new TrashView(
+      () => this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage),
+    );
     this.#service = service;
     // The watch can be waiting behind this session's serial read. Real
     // incoming bytes also prove liveness, without another network request.
@@ -397,7 +406,7 @@ export class Matrix {
       created_at_ms: summary.created_ms,
       ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.paused === true ? { paused: true } : {}),
-      ...(summary.trashed_ms === undefined ? {} : { trashed_at_ms: summary.trashed_ms }),
+      ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
       ...(needsPerson
@@ -519,7 +528,8 @@ export class Matrix {
     const value = Object.fromEntries(rows.flatMap(row => row.handoff_version ? [[`session_context:${row.session}`, row.handoff_version]] : []));
     if (Object.keys(value).length) send?.({type:"sync_patch",state:"preferences",version:++this.#version,value,confirmed:[],resync:true});
   }
-  async connect(send: Send, offers?: unknown): Promise<void> {
+  /** `shelf` are the sessions this device knew before. */
+  async connect(send: Send, offers?: unknown, shelf: readonly string[] = []): Promise<void> {
     const generation = ++this.#generation;
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
@@ -537,8 +547,15 @@ export class Matrix {
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
     this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
     this.#places = places(offered);
+    this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
+    this.#trash.deletes = this.#deletes;
+    this.#library = record(offered) && offered["draft_library"] === true;
     const arranged = await this.#folders.open(offered);
+    const lost = await this.#lost(shelf, rows);
     if (generation !== this.#generation) return;
+    // First, so that the list does not count them as a failed read.
+    for (const { session } of lost) send({ type: "session_removed", session_id: session });
+    this.#trash.learn(rows);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
@@ -548,6 +565,44 @@ export class Matrix {
     this.offer(offered);
     send({ type: "bootstrap_complete" });
   }
+  /** Only a deletion that the service confirms takes a session away. */
+  async #lost(before: readonly string[], rows: readonly T_Summary[]): Promise<T_GoneItem[]> {
+    if (!this.#deletes) return [];
+    const present = new Set<string>(rows.map((row) => row.session));
+    const missing = before.filter((id) => !present.has(id) && newSession(id));
+    const found = await gone(this.#service, missing);
+    for (const item of found) this.#deleted.set(item.session, item);
+    return found;
+  }
+  #removed(items: readonly T_GoneItem[]): void {
+    for (const item of items) {
+      this.#deleted.set(item.session, item);
+      this.#actions.forget(item.session);
+      this.#trash.forget(item.session);
+      this.#sessions.delete(item.session);
+      this.#opened.delete(item.session);
+      this.#send?.({ type: "session_removed", session_id: item.session });
+    }
+  }
+  purge(body: unknown): Promise<Response> {
+    if (!this.#deletes)
+      return Promise.resolve(
+        Response.json({ error: "Deleting permanently is not available here. Nothing was deleted." }, { status: 409 }),
+      );
+    return purge(this.#service, body, {
+      library: this.#library,
+      view: this.#trash,
+      title: (session) => this.#actions.row(session)?.title || session,
+      removed: (items) => this.#removed(items),
+    });
+  }
+  trashWaits(dataset: unknown): Promise<Response | undefined> {
+    return waits(this.#service, dataset);
+  }
+  trashKeepFor(body: Json, dataset: unknown): Promise<Response | undefined> {
+    return keepFor(this.#service, body, dataset);
+  }
+
   /** The Machines and projects a new session can have, whenever they are read. */
   offer(offers: unknown): void {
     this.#places = places(offers);
@@ -629,6 +684,9 @@ export class Matrix {
   async refresh(signal: AbortSignal): Promise<void> {
     const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
+    this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
+    if (signal.aborted) return;
+    this.#trash.learn(rows);
     this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, this.#send);
     for (const row of rows) {
@@ -741,6 +799,8 @@ export class Matrix {
   // Only a service receipt establishes origin. A prefix is a hint that
   // history may have advanced while the transcript request was in flight.
   async #noticeHistory(session: string, pages: readonly Page[]): Promise<void> {
+    // Nothing but the transcript is left of it.
+    if (this.#deleted.has(session)) return;
     const known = this.#known(session);
     if (
       !pages.some((page) =>
@@ -895,18 +955,29 @@ export class Matrix {
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
   }
-  lineage(session: string): Json {
-    return {
-      session_id: session,
-      hops: lineage((id) => this.#actions.row(id), session),
-      branches: this.#branches ? branches(this.#actions.rows, session) : [],
-    };
+  async lineage(session: string): Promise<Json> {
+    return { session_id: session, hops: await this.#hops(session), branches: this.#branches ? branches(this.#actions.rows, session) : [] };
+  }
+  async #hops(session: string): Promise<Json[]> {
+    for (;;) {
+      const hops = lineage(
+        (id) => this.#actions.row(id),
+        session,
+        (id) => this.#deleted.get(id),
+      );
+      const last = hops.at(-1)?.["session_id"];
+      if (
+        typeof last !== "string" ||
+        this.#actions.row(last) !== undefined ||
+        this.#deleted.has(last) ||
+        (await this.#lost([last], [])).length === 0
+      )
+        return hops;
+    }
   }
   /** A page of the conversation before this session began, or undefined if it is not its own. */
   async inherited(session: string, hop: string, before: number): Promise<Json | undefined> {
-    const edge = lineage((id) => this.#actions.row(id), session).find(
-      (it) => it["session_id"] === hop,
-    );
+    const edge = (await this.#hops(session)).find((it) => it["session_id"] === hop);
     const end = edge?.["before_seq"];
     if (typeof end !== "number") return undefined;
     return {
@@ -1027,6 +1098,15 @@ export class Matrix {
   }
 
   async changed(session: string): Promise<void> {
+    try {
+      await this.#changed(session);
+    } catch (error) {
+      const lost = await this.#lost([session], []);
+      if (lost.length === 0) throw error;
+      this.#removed(lost);
+    }
+  }
+  async #changed(session: string): Promise<void> {
     const generation = this.#generation;
     return this.#serial(session, async () => {
       const known = this.#known(session);
@@ -1051,6 +1131,10 @@ export class Matrix {
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
+      for (const other of this.#trash.stale()) {
+        const found = this.#actions.row(other);
+        if (found !== undefined) this.#send?.({ type: "session_updated", session: this.#meta(found) });
+      }
       this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
       if (this.#opened.has(session)) {
@@ -1289,7 +1373,10 @@ export class Matrix {
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const result = await change(this.#service, session, wish, operation);
+    const move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
+    if (typeof move === "string") return { state: "refused", reason: move };
+    const { trashed, ...result } = await change(this.#service, session, move, operation);
+    if (wish.kind === "trash" && result.state === "done") this.#trash.moved(session, trashed);
     if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
     await this.changed(session).catch(() => undefined);
     return result;

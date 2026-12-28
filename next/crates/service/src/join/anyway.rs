@@ -78,6 +78,9 @@ impl Joined {
     }
 
     pub(super) fn late(&self, s: &str, w: &str, raw: &str) -> Result<bool> {
+        if self.db.read_with(|tx| purge::deleted(tx, s))? {
+            return Ok(true);
+        }
         if !self.db.read_with(|tx| closed(tx, s, w))? {
             return Ok(false);
         }

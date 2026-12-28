@@ -158,6 +158,7 @@ pub(super) fn take(
             tx.execute("DELETE FROM service_provider_updates WHERE session=?", [&s])?;
             tx.execute("DELETE FROM service_reloads WHERE session=?", [&s])?;
             tx.execute("INSERT INTO service_trash VALUES(?,?)", (&s, since))?;
+            purge::moved(tx, &s, since, batch)?;
             if implicit {
                 place(tx, &s, Some(&folder))?;
             }
@@ -229,6 +230,7 @@ pub(super) fn back(tx: &Transaction<'_>, who: &Caller, q: &FolderRestore) -> Res
                     tx.execute("DELETE FROM service_trash WHERE session=?", [&s])? == 1,
                     CHANGED
                 );
+                purge::back(tx, &s)?;
             }
             if implicit && undo && rebound {
                 tx.execute("DELETE FROM service_places WHERE session=?", [&s])?;

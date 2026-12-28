@@ -15,16 +15,18 @@ pub(in crate::websocket) async fn refused(
 }
 /// Accepted as soon as the evidence before it was processed.
 pub(in crate::websocket) async fn soon(host: &Process, request: &Value) -> Result<Value> {
+    let mut last = String::new();
     timeout(Duration::from_secs(5), async {
         loop {
             match api(host, request).await {
                 Ok(receipt) => return receipt,
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(error) => last = format!("{error:#}"),
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .with_context(|| request.to_string())
+    .with_context(|| last)
 }
 pub(super) fn older(root: &Path) -> Result<String> {
     // The fixture is still writing. Snapshot one committed SQLite state
@@ -70,7 +72,7 @@ async fn trash_frees_the_place() -> Result<()> {
     let mut l = lab_with(600_000, false, true).await?;
     finish(&mut l).await?;
     let token = admin(&l.cfg, "issue", "session", "n-a").await?;
-    for tag in ["trash", "restore"] {
+    for tag in ["trash", "restore_shown"] {
         let (status, body) = l
             .host
             .request(
@@ -98,7 +100,7 @@ async fn trash_frees_the_place() -> Result<()> {
     .await?;
     let other = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(other["session"]["session_id"], "n-b");
-    api(&l.host, &change("restore", "back")).await?;
+    api(&l.host, &change("restore_shown", "back")).await?;
     // A late copy of the first change does not put it back.
     api(&l.host, &change("trash", "away")).await?;
     let page = history(&l.host, "n-a").await?;
@@ -143,7 +145,7 @@ async fn waiting(kill: usize) -> Result<()> {
     let page = history(&l.host, "n-a").await?;
     assert_eq!(page["summary"]["queued"], 1, "{page}");
     assert_eq!(older(l.root())?, "");
-    api(&l.host, &change("restore", "back")).await?;
+    api(&l.host, &change("restore_shown", "back")).await?;
     again(&mut l, kill == 3, gone.clone()).await?;
     quiet(&mut l.ws).await?;
     // The waiting prompt keeps its place before the one that starts again.
@@ -212,7 +214,7 @@ async fn trash_holds_a_start_that_waits() -> Result<()> {
     assert!(told.contains("no Trash") && told.contains("n-a"), "{told}");
     let mut ws = line(&host, &key, &enc, vec![]).await?;
     quiet(&mut ws).await?;
-    api(&host, &change("restore", "back")).await?;
+    api(&host, &change("restore_shown", "back")).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
     assert_eq!(
         workers::ready(&mut ws, &start, "w").await?["content"][0]["text"],
@@ -239,7 +241,7 @@ async fn trash_restored_before_the_worker_ended() -> Result<()> {
         finish(&mut l).await?;
         soon(&l.host, &change("trash", "away")).await?;
         workers::next(&mut l.ws, "hibernate_session").await?;
-        api(&l.host, &change("restore", "back")).await?;
+        api(&l.host, &change("restore_shown", "back")).await?;
         if stop {
             refused(&l.host, &more("later"), "busy").await?;
         } else {

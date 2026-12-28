@@ -148,6 +148,14 @@ impl<L: Ledger> Inner<L> {
         if self.gateway_ack(&packet) {
             return Ok(());
         }
+        // The service asked for it itself and reads the same frame.
+        if let Packet::Event {
+            event: machine_wire::execution::Event::ExecutionResponse { request_id, .. },
+        } = &packet
+            && request_id.starts_with(crate::CLEANUP_PREFIX)
+        {
+            return Ok(());
+        }
         let router = self.ledger.execution();
         if let Packet::Runtime {
             frame: Runtime::ExecutionRequest { request },

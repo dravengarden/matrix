@@ -38,6 +38,9 @@ pub(super) fn change(
     mark: &DraftMark,
     body: Option<&More>,
 ) -> Result<()> {
+    if let Some(more) = body {
+        more.present(tx)?;
+    }
     if body.is_some() {
         tx.execute(
             "UPDATE draft_timers SET revision=revision+1 WHERE session=? AND id=? AND revision=?",
@@ -112,7 +115,10 @@ impl Joined {
         let own = ("save_draft", &q.operation, &q.session);
         self.store_once(caller, own, q, |tx| match &q.draft {
             Some(mark) => change(tx, &q.session, mark, Some(&body)),
-            None => keep(tx, &q.session, &q.operation, &body),
+            None => {
+                body.present(tx)?;
+                keep(tx, &q.session, &q.operation, &body)
+            }
         })
     }
 

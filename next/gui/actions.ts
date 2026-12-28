@@ -52,6 +52,9 @@ export class Actions {
   row(session: string): T_Summary | undefined {
     return this.#rows.get(session);
   }
+  forget(session: string): void {
+    this.#rows.delete(session);
+  }
   show(row: T_Summary): Json {
     const prior = this.#rows.get(row.session);
     this.#rows.set(row.session, row);

@@ -135,6 +135,7 @@ impl Request {
                 | Self::Pause(_)
                 | Self::Trash(_)
                 | Self::Restore(_)
+                | Self::RestoreShown(_)
                 | Self::Rename(_)
                 | Self::SetOption(_)
         )
@@ -152,6 +153,7 @@ impl Request {
             Self::Pause(x) => Some((&x.operation, &x.session)),
             Self::Trash(x) => Some((&x.operation, &x.session)),
             Self::Restore(x) => Some((&x.operation, &x.session)),
+            Self::RestoreShown(x) => Some((&x.operation, &x.session)),
             Self::Rename(x) => Some((&x.operation, &x.session)),
             Self::SetOption(x) => Some((&x.operation, &x.session)),
             Self::Create(x) => Some((&x.operation, &x.session)),
@@ -285,7 +287,8 @@ impl Request {
             | Self::ClearConversation(_)
             | Self::Pause(_)
             | Self::Trash(_)
-            | Self::Restore(_) => Ok(()),
+            | Self::Restore(_)
+            | Self::RestoreShown(_) => Ok(()),
         }
     }
 }
@@ -377,6 +380,11 @@ impl Response {
                         // Provider and project are those of the source.
                         (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            trash_root: None,
+                            trash_kept: None,
+                            trash_kept_reason: None,
+                            trash_version: None,
+                            trash_waited_ms: None,
                             login_scope: None,
                             update: None,
                             agent: None,

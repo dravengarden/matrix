@@ -235,10 +235,7 @@ impl Process {
 }
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 async fn read(socket: &mut Socket) -> Result<Value> {
-    let text = timeout(Duration::from_secs(4), socket.next())
-        .await?
-        .context("closed")??;
-    let frame: Value = serde_json::from_str(text.to_text()?)?;
+    let frame = read_any(socket).await?;
     if frame["type"] == "command" {
         assert!(
             matches!(
@@ -256,6 +253,14 @@ async fn read(socket: &mut Socket) -> Result<Value> {
         );
     }
     assert_ne!(frame["frame"]["command"]["command"], "stop_session");
+    Ok(frame)
+}
+/// Also the clean-up after a deletion for good. No other test may see that.
+async fn read_any(socket: &mut Socket) -> Result<Value> {
+    let text = timeout(Duration::from_secs(4), socket.next())
+        .await?
+        .context("closed")??;
+    let frame: Value = serde_json::from_str(text.to_text()?)?;
     Ok(frame)
 }
 fn keypair(path: &Path) -> Result<String> {

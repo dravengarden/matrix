@@ -10,7 +10,10 @@ export interface Rename {
 }
 /** Neither ends a turn, and Trash keeps the conversation and its worktree. */
 export interface Trash {
-  readonly kind: "hibernate" | "trash" | "restore";
+  readonly kind: "hibernate" | "trash" | "restore" | "restore_shown";
+  /** The move that Restore takes back. A later one stays. */
+  readonly version?: number;
+  readonly children?: boolean;
 }
 /** Starts the worker again after a refused start. The kept prompt then goes first. */
 export interface Resume {
@@ -29,6 +32,8 @@ export type Change = Rename | Trash | Mute | Resume | Clear;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
+  /** Which move to the Trash it was. */
+  readonly trashed?: number;
 }
 const NAMES = ["info", "mute", "hibernate", "rename", "trash", "queue_control", "send_first", "drafts", "context"] as const;
 
@@ -37,7 +42,7 @@ export function offered(offers: unknown, alone = true): Json {
   const on = (name: string): boolean => record(offers) && offers[name] === true;
   return {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
-    ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
+    ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews", "undo"].filter(on).map((name) => [name, true])),
     ...(alone && on("draft_library") ? { draft_library: true } : {}),
     ...(on("message_document") ? { message_document: true } : {}),
     ...(on("conversation_pages") ? { conversation_pages: true } : {}),
@@ -52,6 +57,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...(alone && on("session_provider_update") && on("session_reload") ? { session_provider_update:true } : {}),
     ...(alone && on("create_context") ? { create_context: true } : {}),
     fork: alone && on("fork"),
+    ...(alone && on("trash") && on("trash_children") ? { trash_children: true } : {}),
     ...(alone && on("trash") && on("folders") && on("folder_trash") ? { folder_trash: true } : {}),
     folder_defaults: alone && on("folders") && on("folder_defaults"),
     sidebar_detach: alone && on("folders") && on("sidebar_detach"),
@@ -61,6 +67,7 @@ export function offered(offers: unknown, alone = true): Json {
     fork_target: alone && on("fork_target"),
     session_replace: alone && on("session_replace"),
     folders: alone && on("folders"),
+    ...Object.fromEntries(["delete_permanently", "empty_trash"].filter((name) => alone && on(name)).map((name) => [name, true])),
     createOptions: on("session_options"),
   };
 }
@@ -87,6 +94,6 @@ export async function change(service: Service, session: string, wish: Change, op
     answer.response.tag === (kind === "resume" ? "accepted" : "stored") &&
     answer.response.operation === operation &&
     answer.response.session === session
-    ? { state: "done" }
+    ? { state: "done", ...(answer.response.tag === "stored" && answer.response.trash_version !== undefined ? { trashed: answer.response.trash_version } : {}) }
     : { state: "unclear", reason: "Not confirmed. Look at the session before you try again." };
 }

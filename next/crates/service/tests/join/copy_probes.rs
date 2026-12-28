@@ -662,12 +662,11 @@ fn creation_and_limit_inventory() {
             }
         }
         ClearConversation(_) | SaveDraft(_) | DropDraft(_) | Drafts(_) | SendNow(_) | Clear(_)
-        | Pause(_) | Mute(_) | Hibernate(_) | Info(_) | Trash(_) | Restore(_) | Rename(_)
-        | SetOption(_) | Steer(_) | EndAnyway(_) | EndWorker(_) | Dismiss(_) | Reevaluate(_)
-        | ReadReply(_) | Resume(_) | Prompt(_) | Withdraw(_) | Replace(_) | Reorder(_)
-        | Stop(_) | Approve(_) | Lookup(_) | ListSessions(_) | History(_) | Reasons(_) => {
-            "no new session"
-        }
+        | Pause(_) | Mute(_) | Hibernate(_) | Info(_) | Trash(_) | Restore(_) | RestoreShown(_)
+        | Rename(_) | SetOption(_) | Steer(_) | EndAnyway(_) | EndWorker(_) | Dismiss(_)
+        | Reevaluate(_) | ReadReply(_) | Resume(_) | Prompt(_) | Withdraw(_) | Replace(_)
+        | Reorder(_) | Stop(_) | Approve(_) | Lookup(_) | ListSessions(_) | History(_)
+        | Reasons(_) => "no new session",
     };
     let mut link = fork("n-link", None);
     link["target"] = json!({"linked":true,"inherit":false});
