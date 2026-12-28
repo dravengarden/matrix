@@ -1,5 +1,3 @@
-import { ServiceGate, useSessionMeta } from "../../service/ServiceGate";
-import { heldReason, type ServiceFunction } from "../../service/serviceFunctions";
 import { DesktopBtwButton, DesktopBtwPanel } from "../../btw/DesktopBtwPanel";
 import {
   ArrowDownwardOutlined,
@@ -236,10 +234,6 @@ const CURSOR_ACTIONS = [
   { key: "o", label: "Open resource in this message", icon: <OpenInNewOutlined /> },
 ] as const;
 
-const MESSAGE_FUNCTIONS: Partial<Record<ReaderMessageAction, ServiceFunction>> = {
-  B: "message.fork", L: "message.document", P: "message.pin",
-};
-
 /** A real disabled button keeps both the slot and its inactive keycap.
  * The wrapper makes rich hover hints available even on disabled buttons. */
 function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "nativeTitle">) {
@@ -277,13 +271,11 @@ function DockAction(props: Omit<ComponentProps<typeof ChromeAction>, "nativeTitl
 }
 
 function MessageFocusActions({
-  sessionId,
   cursor,
   inScope,
   onMessageAction,
   onClearCursor,
 }: {
-  sessionId: string | undefined;
   cursor: ReaderMessageCursor;
   inScope: boolean;
   onMessageAction: (action: ReaderMessageAction) => void;
@@ -300,16 +292,15 @@ function MessageFocusActions({
     >
       {CURSOR_ACTIONS.filter(({ key }) => (key !== "o" && key !== "P") || cursor.actions.includes(key)).map(
         ({ key, label, icon }) => (
-          <ServiceGate key={key} fn={MESSAGE_FUNCTIONS[key]} session={sessionId}>
-            <DockAction
-              label={label}
-              icon={icon}
-              shortcut={key}
-              disabled={!cursor.actions.includes(key)}
-              inScope={inScope}
-              onClick={() => onMessageAction(key)}
-            />
-          </ServiceGate>
+          <DockAction
+            key={key}
+            label={label}
+            icon={icon}
+            shortcut={key}
+            disabled={!cursor.actions.includes(key)}
+            inScope={inScope}
+            onClick={() => onMessageAction(key)}
+          />
         ),
       )}
       <DockAction
@@ -328,11 +319,9 @@ function MessageFocusActions({
 export const ReaderLifecycle = createContext<ConversationLifecycle | undefined>(undefined);
 
 function LifecycleControls({
-  sessionId,
   lifecycle: supplied,
   inScope,
 }: {
-  sessionId: string | undefined;
   lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
 }) {
@@ -352,9 +341,8 @@ function LifecycleControls({
           onClick={() => lifecycle?.stop.open()}
         />
       </Box>
-      <ContextManagementControls sessionId={sessionId} lifecycle={lifecycle} inScope={inScope} />
+      <ContextManagementControls lifecycle={lifecycle} inScope={inScope} />
       {lifecycle?.reload && (
-        <ServiceGate fn="session.reload" session={sessionId}>
         <Box data-dock-action="reload" sx={{ display: "flex" }} onClickCapture={guardToolbarClick}>
           <DockAction
             icon={<Refresh />}
@@ -365,10 +353,8 @@ function LifecycleControls({
             onClick={() => lifecycle.reload?.open()}
           />
         </Box>
-        </ServiceGate>
       )}
       {lifecycle?.providerUpdate && (
-        <ServiceGate fn="session.providerUpdate" session={sessionId}>
         <Box
           data-dock-action="provider-update"
           data-provider-update-scheduled={lifecycle.providerUpdate.scheduled || undefined}
@@ -393,23 +379,19 @@ function LifecycleControls({
             onClick={() => lifecycle.providerUpdate?.open()}
           />
         </Box>
-        </ServiceGate>
       )}
     </>
   );
 }
 
 function ContextManagementControls({
-  sessionId,
   lifecycle,
   inScope,
 }: {
-  sessionId: string | undefined;
   lifecycle?: ConversationLifecycle | undefined;
   inScope: boolean;
 }) {
   const compact = lifecycle?.compact;
-  const row = useSessionMeta(sessionId);
   const percent = compactContextPercent(compact);
   return (
     <Box
@@ -426,7 +408,6 @@ function ContextManagementControls({
         maxWidth: "100%",
       }}
     >
-      <ServiceGate fn="session.compact" session={sessionId} offers={row}>
       <Box data-dock-action="compact" sx={{ display: "flex" }}>
         <DockAction
           icon={
@@ -457,8 +438,6 @@ function ContextManagementControls({
           onClick={() => compact?.open()}
         />
       </Box>
-      </ServiceGate>
-      <ServiceGate fn="session.clear" session={sessionId} offers={row}>
       <Box data-dock-action="clear" sx={{ display: "flex" }}>
         <DockAction
           icon={<CleaningServicesOutlined />}
@@ -471,20 +450,17 @@ function ContextManagementControls({
           onClick={() => lifecycle?.clear?.open()}
         />
       </Box>
-      </ServiceGate>
     </Box>
   );
 }
 
 function ViewControls({
-  sessionId,
   projection,
   inScope,
   paneFocused,
   onToggleProjection,
   onOpenBranches,
 }: {
-  sessionId: string | undefined;
   projection: TranscriptProjection;
   inScope: boolean;
   paneFocused: boolean;
@@ -494,7 +470,6 @@ function ViewControls({
   const history = projection === "history";
   return (
     <>
-      <ServiceGate fn="conversation.pages" session={sessionId}>
       <Box data-desktop-conversation-projection={projection} sx={{ display: "flex" }}>
         <DockAction
           label={history ? "Switch to Explore view" : "Switch to History view"}
@@ -505,8 +480,6 @@ function ViewControls({
           onClick={onToggleProjection}
         />
       </Box>
-      </ServiceGate>
-      <ServiceGate fn="conversation.branches" session={sessionId}>
       <Box data-desktop-branch-switcher="" sx={{ display: "flex" }}>
         <DockAction
           label="Branches & lineage"
@@ -517,7 +490,6 @@ function ViewControls({
           onClick={() => onOpenBranches?.()}
         />
       </Box>
-      </ServiceGate>
     </>
   );
 }
@@ -726,7 +698,7 @@ export function FollowBar({
     setJumpOpen(false);
     if (restoreFocus) triggerRef.current?.focus({ preventScroll: true });
   };
-  useDockCommands(paneFocused, messages, heldReason("conversation.branches", sessionId) ? undefined : onOpenBranches, setJumpOpen);
+  useDockCommands(paneFocused, messages, onOpenBranches, setJumpOpen);
   const actionsRef = useRef({ onClick, onToggleProjection, onOpenBranches, onMessageAction, onClearCursor });
   actionsRef.current = { onClick, onToggleProjection, onOpenBranches, onMessageAction, onClearCursor };
   const hasBranches = Boolean(onOpenBranches);
@@ -739,12 +711,12 @@ export function FollowBar({
       {sessionId && <DesktopBtwButton id={sessionId} />}
       <MessageJumpTrigger id={jumpId} triggerRef={triggerRef} open={jumpOpen} index={cursor?.index} total={totalMessages} inScope={inScope} onClick={() => setJumpOpen((open) => !open)} />
       <PaneControlDockDivider />
-      {cursor && <MessageFocusActions sessionId={sessionId} cursor={cursor} inScope={inScope} onMessageAction={(a) => actionsRef.current.onMessageAction(a)} onClearCursor={() => actionsRef.current.onClearCursor()} />}
+      {cursor && <MessageFocusActions cursor={cursor} inScope={inScope} onMessageAction={(a) => actionsRef.current.onMessageAction(a)} onClearCursor={() => actionsRef.current.onClearCursor()} />}
       {cursor && !wrapped && <PaneControlDockDivider />}
-      <ViewControls sessionId={sessionId} projection={projection} inScope={inScope} paneFocused={paneFocused} onToggleProjection={() => actionsRef.current.onToggleProjection()} onOpenBranches={hasBranches ? () => actionsRef.current.onOpenBranches?.() : undefined} />
+      <ViewControls projection={projection} inScope={inScope} paneFocused={paneFocused} onToggleProjection={() => actionsRef.current.onToggleProjection()} onOpenBranches={hasBranches ? () => actionsRef.current.onOpenBranches?.() : undefined} />
       <PaneControlDockDivider />
       <FollowControl following={following} newCount={newCount} paneId={paneId} inScope={inScope} onClick={() => actionsRef.current.onClick()} />
-      <LifecycleControls sessionId={sessionId} lifecycle={lifecycle} inScope={inScope} />
+      <LifecycleControls lifecycle={lifecycle} inScope={inScope} />
     </KeyLayerGate>
   ), [dockLive, sessionId, jumpId, jumpOpen, cursor, totalMessages, inScope, wrapped, projection, paneFocused, hasBranches, following, newCount, paneId, lifecycle]);
   return (

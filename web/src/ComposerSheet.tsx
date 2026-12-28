@@ -18,7 +18,6 @@ import type { ConfigOptionChange } from "./configOptionMutation";
 import { providerConfigOptionDisabled, providerConfigOptionPresentations } from "./providerConfigOptions";
 import { activeRunConfigPreset, runConfigCurrentTitle, runConfigPresetChanges, runConfigPresets, runConfigSummary } from "./runConfigPresets";
 import type { ConfigOption, SessionMeta, Status } from "./protocol";
-import { heldOption, HeldOptions, OptionGate, optionsWithNotice } from "./service/OptionGate";
 import { Sheet } from "./Sheet";
 import { MobileSheetDismiss } from "@cowboy/app-shell";
 import { type SessionSettingsFocus } from "./sessionSettingsOpen";
@@ -218,7 +217,6 @@ export function ComposerSheet({
         </Stack>
       )}
     >
-      <HeldOptions session={session} options={options} />
       {(loading || options.length > 0) && (
         <>
           <Box data-session-settings-agent sx={{ py: 1.5 }}>
@@ -336,20 +334,18 @@ export function ComposerSheet({
                       spacing={2}
                       sx={{ pt: recommendedPresets.length > 0 ? 0.5 : 0 }}
                     >
-                      {optionsWithNotice(options, session?.next_mode_now).map((opt) => (
-                        <OptionGate key={opt.id} session={session?.id ?? ""} option={opt}>
+                      {options.map((opt) => (
                         <ConfigSheetDropdown
+                          key={opt.id}
                           option={opt}
-                          disabled={heldOption(session?.id ?? "", session, opt) !== undefined ||
-                            providerConfigOptionDisabled(
-                              status,
-                              optionPresentations.get(opt.id),
-                            )}
+                          disabled={providerConfigOptionDisabled(
+                            status,
+                            optionPresentations.get(opt.id),
+                          )}
                           onSelect={(value): void => {
                             onSelectOption(opt.id, value);
                           }}
                         />
-                        </OptionGate>
                       ))}
                     </Stack>
                   </Collapse>

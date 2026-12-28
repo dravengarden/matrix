@@ -1,7 +1,6 @@
 import { useContext, useEffect, useState } from "react";
 import type { Status } from "./protocol";
 import { ComposerRecovery, PutBackButton } from "./PutBackButton";
-import { useResumeOffer } from "./service/startRetry";
 import { SessionReloadDialog } from "./SessionReloadDialog";
 import {
   submitPrompt,
@@ -28,7 +27,6 @@ export function SessionStatusBar({
   const recoveryEnabled = useContext(ComposerRecovery);
   const recoverableLiveWorker = useRecoverableLiveWorker(sessionId);
   const session = useSessionById(sessionId);
-  const resume = useResumeOffer(sessionId);
   const queued = useHasQueuedPrompts(sessionId);
   const [continuing, setContinuing] = useState(false);
   const [reloadOpen, setReloadOpen] = useState(false);
@@ -46,7 +44,6 @@ export function SessionStatusBar({
     <>
       <SessionStatusBarView
         status={status}
-        resume={resume}
         desktop={desktop}
         queued={queued}
         crashDetail={crashDetail}

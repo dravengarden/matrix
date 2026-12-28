@@ -10,7 +10,6 @@ import {
 import { sessionExecution } from "../../sessionExecution";
 import {
   mutateMobileReview as mutateReviewState,
-  reviewStateReady,
   useMobileReviewState,
   useStoreSelector,
 } from "../../store";
@@ -53,7 +52,7 @@ export function useReviewWorkspaceBinding(
   const defaultsReady = useStoreSelector(
     (state) =>
       state.sessionFoldersReady &&
-      (!currentSession || reviewStateReady(state, currentSession.id)),
+      (!currentSession || state.mobileReviewReady.has(currentSession.id)),
   );
   const mutateMobileReview: typeof mutateReviewState = useCallback(
     (context, name, args) =>

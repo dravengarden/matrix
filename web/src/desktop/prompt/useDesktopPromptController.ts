@@ -1,5 +1,3 @@
-import { joinedSession } from "../../joinedSession";
-import { sessionCommands, useSessionMeta } from "../../service/sessionOffers";
 import { btwCommands } from "../../composerCompletions";
 import { useBtwCaps } from "../../btw/useBtwSession";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
@@ -132,12 +130,9 @@ export function useDesktopPromptController(
     if (currentTurnAvailable || wrapUpAvailable) prefetchDeliveryOptions(sessionId);
   }, [currentTurnAvailable, wrapUpAvailable, sessionId]);
   const btwSupported = useBtwCaps(sessionId)?.supported;
-  const row = useSessionMeta(sessionId);
   const commands = useMemo(
-    () => joinedSession(sessionId)
-      ? sessionCommands(sessionId, row)
-      : btwCommands(mergeMatrixSkillCommands(timelineState.availableCommands), btwSupported),
-    [timelineState.availableCommands, btwSupported, sessionId, row],
+    () => btwCommands(mergeMatrixSkillCommands(timelineState.availableCommands), btwSupported),
+    [timelineState.availableCommands, btwSupported],
   );
   const commandReader = useCallback(() => commands, [commands]);
   const preparing = status === "starting";

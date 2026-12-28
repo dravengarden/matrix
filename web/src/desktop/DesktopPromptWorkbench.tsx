@@ -1,7 +1,3 @@
-import { savedDrafts } from "../service/savedDrafts";
-import { joinedSession } from "../joinedSession";
-import { JoinedQueue } from "../JoinedQueue";
-import { JoinedQueueCommands } from "./JoinedQueueCommands";
 import { type ComponentProps, type ReactNode, type RefObject, useSyncExternalStore } from "react";
 import type { ComposerEditorHandle } from "../ComposerEditor";
 import type { AvailableCommand, Status } from "../protocol";
@@ -161,7 +157,6 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
   return (
     <>
       {beforeCanvas}
-      {joinedSession(sessionId) && <><JoinedQueueCommands session={sessionId} /><JoinedQueue session={sessionId} retained items={drafts} /></>}
       <PromptLayout
         prompt={browsing ? newPrompt : undefined}
         sessionId={sessionId}
@@ -177,7 +172,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         planCount={planCount}
         paused={paused}
         queueCount={visibleQueue.length}
-        draftCount={savedDrafts(sessionId, drafts).length}
+        draftCount={drafts.length}
         onFocusPrompt={(): "focused" | "deferred" => handoffToNewPrompt(workspace.focusRegion)}
       >
         <DesktopPromptDeliveryContext.Provider

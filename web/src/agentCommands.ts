@@ -93,14 +93,8 @@ export function resolveSessionAction(
   available: readonly AvailableCommand[],
   providerVersion?: string,
   providerDigest?: string,
-  /** What the new Matrix says of this session's own worker. */
-  offered?: boolean | string,
 ): SessionAction | null {
   if (id === "clear") return CLEAR_ACTION;
-  if (offered !== undefined)
-    return offered === true
-      ? resolveCompactionAction({ aliases: [], fallback_command: "compact" }, [])
-      : null;
   const contract = currentProviderEntry(provider, providerVersion, providerDigest)
     ?.manifest.host.conversation_compaction;
   return resolveCompactionAction(contract, available);

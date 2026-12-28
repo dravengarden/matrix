@@ -3,8 +3,6 @@ import type { PinnedDocHost } from "./hostContext";
 import { DocRefHost } from "./DocRefContextProvider";
 import { openMobileDoc } from "./navigation";
 import { migrateAnnotationsToDocId } from "../desktop/docReview/annotations";
-import { followFileLink } from "../service/fileLinks";
-import { mutateMobileReview, notify } from "../store";
 import { pinDocument } from "./library";
 
 export function MobileDocRefHost({
@@ -16,10 +14,6 @@ export function MobileDocRefHost({
 }) {
   const host = useMemo<PinnedDocHost>(
     () => ({
-      openLink: (href) =>
-        followFileLink(sessionId, href, ({ path, line }) => {
-          mutateMobileReview(sessionId, "open", { path, reveal: true, ...(line === undefined ? {} : { line }) });
-        }, notify),
       open: (ref, mode) => {
         if (ref.kind === "pinned_doc")
           openMobileDoc({ kind: "pinned_doc", id: ref.doc_id, ...(mode ? { mode } : {}) });

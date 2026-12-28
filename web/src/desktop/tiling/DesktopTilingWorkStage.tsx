@@ -1,7 +1,3 @@
-import { hasActivity } from "../../api/workerActivity";
-import { reviewsAvailable, ReviewCalls } from "../../service/ReviewCalls";
-import { AskedSessionNotice } from "../../askedSessionNotice";
-import { heldReason, tabFunction } from "../../service/serviceFunctions";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
 import {
@@ -221,11 +217,7 @@ function SessionTile({
       <ApprovalOverReader
         request={<DesktopApprovalDock sessionId={session.id} paneId={paneId} />}
       >
-        {session.provider === "" ? (
-          <AskedSessionNotice sessionId={session.id} />
-        ) : (
-          <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
-        )}
+        <StageReader session={session} paneId={paneId} onOpenBranches={onOpenBranches} />
       </ApprovalOverReader>
     </>
   );
@@ -241,15 +233,6 @@ function PaneBody({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
-  if (session && surface?.kind === "review" && surface.itemId === "reviews" && reviewsAvailable(session.id)) {
-    return <ReviewCalls key={session.id} session={session.id} />;
-  }
-  if (session && surface?.kind === "tasks" && hasActivity(session.id)) {
-    return <StageTaskPane parent={session.id} taskKey={surface.itemId} paneId={pane.id} />;
-  }
-  if (session && surface && surface.kind !== "session" && heldReason(tabFunction(surface), session.id, session) && !(surface?.kind === "pinned_doc" && surface.itemId.startsWith("n-pin-") && !heldReason("message.pin",session.id))) {
-    return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
-  }
   const reviewAllowed =
     surface?.kind === "review" &&
     !!session &&

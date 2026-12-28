@@ -1,7 +1,7 @@
 import { Button, type ButtonProps } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { authNavigationReady } from "../authNavigation";
-import { newServiceOnly } from "../service/serviceFunctions";
+import { newServiceOnly } from "./probeLater";
 import { rememberSubscriptionSignIn } from "../subscriptionSignInLink";
 
 /** Keep ordinary redirects visible while the browser waits for the server. */

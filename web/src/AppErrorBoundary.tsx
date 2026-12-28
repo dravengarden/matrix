@@ -16,7 +16,6 @@
 
 import { Box, Button, Typography } from "@mui/material";
 import { Component, type ErrorInfo, type ReactNode } from "react";
-import { BootSkeleton } from "./BootSkeleton";
 import { cleanRestart, recoverLatestBundle } from "./bundleRecovery";
 import { offersCleanRestart, readCrashRecovery, recoveryProbeDelayMs } from "./crashRecovery";
 import { isModuleLoadError } from "./moduleRecovery";
@@ -38,14 +37,11 @@ interface State {
   readonly recovering: boolean;
   /** Matrix is unreachable; the card keeps probing and reloads by itself. */
   readonly waiting: boolean;
-  /** Reloads by itself did not help. Only then a missing part is an error. */
-  readonly exhausted: boolean;
-  readonly loadedPercent: number;
   readonly cleaning: "idle" | "running" | "failed";
   readonly cleanPercent: number;
 }
 
-const IDLE = { recovering: false, waiting: false, exhausted: false, loadedPercent: 0, cleaning: "idle", cleanPercent: 0 } as const;
+const IDLE = { recovering: false, waiting: false, cleaning: "idle", cleanPercent: 0 } as const;
 
 export class AppErrorBoundary extends Component<{ children: ReactNode }, State> {
   override state: State = { error: undefined, ...IDLE };
@@ -67,15 +63,11 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
     this.probing = !force;
     // A background probe keeps the waiting card still instead of flickering.
     if (force || !this.state.waiting) this.setState({ recovering: true });
-    const result = await recoverLatestBundle(
-      force,
-      () => !force && this.pressed,
-      (done, total) => this.setState({ loadedPercent: Math.min(100, Math.floor((done / total) * 100)) }),
-    );
+    const result = await recoverLatestBundle(force, () => !force && this.pressed);
     if (!force) this.probing = false;
     if (result === "navigating") return;
     if (this.pressed) return;
-    this.setState({ recovering: false, waiting: result === "unavailable", exhausted: result === "exhausted" });
+    this.setState({ recovering: false, waiting: result === "unavailable" });
     if (result === "unavailable") this.scheduleProbe();
   };
 
@@ -171,24 +163,9 @@ export class AppErrorBoundary extends Component<{ children: ReactNode }, State> 
   };
 
   override render(): ReactNode {
-    const { error, recovering, waiting, exhausted, loadedPercent, cleaning, cleanPercent } = this.state;
+    const { error, recovering, waiting, cleaning, cleanPercent } = this.state;
     if (!error) {
       return this.props.children;
-    }
-    if (isModuleLoadError(error) && !exhausted) {
-      // A part of the app is still on its way. That is slow, not broken.
-      return (
-        <BootSkeleton>
-          <span role="status">
-            {waiting
-              ? "Waiting for the connection. Matrix opens by itself."
-              : loadedPercent > 0
-              ? `Loading Matrix… ${String(loadedPercent)}%`
-              : "Loading Matrix…"}
-          </span>
-          {waiting && <Button size="small" onClick={() => void this.recover(true)}>Try now</Button>}
-        </BootSkeleton>
-      );
     }
     const cleanable = offersCleanRestart(readCrashRecovery());
     return (

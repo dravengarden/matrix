@@ -1,4 +1,3 @@
-import { unavailableLabel } from "../joinedSession";
 import { BrowserSection } from "../standaloneBrowser/BrowserSection";
 import {
   folderRowDependencies,
@@ -16,7 +15,6 @@ export {
 import { SidebarBrowserRow } from "../standaloneBrowser/SidebarBrowserRow";
 import { SidebarPinnedDocRow } from "./SidebarPinnedDocRow";
 import { MOVE_CHEVRON_WIDTH, MovePickCurrentCaption } from "./SessionMovePickRows";
-import { heldReason } from "../service/serviceFunctions";
 import { uiHoverRow } from "../ui/primitives/hoverStyles";
 import { useUiTokens } from "../ui/primitives/useUiTokens";
 import { cssTint, shadeVar } from "../ui/themes/variables";
@@ -470,7 +468,7 @@ function SessionRowIdentity({
       />
     );
   }
-  const meta = unavailableLabel(session.history_unavailable) ?? (
+  const meta = (
     <SessionRowSecondaryMeta
       session={session}
       accounts={ctx.accounts}
@@ -551,7 +549,7 @@ function SessionRowContent({
     <ReliableListItemButton
       disableRipple={desktop}
       key={s.id}
-      {...(desktop && !deleting && !heldReason("session.move", s.id) && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
+      {...(desktop && !deleting && !ctx.movePicking ? sortable.rowDragProps(s.id) : {})}
       data-haptic="selection"
       data-desktop-item={s.id}
       data-desktop-session-row={desktop ? "true" : undefined}

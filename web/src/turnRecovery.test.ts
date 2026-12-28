@@ -64,9 +64,7 @@ test("the failure is counted once per card, and never quotes the detail", () => 
 test("the card knows which session it is offering to continue", () => {
   assert(/sessionId=\{sessionId\}\s+status=\{status\}/.test(transcript));
   assert(
-    /const continuable =\s+resume === undefined && !refusedInput && !blocked && canContinueFailedTurn\(status\);/.test(
-      transcript,
-    ),
+    transcript.includes("const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);"),
   );
 });
 

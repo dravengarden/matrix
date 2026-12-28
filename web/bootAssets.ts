@@ -9,6 +9,31 @@ interface BootChunk {
   viteMetadata?: { importedCss: ReadonlySet<string> };
 }
 
+/** What a conversation needs after its surface runs, in the page as a list. The
+ * loader reads these files whole before it imports them (readingParts.ts). */
+export function readingAssetPaths(chunks: readonly BootChunk[]): string[] {
+  const closure = (name: string): string[] =>
+    bootAssetPaths(chunks, (id) => new RegExp(`(?:^|/)${name}\\.tsx$`).test(id));
+  const [mobile, desktop] = ["MobileApp", "DesktopApp"].map(closure);
+  return closure("MarkdownImpl").filter((path) => !mobile?.includes(path) || !desktop?.includes(path));
+}
+
+/** WebKit applies no new `<style>` while a stylesheet link of the page still
+ * loads, and Emotion adds each rule as one. A slow file would leave everything
+ * drawn meanwhile without any look. A link for another medium holds nothing
+ * back; it counts as soon as it is here, before the waiting code runs. */
+export function looseStylesheets(helper: string): string {
+  const waits = /(\w+)\.addEventListener\(["'`]load["'`], ?(\w+)\);?/g;
+  const appended = "document.head.appendChild(link);";
+  const [wait, ...more] = [...helper.matchAll(waits)];
+  if (!wait || more.length > 0 || wait[1] !== "link" || helper.split(appended).length !== 2) {
+    throw new Error("Unknown preload helper of Vite");
+  }
+  return helper
+    .replace(appended, `if (isCss) link.media = "print";\n${appended}`)
+    .replace(wait[0], `link.addEventListener("load", () => { link.media = "all"; ${wait[2]!}(); });`);
+}
+
 /** Lazy chunks the Desktop cockpit always mounts on its first screen. A swap
  * into a build without them fails when the Controller is restarting, which a
  * deploy usually does moments after publishing the Web release. */
@@ -18,17 +43,17 @@ const cockpitChunks = [
   "DesktopStatusLine", "DesktopTabStrip", "DesktopTopBarControls", "DesktopWorkspace",
 ];
 const bootRoot = new RegExp(
-  `(?:^|/)(?:MobileApp|DesktopApp|DesktopCockpitShell|${cockpitChunks.join("|")})\\.tsx(?:\\?.*)?$`,
+  `(?:^|/)(?:MarkdownImpl|MobileApp|DesktopApp|DesktopCockpitShell|${cockpitChunks.join("|")})\\.tsx(?:\\?.*)?$`,
 );
 
 export function isBootRoot(moduleId: string): boolean {
   return bootRoot.test(moduleId);
 }
 
-export function bootAssetPaths(chunks: readonly BootChunk[]): string[] {
+export function bootAssetPaths(chunks: readonly BootChunk[], isRoot = isBootRoot): string[] {
   const byName = new Map(chunks.map((chunk) => [chunk.fileName, chunk]));
   const pending = chunks.filter((chunk) =>
-    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isBootRoot)
+    [chunk.facadeModuleId ?? "", ...Object.keys(chunk.modules)].some(isRoot)
   ).map((chunk) => chunk.fileName);
   const visited = new Set<string>();
   const assets = new Set<string>();

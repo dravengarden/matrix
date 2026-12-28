@@ -7,7 +7,6 @@ import { docInTrash } from "./pinnedDocs/model";
 // inside one Trash container at the end of the Sessions list.
 
 import type { DraftMetadata } from "./documents/model";
-import { joinedSession } from "./joinedSession";
 import type { SessionMeta } from "./protocol";
 import {
   effectiveSessionFolder,
@@ -36,11 +35,6 @@ export function isTrashedFolder(folder: SessionFolder): boolean {
 
 export function isTrashedSession(session: SessionMeta): boolean {
   return session.trashed_at_ms !== undefined;
-}
-
-/** Neither a deadline nor Empty Trash deletes it. The new Matrix never does. */
-export function staysInTrash(session: SessionMeta): boolean {
-  return session.trash_kept === true || joinedSession(session.id);
 }
 
 /** Live and trashed sessions, each keeping the input order. */
@@ -201,7 +195,7 @@ export function buildTrashTree(
 ): TrashTree {
   const trashedFolders = value.folders.filter(isTrashedFolder);
   const trashedIds = new Set(trashedFolders.map((folder) => folder.id));
-  const sessions = trashedSessions.filter((session) => !isManagedChild(session) || joinedSession(session.id));
+  const sessions = trashedSessions.filter((session) => !isManagedChild(session));
   const containerOf = (folder: string | null | undefined): string | null =>
     folder && trashedIds.has(folder) ? folder : null;
   const projects = projectFolderIndex(value);
@@ -305,7 +299,7 @@ export function buildTrashTree(
   };
   emit(null, 0, new Set());
   const deadlines = [
-    ...sessions.filter((session) => !staysInTrash(session)).map((session) => session.trashed_at_ms ?? 0),
+    ...sessions.filter((session) => !session.trash_kept).map((session) => session.trashed_at_ms ?? 0),
     ...trashedFolders.map((folder) => folder.trashed_at_ms ?? 0),
     ...trashDrafts.map((draft) => draftTrashedAt(draft, containerOf(draft.parent_id))),
     ...trashDocs.map(docTrashedAt),
@@ -324,7 +318,7 @@ export function buildTrashTree(
 /** What Empty Trash can delete: not the kept sessions, nor anything in a
  *  top-level Trash folder that holds one. */
 export function emptiableTrash(tree: TrashTree, value: SessionFoldersValue): TrashTree {
-  const kept = tree.sessions.filter((session) => staysInTrash(session));
+  const kept = tree.sessions.filter((session) => session.trash_kept);
   if (kept.length === 0) return tree;
   const staying = tree.folders.filter((folder) =>
     !tree.folders.some((other) => other.id === folder.parent) &&
@@ -335,7 +329,7 @@ export function emptiableTrash(tree: TrashTree, value: SessionFoldersValue): Tra
   return {
     ...tree,
     sessions: tree.sessions.filter((session) =>
-      !staysInTrash(session) && !stays(value.placement[session.id] || null)
+      !session.trash_kept && !stays(value.placement[session.id] || null)
     ),
     folders: tree.folders.filter((folder) => !stays(folder.id)),
     drafts: tree.drafts.filter((draft) => !stays(draft.parent_id)),
@@ -355,10 +349,9 @@ export interface FolderDeletePlan {
 /** Whether a session cannot move to Trash now (the Controller's refusal). */
 export function sessionIsWorking(session: SessionMeta): boolean {
   return session.status === "busy" ||
-    // The new Matrix answers for its own background work.
-    !joinedSession(session.id) && (waitingOnBackground(session.status, session.background_tasks) ||
+    waitingOnBackground(session.status, session.background_tasks) ||
     (session.background_tasks ?? 0) > 0 ||
-    session.worker_pinned === true);
+    session.worker_pinned === true;
 }
 
 /** True when a Trash refusal error means the session has background work or a

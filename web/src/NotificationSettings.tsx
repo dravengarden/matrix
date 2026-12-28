@@ -9,8 +9,6 @@ import {
   useDesktopToastPlacement,
 } from "./ui/toast";
 import { DesktopPanel } from "./desktop/DesktopPanel";
-import { Held } from "./service/ServiceGate";
-import { type Notices, type NoticeChoices, NOTICES_HELD, serviceNotices } from "./service/serviceNotices";
 import { isNativeShell } from "./nativeShell";
 import {
   disableSystemNotifications,
@@ -248,106 +246,6 @@ function LegacyBrowserNotifications({
   );
 }
 
-/** Notices of the new Matrix, with one switch for this browser. */
-function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element | null {
-  const service = serviceNotices();
-  const [state, setState] = useState<Notices>();
-  const [choices, setChoices] = useState<NoticeChoices>();
-  const [unconfirmed, setUnconfirmed] = useState(false);
-  useEffect(() => {
-    if (!service || state !== "on") {
-      setChoices(undefined);
-      return;
-    }
-    let current = true;
-    void service.preferences().then((v) => current && setChoices(v));
-    return () => { current = false; };
-  }, [service, state]);
-  const [busy, setBusy] = useState(false);
-  const [answer, setAnswer] = useState<"unclear" | "failed">();
-  useEffect(() => {
-    if (!service) return undefined;
-    let shown = true;
-    const read = (): void =>
-      void service.read().then(
-        (next) => shown && setState(next),
-        () => shown && setState("away"),
-      );
-    read();
-    globalThis.addEventListener("matrix-connected", read);
-    // The permission changes in the settings of the device.
-    globalThis.document.addEventListener("visibilitychange", read);
-    return () => {
-      shown = false;
-      globalThis.document.removeEventListener("visibilitychange", read);
-      globalThis.removeEventListener("matrix-connected", read);
-    };
-  }, [service]);
-  if (!service) return null;
-  const change = (on: boolean): void => {
-    setBusy(true);
-    setAnswer(undefined);
-    void service
-      .change(on ? "subscribe" : "remove")
-      .then(async (result) => {
-        if (result !== "done") setAnswer(result);
-        setState(await service.read());
-      })
-      .catch(() => setAnswer("failed"))
-      .finally(() => setBusy(false));
-  };
-  const held = state && NOTICES_HELD[state];
-  const row = (
-    <PreferenceRow
-      label="Session notifications"
-      description="When a session needs your input, fails or finishes, also while Matrix is closed"
-      checked={state === "on"}
-      disabled={busy || state === undefined || held !== undefined}
-      onChange={change}
-    />
-  );
-  return (
-    <NotificationGroup
-      embedded={embedded}
-      label="Browser notifications"
-      description="Notifications of this browser while Matrix is closed."
-    >
-      {held === undefined ? row : <Held reason={held} block>{row}</Held>}
-      {([["input", "Needs your input"], ["error", "Failures"], ["completed", "Turns finished"]] as const).map(([key, label]) => (
-        <PreferenceRow
-          key={key}
-          label={label}
-          description={choices ? "For this browser" : "Available with a supported subscription"}
-          checked={choices?.[key] ?? false}
-          disabled={busy || !choices}
-          onChange={(on) => {
-            if (!choices) return;
-            const wish = { ...choices, [key]: on };
-            setBusy(true);
-            setAnswer(undefined);
-            setUnconfirmed(false);
-            void service.select(wish).then(async (ok) => {
-              if (!ok) setUnconfirmed(true);
-              setChoices(ok ? wish : await service.preferences());
-            }).catch(() => setAnswer("failed")).finally(() => setBusy(false));
-          }}
-        />
-      ))}
-      {unconfirmed && <Alert severity="warning">Not confirmed. Check the choices before you try again.</Alert>}
-      {held !== undefined && state !== "later" && state !== "unable" && (
-        <Alert severity={state === "install" ? "info" : "warning"}>{held}</Alert>
-      )}
-      {answer && held === undefined && (
-        <Alert severity="error">
-          {answer === "unclear"
-            ? "Change unconfirmed. Use the switch again to check."
-            : "Could not change this. Check the notification permission and the connection."}
-        </Alert>
-      )}
-    </NotificationGroup>
-  );
-}
-
 export function NotificationSettingsContent({
   embedded = false,
 }: {
@@ -390,7 +288,6 @@ export function NotificationSettingsContent({
         />
         {desktop && <ToastPlacementRow />}
       </NotificationGroup>
-      <ServiceNotices embedded={embedded} />
       {hasLegacyEnrollment && (
         <>
           {embedded && <Divider />}

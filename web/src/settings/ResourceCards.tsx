@@ -1,4 +1,3 @@
-import { newServiceOnly } from "../service/serviceFunctions";
 import { ChevronRightRounded, LockOutlined, SmartToyOutlined } from "@mui/icons-material";
 import { Box, ButtonBase, Tooltip, useMediaQuery } from "@mui/material";
 import { createContext, lazy, Suspense, useCallback, useContext, useEffect, useState } from "react";
@@ -195,7 +194,6 @@ function AgentEditor() {
 
 export function ResourceCards({ index }: { index: number }) {
   const access = useContext(CardAccess);
-  if (newServiceOnly()) return null;
   const destination = resources.find((r) => r.index === index);
   if (!destination || access?.mode !== "ready") return null;
   const kinds = resourceRows(index).filter((row) => access.domains.includes(row.kind));

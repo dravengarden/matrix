@@ -1,5 +1,4 @@
 import type React from "react";
-import { useSessionMeta } from "../service/sessionOffers";
 import {
   type PointerEvent as ReactPointerEvent,
   useCallback,
@@ -64,11 +63,10 @@ export function useComposerContextActions({
   const provider = sessionState.provider;
   const providerVersion = sessionState.providerVersion;
   const providerDigest = sessionState.providerDigest;
-  const offered = useSessionMeta(sessionId)?.next_compact;
   const compactAction = useMemo(
     () =>
-      resolveSessionAction("compact", provider, availableCommands, providerVersion, providerDigest, offered),
-    [provider, providerVersion, providerDigest, availableCommands, offered],
+      resolveSessionAction("compact", provider, availableCommands, providerVersion, providerDigest),
+    [provider, providerVersion, providerDigest, availableCommands],
   );
   const clearAction = useMemo(
     () =>

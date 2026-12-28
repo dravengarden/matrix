@@ -1,7 +1,6 @@
 // Machine browsers (chg-9c8gx3) as Desktop workspace items: the
 // `browser:<id>` tab key and the `#browser/<id>` route, like Evals and
 // sidebar Docs. Never a Session id, `draft:` or `pinned_doc:` key.
-import { heldReason } from "../service/serviceFunctions";
 import { useSyncExternalStore } from "react";
 import type { SharedBrowser } from "../machineBrowser/shareRules";
 import type { BrowserIndexRow } from "./api";
@@ -82,7 +81,7 @@ export function browserHashId(hash: string): string | null {
 }
 
 export function isBrowserHash(hash: string): boolean {
-  return !heldReason("page.browsers") && browserHashId(hash) !== null;
+  return browserHashId(hash) !== null;
 }
 
 const readHash = () => globalThis.location?.hash ?? "";
@@ -93,8 +92,7 @@ function subscribeHash(listener: () => void) {
 
 /** The browser on screen, from the route. */
 export function useBrowserRoute(): string | null {
-  const id = browserHashId(useSyncExternalStore(subscribeHash, readHash, () => ""));
-  return heldReason("page.browsers") ? null : id;
+  return browserHashId(useSyncExternalStore(subscribeHash, readHash, () => ""));
 }
 
 export function useSharedCard(id: string): SharedCard | undefined {
@@ -106,7 +104,6 @@ export function useSharedCard(id: string): SharedCard | undefined {
 }
 
 export function openBrowserWorkspace(route: string): void {
-  if (heldReason("page.browsers")) return;
   if (readHash() !== HASH_PREFIX + route) globalThis.location.hash = `browser/${route}`;
 }
 

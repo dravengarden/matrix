@@ -1,4 +1,3 @@
-import { type ServiceFunction, serviceMark } from "../service/serviceFunctions";
 import {
   ArticleOutlined,
   BedtimeOutlined,
@@ -36,7 +35,6 @@ import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
 import { workspaceCommandKey } from "../desktop/commands/workspaceCommandKey";
 import { moveMenuHalfPage } from "../desktop/commands/menuNavigation";
 import { inputPickerMotionKey } from "../desktop/commands/inputPickerNavigation";
-import { joinedSession } from "../joinedSession";
 import { isManagedChild } from "../managedCalls";
 import { requestPickSession } from "../sessionPickRequest";
 import { openSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
@@ -57,7 +55,6 @@ function MobileSessionViewModeAndTrash({
 > & {
   menuAnchor: NonNullable<SessionListOverlaysProps["menuAnchor"]>;
 }): React.JSX.Element {
-  const mark = (fn: ServiceFunction) => serviceMark(fn, menuAnchor.row.id, menuAnchor.row);
   return (
     <>
       <Divider />
@@ -70,12 +67,7 @@ function MobileSessionViewModeAndTrash({
       ).map((opt) => {
         const current = menuProjection === opt.v;
         return (
-          <MenuItem
-            key={opt.v}
-            selected={current}
-            {...(opt.v === "explore" ? mark("conversation.pages") : {})}
-            onClick={(): void => setMenuProjection(opt.v)}
-          >
+          <MenuItem key={opt.v} selected={current} onClick={(): void => setMenuProjection(opt.v)}>
             <ListItemIcon>{current ? <CheckIcon fontSize="medium" /> : null}</ListItemIcon>
             <ListItemText primary={opt.label} />
           </MenuItem>
@@ -83,7 +75,6 @@ function MobileSessionViewModeAndTrash({
       })}
       <Divider />
       <MenuItem
-        {...mark("session.trash")}
         onClick={(): void => {
           onRequestDelete(menuAnchor.row);
           setMenuAnchor(null);
@@ -121,8 +112,6 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
     onRequestDelete,
   } = props;
   if (desktop || menuAnchor === null) return null;
-  const row = menuAnchor.row;
-  const mark = (fn: ServiceFunction) => serviceMark(fn, row.id, row);
   return (
     <Menu
       anchorEl={menuAnchor.el}
@@ -131,7 +120,6 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
       slotProps={{ paper: { sx: { minWidth: 180 } } }}
     >
       <MenuItem
-        {...mark("session.info")}
         onClick={(): void => {
           onRequestInfo(menuAnchor.row);
           setMenuAnchor(null);
@@ -142,14 +130,13 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
         </ListItemIcon>
         <ListItemText primary="Info" />
       </MenuItem>
-      <MenuItem {...mark("session.rename")} onClick={requestRenameFromMenu}>
+      <MenuItem onClick={requestRenameFromMenu}>
         <ListItemIcon>
           <DriveFileRenameOutline fontSize="medium" />
         </ListItemIcon>
         <ListItemText primary="Rename" />
       </MenuItem>
       <MenuItem
-        {...mark("session.move")}
         onClick={(): void => {
           setMovePicker({ kind: "session", id: menuAnchor.row.id });
           setMenuAnchor(null);
@@ -163,7 +150,6 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
       {parentOf.has(menuAnchor.row.id) && (
         <MenuItem
           data-session-menu-detach
-          {...mark("session.detach")}
           onClick={(): void => {
             const id = menuAnchor.row.id;
             setMenuAnchor(null);
@@ -179,7 +165,6 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
       {!menuHandedOff && !menuAnchor.row.system && !isManagedChild(menuAnchor.row) && (
         <MenuItem
           data-session-new-from
-          {...mark("session.fork")}
           onClick={(): void => {
             const row = menuAnchor.row;
             setMenuAnchor(null);
@@ -195,7 +180,6 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
       )}
       {folderOf.get(menuAnchor.row.id) && (
         <MenuItem
-          {...mark("session.move")}
           onClick={(): void => {
             moveItem({ kind: "session", id: menuAnchor.row.id }, null);
             setMenuAnchor(null);
@@ -207,7 +191,7 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
           <ListItemText primary="Move to Global" secondary="Outside all folders" />
         </MenuItem>
       )}
-      <MenuItem {...mark("session.mute")} onClick={toggleMenuSessionNotifications}>
+      <MenuItem onClick={toggleMenuSessionNotifications}>
         <ListItemIcon>
           {menuSessionMuted ? (
             <NotificationsOutlined fontSize="medium" />
@@ -218,11 +202,7 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
         <ListItemText primary={menuSessionMuted ? "Unmute notifications" : "Mute notifications"} />
       </MenuItem>
       {menuHibernate && (
-        <MenuItem
-          disabled={menuHibernate === "busy"}
-          {...mark("session.hibernate")}
-          onClick={hibernateMenuSession}
-        >
+        <MenuItem disabled={menuHibernate === "busy"} onClick={hibernateMenuSession}>
           <ListItemIcon>
             <BedtimeOutlined fontSize="medium" />
           </ListItemIcon>
@@ -231,9 +211,7 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
             secondary={
               menuHibernate === "busy"
                 ? "Available after the current turn"
-                : joinedSession(row.id)
-                  ? "Free its memory; resumes with your next message"
-                  : "Free its memory; resumes when opened"
+                : "Free its memory; resumes when opened"
             }
           />
         </MenuItem>
@@ -297,7 +275,7 @@ function handleDesktopSessionMenuKeyDown(
   if (event.metaKey || event.altKey || (event.ctrlKey && !motion)) return;
 
   const items = [...event.currentTarget.querySelectorAll<HTMLElement>("[data-session-shortcut]")];
-  const enabled = items.filter((item) => !item.matches(":disabled, [aria-disabled='true']:not([data-service-later])"));
+  const enabled = items.filter((item) => !item.matches(":disabled, [aria-disabled='true']"));
   const current = enabled.indexOf(document.activeElement as HTMLElement);
   const consume = () => {
     event.preventDefault();
@@ -382,7 +360,6 @@ function desktopSessionPrimaryActions(
   move: () => void,
 ): React.ReactNode[] {
   const { menuAnchor, requestRenameFromMenu, menuHandedOff, parentOf, detachChildSession } = props;
-  const mark = (fn: ServiceFunction) => serviceMark(fn, menuAnchor.row.id, menuAnchor.row);
   // parentOf is the live sidebar tree's folded-child relation, not the raw
   // protocol lineage. The row's fold control already presents its expansion.
   const hasChildren = [...parentOf.values()].includes(menuAnchor.row.id);
@@ -403,7 +380,6 @@ function desktopSessionPrimaryActions(
     </DesktopSessionMenuItem>,
     <DesktopSessionMenuItem
       key="rename"
-      {...mark("session.rename")}
       data-session-shortcut="r"
       icon={<DriveFileRenameOutline />}
       onClick={finish(requestRenameFromMenu)}
@@ -412,7 +388,6 @@ function desktopSessionPrimaryActions(
     </DesktopSessionMenuItem>,
     <DesktopSessionMenuItem
       key="move"
-      {...mark("session.move")}
       data-session-shortcut="m"
       icon={<DriveFileMoveOutlined />}
       onClick={finish(move)}
@@ -436,7 +411,6 @@ function desktopSessionPrimaryActions(
     parentOf.has(menuAnchor.row.id) && (
       <DesktopSessionMenuItem
         key="detach"
-        {...mark("session.detach")}
         data-session-shortcut="d"
         data-session-menu-detach
         icon={<NorthEastRounded />}
@@ -448,7 +422,6 @@ function desktopSessionPrimaryActions(
     !menuHandedOff && !menuAnchor.row.system && !isManagedChild(menuAnchor.row) && (
       <DesktopSessionMenuItem
         key="fork"
-        {...mark("session.fork")}
         data-session-shortcut="f"
         data-session-new-from
         icon={<ForkRightOutlined />}
@@ -478,11 +451,9 @@ function desktopSessionLifecycleActions(
     setMenuProjection,
     onRequestReload,
   } = props;
-  const mark = (fn: ServiceFunction) => serviceMark(fn, menuAnchor.row.id, menuAnchor.row);
   return [
     <DesktopSessionMenuItem
       key="reload"
-      {...mark("session.reload")}
       data-session-shortcut="l"
       icon={<RefreshIcon />}
       onClick={finish(() => onRequestReload(menuAnchor.row))}
@@ -491,7 +462,6 @@ function desktopSessionLifecycleActions(
     </DesktopSessionMenuItem>,
     <DesktopSessionMenuItem
       key="notifications"
-      {...mark("session.mute")}
       data-session-shortcut="n"
       icon={menuSessionMuted ? <NotificationsOutlined /> : <NotificationsOffOutlined />}
       onClick={finish(toggleMenuSessionNotifications)}
@@ -501,7 +471,6 @@ function desktopSessionLifecycleActions(
     menuHibernate && (
       <DesktopSessionMenuItem
         key="hibernate"
-        {...mark("session.hibernate")}
         data-session-shortcut="h"
         disabled={menuHibernate === "busy"}
         icon={<BedtimeOutlined />}
@@ -518,7 +487,6 @@ function desktopSessionLifecycleActions(
     ).map((opt) => (
       <DesktopSessionMenuItem
         key={opt.v}
-        {...(opt.v === "explore" ? mark("conversation.pages") : {})}
         data-session-shortcut={opt.shortcut}
         selected={menuProjection === opt.v}
         icon={menuProjection === opt.v ? <CheckIcon /> : opt.icon}
@@ -550,14 +518,13 @@ function DesktopSessionMenuPopup(props: OpenSessionMenuProps) {
     if (rowEl && leader) {
       // Move pick is a leader layer. Let the exclusive-layer observer see
       // the closed menu before arming it, or the router cancels the new layer.
-      // The observer runs in the next frame, after a callback asked for here.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
         if (rowEl.isConnected) {
           rowEl.dispatchEvent(
             new CustomEvent("cowboy:desktop-session-move", { bubbles: true, cancelable: true }),
           );
         }
-      }));
+      });
     } else {
       setMovePicker({ kind: "session", id: menuAnchor.row.id });
     }
@@ -619,7 +586,6 @@ function DesktopSessionMenuPopup(props: OpenSessionMenuProps) {
         {desktopSessionLifecycleActions(props, finish)}
         <Divider />
         <DesktopSessionMenuItem
-          {...serviceMark("session.trash", menuAnchor.row.id, menuAnchor.row)}
           data-session-shortcut="x"
           icon={<DeleteOutline />}
           onClick={finish(() => onRequestDelete(menuAnchor.row))}

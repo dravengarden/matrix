@@ -1,4 +1,3 @@
-import { heldReason } from "../service/serviceFunctions";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Compress, Stop, Tune, VerticalAlignBottom } from "@mui/icons-material";
 import {
@@ -466,7 +465,7 @@ function useSessionControlsModel({ sessionId, status }: { sessionId: string; sta
     });
   }, [configOptions, optionPresentations, session?.provider]);
   const showSkeleton =
-    !dead && options.length === 0 && !heldReason("composer.model", sessionId, session) && (status === "starting" || status === "running");
+    !dead && options.length === 0 && (status === "starting" || status === "running");
   const compactAction = useMemo(
     () =>
       resolveSessionAction(
@@ -475,13 +474,11 @@ function useSessionControlsModel({ sessionId, status }: { sessionId: string; sta
         timelineState.availableCommands,
         session?.provider_version,
         session?.provider_generation_digest,
-        session?.next_compact,
       ),
     [
       session?.provider,
       session?.provider_version,
       session?.provider_generation_digest,
-      session?.next_compact,
       timelineState.availableCommands,
     ],
   );

@@ -1,5 +1,3 @@
-import { ServiceGate } from "../service/ServiceGate";
-import { serviceMark } from "../service/serviceFunctions";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { Check, ExpandMore } from "@mui/icons-material";
 import {
@@ -299,7 +297,7 @@ export function WorkspaceOptionsSection({
         </ButtonBase>
         <Collapse id={panelId} in={expanded} unmountOnExit>
           <Stack spacing={0.5} sx={{ pt: 0.5 }}>
-            <ServiceGate fn="queue.pause" session={session.id} block><QueueDeliverySettings sessionId={session.id} pauseControl={false} /></ServiceGate>
+            <QueueDeliverySettings sessionId={session.id} pauseControl={false} />
             <Stack
               direction="row"
               alignItems="center"
@@ -314,7 +312,6 @@ export function WorkspaceOptionsSection({
                 </Typography>
               </Box>
               <Switch
-                {...serviceMark("queue.pause", session.id)}
                 edge="end"
                 checked={paused}
                 color="warning"
@@ -345,7 +342,6 @@ export function WorkspaceOptionsSection({
                   </Typography>
                 </Box>
                 <Switch
-                  {...serviceMark("conversation.pages", session.id)}
                   inputProps={{ "aria-label": "Page view" }}
                   checked={pageView}
                   onChange={(_event, checked): void =>

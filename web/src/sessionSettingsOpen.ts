@@ -1,5 +1,3 @@
-import { heldReason } from "./service/serviceFunctions";
-
 export const OPEN_SESSION_SETTINGS_EVENT = "cowboy:open-session-settings";
 export const CLOSE_SESSION_SETTINGS_EVENT = "cowboy:close-session-settings";
 export const SESSION_NEW_FROM_EVENT = "cowboy:session-new-from";
@@ -64,7 +62,6 @@ export function requestNewFrom(
   sessionId: string,
   forkPoint?: ForkPointSelection,
 ): void {
-  if (heldReason("session.fork", sessionId)) return;
   newFromRequests.set(sessionId, { at: Date.now(), forkPoint });
   document.dispatchEvent(
     new CustomEvent(SESSION_NEW_FROM_EVENT, { detail: { sessionId, forkPoint } }),

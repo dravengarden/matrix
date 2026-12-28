@@ -81,7 +81,7 @@ test("project targets do not inherit worktree-only labels", () => {
 });
 
 test("registered project code does not enter the session review sync channel", () => {
-  assertStringIncludes(storeSource, 'return sessionId.startsWith("workspace::") || joinedSession(sessionId);');
+  assertStringIncludes(storeSource, 'if (sessionId.startsWith("workspace::")) {');
   assertStringIncludes(storeSource, "const mutate = mobileReviewMutators[name]");
   assertStringIncludes(storeSource, "const value = mutate(current, args)");
 });

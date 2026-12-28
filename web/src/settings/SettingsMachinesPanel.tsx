@@ -1,6 +1,3 @@
-import { ServiceMachines } from "./ServiceMachines";
-import { ServiceAccounts } from "./ServiceAccounts";
-import { newServiceOnly } from "../service/serviceFunctions";
 import { ChevronRightRounded, DeleteOutline, Refresh as RefreshIcon } from "@mui/icons-material";
 import {
   Alert,
@@ -42,7 +39,6 @@ export function ProvidersContent({
   embedded?: boolean;
   providerIntent?: ProviderSettingsIntent | undefined;
 } = {}): React.JSX.Element {
-  if (newServiceOnly()) return <ServiceAccounts />;
   return (
     <Stack spacing={2}>
       {!embedded && (
@@ -62,11 +58,7 @@ export function ProvidersContent({
   );
 }
 
-export function MachinesContent(props: Parameters<typeof ManagedMachines>[0] = {}) {
-  return newServiceOnly() ? <ServiceMachines /> : <ManagedMachines {...props} />;
-}
-
-function ManagedMachines({
+export function MachinesContent({
   embedded = false,
   showHeading,
   onInspectUpgrades = openUpgradesSettings,

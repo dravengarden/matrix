@@ -84,7 +84,7 @@ export function PermissionOverlay({
   };
   // An elicitation draws its own form and Submit/Decline (or Done/Decline);
   // a tool permission keeps the agent's options.
-  const form = useElicitationForm(sessionId, item.requestId, item.elicitation, respond, item.seq);
+  const form = useElicitationForm(item.requestId, item.elicitation, respond);
   const choices = item.elicitation
     ? form.choices
     : permissionFallbackChoices(item.options, item.invalidElicitation, respond);
@@ -179,8 +179,7 @@ export function PermissionOverlay({
                   elicitation={item.elicitation}
                   values={form.values}
                   setValue={form.setValue}
-                  disabled={response.busy || form.closed}
-                  problem={form.problem}
+                  disabled={response.busy}
                   seenKey={`${sessionId}:${item.seq}:${item.requestId}`}
                 />
               </Box>

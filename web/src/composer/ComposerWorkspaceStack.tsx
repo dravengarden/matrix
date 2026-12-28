@@ -1,4 +1,3 @@
-import { joinedSession } from "../joinedSession";
 import { Box } from "@mui/material";
 import type React from "react";
 import { lazy, Suspense } from "react";
@@ -7,7 +6,6 @@ import { CallApprovalOverlay } from "../CallApprovalOverlay";
 import type { useCallApproval } from "../callApproval";
 import { DelegatedInputsStrip } from "../delegation/DelegatedInputsStrip";
 import { mobileComposerKeyboardGap, mobileComposerStackGap } from "../mobileComposerPrimitives";
-import { JoinedQueue } from "../JoinedQueue";
 import { PendingPanel } from "../PendingPanel";
 import { useRecoverOutgoingQueueEdit } from "../pending/usePendingPanelController";
 import { PermissionOverlay } from "../PermissionOverlay";
@@ -361,7 +359,6 @@ export function ComposerLeadingSlots(props: ComposerLeadingSlotsProps): React.JS
   return (
     <>
       <ComposerStatusAndApprovals {...props} />
-      {!props.desktop && joinedSession(props.sessionId) && <JoinedQueue session={props.sessionId} retained items={props.draftList} />}
       {!props.desktop && <ComposerMobilePending {...props} />}
     </>
   );

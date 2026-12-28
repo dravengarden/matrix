@@ -1,5 +1,3 @@
-import { courseKey, useCourseText } from "../courseDraft";
-import { permissionVerdict } from "../permissionVerdict";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { HelpOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
@@ -24,9 +22,7 @@ import {
 
 export function PermissionCard({
   item,
-  sessionId,
 }: {
-  sessionId: string;
   item: Extract<RenderItem, { kind: "permission" }>;
 }): React.JSX.Element {
   // The timeline keeps only a compact RECORD marker. The decision is taken in
@@ -37,32 +33,23 @@ export function PermissionCard({
   // One line either way: the full request is the card above the Composer (or
   // the Desktop dock), and the tool row above already names it. Repeating a
   // long question here showed the same text three times.
-  const course = useCourseText(courseKey(sessionId, item.requestId + ":" + item.key));
   const question = item.requestKind === "question";
   if (item.resolved) {
+    const rejected = item.chosen?.toLowerCase().startsWith("reject") ?? false;
     return (
       <Stack
         data-transcript-focus-surface="true"
-        direction="column"
+        direction="row"
         spacing={1}
         alignItems="center"
         sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX }}
       >
         <Typography variant="caption" noWrap sx={{ fontStyle: "italic", minWidth: 0 }}>
-          {permissionVerdict(item, sessionId)} ·{" "}
+          {question ? (rejected ? "Declined" : "Answered") : rejected ? "Rejected" : "Allowed"}
+          {!question && item.chosen ? `: ${item.chosen}` : ""} ·{" "}
           {item.subagent ? `${item.subagent}: ` : ""}
           {item.title}
         </Typography>
-        {(item.answer || (item.endedUnanswered && item.questions)) && (
-          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
-            {item.answer || item.questions?.map(([, title]) => title).join("\n")}
-          </Typography>
-        )}
-        {course && (
-          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
-            Follow-up kept on this device. Check delivery before sending again.{"\n"}{course}
-          </Typography>
-        )}
       </Stack>
     );
   }
@@ -107,7 +94,6 @@ export function TurnFailureRecoveryView({
   sessionId,
   status,
   provider,
-  resume,
   onContinue,
 }: {
   itemKey: string;
@@ -115,14 +101,11 @@ export function TurnFailureRecoveryView({
   sessionId: string;
   status: Status;
   provider: string;
-  /** Only a person starts this session again: the bar below has the button. */
-  resume?: string | undefined;
   onContinue?: (sessionId: string, prompt: string) => void;
 }): React.JSX.Element {
   const refusedInput = isRefusedInput(detail);
   const blocked = isBlockedPrompt(detail);
-  const continuable =
-    resume === undefined && !refusedInput && !blocked && canContinueFailedTurn(status);
+  const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);
   useEffect(() => {
     if (reportedTurnFailures.has(itemKey)) return;
     reportedTurnFailures.add(itemKey);
@@ -142,7 +125,7 @@ export function TurnFailureRecoveryView({
           ? BLOCKED_PROMPT_HINT
           : continuable
             ? "The session is still open where it stopped."
-            : (resume ?? "Send a message to continue.")}
+            : "Send a message to continue."}
       </Typography>
       {continuable && (
         <Button

@@ -1,4 +1,3 @@
-import type { ServiceMark } from "./service/serviceFunctions";
 import type { MouseEventHandler, PointerEventHandler, ReactNode, Ref } from "react";
 import { Box, IconButton, Stack, Tooltip } from "@mui/material";
 import { mobileComposerPanelFrameSx } from "./mobileComposerPrimitives";
@@ -252,7 +251,6 @@ export function MobileComposerAccessoryButton({
   disabled = false,
   color = "default",
   preserveEditorFocus = true,
-  ...held
 }: {
   buttonRef?: Ref<HTMLButtonElement> | undefined;
   title: string;
@@ -267,7 +265,7 @@ export function MobileComposerAccessoryButton({
   color?: "default" | "primary" | "warning";
   /** Format actions keep the textarea first-responder. Hide-keyboard must not. */
   preserveEditorFocus?: boolean;
-} & ServiceMark): React.JSX.Element {
+}): React.JSX.Element {
   const buttonSx = {
     width: 44,
     height: 44,
@@ -310,8 +308,7 @@ export function MobileComposerAccessoryButton({
               ref={buttonRef}
               aria-label={title}
               color={color}
-              disabled={disabled && !held["data-service-later"]}
-              {...held}
+              disabled={disabled}
               onPointerDown={(event): void => {
                 if (preserveEditorFocus) event.preventDefault();
                 onPointerDown?.(event);

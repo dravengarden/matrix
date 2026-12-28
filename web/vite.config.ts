@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets } from "./bootAssets";
+import { checkedBootAssets, looseStylesheets, readingAssetPaths } from "./bootAssets";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
 
@@ -121,6 +121,13 @@ export default defineConfig({
     },
     react(),
     {
+      name: "cowboy-loose-stylesheets",
+      apply: "build",
+      transform(code, id) {
+        return id.includes("vite/preload-helper") ? { code: looseStylesheets(code), map: null } : null;
+      },
+    },
+    {
       // The service worker promotes a freshly deployed shell only after the
       // assets it needs to paint are cached (web/public/sw.js). The document
       // names its entry and static preloads, but the app surfaces are lazy
@@ -135,11 +142,12 @@ export default defineConfig({
         order: "post",
         handler(html, ctx): string {
           if (!ctx.bundle || !ctx.filename.endsWith("index.html")) return html;
-          const assets = checkedBootAssets(Object.values(ctx.bundle).filter((output) => output.type === "chunk"));
-          const list = JSON.stringify(assets);
+          const chunks = Object.values(ctx.bundle).filter((output) => output.type === "chunk");
+          const list = (id: string, assets: readonly string[]): string =>
+            `<script type="application/json" id="${id}">${JSON.stringify(assets)}</script>`;
           return html.replace(
             "</head>",
-            `<script type="application/json" id="cowboy-boot-assets">${list}</script></head>`,
+            `${list("cowboy-boot-assets", checkedBootAssets(chunks))}${list("cowboy-reading-assets", readingAssetPaths(chunks))}</head>`,
           );
         },
       },

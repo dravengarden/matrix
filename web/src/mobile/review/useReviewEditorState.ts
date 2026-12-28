@@ -5,7 +5,6 @@ import type { ReviewBufferMode } from "../../review/ownedReviewBuffer";
 import type { ReviewProgress } from "../../review/reviewProgress";
 import { setReviewLanguageCapabilities } from "../../review/reviewSettings";
 import { useRetargetedTouchClickGuard } from "../../useReliableTouchTap";
-import { heldReason } from "../../service/serviceFunctions";
 import type { ReviewTarget, SymbolPoint, SymbolRestoreRequest } from "./DocumentView";
 import type { ReviewTabCloseRequest } from "./ReviewBottomChrome";
 import { useReviewSlotContainers } from "./reviewDocumentSlots";
@@ -214,9 +213,7 @@ export function useReviewSyncedStateEffects(
 ): void {
   const syncedReviewRef = useRef(binding.syncedReview);
   syncedReviewRef.current = binding.syncedReview;
-  const { workspaceIdentity, workspace, syncedReview, currentSession } = binding;
-  const filesHeld = heldReason("session.files", currentSession?.id, currentSession) !== undefined;
-  const changesHeld = heldReason("session.changes", currentSession?.id, currentSession) !== undefined;
+  const { workspaceIdentity, workspace, syncedReview } = binding;
 
   useEffect(() => {
     state.setTabCloseRequest(undefined);
@@ -241,10 +238,9 @@ export function useReviewSyncedStateEffects(
   }, [workspaceIdentity]);
 
   useEffect(() => {
-    const mode = changesHeld ? "files" : filesHeld ? "git" : syncedReview.mode;
-    state.setMode(mode);
-    if (mode === "files") state.setCommitTarget(undefined);
-  }, [changesHeld, filesHeld, syncedReview.mode, workspace?.sessionId]);
+    state.setMode(syncedReview.mode);
+    if (syncedReview.mode === "files") state.setCommitTarget(undefined);
+  }, [syncedReview.mode, workspace?.sessionId]);
 
   useEffect(() => {
     state.setTabs(syncedReview.tabs.map((tab) => ({ kind: "source", ...tab })));

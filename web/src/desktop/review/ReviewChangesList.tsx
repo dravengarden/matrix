@@ -27,7 +27,7 @@ import { DESKTOP_SURFACE_RADIUS } from "../DesktopEmbeddedControl";
 import { ReviewPathText, REVIEW_TRUNCATED_PATH_SX } from "./ReviewPathText";
 import type { CodeChange } from "../../review/codeApi";
 import { reviewEntryKey } from "../../review/diffNavigationModel";
-import { type GitReviewEntry, hiddenChanges } from "../../review/gitReviewModel";
+import type { GitReviewEntry } from "../../review/gitReviewModel";
 import {
   reviewCompareBranches,
   reviewCompareLabel,
@@ -318,7 +318,7 @@ export function ReviewChangesList({
         {changes.error
           ? "Changes could not be read."
           : changes.result
-          ? `${String(done)} / ${String(total)} reviewed${changes.result.truncated ? " · list cut short" : ""}${hiddenChanges(changes.result)}`
+          ? `${String(done)} / ${String(total)} reviewed${changes.result.truncated ? " · list cut short" : ""}`
           : "Reading changes…"}
       </Typography>
       <List

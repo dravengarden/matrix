@@ -1,7 +1,4 @@
 import type { SessionActionOwner } from "../sessionActionWait";
-import { joinedSession } from "../joinedSession";
-import { heldReason } from "../service/serviceFunctions";
-import { manageJoined, manageSession } from "../service/manageSession";
 import { productSessionSignal } from "../productSessionEnd";
 import { readUsage, startUsageRefresh } from "../usageApi";
 import { type MobileReviewState, mobileReviewMutators } from "../mobileReviewState";
@@ -16,7 +13,7 @@ import { mintShortId, SHORT_ID_TIER_S } from "../shortId";
 import { type ArgsOf } from "@cowboy/state-sync";
 import { useEffect } from "react";
 import { EMPTY_MOBILE_REVIEW_STATE, type MobileReviewMutation, type State, type TrashSelection } from "./types";
-import { mobileReviewClients, notify, rt, setState, useStoreSelector, waitForState } from "./state";
+import { mobileReviewClients, rt, setState, useStoreSelector, waitForState } from "./state";
 import { foldersSync, orderSync, registerSync, titleSync, workspaceOrderSync } from "./replica";
 
 export function mobileReviewClient(sessionId: string) {
@@ -49,17 +46,9 @@ function commitMobileReview(sessionId: string): void {
   });
 }
 
-/** A session of the new Matrix keeps its tabs and marks on this page only. */
-function localReview(sessionId: string): boolean {
-  return sessionId.startsWith("workspace::") || joinedSession(sessionId);
-}
-export function reviewStateReady(state: Pick<State, "mobileReviewReady">, sessionId: string): boolean {
-  return joinedSession(sessionId) || state.mobileReviewReady.has(sessionId);
-}
-
 export function useMobileReviewState(sessionId: string | undefined): MobileReviewState {
   useEffect(() => {
-    if (sessionId && !localReview(sessionId) && !rt.productSessionAbandoned) mobileReviewClient(sessionId);
+    if (sessionId && !sessionId.startsWith("workspace::") && !rt.productSessionAbandoned) mobileReviewClient(sessionId);
   }, [sessionId]);
   return useStoreSelector((snapshot) =>
     sessionId
@@ -77,7 +66,7 @@ export function mutateMobileReview<K extends MobileReviewMutation>(
   // sessions. Their tabs and navigation remain local to the mounted Review
   // surface; sending them through the session sync channel produces an
   // `unknown mobile review session` warning and can never persist server-side.
-  if (localReview(sessionId)) {
+  if (sessionId.startsWith("workspace::")) {
     const current = rt.state.mobileReviewStates[sessionId] ?? EMPTY_MOBILE_REVIEW_STATE;
     // `name` and `args` are linked by K at this public boundary. TypeScript
     // widens an indexed generic function to the intersection of every argument
@@ -195,9 +184,7 @@ export async function stopAndTrashSession(sessionId: string, owner?: SessionActi
 
 /** Move sessions and folders to Trash. Rejects with the Controller's reason
  *  (for example a working session) and leaves everything in place. */
-export async function trashItems(all: TrashSelection, owner?: SessionActionOwner): Promise<void> {
-  const items = { ...all, sessions: await manageJoined(all.sessions ?? [], "trash") };
-  if (items.sessions.length === 0 && !items.folders?.length) return;
+export function trashItems(items: TrashSelection, owner?: SessionActionOwner): Promise<void> {
   return trashCommand(
     "trash_items",
     items,
@@ -209,9 +196,7 @@ export async function trashItems(all: TrashSelection, owner?: SessionActionOwner
   );
 }
 
-export async function restoreItems(all: TrashSelection): Promise<void> {
-  const items = { ...all, sessions: await manageJoined(all.sessions ?? [], "restore") };
-  if (items.sessions.length === 0 && !items.folders?.length) return;
+export function restoreItems(items: TrashSelection): Promise<void> {
   return trashCommand(
     "restore_items",
     items,
@@ -301,10 +286,9 @@ export function placeSessions(sessionIds: readonly string[], folder: string | nu
   foldersSync.mutate("place", { session_ids: [...sessionIds], folder });
 }
 
-/** Delete a folder; its subfolders and sessions move to its parent, or to the
- *  top level as the new Matrix does it. */
-export function removeSessionFolder(id: string, top = false): void {
-  foldersSync.mutate("remove", { id, ...(top ? { top } : {}) });
+/** Delete a folder; its subfolders and sessions move to its parent. */
+export function removeSessionFolder(id: string): void {
+  foldersSync.mutate("remove", { id });
 }
 
 /** One bound folder per project label that has none yet: an unbound folder
@@ -323,18 +307,12 @@ export function organizeSessionsByProject(): number {
 export function renameSession(sessionId: string, title: string): void {
   const trimmed = title.trim();
   if (trimmed === "") return;
-  if (joinedSession(sessionId)) {
-    if (heldReason("session.rename", sessionId)) return;
-    void manageSession(sessionId, { kind: "rename", title: trimmed }).catch((error: unknown) => notify(error instanceof Error ? error.message : String(error)));
-    return;
-  }
   titleSync.mutate("rename", { session_id: sessionId, title: trimmed });
 }
 
 export function renameSessionAcknowledged(sessionId: string, title: string): Promise<void> {
   const trimmed = title.trim();
   if (!trimmed) return Promise.reject(new Error("Title cannot be empty"));
-  if (joinedSession(sessionId)) return manageSession(sessionId, { kind: "rename", title: trimmed });
   return titleSync.mutateAcknowledged("rename", { session_id: sessionId, title: trimmed });
 }
 

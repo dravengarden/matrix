@@ -24,7 +24,7 @@ export function createAuthoredSendGate(dependencies: AuthoredSendDependencies) {
         ids.includes(message.id)
       );
     },
-    async prepare(sessionId: string, sourceCmid?: string, deciding?: (waiting: boolean) => void): Promise<void> {
+    async prepare(sessionId: string, sourceCmid?: string): Promise<void> {
       await dependencies.hydrate(sessionId);
       for (;;) {
         const older = dependencies.pending(sessionId).filter((message) =>
@@ -33,12 +33,7 @@ export function createAuthoredSendGate(dependencies: AuthoredSendDependencies) {
             (message.id !== sourceCmid && message.sourceCmid !== sourceCmid))
         ).map((message) => message.id);
         if (older.length === 0) return;
-        deciding?.(true);
-        try {
-          await decide(sessionId, older);
-        } finally {
-          deciding?.(false);
-        }
+        await decide(sessionId, older);
         // A decision or late receipt can change the outbox while we wait.
         // Recheck before allowing the caller to consume its source.
       }

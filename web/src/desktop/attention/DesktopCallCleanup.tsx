@@ -3,7 +3,6 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { Box, Checkbox, FormControlLabel, Stack } from "@mui/material";
 import type { ManagedCallSummary } from "../../managedCalls";
 import { ConfirmSheet } from "../../Sheet";
-import { ServiceGate } from "../../service/ServiceGate";
 import { ChromeAction, Text, uiSize } from "../../ui";
 import { useDesktopCallCleanupController } from "./useDesktopCallCleanupController";
 
@@ -17,11 +16,7 @@ export function DesktopCallCleanup({
   onChange: () => void;
 }) {
   const controller = useDesktopCallCleanupController(parent, calls, onChange);
-  return (
-    <ServiceGate fn="call.clear" session={parent}>
-      <DesktopCallCleanupView controller={controller} />
-    </ServiceGate>
-  );
+  return <DesktopCallCleanupView controller={controller} />;
 }
 
 export function DesktopCallCleanupView({

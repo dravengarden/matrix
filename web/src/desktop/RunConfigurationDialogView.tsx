@@ -124,9 +124,6 @@ export interface RunConfigurationDialogViewProps {
   onActivePaneChange?: (pane: RunConfigPaneId) => void;
   panelRef?: RefObject<HTMLDivElement | null>;
   onEditConfig: (id: string, value: string | boolean) => void;
-  /** Keeps an option in place and holds it while the service does not offer it. */
-  optionHeld?: ((option: ConfigOption) => boolean) | undefined;
-  optionGate?: ((option: ConfigOption, control: ReactNode) => ReactNode) | undefined;
   onApply: () => void;
   onDiscard: () => void;
   agentHeader?: ReactNode;
@@ -144,7 +141,6 @@ export interface RunConfigurationDialogViewProps {
   onReplace?: (() => void) | undefined;
   replaceDisabled?: boolean | undefined;
   forkOnly?: boolean | undefined;
-  serviceSession?: string | undefined;
 }
 
 function focusedRunConfigPane(target: EventTarget): RunConfigPaneId | undefined {
@@ -173,8 +169,6 @@ function RunConfigAgentPane({
     applying = false,
     agentHeader,
     onEditConfig,
-    optionGate = (_option, control) => control,
-    optionHeld = () => false,
   } = props;
   return (
     <RunConfigPane
@@ -197,7 +191,7 @@ function RunConfigAgentPane({
           onChange={onEditConfig}
         />
       )}
-      {draftOptions.map((option) => optionGate(option, (
+      {draftOptions.map((option) => (
         <ConfigOptionControl
           key={option.id}
           option={option}
@@ -206,10 +200,10 @@ function RunConfigAgentPane({
           savedName={savedNames.get(option.id)}
           onChange={onEditConfig}
           disabled={
-            applying || optionHeld(option) || providerConfigOptionDisabled(status, optionPresentations.get(option.id))
+            applying || providerConfigOptionDisabled(status, optionPresentations.get(option.id))
           }
         />
-      )))}
+      ))}
     </RunConfigPane>
   );
 }
@@ -247,7 +241,6 @@ export function RunConfigurationDialogView(
     replaceOpen, contextFooter,
     replaceDisabled = false,
     forkOnly = false,
-    serviceSession,
   } = props;
   const [internalPane, setInternalPane] = useState<RunConfigPaneId>("agent");
   const [replaceShortcutActive, setReplaceShortcutActive] = useState(true);
@@ -284,7 +277,6 @@ export function RunConfigurationDialogView(
       replaceDisabled={replaceDisabled}
       replaceShortcutActive={replaceShortcutActive}
       forkOnly={forkOnly}
-      serviceSession={serviceSession}
       shortcutGroups={runConfigShortcutGroups({
         presets: recommendedPresets.length,
         direct: directConfigShortcuts,

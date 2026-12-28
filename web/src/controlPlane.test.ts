@@ -36,5 +36,4 @@ test("workspace binding falls back after the selected session disappears", () =>
   const sessions = [session("first", "/work/first")];
   assertEquals(resolveWorkspaceBinding(sessions, "deleted")?.sessionId, "first");
   assertEquals(resolveWorkspaceBinding([], "deleted"), null);
-  assertEquals(resolveWorkspaceBinding(sessions, "n-deleted"), null);
 });

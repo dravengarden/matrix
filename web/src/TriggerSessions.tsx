@@ -3,7 +3,6 @@
 // exposing live status, placement, account, outcome, context usage, bulk
 // cleanup, Session Info, Move to Trash, and one-click Take Over.
 
-import { serviceMark } from "./service/serviceFunctions";
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
 import {
   BoltOutlined,
@@ -451,7 +450,6 @@ function TriggerHeader({
     <ReliableListItemButton
       data-desktop-item={TRIGGERS_ROOT_KEY}
       data-session-triggers-root
-      {...serviceMark("settings.automations")}
       aria-expanded={open}
       onActivate={onToggle}
       sx={[rowSx(0) as object, { mt: 0.5, borderTop: 1, borderColor: "divider" }]}

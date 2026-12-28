@@ -1,4 +1,3 @@
-import { joinedSession } from "../joinedSession";
 import { useCallback, useRef } from "react";
 import type { RenderItem } from "../derive";
 import type { PinnedDocHost } from "./hostContext";
@@ -15,9 +14,7 @@ export function usePinMessageAction(
   const messageId =
     item.role === "assistant" &&
     item.chunks.some((chunk) => chunk.type === "text" && chunk.text.trim())
-      ? joinedSession(sessionId)
-        ? `reply-${item.key}-${item.lastSeq}`
-        : item.messageId
+      ? item.messageId
       : undefined;
   const pin = useCallback(() => {
     if (!host || !messageId || disabled || busy.current || desktopCompositionActive()) return;

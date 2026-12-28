@@ -1,4 +1,3 @@
-import type { ServiceRow } from "./service/serviceRow";
 import type { AgentBinding } from "./api/agents";
 // Wire protocol — mirrors src/core.rs (Outbound/Envelope/Event) and the
 // inbound commands parsed in components/server/src/server.rs. The ACP pass-through `update`
@@ -230,7 +229,7 @@ export type BtwEventPayload =
   | { kind: "cancelled" }
   | { kind: "error"; message: string };
 
-export interface SessionMeta extends AgentBinding, ServiceRow {
+export interface SessionMeta extends AgentBinding {
   /** Absent without negotiation. False support marks remote execution as unavailable. */
   btw?: BtwCapabilities;
   created_at_ms?: number;
@@ -428,8 +427,6 @@ export interface PlanEntry {
 export interface AvailableCommand {
   name: string;
   description: string;
-  /** Why it is listed but cannot be chosen. */
-  held?: string;
 }
 
 export interface PermissionOption {
@@ -449,7 +446,6 @@ export type Event =
     }
   | {
       kind: "permission_resolved";
-      answer?: string;
       request_id: string;
       option_id: string | null;
     }
@@ -502,12 +498,6 @@ export type WireDeliveryOrigin =
   | { kind: "cowboy"; source: string };
 
 export interface WireQueued {
-  /** Reason supplied by the joined history for a kept prompt. */
-  kept_reason?: string;
-  /** Why the new Matrix keeps this waiting prompt back. */
-  wait_reason?: string;
-  /** A draft of the new Matrix as this device shows it. */
-  revision?: number;
   id: string;
   text: string;
   content: ContentBlock[];
@@ -552,7 +542,7 @@ export type Outbound =
   | { type: "btw_event"; session_id: string; request_id: string; conversation_id: string; event: BtwEventPayload }
   | { type: "auth_session"; session: unknown }
   | { type: "client_capacity"; capacity: ClientCapacity }
-  | { type: "sessions"; sessions: SessionMeta[]; /** Rows of `n-` sessions come from this device, not from their service. */ partial?: boolean }
+  | { type: "sessions"; sessions: SessionMeta[] }
   | { type: "session_updated"; session: SessionMeta }
   | { type: "session_removed"; session_id: string }
   | { type: "session_tasks_updated"; session_id: string; controller_boot_epoch: string; controller_watermark_seq: number }
@@ -735,8 +725,6 @@ export type Inbound =
   | {
       type: "add_draft";
       session_id: string;
-      /** The text of a prompt the new Matrix did not confirm. It is no draft there. */
-      kept_reason?: string;
       text?: string;
       content?: ContentBlock[];
       cmid?: string;

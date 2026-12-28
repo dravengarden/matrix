@@ -1,6 +1,4 @@
 import { agentProvider, useAgentChoice } from "./agents/useAgents";
-import { ServiceGate } from "./service/ServiceGate";
-import { heldReason } from "./service/serviceFunctions";
 import { Action, ChromeAction, Text, uiSize } from "./ui";
 import { ArrowBack } from "@mui/icons-material";
 import { ContextNotice } from "./desktop/runConfig/NewSessionFormFields";
@@ -94,18 +92,6 @@ export function SessionContextSettings({
     if (open) void reload();
   }, [reload, session.status]);
   const stagedAgent = Boolean(data?.next_agent) && data?.revision !== data?.applied_revision;
-  const links = data && (
-    <ServiceGate fn="session.context" session={session.id} block>
-      <LinkedSessions
-        session={session}
-        context={data}
-        draft={draft}
-        onDraft={setDraft}
-        onSettled={reload}
-        inline={inlineLinks}
-      />
-    </ServiceGate>
-  );
   return (
     <Box data-session-context sx={{ minWidth: 0, pb: inlineLinks ? 0 : open ? 2 : 0 }}>
       {provenance && <SessionProvenance sessionId={session.id} />}
@@ -135,7 +121,15 @@ export function SessionContextSettings({
         {data && !handedOff && (
           <>
             <ContextDelivery session={session} context={data} onResolved={onSaved} compact={inlineLinks} />
-            {!inlineLinks && links}
+            {!inlineLinks && (
+              <LinkedSessions
+                session={session}
+                context={data}
+                draft={draft}
+                onDraft={setDraft}
+                onSettled={reload}
+              />
+            )}
           </>
         )}
         <Box ref={actions} data-session-new-from-section>
@@ -188,7 +182,16 @@ export function SessionContextSettings({
               onRestart={() => setFormGeneration((value) => value + 1)}
             />
           )}
-          {inlineLinks && !handedOff && links}
+          {data && inlineLinks && !handedOff && (
+            <LinkedSessions
+              session={session}
+              context={data}
+              draft={draft}
+              onDraft={setDraft}
+              onSettled={reload}
+              inline
+            />
+          )}
         </Box>
       </Stack>
     </Box>
@@ -358,8 +361,6 @@ function NewSessionForm({
   const { liveOptions, machines, queued } = useSessionContextSettingsStore(session.id);
   const execution = sessionExecution(session);
   const choice = useAgentChoice(true, snapshot.staged_agent?.id ?? snapshot.next_agent?.agent_id, session.id, true, { session, liveOptions, staged: snapshot.staged_agent?.overrides ?? snapshot.next_agent?.overrides });
-  // The new Matrix copies the source as it is, whatever these fields show.
-  const kept = heldReason("session.forkTarget", session.id) !== undefined;
   const defaults = {
     project: snapshot.next_agent?.cwd || session.workspace_id || null,
     machine: snapshot.next_agent?.machine_id || execution.machineId || null,
@@ -433,23 +434,16 @@ function NewSessionForm({
   const sameHome =
     nextAgent.cwd === (session.workspace_id || "") &&
     nextAgent.machine_id === (execution.machineId || null);
-  const targetMachine = machines.find(
-    (machine) => machine.id === (kept ? session.machine_id : nextAgent.machine_id),
-  );
-  const copiesWorktree = (kept || sameHome) && Boolean(targetMachine?.capabilities?.native_fork);
+  const targetMachine = machines.find((machine) => machine.id === nextAgent.machine_id);
+  const copiesWorktree = sameHome && Boolean(targetMachine?.capabilities?.native_fork);
   const supportsWorkspaceMode =
     copiesWorktree && Boolean(targetMachine?.capabilities?.fork_workspace_mode);
   // A fork stays in this session's project and Machines.
-  const samePlacement = kept ||
+  const samePlacement =
     sameHome && (nextAgent.runtime_machine_id || session.machine_id) === session.machine_id;
   const submittedRunning = observed.injection_pending === true && session.status === "busy";
   const replaceWaits = submittedRunning;
-  const allPoints = useSessionForkPoints(session, initialForkPoint);
-  // Only the named answers of a worker can be found again in its own copy, and
-  // not those of a command, which it may have answered itself.
-  const forkPoints = kept
-    ? { ...allPoints, turns: allPoints.turns.filter((turn) => turn.messageId && !turn.promptPreview.startsWith("/")) }
-    : allPoints;
+  const forkPoints = useSessionForkPoints(session, initialForkPoint);
   const selectedTurn = allowFork && samePlacement ? forkPoints.selectedTurn : null;
   const { forkMode, sourceBusy, waitForTurn, forkWaits, executeFork } =
     useSettingsForkPlan({
@@ -457,17 +451,13 @@ function NewSessionForm({
       machines,
       supportsWorkspaceMode,
       sourceAccount,
-      ...(kept
-        ? { provider: session.provider, account: sourceAccount, preset: "", inheritSettings: true }
-        : {
-            provider,
-            agentId: choice.selection?.agent_id,
-            agentOverrides: choice.selection?.overrides,
-            account,
-            preset,
-            inheritSettings,
-          }),
-      overrides: choice.legacy && !kept ? overrideState.submitted : {},
+      provider,
+      agentId: choice.selection?.agent_id,
+      agentOverrides: choice.selection?.overrides,
+      account,
+      preset,
+      inheritSettings,
+      overrides: choice.legacy ? overrideState.submitted : {},
       copyUncommitted,
       queued,
       selectedTurn,
@@ -506,9 +496,8 @@ function NewSessionForm({
       onContinued();
     }, "Could not save context");
   const forkWork = () => run(executeFork, "Fork failed");
-  const canReplace = !kept && !forkOnly && !selectedTurn && !locked && ready && !full && !replaceWaits;
-  const canFork = allowFork && !locked && samePlacement && !forkWaits &&
-    (kept ? forkMode === "fork" : ready);
+  const canReplace = !forkOnly && !selectedTurn && !locked && ready && !full && !replaceWaits;
+  const canFork = allowFork && !locked && ready && samePlacement && !forkWaits;
   const feedback = buildNewSessionActionFeedback({
     targetLabel: choice.agent?.name ?? placement.installation?.label ?? provider,
     queued, forkOnly, allowFork, canReplace, canFork, samePlacement, forkMode, submittedRunning,
@@ -519,9 +508,7 @@ function NewSessionForm({
   const actions = (
     <NewSessionActions
       {...{ desktop, compact, forkOnly, allowFork, canReplace, canFork, busy, ...feedback }}
-      {...(kept ? { replaceReason: undefined } : {})}
       emphasizeFork={selectedTurn !== null}
-      replaceSession={session.id}
       onReplace={continueWork}
       onFork={forkWork}
     />
@@ -548,7 +535,6 @@ function NewSessionForm({
       onTouched={() => { touched.current = true; }}
       fields={{
         choice,
-        keptBy: kept ? session.id : undefined,
         compact,
         desktop,
         placement,

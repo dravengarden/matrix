@@ -1,5 +1,3 @@
-import {joinedSession} from "../joinedSession";
-import {pinReply, readPin, sessionPins, unpin} from "./messagePins";
 import { apiFetch, apiFetchJson } from "./httpClient";
 import type { SpecFileSnapshot, SpecState } from "./specReviewApi";
 
@@ -329,7 +327,6 @@ function json(method: "POST" | "PATCH", body: CreatePinnedDoc | PatchPinnedDoc):
 }
 
 export function fetchSessionPinnedDocs(sessionId: string, signal?: AbortSignal) {
-  if(joinedSession(sessionId)) return sessionPins(sessionId,signal);
   return request<SessionPinnedDocs>(sessionUrl(sessionId), { signal: signal ?? null }).then(
     checkedList,
   );
@@ -343,7 +340,6 @@ export function fetchPinnedDocs(includeTrashed = false, signal?: AbortSignal) {
 }
 
 export function createPinnedDoc(sessionId: string, body: CreatePinnedDoc, signal?: AbortSignal) {
-  if(joinedSession(sessionId)) return pinReply(sessionId,body,signal);
   return request<PinnedDocDetail>(sessionUrl(sessionId), {
     ...json("POST", body),
     signal: signal ?? null,
@@ -356,14 +352,12 @@ export function createPinnedDoc(sessionId: string, body: CreatePinnedDoc, signal
 }
 
 export function fetchPinnedDoc(id: string, signal?: AbortSignal) {
-  if(id.startsWith("n-pin-")) return readPin(id,signal);
   return request<PinnedDocDetail>(docUrl(id), { signal: signal ?? null }).then((detail) =>
     checkedIdentity(checkedDetail(detail), id),
   );
 }
 
 export function reloadPinnedDoc(id: string, signal?: AbortSignal) {
-  if(id.startsWith("n-pin-")) return readPin(id,signal);
   return request<PinnedDocDetail>(docUrl(id) + "/reload", {
     method: "POST",
     signal: signal ?? null,
@@ -371,7 +365,6 @@ export function reloadPinnedDoc(id: string, signal?: AbortSignal) {
 }
 
 export function patchPinnedDoc(id: string, body: PatchPinnedDoc, signal?: AbortSignal) {
-  if(id.startsWith("n-pin-")) return body.status==="unpinned" ? unpin(id,signal) : Promise.reject(new Error("Only unpin is available."));
   return request<SessionPinnedDoc>(docUrl(id), {
     ...json("PATCH", body),
     signal: signal ?? null,
@@ -383,7 +376,6 @@ export function patchPinnedDoc(id: string, body: PatchPinnedDoc, signal?: AbortS
 }
 
 export function deletePinnedDoc(id: string, signal?: AbortSignal) {
-  if(id.startsWith("n-pin-")) return unpin(id,signal).then(()=>{});
   return request<void>(docUrl(id), { method: "DELETE", signal: signal ?? null });
 }
 

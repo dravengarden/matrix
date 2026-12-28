@@ -51,13 +51,7 @@ export function useDeferredSidebarOrder(
   const [, retry] = useState(0);
   const heldRef = useRef(held);
   heldRef.current = held;
-  // Back from the background the list is hours old, and nobody has read it yet:
-  // it may change under an open drawer until it is touched.
-  const unread = useRef(false);
-  const engaged = () => {
-    const { pressed, scrolling, hovered, focused } = interaction.current;
-    return pressed || scrolling || (!unread.current && (heldRef.current || hovered || focused));
-  };
+  const engaged = () => heldRef.current || Object.values(interaction.current).some(Boolean);
   // Every session listed when the order was last canonical. One that is not in
   // here was created elsewhere; unfolding or filing a known one is this user's.
   const known = useRef(sessions);
@@ -110,13 +104,7 @@ export function useDeferredSidebarOrder(
       interaction.current.hovered = false;
       release();
     };
-    const back = () => {
-      if (document.visibilityState !== "visible") return;
-      unread.current = true;
-      release();
-    };
     const down = () => {
-      unread.current = false;
       interaction.current.pressed = true;
     };
     const up = () => {
@@ -126,7 +114,6 @@ export function useDeferredSidebarOrder(
       frame = requestAnimationFrame(release);
     };
     const scroll = () => {
-      unread.current = false;
       interaction.current.scrolling = true;
       clearTimeout(timer);
       timer = setTimeout(() => {
@@ -152,7 +139,6 @@ export function useDeferredSidebarOrder(
     list.addEventListener("scroll", scroll, { passive: true });
     list.addEventListener("focusin", focus);
     list.addEventListener("focusout", blur);
-    document.addEventListener("visibilitychange", back);
     return () => {
       clearTimeout(timer);
       cancelAnimationFrame(frame);
@@ -165,7 +151,6 @@ export function useDeferredSidebarOrder(
       list.removeEventListener("scroll", scroll);
       list.removeEventListener("focusin", focus);
       list.removeEventListener("focusout", blur);
-      document.removeEventListener("visibilitychange", back);
     };
   }, [listRef]);
   return {

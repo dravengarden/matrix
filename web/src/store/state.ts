@@ -70,7 +70,6 @@ export const rt = {
   mobileReviewReady: new Set(),
   deletingSessionIds: new Set(),
   sessionsSource: "none",
-  joinedList: "pending",
   transcriptSources: new Map(),
 }) as State,
   presentedState: undefined as unknown as State,
@@ -604,7 +603,6 @@ export const queuePreviews = new Map<string, Map<string, {
   project: (value: QValue) => QValue;
   row?: QueuedMessage;
   admitted: boolean;
-  deciding?: boolean;
 }>>();
 
 // --- Delivery stall watchdogs ----------------------------------------------

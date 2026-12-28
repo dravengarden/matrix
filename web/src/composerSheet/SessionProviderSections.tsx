@@ -1,4 +1,3 @@
-import { heldReason } from "../service/serviceFunctions";
 import { ExpandMore, Refresh } from "@mui/icons-material";
 import {
   Box,
@@ -153,7 +152,7 @@ export function SessionProviderSection({
 }): React.JSX.Element {
   return <>
     <SessionAccountDetails session={session} />
-    {!heldReason("session.signIn", session.id) && (!session.provider_account_id || session.provider_account_id === "default") &&
+    {(!session.provider_account_id || session.provider_account_id === "default") &&
       <ServiceSessionProviderSection session={session} />}
   </>;
 }

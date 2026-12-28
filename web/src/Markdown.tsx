@@ -1,17 +1,18 @@
 // Lazy wrapper around `./MarkdownImpl`. Splits the markdown parser +
 // syntax-highlighter into their own chunks (see vite.config.ts), so the
 // initial page load stays small on mobile. The Suspense fallback shows the
-// raw markdown text in a monospace pre so streaming still feels live during
-// the (one-time) chunk fetch.
+// raw markdown text in the reading font, so the conversation can be read
+// while the chunks are on their way.
 
 import { Component, type ErrorInfo, lazy, memo, type ReactNode, Suspense } from "react";
 import { Box } from "@mui/material";
-import { glyphSize } from "./surface/desktopSize";
+import { readingParts } from "./readingParts";
 
-const MarkdownImpl = lazy(() => import("./MarkdownImpl"));
+const parts = readingParts();
+const MarkdownImpl = lazy(() => parts.then(() => import("./MarkdownImpl")));
 
 class MarkdownBoundary extends Component<
-  { children: ReactNode; text: string; invert: boolean },
+  { children: ReactNode; text: string },
   { failed: boolean }
 > {
   override state = { failed: false };
@@ -24,28 +25,23 @@ class MarkdownBoundary extends Component<
     console.warn("Markdown rendering fell back to source", error, info.componentStack);
   }
 
-  override componentDidUpdate(previous: Readonly<{ children: ReactNode; text: string; invert: boolean }>): void {
+  override componentDidUpdate(previous: Readonly<{ children: ReactNode; text: string }>): void {
     if (this.state.failed && previous.text !== this.props.text) this.setState({ failed: false });
   }
 
   override render(): ReactNode {
     if (!this.state.failed) return this.props.children;
-    return <MarkdownSourceFallback text={this.props.text} invert={this.props.invert} />;
+    return <MarkdownSourceFallback text={this.props.text} />;
   }
 }
 
-function MarkdownSourceFallback({ text, invert }: { text: string; invert: boolean }): React.JSX.Element {
+function MarkdownSourceFallback({ text }: { text: string }): React.JSX.Element {
   return (
     <Box
-      component="pre"
       data-markdown-fallback
       sx={{
-        m: 0,
-        fontFamily: "ui-monospace, SFMono-Regular, Menlo, monospace",
-        fontSize: glyphSize(14),
         whiteSpace: "pre-wrap",
         overflowWrap: "anywhere",
-        opacity: invert ? 1 : 0.85,
       }}
     >
       {text}
@@ -82,8 +78,8 @@ export const Markdown = memo(function Markdown({
   onLinkClick?: (href: string, event: React.MouseEvent) => boolean;
 }): React.JSX.Element {
   return (
-    <MarkdownBoundary text={text} invert={invert}>
-      <Suspense fallback={<MarkdownSourceFallback text={text} invert={invert} />}>
+    <MarkdownBoundary text={text}>
+      <Suspense fallback={<MarkdownSourceFallback text={text} />}>
         <MarkdownImpl
           text={text}
           invert={invert}

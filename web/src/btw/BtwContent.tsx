@@ -1,4 +1,3 @@
-import { joinedSession } from "../joinedSession";
 import {
   CallSplitOutlined,
   ContentCopyOutlined,
@@ -141,7 +140,7 @@ function AnswerActions({
   );
 }
 
-function BtwEmpty({ id }: { id: string }) {
+function BtwEmpty() {
   return (
     <Stack
       data-btw-empty=""
@@ -150,9 +149,7 @@ function BtwEmpty({ id }: { id: string }) {
       <QuestionAnswerOutlined aria-hidden sx={{ fontSize: "1.75rem", color: "text.secondary" }} />
       <Typography sx={{ fontWeight: 600, fontSize: "1em" }}>Ask about this session</Typography>
       <Typography color="text.secondary" sx={{ fontSize: "0.875em", maxWidth: "18rem" }}>
-        {joinedSession(id)
-          ? "The service saves this exchange separately. Clearing the panel hides it on this device."
-          : "The agent keeps working. Questions and answers are not saved."}
+        The agent keeps working. Questions and answers are not saved.
       </Typography>
     </Stack>
   );
@@ -208,7 +205,7 @@ export function BtwBody({
         follow.current = node.scrollHeight - node.scrollTop - node.clientHeight < 24;
       }}
     >
-      {supported && empty && <BtwEmpty id={id} />}
+      {supported && empty && <BtwEmpty />}
       {state.exchanges.map(({ question, answer }, index) => (
         <Stack key={index} sx={{ gap: "inherit" }}>
           <Question text={question} />

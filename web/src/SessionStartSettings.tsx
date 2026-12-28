@@ -13,8 +13,6 @@ import {
 import { ExpandMore } from "@mui/icons-material";
 import { SessionToolsSection } from "./AgentToolsPanel";
 import { SessionContextSettings } from "./SessionContextSettings";
-import { heldOption, OptionGate } from "./service/OptionGate";
-import { ServiceGate } from "./service/ServiceGate";
 import { desktopSize } from "./surface/desktopSize";
 import { useNetworkActionState } from "./NetworkActionFeedback";
 import { isManagedChild } from "./managedCalls";
@@ -183,7 +181,7 @@ export function SessionStartSettings(
   const waiting = !session || !connected || action.pending;
   const dimmed = !session || !connected || action.progress;
   const optionDisabled = (option: ConfigOption): boolean =>
-    !session || heldOption(sessionId, session, option) !== undefined || providerConfigOptionDisabled(session.status, presentations.get(option.id));
+    !session || providerConfigOptionDisabled(session.status, presentations.get(option.id));
   const presetDisabled = (preset: (typeof presets)[number]): boolean =>
     isPresetDisabled(preset, options, optionDisabled);
   const renderOption = (
@@ -345,7 +343,7 @@ export function SessionStartSettings(
             </Select>
           </FormControl>
         )}
-        {core.map((option) => <OptionGate key={option.id} session={sessionId} option={option}>{renderOption(option, true)}</OptionGate>)}
+        {core.map((option) => renderOption(option, true))}
       </Box>
       <StartStatus connected={connected} saving={action.progress} />
       <Box
@@ -388,25 +386,19 @@ export function SessionStartSettings(
               gap: 1.5,
             }}
           >
-            {advanced.map((option) => <OptionGate key={option.id} session={sessionId} option={option}>{renderOption(option, false)}</OptionGate>)}
+            {advanced.map((option) => renderOption(option, false))}
           </Box>
         )}
       </Box>
       <Box id={`${id}-tools`} hidden={!showTools}>
         {showTools && session && (
-          <ServiceGate fn="session.tools" session={sessionId} block>
-            <SessionToolsSection sessionId={sessionId} disabled={!connected} />
-          </ServiceGate>
+          <SessionToolsSection sessionId={sessionId} disabled={!connected} />
         )}
       </Box>
       {
         /* The empty conversation above already shows the handoff. */
       }
-      {session && (
-        <ServiceGate fn="session.context" session={sessionId} block>
-          <SessionContextSettings session={session} provenance={false} allowFork={false} />
-        </ServiceGate>
-      )}
+      {session && <SessionContextSettings session={session} provenance={false} allowFork={false} />}
     </Box>
   );
 }

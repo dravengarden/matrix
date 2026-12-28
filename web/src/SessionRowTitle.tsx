@@ -1,5 +1,3 @@
-import { unavailableLabel } from "./joinedSession";
-import { heldMark, heldReason } from "./service/serviceFunctions";
 import { RenameLabel, renameSlot, renameSlotSx, sidebarRenameSlot } from "./rename/renameSlots";
 import { createContext, type ReactNode, useContext } from "react";
 import {
@@ -403,7 +401,6 @@ export function DesktopSessionRowTitle({
 }): React.JSX.Element {
   const facts = useDesktopSessionRowFacts({ session: s, active, accounts, foldedChildren });
   const configuredModel = useSessionModelOption(s.id);
-  const away = unavailableLabel(s.history_unavailable);
   const meta = compactDesktopSessionMeta(s, configuredModel);
   const title = s.title.startsWith(`${s.provider} · `)
     ? s.title.slice(s.provider.length + 3)
@@ -443,7 +440,7 @@ export function DesktopSessionRowTitle({
           actions={actions}
         />
       </Box>
-      {away ? <Typography variant="caption">{away}</Typography> : <DesktopSessionFactLine
+      <DesktopSessionFactLine
         badges={badges}
         fold={foldControl}
         meta={meta}
@@ -457,7 +454,7 @@ export function DesktopSessionRowTitle({
             tooltipContent={() => info(true)}
           />
         )}
-      />}
+      />
     </Stack>
   );
 }
@@ -725,13 +722,11 @@ export function SessionRowGrip({
   sessionId: string;
   sortable: ReturnType<typeof useSortable>;
 }): React.JSX.Element {
-  const held = heldReason("session.move", sessionId);
   const button = (
     <IconButton
       disableRipple={desktop}
       className="matrix-session-grip"
-      {...heldMark(held)}
-      {...(deleting || held ? {} : sortable.handleProps(sessionId))}
+      {...(deleting ? {} : sortable.handleProps(sessionId))}
       disabled={deleting}
       aria-label="Drag to reorder"
       sx={{
@@ -747,7 +742,6 @@ export function SessionRowGrip({
     return (
       <HintTooltip
         title="Drag to reorder"
-        suppressed={Boolean(held)}
         shortcut="O"
         detail="Order mode · J/K move · Esc done"
         placement="right"

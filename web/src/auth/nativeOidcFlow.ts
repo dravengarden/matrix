@@ -1,4 +1,4 @@
-import { newServiceOnly } from "../service/serviceFunctions";
+import { newServiceOnly } from "./probeLater";
 import { addDualEventListener } from "../nativeBridge";
 import {
   closeAuthenticationBrowser,

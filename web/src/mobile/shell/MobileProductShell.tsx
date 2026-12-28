@@ -1,17 +1,13 @@
-import { useSessionMeta } from "../../service/sessionOffers";
-import { reviewsAvailable, ReviewCalls } from "../../service/ReviewCalls";
-import { heldReason } from "../../service/serviceFunctions";
 import { presentUiResponse } from "@cowboy/app-shell";
 import { noteStallInteraction } from "../../stallContext";
 import { useDraftRoute } from "../../documents/navigation";
 import { useReviewOpenRequest } from "../../useReviewOpenRequest";
 import { openMobileProduct } from "../appPagerMotion";
-import { Box, Button } from "@mui/material";
+import { Box } from "@mui/material";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { navigationHaptic, prepareNavigationHaptic } from "../../haptic";
 import {
   controlPlaneConnection,
-  useActiveSessionId,
   useActiveWorkspaceBinding,
 } from "../../controlPlane";
 import { NativeReleaseUpdatePrompt } from "@cowboy/app-shell";
@@ -171,12 +167,10 @@ export function MobileProductShell(
   const agentPageRef = useRef<HTMLDivElement>(null);
   const reviewPageRef = useRef<HTMLDivElement>(null);
   const workspace = useActiveWorkspaceBinding();
-  const { selected, joined, reviews, workTabs, reviewing, setShowReview } = useReviewPages();
-  const agentOnly = draft.active || joined;
-  useReviewOpenRequest(joined ? undefined : workspace?.sessionId, () => openMobileProduct("review"));
-  const draftActiveRef = useRef(agentOnly);
-  draftActiveRef.current = agentOnly;
-  useEffect(() => { if (agentOnly) openMobileProduct("agent"); }, [agentOnly]);
+  useReviewOpenRequest(workspace?.sessionId, () => openMobileProduct("review"));
+  const draftActiveRef = useRef(draft.active);
+  draftActiveRef.current = draft.active;
+  useEffect(() => { if (draft.active) openMobileProduct("agent"); }, [draft.active]);
   const onAgentDrawerOpenChange = useCallback((open: boolean): void => {
     agentDrawerOpenRef.current = open;
     setSessionsDrawerOpen(open);
@@ -637,7 +631,6 @@ export function MobileProductShell(
             bgcolor: "background.default",
             backfaceVisibility: "hidden",
             WebkitBackfaceVisibility: "hidden",
-            ...(reviews && { display: "flex", flexDirection: "column" }),
             // Paint containment folds CodeMirror into this page tile and
             // re-rasters it on every pager frame. Keep layout isolation only.
             contain: "layout style",
@@ -647,38 +640,11 @@ export function MobileProductShell(
               : "translate3d(100%, 0, 0)",
           }}
         >
-          {reviews && <ReviewNavigation workTabs={workTabs} reviewing={reviewing} select={setShowReview} />}
-          {reviewing && selected ? <ReviewCalls key={selected} session={selected} /> : joined ? null : renderReviewPage ? renderReviewPage(product === "review", onReviewDrawerOpenChange) : (
+          {renderReviewPage ? renderReviewPage(product === "review", onReviewDrawerOpenChange) : (
             <MobileReviewPage active={product === "review"} onDrawerOpenChange={onReviewDrawerOpenChange} />
           )}
         </Box>
       </Box>
-    </Box>
-  );
-}
-
-function useReviewPages() {
-  const selected = useActiveSessionId();
-  const reviews = reviewsAvailable(selected);
-  const workTabs = !heldReason("session.code", selected, useSessionMeta(selected));
-  const joined = !reviews && !workTabs;
-  const [showReview, setShowReview] = useState(false);
-  const reviewing = reviews && (!workTabs || showReview);
-  return { selected, joined, reviews, workTabs, reviewing, setShowReview };
-}
-
-function ReviewNavigation({ workTabs, reviewing, select }: {
-  workTabs: boolean;
-  reviewing: boolean;
-  select: (show: boolean) => void;
-}) {
-  return (
-    <Box sx={{ display: "flex", gap: 1, pt: "env(safe-area-inset-top)" }}>
-      <Button onClick={() => openMobileProduct("agent")}>Back to conversation</Button>
-      {workTabs && <>
-        <Button aria-pressed={!reviewing} onClick={() => select(false)}>Code</Button>
-        <Button aria-pressed={reviewing} onClick={() => select(true)}>Review</Button>
-      </>}
     </Box>
   );
 }

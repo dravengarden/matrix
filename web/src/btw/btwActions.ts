@@ -1,27 +1,21 @@
-import { joinedSession } from "../joinedSession";
-import { clearSide, restoreSide, sendSide, sideCaps } from "./liveSide";
 import { requestPickSession } from "../sessionPickRequest";
 import { forkAvailability, promoteBtwSession } from "../sessionFork";
 import { send } from "../store";
 import { rt } from "../store/state";
 import { type BtwState, forgetBtw, getBtw, patchBtw, showBtw } from "./btwStore";
 
-function capsOf(id: string) {
-  return joinedSession(id) ? sideCaps(id) : rt.state.sessionsById.get(id)?.btw;
-}
 export const BTW_UNSUPPORTED = "Side questions do not work in this session.";
 export const BTW_OPEN = "cowboy:open-btw";
 
 export function openBtw(id: string, focusInput = false) {
-  if (capsOf(id)?.supported !== true) return;
+  if (rt.state.sessionsById.get(id)?.btw?.supported !== true) return;
   globalThis.dispatchEvent?.(new CustomEvent(BTW_OPEN, { detail: id }));
   showBtw(id, focusInput);
-  if (joinedSession(id)) restoreSide(id);
 }
 
 export function askBtw(id: string, text: string) {
   const state = getBtw(id);
-  const caps = capsOf(id);
+  const caps = rt.state.sessionsById.get(id)?.btw;
   const question = text.trim();
   if (!state || caps?.supported !== true || !question || state.activeRequest || state.promoting)
     return false;
@@ -44,13 +38,12 @@ export function retryBtw(id: string) {
     state.promoting
   )
     return;
-  if (capsOf(id)?.supported !== true) return;
+  if (rt.state.sessionsById.get(id)?.btw?.supported !== true) return;
   deliverBtw(id, state, state.failed.question);
 }
 
 function deliverBtw(id: string, state: BtwState, question: string) {
   const requestId = crypto.randomUUID();
-  if (joinedSession(id)) return sendSide(id, state.conversationId, requestId, question);
   const sent = send({
     type: "btw_ask",
     session_id: id,
@@ -73,7 +66,7 @@ function deliverBtw(id: string, state: BtwState, question: string) {
 
 export function cancelBtw(id: string) {
   const state = getBtw(id);
-  const caps = capsOf(id);
+  const caps = rt.state.sessionsById.get(id)?.btw;
   if (!state?.activeRequest || caps?.supported !== true || !caps.cancel) return;
   if (
     !send({
@@ -89,8 +82,7 @@ export function cancelBtw(id: string) {
 export function discardBtw(id: string) {
   const state = getBtw(id);
   if (!state || state.promoting) return;
-  if (joinedSession(id)) clearSide(id);
-  else send({ type: "btw_discard", session_id: id, conversation_id: state.conversationId });
+  send({ type: "btw_discard", session_id: id, conversation_id: state.conversationId });
   forgetBtw(id);
 }
 
@@ -125,7 +117,10 @@ export async function promoteBtw(
 }
 
 export function isBtwCommand(id: string, text: string) {
-  return /^\/btw(?:\s|$)/u.test(text.trimStart()) && capsOf(id)?.supported === true;
+  return (
+    /^\/btw(?:\s|$)/u.test(text.trimStart()) &&
+    rt.state.sessionsById.get(id)?.btw?.supported === true
+  );
 }
 
 // Both submission boundaries consume the command synchronously, before any

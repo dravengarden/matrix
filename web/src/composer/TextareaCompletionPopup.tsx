@@ -46,30 +46,25 @@ export function TextareaCompletionPopup({
           key={o.apply}
           role="option"
           aria-selected={index === selectedOption}
-          aria-disabled={o.held}
           onMouseDown={(e): void => e.preventDefault()}
-          onClick={o.held ? undefined : (): void => onSelect(o)}
+          onClick={(): void => onSelect(o)}
           sx={{
             px: 1.5,
             py: 0.625,
-            cursor: o.held ? "default" : "pointer",
+            cursor: "pointer",
             minWidth: 0,
             display: "flex",
             alignItems: "baseline",
             gap: 1,
             ...(index === selectedOption && { bgcolor: "action.selected" }),
-            ...(o.held
-              ? { color: "text.disabled" }
-              : {
-                  "&:active": { bgcolor: "action.selected" },
-                  "@media (hover: hover)": { "&:hover": { bgcolor: "action.hover" } },
-                }),
+            "&:active": { bgcolor: "action.selected" },
+            "@media (hover: hover)": { "&:hover": { bgcolor: "action.hover" } },
           }}
         >
           <Typography
             variant="body2"
             noWrap
-            sx={{ fontWeight: 500, flexShrink: 0, maxWidth: o.secondary ? "60%" : "100%" }}
+            sx={{ fontWeight: 500, flexShrink: 0, maxWidth: "60%" }}
           >
             {o.primary}
           </Typography>

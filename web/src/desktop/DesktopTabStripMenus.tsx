@@ -1,4 +1,3 @@
-import { serviceMark } from "../service/serviceFunctions";
 import { uiSize, UI_ICON, UI_TYPE, UI_WEIGHT, UI_RADIUS } from "../ui/tokens/designTokens";
 import { tokenVar } from "../ui/themes/variables";
 import { Close, PushPin, TabOutlined } from "@mui/icons-material";
@@ -270,7 +269,7 @@ export function TabStripContextMenu({
       )}
       {(menuItem.kind === "session" || menuItem.kind === "draft") && <Divider />}
       {(menuItem.kind === "session" || menuItem.kind === "draft") && (
-        <MenuItem {...serviceMark("session.rename", menuKey)} onClick={run(() => onRename(menuKey))}>
+        <MenuItem onClick={run(() => onRename(menuKey))}>
           <ListItemText>Rename…</ListItemText>
         </MenuItem>
       )}

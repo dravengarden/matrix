@@ -4,7 +4,6 @@
 // never be stopped by a stale dialog.
 
 import { taskStopTarget } from "../api/sessionTasks";
-import { heldReason } from "../service/serviceFunctions";
 import { currentUnifiedTask } from "./unifiedTasks";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { authoritativeSubagent, sessionAuthority, type TaskSummary } from "../backgroundTasks";
@@ -22,7 +21,7 @@ export function stopGrantKey(
   disconnectEpoch: number,
   connGen = 0,
 ): string | null {
-  if (!task.canStop || heldReason("call.stop", sessionId)) return null;
+  if (!task.canStop) return null;
   const connPart = `${connected ? "1" : "0"}:${String(disconnectEpoch)}:${String(connGen)}`;
   if (task.unified) {
     return JSON.stringify([sessionId, task.unified.task_id, task.unified.child_session_id, taskStopTarget(task.unified), connPart]);

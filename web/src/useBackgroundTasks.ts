@@ -1,4 +1,3 @@
-import { hasActivity } from "./api/workerActivity";
 // The live TaskSummary list for one session: subagents (timeline +
 // reconciliation authority), Calls (the polled ledger) and pending call
 // admissions. Shared by the transcript rows, the bar and the inspector.
@@ -383,7 +382,7 @@ export function useBackgroundTasks(
     const stopping = new Set(
       [...stopStates].filter(([, stop]) => stop.outcome === "stopping").map(([key]) => key),
     );
-    return mergeUnifiedTasks(hasActivity(sessionId) ? [] : buildTaskSummaries({
+    return mergeUnifiedTasks(buildTaskSummaries({
       subagents,
       calls,
       watches,
@@ -397,16 +396,15 @@ export function useBackgroundTasks(
       callsStale: error !== null && observedAt !== null,
       acknowledged,
     }), unified, items, acknowledged);
-  }, [sessionId, items, anchors, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
+  }, [items, anchors, authority, unified, calls, approval, pending, stopStates, unreachableMachines, error, observedAt, acknowledged, catalog, watches, watchTargets, watchTargetConfigs]);
   const backgroundActivity = useMemo(() => {
     if (!unified) return reportedActivity;
-    if (hasActivity(sessionId)) return Math.max(unified.active_count, unified.unobserved_extra_count);
     const admitted = new Set(tasks.flatMap((task) => task.unified ? [task.unified.task_id] : []));
     const excludedActive = unified.items.filter((row) =>
       !admitted.has(row.task_id) && ["queued", "starting", "running", "waiting_input", "stopping"].includes(row.status),
     ).length;
     return Math.max(0, reportedActivity - excludedActive);
-  }, [sessionId, unified, tasks, reportedActivity]);
+  }, [unified, tasks, reportedActivity]);
   // A rejected subagent Stop surfaces as a session error while it waits.
   useEffect(() => {
     if (!lastError || lastError.sessionId !== sessionId) return;

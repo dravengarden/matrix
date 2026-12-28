@@ -61,8 +61,6 @@ export interface ChoiceMenuOption<T extends string> {
    * sets omit it and get their position digit `1`–`9`.
    */
   readonly key?: string | undefined;
-  /** Why the option is held in its place: shown, never chosen. */
-  readonly held?: string | undefined;
   /** Extra context on the option row (e.g. a relation badge). */
   readonly trailing?: ReactNode | undefined;
 }
@@ -455,12 +453,8 @@ function ChoiceMenuRows<T extends string>({
             data-choice-menu-cursor={focused ? "" : undefined}
             role={value === undefined ? "menuitem" : "menuitemradio"}
             aria-checked={value === undefined ? undefined : selected}
-            data-service-later={option.held}
-            aria-disabled={option.held ? true : undefined}
-            aria-description={option.held}
             onMouseEnter={() => setCursor(index)}
             onClick={() => {
-              if (option.held) return;
               onChange(option.id);
               onOpenChange(false);
             }}

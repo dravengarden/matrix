@@ -1,4 +1,3 @@
-import { joinedSession } from "./joinedSession";
 import type { SessionMeta } from "./protocol";
 import { documentNotice } from "./documents/DocumentNotifications";
 import { isPinnedTrashRefusal } from "./trashModel";
@@ -16,7 +15,7 @@ export function movedToTrash(
     recordUndo(`${sessionTrashSubject(title, options?.descendantCount ?? 0)} moved to Trash`, [{ kind: "restore_trash", sessions: [session.id] }]);
   }).catch((error: unknown) => {
     if (error instanceof Error && error.name === "SessionActionCancelled") return;
-    if (options?.onPinnedRefusal && !joinedSession(session.id) && isPinnedTrashRefusal(error)) {
+    if (options?.onPinnedRefusal && isPinnedTrashRefusal(error)) {
       options.onPinnedRefusal();
       return;
     }

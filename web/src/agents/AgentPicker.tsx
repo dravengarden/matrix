@@ -1,7 +1,5 @@
 import { Alert, Box, Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import type { Agent } from "../api/agents";
-import { ServiceGate } from "../service/ServiceGate";
-import { heldReason } from "../service/serviceFunctions";
 import { agentProvider, refreshAgents, type useAgentChoice } from "./useAgents";
 
 import type { ProviderCatalogEntry } from "@cowboy/provider-ui";
@@ -229,7 +227,6 @@ export function AgentFields({
     );
   if (!choice.agents) return <span role="status">Loading Agents…</span>;
   const { agents, id, select, models, model, effort, agent } = choice;
-  const optionsHeld = heldReason("create.options") !== undefined;
   return (
     <Stack spacing={1}>
       <AgentPicker
@@ -259,7 +256,6 @@ export function AgentFields({
         </Alert>
       )}
       {models?.length && agent ? (
-        <ServiceGate fn="create.options" block>
         <Stack direction="row" spacing={1}>
           <TextField
             select
@@ -267,7 +263,7 @@ export function AgentFields({
             fullWidth
             label="Model"
             slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
-            disabled={disabled || optionsHeld}
+            disabled={disabled}
             value={model?.model ?? ""}
             onChange={(e) => select(id, e.target.value)}
           >
@@ -282,7 +278,7 @@ export function AgentFields({
             size="small"
             fullWidth
             label="Effort"
-            disabled={disabled || optionsHeld}
+            disabled={disabled}
             value={effort || ""}
             onChange={(e) => select(id, model?.model, e.target.value)}
             slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
@@ -295,7 +291,6 @@ export function AgentFields({
             ))}
           </TextField>
         </Stack>
-        </ServiceGate>
       ) : null}
     </Stack>
   );

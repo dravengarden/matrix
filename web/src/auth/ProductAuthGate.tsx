@@ -47,7 +47,6 @@ import {
   PRODUCT_AUTH_LOST_EVENT,
   shouldMountProductApp,
 } from "./authStatus";
-import { newServiceOnly } from "../service/serviceFunctions";
 import { ProductRecentAuthSheet } from "./ProductRecentAuthSheet";
 import { ProductSessionGuard } from "./ProductSessionGuard";
 import { PRODUCT_AUTH_SESSION_EVENT } from "../productAuthEvents";
@@ -65,7 +64,7 @@ import { clearBootSnapshot } from "../bootSnapshot";
 import { rememberLiveFrontendPerformancePolicy } from "../frontendPerformancePolicy";
 import { useBootReady } from "../useBootReady";
 import { ProductActiveCapacityGuard } from "../capacity/ProductActiveCapacityGuard";
-import { probeLater } from "./probeLater";
+import { newServiceOnly, probeLater } from "./probeLater";
 import { ProductLoginPage } from "./ProductLoginPage";
 import {
   type RecentProductAuthOptions,

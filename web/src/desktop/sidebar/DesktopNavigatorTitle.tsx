@@ -4,7 +4,6 @@ import { type ReactNode, useState } from "react";
 import { HintTooltip } from "../../HintTooltip";
 import { ChoiceMenu } from "../../ui/workbench/ChoiceMenu";
 import { DESKTOP_WORKSPACE_KEYS, desktopLeaderLabel } from "../commands/workspaceShortcuts";
-import { heldView } from "../../service/serviceFunctions";
 import { SIDEBAR_VIEWS, type SidebarView } from "./sidebarViews";
 
 /** The compact view selector opens from the Sessions leader or the pointer.
@@ -33,7 +32,6 @@ export function DesktopNavigatorTitle({
           align="start"
           options={SIDEBAR_VIEWS.map((option) => ({
             ...option,
-            held: heldView(option.id),
             icon:
               option.id === "workspace" ? (
                 <FolderOutlined />

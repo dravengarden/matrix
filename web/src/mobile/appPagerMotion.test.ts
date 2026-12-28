@@ -67,8 +67,7 @@ test("an explicit Code tap asks the pager to settle without stealing swipe", () 
   );
   assert(pagerSource.includes("MOBILE_OPEN_PRODUCT_EVENT"));
   assert(pagerSource.includes("mobileProductFromEvent"));
-  assert(pagerSource.includes("const agentOnly = draft.active || joined"));
-  assert(pagerSource.includes('if (agentOnly) openMobileProduct("agent")'));
+  assert(pagerSource.includes('if (draft.active) openMobileProduct("agent")'));
   assert(pagerSource.includes('draftActiveRef.current && next !== "agent"'));
 });
 

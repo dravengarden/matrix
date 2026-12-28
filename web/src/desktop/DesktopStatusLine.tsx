@@ -1,4 +1,3 @@
-import { useWorkerUsage } from "../service/useServiceSettings";
 import { sidebarPeekHintsSnapshot, subscribeSidebarPeekHints } from "../sessions/sidebarPeekHints";
 import { useInlineRenameMode } from "../rename/renameMode";
 import {
@@ -625,7 +624,6 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
   const sidebarHints = useSyncExternalStore(subscribeSidebarPeekHints, sidebarPeekHintsSnapshot, () => "");
   const readerVimStatus = useTranscriptVimStatus();
   const quotaState = useDesktopShellChromeController(sessionId);
-  const workerUsage = useWorkerUsage();
   const workspace = useDesktopWorkspace();
   const commands = useDesktopCommandActions();
   const topLayer = useTopDesktopFocusLayer();
@@ -726,7 +724,7 @@ export const DesktopStatusLine = memo(function DesktopStatusLine({
       macro={macro}
       hints={hints as readonly StatusLineHint[]}
       allHighPriority={!!layerReading || resizingLayout || workspaceCommandMode || !!transcriptVim}
-      quota={workerUsage ?? quotaState.quota}
+      quota={quotaState.quota}
       quotaLoading={quotaState.loading}
       onOpenUsage={() => {
         commands.execute("topbar.usage", { anyScope: true });

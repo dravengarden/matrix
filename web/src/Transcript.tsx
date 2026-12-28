@@ -1,4 +1,3 @@
-import { PiUsage } from "./service/PiUsage";
 import { TranscriptBackgroundLine } from "./BackgroundTasksBar";
 // Paged transcript. One row per canonical `RenderItem`; every row remains in
 // normal layout so native scroll anchoring can track streamed markdown / code
@@ -59,8 +58,6 @@ import { useTranscriptHistoryPaging } from "./transcript/useTranscriptHistoryPag
 import { useTranscriptPresentation } from "./transcript/useTranscriptPresentation";
 import { useTranscriptSharedRefs } from "./transcript/useTranscriptSharedRefs";
 
-import { heldBack } from "./service/accountHold";
-import { useSessionMeta } from "./service/sessionOffers";
 import { UI_FONT_FAMILY, UI_TYPE } from "./ui/tokens/designTokens";
 
 export { ToolCard } from "./TranscriptItems";
@@ -346,7 +343,6 @@ export function Transcript({
   });
 
   const busy = status === "busy";
-  const again = heldBack(useSessionMeta(sessionId));
   const showFreshSessionEmptyState = shouldShowFreshSessionEmptyState({
     loading,
     itemCount: hist.visibleItemCount,
@@ -389,7 +385,7 @@ export function Transcript({
       footer={
         statusBar &&
         emptyPresentation?.kind !== "blocked" &&
-        (again || status !== "exited" || (optimisticMsgs.length === 0 && emptyPresentation === null)) && (
+        (status !== "exited" || (optimisticMsgs.length === 0 && emptyPresentation === null)) && (
           <SessionStatusBar
             sessionId={sessionId}
             status={status}
@@ -414,7 +410,6 @@ export function Transcript({
         >
           <TranscriptBackgroundLine sessionId={sessionId} desktop={desktopNavigation} tasks={pres.background.tasks} />
           <DelegationWaitLine sessionId={sessionId} />
-          {liveTail && <PiUsage sessionId={sessionId} provider={provider} timeline={timeline} />}
           <TranscriptScaleContext.Provider value={scaleContext}>
             <TranscriptContent
               forkEligible={sessionForkEligible}

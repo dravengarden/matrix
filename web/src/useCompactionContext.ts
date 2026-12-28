@@ -1,7 +1,5 @@
 import { apiFetch, apiFetchJson } from "./api/httpClient";
 import { useCallback, useEffect, useState } from "react";
-import { joinedSession } from "./joinedSession";
-import { heldReason } from "./service/serviceFunctions";
 import type { Status } from "./protocol";
 import {
   contextValueFromSessionInfo,
@@ -43,8 +41,8 @@ function sameReading(a: ContextReading, b: ContextReading): boolean {
 export function useCompactionContext({
   sessionId,
   status,
-  serverUsed: used,
-  serverSize: size,
+  serverUsed,
+  serverSize,
   serverObservedAt = 0,
   serverStale = false,
   completionSeq,
@@ -67,9 +65,6 @@ export function useCompactionContext({
   /** A refused command never starts, so nothing would end the refresh. */
   cancelRefresh: () => void;
 } {
-  const hidden = heldReason("session.context", sessionId) !== undefined;
-  const serverUsed = hidden ? 0 : used;
-  const serverSize = hidden ? 0 : size;
   const [request, setRequest] = useState<CompactRequest | null>(null);
   const [override, setOverride] = useState<ContextOverride | null>(null);
 
@@ -139,11 +134,6 @@ export function useCompactionContext({
       return;
     }
     if (status === "busy") return;
-    // The new Matrix tells every reading by itself.
-    if (joinedSession(sessionId)) {
-      if (request.sawBusy) setRequest(null);
-      return;
-    }
 
     let cancelled = false;
     let attempts = 0;

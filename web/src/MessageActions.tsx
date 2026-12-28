@@ -1,4 +1,3 @@
-import { heldMark, heldReason } from "./service/serviceFunctions";
 import { cssTint, tokenVar, shadeVar, rimVar } from "./ui/themes/variables";
 import {
   type PointerEvent as ReactPointerEvent,
@@ -18,7 +17,6 @@ import { Box, Button } from "@mui/material";
 import { type Theme } from "@mui/material/styles";
 import Check from "@mui/icons-material/Check";
 import Code from "@mui/icons-material/Code";
-import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import ContentCopy from "@mui/icons-material/ContentCopy";
 import PushPinOutlined from "@mui/icons-material/PushPinOutlined";
 import { usePinnedDocHost } from "./pinnedDocs/hostContext";
@@ -219,9 +217,6 @@ function DesktopMessageDock({
   forkEligible: suppliedForkEligible,
   readOnly,
   pin,
-  heldPin,
-  heldFork,
-  heldDocument,
 }: {
   item: Extract<RenderItem, { kind: "message" }>;
   copyable: boolean;
@@ -232,9 +227,6 @@ function DesktopMessageDock({
   forkEligible?: boolean | undefined;
   readOnly: boolean;
   pin?: (() => void) | undefined;
-  heldPin: string | undefined;
-  heldFork: string | undefined;
-  heldDocument: string | undefined;
 }) {
   const forkEligible = useMessageForkEligible(originSessionId, forkPoint, suppliedForkEligible);
   const openDocument = useContext(DesktopMessageDocumentContext);
@@ -262,25 +254,21 @@ function DesktopMessageDock({
         onInvoke: selectText,
       });
     }
-    if (heldFork)
-      actions.push({ key: "B", label: "Fork from this message", icon: <CallSplitOutlined />, held: heldFork, onInvoke: () => {} });
-    else if (forkEligible && forkPoint) actions.push(messageForkDockAction(originSessionId, forkPoint));
+    if (forkEligible && forkPoint) actions.push(messageForkDockAction(originSessionId, forkPoint));
     if (canOpenDocument && openDocument) {
       actions.push({
         key: "L",
         label: OPEN_MESSAGE_DOCUMENT.label,
         caption: OPEN_MESSAGE_DOCUMENT.caption,
         icon: <DescriptionOutlined />,
-        held: heldDocument,
         onInvoke: () => openDocument(`${originSessionId}:${key}`, key),
       });
     }
-    if (pin || heldPin)
-      actions.push({ key: "P", label: "Pin to Review Tab", icon: <PushPinOutlined />, held: heldPin, onInvoke: pin ?? (() => {}) });
+    if (pin) actions.push({ key: "P", label: "Pin to Review Tab", icon: <PushPinOutlined />, onInvoke: pin });
     return actions;
   }, [
     copyable, copiedKind, onCopy, forkEligible, forkPoint, originSessionId,
-    canOpenDocument, openDocument, key, hasText, selectText, pin, heldPin, heldFork, heldDocument,
+    canOpenDocument, openDocument, key, hasText, selectText, pin,
   ]);
   return (
     <ContextDock
@@ -300,14 +288,12 @@ function MobileFloatingCopyPill({
   copiedKind,
   onCopy,
   onPin,
-  heldPin,
 }: {
   x: number;
   y: number;
   copiedKind: MessageCopyMode | null;
   onCopy: (mode: MessageCopyMode) => void;
   onPin?: () => void;
-  heldPin: string | undefined;
 }): React.JSX.Element | null {
   const pillRef = useRef<HTMLDivElement>(null);
   const [size, setSize] = useState<{ w: number; h: number }>({ w: 204, h: 40 });
@@ -413,7 +399,7 @@ function MobileFloatingCopyPill({
       >
         {mdDone ? "Copied MD" : "Markdown"}
       </Button>
-      {(onPin || heldPin) && <><HairlineDivider mobile /><Button size="small" {...heldMark(heldPin)} color="inherit" aria-label="Pin to Review Tab" startIcon={<PushPinOutlined />} {...pinTap} sx={pillButtonSx(false, true)}>Pin</Button></>}
+      {onPin && <><HairlineDivider mobile /><Button size="small" color="inherit" aria-label="Pin to Review Tab" startIcon={<PushPinOutlined />} {...pinTap} sx={pillButtonSx(false, true)}>Pin</Button></>}
     </Box>,
     document.body,
   );
@@ -616,11 +602,7 @@ export function MessageWithActions({
   const copyable = streaming ? null : extractCopyableMessage(item);
   const copyId = `${sessionId}:${readOnly ? "anc:" : ""}${item.key}`;
   const host = usePinnedDocHost();
-  const reply = !readOnly && !streaming && item.role === "assistant" && copyable !== null;
-  const heldPin = reply ? heldReason("message.pin", sessionId) : undefined;
-  const heldFork = reply && desktop ? heldReason("message.fork", sessionId) : undefined;
-  const heldDocument = desktop && !readOnly ? heldReason("message.document", sessionId) : undefined;
-  const pin = usePinMessageAction(host, item, streaming || readOnly || heldPin !== undefined, sessionId);
+  const pin = usePinMessageAction(host, item, streaming || readOnly, sessionId);
 
   const mobileActive = useSyncExternalStore(
     desktop ? subscribeNoop : subscribeMobileMessageActions,
@@ -637,7 +619,7 @@ export function MessageWithActions({
 
   const mobileTap = useMobileMessageTap(copyId, !desktop && copyable !== null);
   const allowFork =
-    desktop && !readOnly && item.role === "assistant" && !streaming && Boolean(forkPoint) && !heldFork;
+    desktop && !readOnly && item.role === "assistant" && !streaming && Boolean(forkPoint);
 
   if (!copyable && !allowFork) return children;
 
@@ -684,9 +666,6 @@ export function MessageWithActions({
           forkPoint={allowFork ? forkPoint : undefined}
           forkEligible={suppliedForkEligible}
           pin={pin}
-          heldPin={heldPin}
-          heldFork={heldFork}
-          heldDocument={heldDocument}
         />
       )}
       {mobileOpen && mobileActive && (
@@ -694,7 +673,6 @@ export function MessageWithActions({
           x={mobileActive.x}
           y={mobileActive.y}
           copiedKind={copiedKind}
-          heldPin={heldPin}
           {...(pin ? { onPin: () => { closeMobileMessageActions(copyId); pin(); } } : {})}
           onCopy={(mode): void => {
             void runCopy(mode);

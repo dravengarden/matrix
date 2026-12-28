@@ -28,7 +28,7 @@ export function SessionOverviewRows({
   const merged = mergeSessionOverview(info, liveSession ?? live);
   const sections = sessionOverviewSections(merged);
   const account = sessionAccountIdentity(accounts, merged);
-  sections[0]?.rows.splice(3, 0, { label: "Account", value: merged.next_info?.account ?? account.label });
+  sections[0]?.rows.splice(3, 0, { label: "Account", value: account.label });
   return (
     <Stack spacing={1.15} sx={{ mt: 1 }}>
       {sections.map((section, index) => (

@@ -17,7 +17,6 @@ import { SubagentDetail, SubagentStopConfirm } from "../SubagentCard";
 import { SubagentConversation, type SubagentTranscriptState } from "../SubagentTranscript";
 import { TaskChip } from "../TaskRow";
 import type { BackgroundTasks } from "../useBackgroundTasks";
-import { ServiceGate } from "../service/ServiceGate";
 import { TaskOutput } from "./TaskOutput";
 import { TaskDiagnostics } from "./TaskDiagnostics";
 import { quoteTaskToPrompt, rememberCallDetail, rememberTaskReaderScroll, savedTaskReaderScroll } from "./taskEvents";
@@ -141,11 +140,9 @@ function TaskReaderHeader({
           </Button>
         )}
         {task.canStop && (
-          <ServiceGate fn="call.stop" session={sessionId}>
           <Button size="small" variant="outlined" color="warning" disabled={stopStopping} data-task-detail-stop startIcon={<StopCircleOutlined fontSize="small" />} onClick={onStopClick} sx={{ textTransform: "none", minHeight: desktop ? 26 : 32 }}>
             {stopStopping ? "Stopping…" : "Stop"}
           </Button>
-          </ServiceGate>
         )}
         {desktop && (
           <>

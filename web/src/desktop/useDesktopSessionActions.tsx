@@ -74,7 +74,6 @@ export function useDesktopSessionActions(sessionId: string, status: Status): Des
       timeline.availableCommands,
       session?.provider_version,
       session?.provider_generation_digest,
-      session?.next_compact,
     );
   const compactAction = useMemo(
     () => resolve("compact"),
@@ -83,7 +82,6 @@ export function useDesktopSessionActions(sessionId: string, status: Status): Des
       session?.provider,
       session?.provider_version,
       session?.provider_generation_digest,
-      session?.next_compact,
     ],
   );
   const clearAction = useMemo(
