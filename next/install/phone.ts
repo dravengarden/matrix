@@ -1,5 +1,5 @@
 // Bridge two inputs which the original phone page drops before it sends a request.
-import { screen } from "../install/prompt-guard.ts";
+import { screen } from "./prompt-guard.ts";
 
 const queued = '[data-mobile-pending-panel="queued"]';
 const row = "[data-mobile-pending-row]";

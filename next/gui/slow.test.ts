@@ -68,6 +68,7 @@ test("a slow answer to each request still connects, a missing one does not", asy
   let start: () => void = () => undefined;
   const target = new EventTarget();
   const globals = {
+    window: target,
     fetch: network,
     WebSocket: class {},
     location: new URL("https://fixture.invalid"),
