@@ -6,6 +6,7 @@ mod checkout;
 mod config;
 mod files;
 mod folders;
+mod link;
 mod reviews;
 mod side;
 pub use access::credential;

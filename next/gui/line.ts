@@ -435,6 +435,7 @@ export class Matrix {
     const generation = ++this.#generation;
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
+    this.#service.configure(offered);
     this.#actions.reset(offered);
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);

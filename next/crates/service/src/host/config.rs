@@ -13,6 +13,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub(super) link: Option<crate::generated::LinkBounds>,
     #[serde(default)]
     pub(super) uploads: bool,
     #[serde(default)]
@@ -195,6 +196,10 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        if let Some(bounds) = &cfg.link {
+            let policy = super::link::table(bounds);
+            ensure!(policy.min <= policy.max, "invalid link bounds");
+        }
         ensure!(
             !cfg.pi_anthropic,
             "Pi Anthropic requires an accepted release"

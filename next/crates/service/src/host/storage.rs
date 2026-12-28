@@ -358,6 +358,9 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if let Some(bounds) = &cfg.link {
+        list["link"] = json!(super::link::table(bounds));
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }

@@ -117,13 +117,30 @@ export async function put(call: Call, { part, bytes, media }: Upload): Promise<b
   }
   return false;
 }
-export async function restore(call: Call, part: T_UploadPart): Promise<Json> {
-  const reply = await call(path(part.digest), init());
+// Page memory only. Never cache an unconfirmed PUT or an unchecked GET.
+export function remember(cache: Map<string, Blob>, item: Upload): void {
+  const { bytes, media, part } = item;
+  if (bytes.length === 0 || bytes.length > limit) return;
+  cache.delete(part.digest);
+  let size = bytes.length;
+  for (const blob of cache.values()) size += blob.size;
+  for (const [key, blob] of cache) {
+    if (size <= limit && cache.size < 32) break;
+    size -= blob.size;
+    cache.delete(key);
+  }
+  cache.set(part.digest, new Blob([bytes], { type: media }));
+}
+
+export async function restore(call: Call, part: T_UploadPart, cache?: Map<string, Blob>): Promise<Json> {
+  const local = cache?.get(part.digest);
+  const reply = local ? new Response(local) : await call(path(part.digest), init());
   if (!reply.ok) throw new Error("Attachment unavailable");
   const bytes = new Uint8Array(await reply.arrayBuffer());
   const mimeType = reply.headers.get("content-type");
   if (mimeType === null || bytes.length > limit || (await hash(bytes)) !== part.digest)
     throw new Error("Invalid attachment");
+  if (cache && !local) remember(cache, { part, bytes, media: mimeType });
   let str = "";
   for (let i = 0; i < bytes.length; i += 16384)
     str += String.fromCharCode(...bytes.subarray(i, i + 16384));

@@ -262,3 +262,14 @@ model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDi
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }
+
+// Passive link policy. Equal bounds select a fixed level.
+alias LinkLevel = Int<0, 2>;
+model LinkBounds { min?: LinkLevel; max?: LinkLevel; }
+alias LinkTimeout = Int<1000, 60000>;
+model LinkStep { frames: TranscriptLimit; timeout_ms: LinkTimeout; }
+model LinkTable {
+  min: LinkLevel; max: LinkLevel;
+  weak: LinkStep; ordinary: LinkStep; fast: LinkStep;
+  weak_ms: Count; fast_ms: Count; weak_bps: Count; fast_bps: Count;
+}

@@ -4066,6 +4066,163 @@ impl TryFrom<String> for KeptTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkBounds {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub min: Option<LinkLevel>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max: Option<LinkLevel>,
+}
+impl<'de> serde::Deserialize<'de> for LinkBounds {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            min: Option<LinkLevel>,
+            #[serde(default, deserialize_with = "present")]
+            max: Option<LinkLevel>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.min.as_slice() {
+            if !(0..=2).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "LinkBounds.min: expected 0..=2, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.max.as_slice() {
+            if !(0..=2).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "LinkBounds.max: expected 0..=2, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            min: wire.min,
+            max: wire.max,
+        })
+    }
+}
+
+pub type LinkLevel = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkStep {
+    pub frames: TranscriptLimit,
+    pub timeout_ms: LinkTimeout,
+}
+impl<'de> serde::Deserialize<'de> for LinkStep {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            frames: TranscriptLimit,
+            timeout_ms: LinkTimeout,
+        }
+        let wire: Wire = object(d)?;
+        if !(1..=128).contains(&wire.frames) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkStep.frames: expected 1..=128, got {:?}",
+                wire.frames
+            )));
+        }
+        if !(1000..=60000).contains(&wire.timeout_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkStep.timeout_ms: expected 1000..=60000, got {:?}",
+                wire.timeout_ms
+            )));
+        }
+        Ok(Self {
+            frames: wire.frames,
+            timeout_ms: wire.timeout_ms,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkTable {
+    pub min: LinkLevel,
+    pub max: LinkLevel,
+    pub weak: LinkStep,
+    pub ordinary: LinkStep,
+    pub fast: LinkStep,
+    pub weak_ms: Count,
+    pub fast_ms: Count,
+    pub weak_bps: Count,
+    pub fast_bps: Count,
+}
+impl<'de> serde::Deserialize<'de> for LinkTable {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            min: LinkLevel,
+            max: LinkLevel,
+            weak: LinkStep,
+            ordinary: LinkStep,
+            fast: LinkStep,
+            weak_ms: Count,
+            fast_ms: Count,
+            weak_bps: Count,
+            fast_bps: Count,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=2).contains(&wire.min) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkTable.min: expected 0..=2, got {:?}",
+                wire.min
+            )));
+        }
+        if !(0..=2).contains(&wire.max) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkTable.max: expected 0..=2, got {:?}",
+                wire.max
+            )));
+        }
+
+        if !(0..=9007199254740991).contains(&wire.weak_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkTable.weak_ms: expected 0..=9007199254740991, got {:?}",
+                wire.weak_ms
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.fast_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkTable.fast_ms: expected 0..=9007199254740991, got {:?}",
+                wire.fast_ms
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.weak_bps) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkTable.weak_bps: expected 0..=9007199254740991, got {:?}",
+                wire.weak_bps
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.fast_bps) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkTable.fast_bps: expected 0..=9007199254740991, got {:?}",
+                wire.fast_bps
+            )));
+        }
+        Ok(Self {
+            min: wire.min,
+            max: wire.max,
+            weak: wire.weak,
+            ordinary: wire.ordinary,
+            fast: wire.fast,
+            weak_ms: wire.weak_ms,
+            fast_ms: wire.fast_ms,
+            weak_bps: wire.weak_bps,
+            fast_bps: wire.fast_bps,
+        })
+    }
+}
+
+pub type LinkTimeout = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ListSessions {
     pub tag: ListTag,
     #[serde(skip_serializing_if = "Option::is_none")]
