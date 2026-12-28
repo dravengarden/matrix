@@ -16,6 +16,9 @@ across both restarts. It is a set of test offers, never installation defaults.
   a mix of the page adapter, settings controls and direct service requests.
   Only reads retry on checkout contention. The fake provider log is the
   delivery evidence. A timeout or an unknown outcome fails the step.
+- Before forking, narrow calls to Codex, cap calls per turn at four and
+  disable memory tools and recall. Read the saved policy on the source,
+  fork and replacement. The selection review still needs an allowed call.
 - Inspect `steps.json` and `observations.json` even on failure. The latter
   records browser errors, HTTP refusals, provider counts, request durations
   in milliseconds and service memory in KiB. Keep transport interruptions

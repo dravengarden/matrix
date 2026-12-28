@@ -255,9 +255,19 @@ module.exports = async ({
     const pin = await api({ session: F, first: event.position, last: event.position }, "/v1/pins");
     assert((await api({ trashed: false }, "/v1/documents")).docs.some((x) => x.id === pin.doc.id));
   });
+  const limits = { per_turn: 4, targets: ["codex"], memory_tools: false, memory_recall: false };
+  const policy = (session, change) => api({ session, change }, "/v1/session-tools");
+  const checkLimits = async (session) => {
+    assert.deepEqual((await policy(session)).rules, limits);
+    console.log("LIMITS", session, JSON.stringify(limits));
+  };
   await step("fork", async () => {
+    const original = await policy(F);
+    await policy(F, { ...original, rules: limits });
+    await checkLimits(F);
     const x = await legacy("fork", { operation: oid() });
     assert(x.session_id);
+    await checkLimits(x.session_id);
     await say(x.session_id, "fork-one");
     await api({ tag: "hibernate", session: x.session_id, operation: oid() });
   });
@@ -312,6 +322,7 @@ module.exports = async ({
     };
     const x = await legacy("context/send", req);
     assert.equal(x.state, "accepted");
+    await checkLimits(x.session_id);
     expect(x.session_id, req.text);
     await delivered(x.session_id, req.text);
     await legacy("continue-here", {});

@@ -1,4 +1,11 @@
 {
+  "automatic_updates": true,
+  "session_memory": true,
+  "memory_home": "fixture",
+  "agent_profiles": true,
+  "review_routing": true,
+  "session_tiers": true,
+  "project_checks": ["fixture"],
   "uploads": true,
   "pi_openai": true,
   "pi_anthropic": false,
