@@ -245,6 +245,11 @@ impl Dir {
     }
 }
 
+pub(crate) struct Revocations {
+    pub removed: u64,
+    pub unresolved: u64,
+}
+
 impl Persons {
     pub fn exclusive(&self) -> io::Result<File> {
         let dir = File::open(&self.0.0)?;
@@ -252,30 +257,60 @@ impl Persons {
         Ok(dir)
     }
 
-    // Keep the requesting session until all other removals are durable.
-    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<u64> {
-        let mut count = 0;
+    // The directory lock serializes changes to this owner-specific cutoff
+    // with session creation. A hidden file is never a cookie grant.
+    fn cutoff_name(issuer: &str, subject: &str) -> String {
+        format!(".ended-{}-{}", digest(issuer), digest(subject))
+    }
+
+    pub fn cutoff(&self, issuer: &str, subject: &str) -> io::Result<Option<u64>> {
+        match fs::read_to_string(self.0.0.join(Self::cutoff_name(issuer, subject))) {
+            Ok(text) => text.parse().map(Some).map_err(io::Error::other),
+            Err(e) if e.kind() == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+
+    // Under the exclusive lock, fence old approvals durably before
+    // removing grants. Leave unreadable entries alone: ownership is unknown.
+    pub fn remove_others(
+        &self,
+        keep: &str,
+        issuer: &str,
+        subject: &str,
+        now: u64,
+    ) -> io::Result<Revocations> {
+        let through = now.max(self.cutoff(issuer, subject)?.unwrap_or_default());
+        self.0
+            .write(&Self::cutoff_name(issuer, subject), &through.to_string())?;
+        let (mut removed, mut unresolved) = (0, 0);
         for entry in fs::read_dir(&self.0.0)? {
-            let entry = entry?;
-            let name = entry.file_name();
-            if name == keep || name.as_encoded_bytes().starts_with(b".") {
-                continue;
-            }
-            let text = match fs::read_to_string(entry.path()) {
-                Err(e) if e.kind() == ErrorKind::NotFound => continue,
-                result => result?,
-            };
-            let person: Person = serde_json::from_str(&text)?;
-            if person.issuer == issuer && person.subject == subject {
-                match fs::remove_file(entry.path()) {
-                    Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    Ok(()) => count += 1,
-                    Err(e) => return Err(e),
+            let result = entry.and_then(|entry| {
+                let name = entry.file_name();
+                if name == keep || name.as_encoded_bytes().starts_with(b".") {
+                    return Ok(false);
                 }
+                if !entry.file_type()?.is_file() {
+                    return Err(io::Error::other("not a session file"));
+                }
+                let person: Person = serde_json::from_str(&fs::read_to_string(entry.path())?)?;
+                if person.issuer != issuer || person.subject != subject {
+                    return Ok(false);
+                }
+                fs::remove_file(entry.path())?;
+                Ok(true)
+            });
+            match result {
+                Ok(done) => removed += u64::from(done),
+                Err(e) if e.kind() == ErrorKind::NotFound => {}
+                Err(_) => unresolved += 1,
             }
         }
         self.0.sync()?;
-        Ok(count)
+        Ok(Revocations {
+            removed,
+            unresolved,
+        })
     }
 }
 

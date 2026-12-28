@@ -89,6 +89,11 @@ pub(in crate::host::storage) fn routes(
     if cfg.settings_maintenance {
         api = api.merge(add("/v1/settings/maintenance", false));
     }
+    if cfg.settings_about {
+        api = api.merge(read("/version", || {
+            Ok(serde_json::json!({"version": release()?}))
+        }));
+    }
     if cfg.settings_upgrades {
         api = api.merge(add("/v1/settings/upgrades", true));
     }
