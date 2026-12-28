@@ -1,3 +1,4 @@
+import { questionFields } from "./questions.ts";
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
 import {
@@ -191,8 +192,7 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
           ...base,
           kind: "permission_request",
           request_id: text(event["request_id"]),
-          tool_call: event["tool_call"],
-          options: event["options"],
+          ...questionFields(event["tool_call"], event["options"]),
         },
       };
     case "permission_resolved": {

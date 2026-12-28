@@ -60,6 +60,9 @@ export class SideQuestions {
     this.#checking.clear();
     this.#pending.clear();
   }
+  metadata(session: string): Json {
+    return this.#enabled ? { btw: this.capabilities(session) } : {};
+  }
   capabilities(session: string): Json {
     return { supported: this.#workers.has(session), streaming: false, cancel: false, multi_turn: false, promote_native: false };
   }

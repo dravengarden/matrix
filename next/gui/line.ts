@@ -1,3 +1,4 @@
+import { ANSWER_LIMIT } from "./questions.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
@@ -78,8 +79,6 @@ export const questionKey = async (raw: unknown): Promise<string | undefined> => 
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   return "acp-" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 };
-/** The most characters the service takes as the content of a form. */
-const ANSWER_LIMIT = 8192;
 /** The one refusal of the service that asks for the same command again. */
 const BUSY = "not accepted: session busy, retry with the same operation ID";
 /** The GUI puts the content of a form behind its option, the service takes it apart. */
@@ -324,7 +323,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
-      btw: this.#service.questions.capabilities(summary.session),
+      ...this.#service.questions.metadata(summary.session),
       ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
