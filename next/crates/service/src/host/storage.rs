@@ -403,6 +403,9 @@ fn choices(
     if cfg.steer && cfg.delivery_steer && cfg.checkpoint {
         list["checkpoint"] = json!(true);
     }
+    if cfg.fork && cfg.fork_target && cfg.create_context && cfg.session_options {
+        list["fork_target"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }

@@ -444,8 +444,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"));
       if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
-      if (parts[4] === "fork") {
-        const copied = await matrix.fork(session, await req.json().catch(() => undefined));
+      if (parts[4] === "fork" || parts[4] === "duplicate") {
+        const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);

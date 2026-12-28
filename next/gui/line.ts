@@ -624,8 +624,8 @@ export class Matrix {
   }
 
   /** A copy of one session, with its row as far as it can be read already. */
-  async fork(source: string, body: unknown): Promise<Copied & { readonly row?: Json }> {
-    const copied = await fork(this.#service, source, body);
+  async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
+    const copied = await fork(this.#service, source, body, linked);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };

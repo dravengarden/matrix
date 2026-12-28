@@ -3866,6 +3866,8 @@ pub struct Fork {
     pub source: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub message: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<ForkTarget>,
 }
 impl<'de> serde::Deserialize<'de> for Fork {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -3878,6 +3880,8 @@ impl<'de> serde::Deserialize<'de> for Fork {
             source: Id,
             #[serde(default, deserialize_with = "present")]
             message: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            target: Option<ForkTarget>,
         }
         let wire: Wire = object(d)?;
 
@@ -3934,6 +3938,7 @@ impl<'de> serde::Deserialize<'de> for Fork {
             session: wire.session,
             source: wire.source,
             message: wire.message,
+            target: wire.target,
         })
     }
 }
@@ -3951,6 +3956,118 @@ impl TryFrom<String> for ForkTag {
             "fork" => Ok(Self::Fork),
             _ => Err(format!("expected ForkTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ForkTarget {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub account: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub linked: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub inherit: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub model: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub effort: Option<Detail>,
+}
+impl<'de> serde::Deserialize<'de> for ForkTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            provider: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            account: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            project: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            linked: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            inherit: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            model: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            effort: Option<Detail>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.provider.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "ForkTarget.provider: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.account.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "ForkTarget.account: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.project.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "ForkTarget.project: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+
+        for value in wire.model.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "ForkTarget.model: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.effort.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "ForkTarget.effort: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            provider: wire.provider,
+            account: wire.account,
+            project: wire.project,
+            linked: wire.linked,
+            inherit: wire.inherit,
+            model: wire.model,
+            effort: wire.effort,
+        })
     }
 }
 

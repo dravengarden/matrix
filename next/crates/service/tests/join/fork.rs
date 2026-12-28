@@ -17,6 +17,9 @@ fn setup(root: &Path) -> Result<PathBuf> {
     cfg["account"]["policy"]["first_start_ms"] = json!(1);
     for offer in [
         "fork",
+        "fork_target",
+        "session_options",
+        "create_context",
         "folders",
         "trash",
         "access_modes",
@@ -143,7 +146,14 @@ async fn copied(kill: usize) -> Result<()> {
     refused(&host, &fork("n-c", Some("m-none")), "did not end").await?;
 
     // From the first answer while the second turn still runs.
-    let q = fork("n-b", Some("m-one"));
+    let mut q = fork("n-b", Some("m-one"));
+    if kill == 0 {
+        q["target"] =
+            json!({"provider":"codex","account":"fixture","model":"large","effort":"low"});
+        let mut wrong = q.clone();
+        wrong["target"]["project"] = json!("other");
+        refused(&host, &wrong, "same agent").await?;
+    }
     let receipt = api(&host, &q).await?;
     assert_eq!(receipt["session"], "n-b");
     let mut other = q.clone();
@@ -182,6 +192,16 @@ async fn copied(kill: usize) -> Result<()> {
         "{text}"
     );
     let mut born = snapshot(&copy);
+    if kill == 0 {
+        assert_eq!(
+            copy["session"]["initial_config_preferences"]["model"],
+            "large"
+        );
+        born["launch"]
+            .as_object_mut()
+            .unwrap()
+            .remove("initial_config_preferences");
+    }
     born["launch"]
         .as_object_mut()
         .context("launch")?
@@ -202,7 +222,19 @@ async fn copied(kill: usize) -> Result<()> {
             json!({"event":"agent_session_id","agent_session_id":"copy","materialized":true}),
         ),
         // Its worker offers a wider mode than the source has.
-        (2, mode("agent")),
+        (
+            2,
+            if kill == 0 {
+                let mut m = mode("agent");
+                m["options"].as_array_mut().unwrap().extend([
+                    json!({"id":"model","currentValue":"large"}),
+                    json!({"id":"reasoning_effort","currentValue":"low"}),
+                ]);
+                m
+            } else {
+                mode("agent")
+            },
+        ),
         (3, json!({"event":"status","state":"running"})),
     ] {
         send(&mut ws, tell(n, body)).await?;
@@ -243,7 +275,23 @@ async fn copied(kill: usize) -> Result<()> {
         (&change["session_id"], &change["value"]),
         (&json!("n-b"), &json!("read-only"))
     );
-    send(&mut ws, tell(4, mode("read-only"))).await?;
+    send(
+        &mut ws,
+        tell(
+            4,
+            if kill == 0 {
+                let mut m = mode("read-only");
+                m["options"].as_array_mut().unwrap().extend([
+                    json!({"id":"model","currentValue":"large"}),
+                    json!({"id":"reasoning_effort","currentValue":"low"}),
+                ]);
+                m
+            } else {
+                mode("read-only")
+            },
+        ),
+    )
+    .await?;
     let prompt = workers::next(&mut ws, "prompt").await?;
     assert_eq!(prompt["session_id"], "n-b");
     assert_eq!(prompt["content"][0]["text"], "own");
@@ -333,6 +381,15 @@ async fn copied(kill: usize) -> Result<()> {
         copy["session"]["native_fork"],
         json!({"agent_session_id":"thread","message_id":"m-own"})
     );
+    if kill == 0 {
+        let mut duplicate = fork("n-linked", None);
+        duplicate["target"] = json!({"linked":true,"provider":"codex","account":"fixture","project":"demo","inherit":false});
+        let ok = api(&host, &duplicate).await?;
+        assert_eq!(ok["session"], "n-linked");
+        assert_eq!(api(&host, &duplicate).await?["session"], "n-linked");
+        duplicate["target"]["inherit"] = json!(true);
+        refused(&host, &duplicate, "conflict").await?;
+    }
     host.stop().await
 }
 

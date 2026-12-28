@@ -53,6 +53,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_reload: bool,
     #[serde(default)]
+    pub(super) fork_target: bool,
+    #[serde(default)]
     pub(super) checkpoint: bool,
     #[serde(default)]
     pub(super) delivery_steer: bool,
@@ -186,6 +188,10 @@ impl Config {
             info: self.session_info,
             hibernate: self.hibernate,
             session_reload: self.session_reload,
+            fork_target: self.fork
+                && self.fork_target
+                && self.create_context
+                && self.session_options,
             checkpoint: self.steer && self.delivery_steer && self.checkpoint,
             delivery_steer: self.steer && self.delivery_steer,
             mute: self.mute,

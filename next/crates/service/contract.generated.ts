@@ -1,7 +1,30 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderBindTag, decodeFolderBindTag, type T_Id, decodeId, type T_FolderProject, decodeFolderProject, array, brand, type T_SidebarDetach, decodeSidebarDetach, type T_FolderDefaults, decodeFolderDefaults, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FileName, decodeFileName, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_FolderSortTag, decodeFolderSortTag, type T_Id, decodeId, type T_FolderIds, decodeFolderIds, type T_FolderProject, decodeFolderProject, array, brand, type T_SidebarDetach, decodeSidebarDetach, type T_FolderDefaults, decodeFolderDefaults, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FileName, decodeFileName, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
+
+export type T_FolderSort = { readonly tag: T_FolderSortTag; readonly parent?: T_Id; readonly order: T_FolderIds };
+
+export function decodeFolderSort(raw: unknown): T_FolderSort | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "parent", "order"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeFolderSortTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
+  if (v_parent instanceof Refusal) return v_parent.at("parent");
+  if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
+  const v_order = decodeFolderIds(raw["order"]);
+  if (v_order instanceof Refusal) return v_order.at("order");
+  return { tag: v_tag, ...(v_parent === undefined ? {} : { parent: v_parent }), order: v_order };
+}
+
+export type T_FolderBindTag = "bind";
+
+export function decodeFolderBindTag(raw: unknown): T_FolderBindTag | Refusal {
+  return raw === "bind" ? raw : refusal;
+}
 
 export type T_FolderBind = { readonly tag: T_FolderBindTag; readonly id: T_Id; readonly project?: T_FolderProject };
 

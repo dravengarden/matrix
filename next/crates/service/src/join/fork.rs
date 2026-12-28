@@ -11,7 +11,8 @@ const BUSY_SOURCE: &str =
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_forks(session TEXT PRIMARY KEY,source TEXT NOT NULL,intent BLOB NOT NULL,
+        "CREATE TABLE IF NOT EXISTS service_duplicates(session TEXT PRIMARY KEY,intent BLOB NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS service_forks(session TEXT PRIMARY KEY,source TEXT NOT NULL,intent BLOB NOT NULL,
          thread TEXT NOT NULL,message TEXT,tree TEXT NOT NULL,before INTEGER NOT NULL) STRICT;",
     )?;
     Ok(())
@@ -65,6 +66,11 @@ fn marked(title: &str) -> String {
     format!("{} {MARK}", title.trim_end())
 }
 
+fn copy_options(tx: &Transaction<'_>, q: &Fork, table: &str) -> Result<()> {
+    tx.execute(&format!("INSERT INTO {table}(session,name,desired,revision) SELECT ?,name,desired,1 FROM {table} WHERE session=? ON CONFLICT(session,name) DO NOTHING"),(&q.session,&q.source))?;
+    Ok(())
+}
+
 impl Joined {
     fn intent(caller: &Principal, q: &Fork) -> Result<Vec<u8>> {
         Ok(serde_json::to_vec(&("fork", caller, q))?)
@@ -77,7 +83,7 @@ impl Joined {
         let prior: Option<Vec<u8>> = self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
-                    "SELECT intent FROM service_forks WHERE session=?",
+                    "SELECT intent FROM service_forks WHERE session=?1 UNION ALL SELECT intent FROM service_duplicates WHERE session=?1",
                     [&q.session],
                     |r| r.get(0),
                 )
@@ -98,16 +104,52 @@ impl Joined {
             self.find_registration(&q.session)?.is_none(),
             "session already exists"
         );
+        let target = q.target.as_ref();
+        ensure!(
+            target.is_none() || self.offers.fork_target,
+            "not accepted: fork targets unavailable"
+        );
+        let linked = target.is_some_and(|t| t.linked == Some(true));
+        let mut provider = source.provider.clone();
+        let mut project = source.project().map(str::to_owned);
+        if let Some(t) = target {
+            ensure!(
+                source.owner == caller && source.project().is_some(),
+                "not accepted: source unavailable"
+            );
+            ensure!(
+                t.account.is_some() == t.provider.is_some()
+                    && t.account.as_ref().is_none_or(|a| a == &self.scope),
+                "not accepted: different account"
+            );
+            if linked {
+                ensure!(
+                    q.message.is_none() && t.account.is_some(),
+                    "not accepted: linked copy needs a full source and account"
+                );
+                provider = t.provider.clone().context("missing provider")?;
+                project = t.project.clone().or(project);
+            } else {
+                ensure!(
+                    t.provider.as_ref().is_none_or(|v| v == &provider)
+                        && t.project
+                            .as_ref()
+                            .is_none_or(|v| Some(v) == project.as_ref())
+                        && t.inherit != Some(false),
+                    "not accepted: native fork requires the same agent and project"
+                );
+            }
+        }
         let create = Request::Create(Create {
-            sources: None,
+            sources: linked.then(|| vec![q.source.clone()]),
             tag: CreateTag::Create,
             operation: q.operation.clone(),
             session: q.session.clone(),
-            provider: source.provider.clone(),
-            project: source.project().map(str::to_owned),
+            provider,
+            project,
             first: None,
-            model: None,
-            effort: None,
+            model: target.and_then(|t| t.model.clone()),
+            effort: target.and_then(|t| t.effort.clone()),
             mode: None,
         });
         if q.message.is_some() && self.answers_a_command(q)? {
@@ -166,6 +208,27 @@ impl Joined {
         } = order;
         let s = &q.source;
         let source = Self::registration_in(tx, s)?.context("unknown session")?;
+        if let Some(t) = &q.target
+            && t.linked == Some(true)
+        {
+            ensure!(
+                source.owner == *caller
+                    && !manage::resting(tx, s)?
+                    && reg.account() == t.account.as_deref()
+                    && Some(&reg.provider) == t.provider.as_ref(),
+                "not accepted: linked source or target unavailable"
+            );
+            Self::check_revision(tx, s, *revision)?;
+            tx.execute(
+                "INSERT INTO service_duplicates VALUES(?,?)",
+                (&q.session, Self::intent(caller, q)?),
+            )?;
+            if t.inherit != Some(false) && source.provider == reg.provider {
+                copy_options(tx, q, "service_options")?;
+            }
+            self.limit_mode(tx, &q.session, reg, &Principal::Agent(s.clone()))?;
+            return Ok(());
+        }
         ensure!(
             self.provider_kinds.get(&source.digest) == Some(&ProviderKind::Codex)
                 && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex),
@@ -235,12 +298,7 @@ impl Joined {
             ),
         )?;
         for table in ["service_options", "service_modes"] {
-            tx.execute(
-                &format!(
-                    "INSERT INTO {table}(session,name,desired,revision) SELECT ?,name,desired,1 FROM {table} WHERE session=?"
-                ),
-                (&q.session, s),
-            )?;
+            copy_options(tx, q, table)?;
         }
         // Not more than the source has, also while its worker is still behind.
         self.limit_mode(tx, &q.session, reg, &Principal::Agent(s.clone()))?;

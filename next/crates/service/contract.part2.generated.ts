@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, refusal, array, type T_Id, decodeId, record, newer, type T_Detail, decodeDetail, brand, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, type T_Body, decodeBody } from "./contract.part1.generated.ts";
+import { Refusal, refusal, array, type T_Id, decodeId, record, newer, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, brand, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_Body, decodeBody } from "./contract.part1.generated.ts";
 
 
 export type T_ClearTag = "clear";
@@ -74,11 +74,34 @@ export function decodeForkTag(raw: unknown): T_ForkTag | Refusal {
   return raw === "fork" ? raw : refusal;
 }
 
-export type T_Fork = { readonly tag: T_ForkTag; readonly operation: T_Id; readonly session: T_Id; readonly source: T_Id; readonly message?: T_Detail };
+export type T_ForkTarget = { readonly provider?: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly linked?: T_CallFlag; readonly inherit?: T_CallFlag; readonly model?: T_Detail; readonly effort?: T_Detail };
+
+export function decodeForkTarget(raw: unknown): T_ForkTarget | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["provider", "account", "project", "linked", "inherit", "model", "effort"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_provider = Object.hasOwn(raw, "provider") ? decodeId(raw["provider"]) : undefined;
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  const v_account = Object.hasOwn(raw, "account") ? decodeId(raw["account"]) : undefined;
+  if (v_account instanceof Refusal) return v_account.at("account");
+  const v_project = Object.hasOwn(raw, "project") ? decodeId(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
+  const v_linked = Object.hasOwn(raw, "linked") ? decodeCallFlag(raw["linked"]) : undefined;
+  if (v_linked instanceof Refusal) return v_linked.at("linked");
+  const v_inherit = Object.hasOwn(raw, "inherit") ? decodeCallFlag(raw["inherit"]) : undefined;
+  if (v_inherit instanceof Refusal) return v_inherit.at("inherit");
+  const v_model = Object.hasOwn(raw, "model") ? decodeDetail(raw["model"]) : undefined;
+  if (v_model instanceof Refusal) return v_model.at("model");
+  const v_effort = Object.hasOwn(raw, "effort") ? decodeDetail(raw["effort"]) : undefined;
+  if (v_effort instanceof Refusal) return v_effort.at("effort");
+  return { ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_linked === undefined ? {} : { linked: v_linked }), ...(v_inherit === undefined ? {} : { inherit: v_inherit }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }) };
+}
+
+export type T_Fork = { readonly tag: T_ForkTag; readonly operation: T_Id; readonly session: T_Id; readonly source: T_Id; readonly message?: T_Detail; readonly target?: T_ForkTarget };
 
 export function decodeFork(raw: unknown): T_Fork | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "source", "message"];
+  const keys: readonly string[] = ["tag", "operation", "session", "source", "message", "target"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeForkTag(raw["tag"]);
@@ -94,7 +117,9 @@ export function decodeFork(raw: unknown): T_Fork | Refusal {
   if (v_source instanceof Refusal) return v_source.at("source");
   const v_message = Object.hasOwn(raw, "message") ? decodeDetail(raw["message"]) : undefined;
   if (v_message instanceof Refusal) return v_message.at("message");
-  return { tag: v_tag, operation: v_operation, session: v_session, source: v_source, ...(v_message === undefined ? {} : { message: v_message }) };
+  const v_target = Object.hasOwn(raw, "target") ? decodeForkTarget(raw["target"]) : undefined;
+  if (v_target instanceof Refusal) return v_target.at("target");
+  return { tag: v_tag, operation: v_operation, session: v_session, source: v_source, ...(v_message === undefined ? {} : { message: v_message }), ...(v_target === undefined ? {} : { target: v_target }) };
 }
 
 export type T_SaveDraftTag = "save_draft";
@@ -761,19 +786,4 @@ export type T_QueueAction = "send_all" | "drop";
 
 export function decodeQueueAction(raw: unknown): T_QueueAction | Refusal {
   return raw === "send_all" || raw === "drop" ? raw : new Refusal("", "send_all | drop", raw);
-}
-
-export type T_QueueChoice = { readonly action: T_QueueAction; readonly prompts: T_StoppedQueue };
-
-export function decodeQueueChoice(raw: unknown): T_QueueChoice | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["action", "prompts"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "action")) return new Refusal("action", "required");
-  const v_action = decodeQueueAction(raw["action"]);
-  if (v_action instanceof Refusal) return v_action.at("action");
-  if (!Object.hasOwn(raw, "prompts")) return new Refusal("prompts", "required");
-  const v_prompts = decodeStoppedQueue(raw["prompts"]);
-  if (v_prompts instanceof Refusal) return v_prompts.at("prompts");
-  return { action: v_action, prompts: v_prompts };
 }

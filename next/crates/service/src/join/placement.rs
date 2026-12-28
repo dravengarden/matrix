@@ -78,6 +78,19 @@ impl Joined {
         if self.members.is_empty() {
             return Ok(self.clone());
         }
+        if let Request::Fork(q) = req
+            && let Some(target) = &q.target
+            && target.linked == Some(true)
+        {
+            let account = target.account.as_ref().context("missing account")?;
+            let (provider, service) = self.members.get(account).context("unavailable account")?;
+            ensure!(
+                self.selected.as_ref().is_none_or(|id| id == account)
+                    && Some(provider) == target.provider.as_ref(),
+                "different account"
+            );
+            return Ok(service.clone());
+        }
         // A copy runs where its source does, whoever answers for that.
         if let Request::Fork(q) = req
             && let Some(source) = self.find_registration(&q.source)?

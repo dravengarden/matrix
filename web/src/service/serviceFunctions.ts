@@ -22,7 +22,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "checkpoint" | "delivery_steer" | "session_reload" | "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "fork_target" | "checkpoint" | "delivery_steer" | "session_reload" | "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -72,10 +72,7 @@ export const SERVICE_RULES = {
   "session.reload": { scope: "session", offer: "session_reload" },
   "session.fork": { scope: "session", offer: "fork" },
   "session.replace": session,
-  "session.forkTarget": {
-    scope: "session",
-    reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
-  },
+  "session.forkTarget": { scope: "session", offer: "fork_target", reason: "In the new Matrix a fork keeps the agent, project and settings of its source" },
   "session.signIn": session,
   "session.providerUpdate": session,
   // The calls of the session: each one opens, none can be stopped or cleared.
@@ -154,7 +151,7 @@ export function newServiceOnly(): boolean {
 
 function isPageOffer(key: Offer): key is PageOffer {
   if (key === "create_context") return true;
-  return key === "delivery_steer" || key === "checkpoint" || key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "delivery_steer" || key === "checkpoint" || key === "fork_target" || key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
