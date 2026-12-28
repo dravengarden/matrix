@@ -2260,7 +2260,7 @@ pub(crate) mod tests {
                 );
                 // Also when it came between the look and the deletion.
                 let plan: Plan = due.into_iter().filter(|(s, _)| s == "a").collect();
-                assert!(shelf.joined.erase_all(None, &plan, &[])?.is_err());
+                assert!(shelf.joined.erase_all(None, &plan, &[], None)?.is_err());
                 let mut gone = Vec::new();
                 for _ in 0..3 {
                     gone.extend(shelf.look()?);
@@ -2276,7 +2276,7 @@ pub(crate) mod tests {
                         .into_iter()
                         .map(|(s, (v, c))| (s, (v, c - 1)))
                         .collect();
-                    assert!(shelf.joined.erase_all(None, &old, &[])?.is_err());
+                    assert!(shelf.joined.erase_all(None, &old, &[], None)?.is_err());
                 }
                 if n != 2 {
                     shelf.look()?;
