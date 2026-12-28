@@ -245,6 +245,11 @@ impl Dir {
     }
 }
 
+pub(crate) struct Revocations {
+    pub removed: u64,
+    pub unresolved: u64,
+}
+
 impl Persons {
     pub fn exclusive(&self) -> io::Result<File> {
         let dir = File::open(&self.0.0)?;
@@ -266,14 +271,18 @@ impl Persons {
         }
     }
 
-    pub fn end_approvals(&self, issuer: &str, subject: &str, now: u64) -> io::Result<()> {
+    // Under the exclusive lock, fence old approvals durably before
+    // removing grants. Leave unreadable entries alone: ownership is unknown.
+    pub fn remove_others(
+        &self,
+        keep: &str,
+        issuer: &str,
+        subject: &str,
+        now: u64,
+    ) -> io::Result<Revocations> {
         let through = now.max(self.cutoff(issuer, subject)?.unwrap_or_default());
         self.0
-            .write(&Self::cutoff_name(issuer, subject), &through.to_string())
-    }
-
-    // Leave unreadable entries alone: their owner cannot be established.
-    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<(u64, u64)> {
+            .write(&Self::cutoff_name(issuer, subject), &through.to_string())?;
         let (mut removed, mut unresolved) = (0, 0);
         for entry in fs::read_dir(&self.0.0)? {
             let result = entry.and_then(|entry| {
@@ -298,7 +307,10 @@ impl Persons {
             }
         }
         self.0.sync()?;
-        Ok((removed, unresolved))
+        Ok(Revocations {
+            removed,
+            unresolved,
+        })
     }
 }
 
