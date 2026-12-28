@@ -25,7 +25,7 @@ const waiting = (prompt: string, extra: Json = {}): Json => ({
   ...extra,
 });
 type Reply = (body: Json) => Response;
-function open(items: readonly Json[], queue: Json | undefined, change: Reply) {
+function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}) {
   const sent: Json[] = [];
   const messages: Json[] = [];
   const history = { tag: "record", summary, items, ...(queue === undefined ? {} : { queue }) };
@@ -40,7 +40,7 @@ function open(items: readonly Json[], queue: Json | undefined, change: Reply) {
       return change(body);
     }),
   );
-  const ready = line.connect((m) => messages.push(m)).then(() => line.changed(session));
+  const ready = line.connect((m) => messages.push(m), offers).then(() => line.changed(session));
   return { line, sent, messages, ready, history };
 }
 const accept: Reply = (body) =>
@@ -139,7 +139,7 @@ test("pause, clear and send now are one command each", async () => {
     body["tag"] === "pause"
       ? Response.json({ tag: "stored", session, operation: body["operation"] })
       : accept(body);
-  const { line, sent, messages, ready, history } = open(three, { prompts: ["a", "b"] }, stored);
+  const { line, sent, messages, ready, history } = open(three, { prompts: ["a", "b"] }, stored, { queue_control: true });
   await ready;
   for (const edit of [
     { kind: "send_now", prompt: "b" },
@@ -165,7 +165,7 @@ test("pause, clear and send now are one command each", async () => {
 });
 
 test("a prompt which goes first says so, one which cuts a turn stays refused", async () => {
-  const { line, sent, messages, ready } = open(three, { prompts: ["a"] }, accept);
+  const { line, sent, messages, ready } = open(three, { prompts: ["a"] }, accept, { send_first: true });
   await ready;
   const submit = { type: "submit", session_id: session, text: "words", content: [] };
   await line.receive({ ...submit, cmid: "x", front: true });
@@ -241,6 +241,17 @@ test("drafts are read once per change and stay apart from kept texts", async () 
     { operation: "", session, draft, text: "new", tag: "save_draft" },
     { operation: "", session, tag: "drop_draft", draft },
     { operation: "", session, draft, text: "go", front: true, tag: "prompt" },
+  ]);
+  sent.length = 0;
+  for (const message of [
+    { type: "edit_draft", cmid: "one", text: "new", content: [{ type: "text", text: "new" }] },
+    { type: "remove_draft", cmid: "two" },
+    { type: "activate_draft", cmid: "three" },
+  ]) await line.receive({ ...message, session_id: session, id: "d" });
+  expect(sent).toEqual([
+    { operation: "one", session, draft, text: "new", tag: "save_draft" },
+    { operation: "two", session, draft, tag: "drop_draft" },
+    { operation: "three", session, draft, text: "d", tag: "prompt" },
   ]);
   // The outbox may repeat a new draft: the operation is the same one.
   sent.length = 0;
@@ -320,7 +331,7 @@ test("a scheduled draft has its own offer and confirms the original operation", 
 });
 
 test("wrap-up requires a front prompt and the exact delivery target", async () => {
-  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept);
+  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept, { send_first: true });
   await ready;
   const submit = { type: "submit", session_id: session, text: "words", content: [], wrap_up: true };
   const wrap = {worker_epoch:"w",turn_id:"a"};
@@ -328,4 +339,116 @@ test("wrap-up requires a front prompt and the exact delivery target", async () =
   await line.receive({ ...submit, cmid: "y", wrap_up_target: wrap });
   await line.receive({ ...submit, cmid: "z", front: true, wrap_up_target: wrap });
   expect(sent).toEqual([{ tag: "prompt", operation: "z", session, text: "words", front: true, wrap }]);
+});
+
+test("old queue commands retain the outbox operation, order and target", async () => {
+  const { line, sent, messages, ready } = open(three, { prompts: ["a", "b", "c"] }, accept, {
+    queue_control: true, send_first: true, drafts: true,
+  });
+  await ready;
+  for (const message of [
+    { type: "edit_queued", id: "a", text: "fixed", content: [], cmid: "c-edit" },
+    { type: "remove_queued", id: "b", cmid: "c-drop" },
+    { type: "request_send_queued", id: "c", cmid: "c-now" },
+    { type: "reorder_queue", order: ["c", "a", "b"] },
+    { type: "queued_to_draft", id: "a" },
+    { type: "clear_queue" },
+  ]) await line.receive({ session_id: session, ...message });
+  expect(sent.map((body) => body["tag"])).toEqual(["replace", "withdraw", "send_now", "reorder", "withdraw", "clear"]);
+  expect(sent[0]).toEqual({ tag: "replace", session, operation: "c-edit", prompt: "a", text: "fixed" });
+  expect(sent[3]).toMatchObject({ expected: ["a", "b", "c"], prompts: ["c", "a", "b"] });
+  expect(sent[4]).toMatchObject({ prompt: "a", to_draft: true });
+  expect(sent[5]).toMatchObject({ expected: ["a", "b", "c"] });
+  for (const cmid of ["c-edit", "c-drop", "c-now"])
+    expect(messages.some((m) => m["state"] === "queue:" + session && JSON.stringify(m["confirmed"]) === JSON.stringify([cmid]))).toBe(true);
+});
+
+test("a cut followed by replay only looks up the queue mutation", async () => {
+  const { line, sent, ready, messages } = open(three, { prompts: ["a"] }, (body) =>
+    body["tag"] === "lookup" ? Response.json({
+      tag: "lookup_result", operation: "c-1", record: { tag: "record", summary, items: three },
+    }) : new Response(null, { status: 502 }), { queue_control: true });
+  await ready;
+  const remove = { type: "remove_queued", session_id: session, id: "a", cmid: "c-1" };
+  await line.receive(remove);
+  await line.receive(remove);
+  expect(sent.map((m) => [m["tag"], m["operation"]])).toEqual([["withdraw", "c-1"], ["lookup", "c-1"]]);
+  expect(messages.at(-1)).toMatchObject({ confirmed: ["c-1"] });
+});
+
+test("queue commands cannot drop attachments, target call rows or invent offers", async () => {
+  const items = [waiting("a", { origin: { call: "o-1", child: "n-child" } }), waiting("b")];
+  const { line, sent, messages, ready } = open(items, { prompts: ["a","b"] }, accept, {});
+  await ready;
+  for (const message of [
+    { type: "request_send_queued", id: "b" },
+    { type: "remove_queued", id: "a" },
+    { type: "remove_queued", id: "gone" },
+    { type: "edit_queued", id: "b", text: "changed", content: [{type:"image"}] },
+    { type: "force_push_queued", id: "b" },
+  ]) {
+    await line.receive({ session_id: session, cmid: "c-" + messages.length, ...message });
+    expect(messages.at(-1)).toMatchObject({ type: "command_result", outcome: "rejected" });
+  }
+  expect(sent).toEqual([]);
+});
+
+test("a refused lookup is not proof that the queue operation failed", async () => {
+  const { line, ready } = open(three, { prompts: ["a"] }, () =>
+    Response.json({ tag: "not_accepted", reason: "not accepted: busy" }, { status: 409 }));
+  await ready;
+  expect((await line.edit(session, { kind: "check", operation: "edit" })).state).toBe("unclear");
+});
+
+test("edit_draft stores the visible revision only after every attachment has a receipt", async () => {
+  const sent: Json[] = [];
+  const row = { ...summary, drafts: 1 };
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/")) return Response.json({
+      digest: path.split("/").at(-1), media: "text/plain", bytes: 3,
+    });
+    const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
+    if (!record(body)) throw new Error("fixture");
+    switch (body["tag"]) {
+      case "list": return Response.json({ tag: "listing", sessions: [row] });
+      case "history": return Response.json({ tag: "record", summary: row, items: [] });
+      case "drafts": return Response.json({ tag: "drafts", session, items: [{ id: "d", revision: 3, text: "old" }] });
+      case "save_draft":
+        sent.push(body);
+        return Response.json({ tag: "stored", session, operation: body["operation"] });
+      default: return Response.json({ events: [], first: 0, last: 0 });
+    }
+  }));
+  const message = { type: "edit_draft", id: "d", cmid: "edit", text: "new", session_id: session,
+    content: [{ type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } }] };
+  for (const uploads of [false, true]) {
+    await line.connect(() => {}, { drafts: true, uploads });
+    await line.changed(session);
+    await line.receive(message);
+    expect(sent.length).toBe(Number(uploads));
+  }
+  expect(sent[0]).toMatchObject({ draft: { id: "d", revision: 3 }, operation: "edit", text: "new",
+    content: [{ name: "one.txt", type: "file" }] });
+});
+
+test("missing offers and malformed pause frames never promote or release waiting prompts", async () => {
+  for (const offers of [{}, { queue_control: true }]) {
+    const { line, sent, ready } = open(three, { prompts: ["a"] }, accept, offers);
+    await ready;
+    await line.receive({ type: "submit", session_id: session, cmid: "c-first", text: "one", front: true });
+    await line.receive({ type: "set_paused", session_id: session });
+    if (!offers.queue_control) await line.receive({ type: "set_paused", session_id: session, paused: false });
+    expect(sent).toEqual([]);
+  }
+});
+
+test("a held account cannot send or promote from the original page", async () => {
+  const { line, sent, ready, history, messages } = open(three, { prompts: ["a"] }, accept, { queue_control: true });
+  await ready;
+  history.summary = { ...summary, holds: ["suspended"] } as typeof summary;
+  await line.changed(session);
+  await line.receive({ type: "submit", session_id: session, cmid: "c-held", text: "one" });
+  await line.receive({ type: "request_send_queued", session_id: session, cmid: "c-now", id: "a" });
+  expect(sent).toEqual([]);
+  expect(messages.filter(m => m["outcome"] === "rejected")).toHaveLength(2);
 });

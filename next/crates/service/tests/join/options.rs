@@ -93,6 +93,9 @@ async fn options_and_turn(steer: bool) -> Result<()> {
     api(&host,&json!({"tag":"set_option","session":"n-a","option":"model","operation":"two","value":"large"})).await?;
     let history = api(&host, &json!({"tag":"history","session":"n-a"})).await?;
     assert_eq!(history["summary"]["issue"]["input_id"], "options");
+    let reported = &history["summary"]["options"][0];
+    assert_eq!(reported["currentValue"], "small");
+    assert_eq!(reported["nextValue"], "large");
     // The previous command can still take effect. Reverting the selection
     // must not use the report from before that command as proof.
     api(&host,&json!({"tag":"set_option","session":"n-a","option":"model","operation":"three","value":"small"})).await?;
@@ -140,6 +143,34 @@ async fn options_and_turn(steer: bool) -> Result<()> {
     } else {
         assert!(page["summary"]["steer"].is_null());
         assert!(api(&host, &more).await.is_err());
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn locked_agent_options_refuse_session_edits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let host = Process::start(&cfg).await?;
+    api(&host, &creation()).await?;
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.write_with(|tx|{
+        let snapshot=json!({"id":"agent","revision":1,"slug":"agent","archived":false,"name":"Agent","runtime":"codex","backend":"codex","account_id":"fixture","model":"small","effort":"low","allow_session_override":false});
+        tx.execute("INSERT INTO service_agent_bindings VALUES(?,?)",("n-a",serde_json::to_vec(&snapshot)?))?;
+        Ok(())
+    })?;
+    let host = Process::start(&cfg).await?;
+    for (option, value) in [("model", "large"), ("effort", "high")] {
+        let ask = json!({"tag":"set_option","session":"n-a","option":option,"operation":option,"value":value});
+        let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+        let (code, reply) = host
+            .request(service::PATH, Some(&ask.to_string()), &headers)
+            .await?;
+        ensure!(
+            code == 409 && reply.contains("agent options are fixed"),
+            "{code} {reply}"
+        );
     }
     host.stop().await
 }

@@ -41,7 +41,7 @@ export function DelegatedQuestionSheet({
     haptic();
     response.respond(optionId);
   };
-  const form = useElicitationForm(input.child, input.request_id, elicitation, respond);
+  const form = useElicitationForm(input.request_id, elicitation, respond);
   const choices = elicitation
     ? form.choices
     : permissionFallbackChoices(
@@ -62,8 +62,7 @@ export function DelegatedQuestionSheet({
             elicitation={elicitation}
             values={form.values}
             setValue={form.setValue}
-            disabled={response.busy || form.closed}
-            problem={form.problem}
+            disabled={response.busy}
             seenKey={`${input.child}:${input.request_id}`}
           />
         ) : (

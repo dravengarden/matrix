@@ -46,6 +46,7 @@ async fn edit(
     body: axum::body::Bytes,
 ) -> Result<Response, StatusCode> {
     person(caller)?;
+    let slot = auth.reserve_push(&headers)?;
     // Never echo subscription material from decoder or transport errors.
     let request: Request = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
     if !choices && matches!(request, Request::Choose(_) | Request::ReadChoices(_)) {
@@ -54,6 +55,7 @@ async fn edit(
     // Dropping the HTTP request cannot cancel a blocking write. Acquire
     // the shared lock and recheck the cookie in the task that actually writes.
     tokio::task::spawn_blocking(move || {
+        let _slot = slot;
         with_registration(&auth, &headers, || {
             match request {
                 Request::ReadChoices(q) => push

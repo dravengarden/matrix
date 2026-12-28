@@ -57,3 +57,22 @@ test("only a disabled empty registry can show the empty state", async () => {
     expect(await response?.text()).toContain("no experiments");
   }
 });
+
+test("absent settings retain the original not-found response while unreadable settings fail", async () => {
+  for (const path of ["experiments", "evals/overview", "upgrades/overview", "observability/overview", "logs", "auth/sessions"]) {
+    const request = new Request("https://example.test/api/" + path);
+    const answer = (status: number) => operationalRead(request, async () => new Response(null, { status }));
+    const absent = await answer(404);
+    expect(absent?.status).toBe(404);
+    expect(absent?.statusText).toBe("Not Found");
+    await expect(answer(503)).rejects.toThrow();
+  }
+});
+
+test("the CLI device list never treats a browser grant as a revocable client", async () => {
+  const path = "https://example.test/api/auth/devices";
+  const refuse = async (): Promise<Response> => { throw Error("unexpected read"); };
+  const response = await operationalRead(new Request(path), refuse);
+  expect(await response?.json()).toEqual({ devices: [] });
+  expect(await operationalRead(new Request(path + "/browser", { method: "DELETE" }), refuse)).toBeUndefined();
+});

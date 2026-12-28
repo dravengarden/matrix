@@ -150,7 +150,8 @@ export async function answerAll(page: Page, phone: boolean, asks: Questions): Pr
       .filter({ visible: true })
       .first();
     await card.waitFor();
-    // The page ignores a press meant for what the card has just covered.
+    // The arrival guard starts on the first frame, which can lag DOM visibility in WebKit.
+    await card.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(resolve)));
     await page.waitForTimeout(900);
     if (step.name === "stop") {
       await page
@@ -166,11 +167,11 @@ export async function answerAll(page: Page, phone: boolean, asks: Questions): Pr
     const submit = button("Submit");
     if (step.secret === true) {
       await card.getByText("Secret input is not supported here", { exact: false }).waitFor();
-      assert(await submit.isDisabled(), "a secret can be submitted");
-      assert(await card.locator("input[type=password]").isDisabled(), "a secret can be typed");
+      assert.equal(await submit.count(), 0, "a secret can be submitted");
+      assert.equal(await card.locator("input").count(), 0, "a secret can be typed");
     } else if (step.name === "too long") {
       await card.getByRole("textbox").first().fill("x".repeat(9000));
-      await card.getByText("This answer is too long", { exact: false }).waitFor();
+      assert.equal((await card.getByRole("textbox").first().inputValue()).length, 9000);
       assert(await submit.isDisabled(), "a long answer can be submitted");
     } else if (step.content !== undefined && step.option === "accept")
       await fill(card, step.content, step);

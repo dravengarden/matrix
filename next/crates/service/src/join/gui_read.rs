@@ -318,6 +318,19 @@ fn r7_preferences_are_person_only_and_use_the_pinned_kind() -> Result<()> {
     }
     assert!(!service.review_exists("n-0", "edit")?);
     service.store_option(&person, &q)?;
+    service.db.read_with(|tx| {
+        let mut options = json!([{"id":"thought_level","nextValue":"fake","currentValue":"low"}]);
+        service.describe_choices(tx, "n-0", &mut options)?;
+        assert_eq!(options[0]["nextValue"], "high");
+        assert_eq!(options[0]["currentValue"], "low");
+        options[0].as_object_mut().unwrap().remove("nextValue");
+        options[0]["name"] = json!("");
+        options[0]["name"] = json!("a".repeat(8192 - serde_json::to_vec(&options)?.len()));
+        service.describe_choices(tx, "n-0", &mut options)?;
+        assert_eq!(serde_json::to_vec(&options)?.len(), 8192);
+        assert!(options[0].get("nextValue").is_none());
+        Ok(())
+    })?;
     assert_eq!(
         json!(service.initial_options("n-0")?),
         json!({"thought_level":"high"})
@@ -387,3 +400,91 @@ fn literal_digest_prompt_needs_no_upload_row() -> Result<()> {
 
 #[path = "link_tests.rs"]
 mod link_tests;
+
+// The worker has reported the previous turn. No dispatcher is available
+// during this burst, so every command reaches the pre-admission deadline.
+#[tokio::test(start_paused = true)]
+async fn slow_prior_input_refuses_before_admission() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s
+        .hosted("fixture")
+        .with_provider_kinds([("digest".into(), ProviderKind::Codex)]);
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_paused(session,since) VALUES('n-0',1)",
+            [],
+        )?;
+        Ok(())
+    })?;
+    s.db.accept(
+        "session:n-0",
+        "prior",
+        &a::Input::WorkerEvent(a::WorkerEvent {
+            tag: a::WorkerEventTag::WorkerEvent,
+            payload: "{}".into(),
+        }),
+    )?;
+    let app = crate::http::router(s.clone()).layer(Extension(Caller::Person {
+        subject: "reader".into(),
+    }));
+    let send = |body: Value| {
+        app.clone().oneshot(
+            HttpRequest::post(crate::PATH)
+                .header("content-type", "application/json")
+                .body(Body::from(body.to_string()))
+                .unwrap(),
+        )
+    };
+    let mut pending = Vec::new();
+    for n in 0..16 {
+        pending.push(tokio::spawn(send(json!({"tag":"prompt","session":"n-0","operation":format!("second-{n}"),"text":"private"}))));
+    }
+    s.dispatch.notified().await;
+    let lookup = |n| json!({"tag":"lookup","session":"n-0","operation":format!("second-{n}")});
+    let body = |r: axum::response::Response| async move {
+        let status = r.status();
+        let v: Value =
+            serde_json::from_slice(&to_bytes(r.into_body(), 8192).await.unwrap()).unwrap();
+        (status, v)
+    };
+    let (_, active) = body(send(lookup(0)).await?).await;
+    assert_eq!(active["rule"], crate::http::IN_PROGRESS);
+    for (n, task) in pending.into_iter().enumerate() {
+        let (status, reply) = body(task.await??).await;
+        let (_, receipt) = body(send(lookup(n)).await?).await;
+        assert_eq!(receipt["rule"], "never accepted");
+        assert_eq!(status, 409, "{reply}");
+        assert_eq!(
+            reply["rule"],
+            "not accepted: previous input still pending, command not sent"
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let service = s.clone();
+    assert!(
+        tokio::spawn(async move {
+            let _guard = service.active.lock().unwrap();
+            panic!("scripted registry failure")
+        })
+        .await
+        .unwrap_err()
+        .is_panic()
+    );
+    let q: Request =
+        serde_json::from_value(json!({"tag":"lookup","session":"n-0","operation":"unknown"}))?;
+    let owner = Principal::Person("reader".into());
+    assert!(s.entering(&owner, &q).unwrap().is_none());
+    let command: Request = serde_json::from_value(
+        json!({"tag":"prompt","session":"n-0","operation":"unknown","text":"x"}),
+    )?;
+    let guard = s.entering(&owner, &command).unwrap();
+    assert!(matches!(s.entering(&owner,&q),Err(p) if p.rule==crate::http::IN_PROGRESS));
+    drop(guard);
+    assert!(s.entering(&owner, &q).unwrap().is_none());
+    Ok(())
+}

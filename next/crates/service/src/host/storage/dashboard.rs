@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 
 type Routes = BTreeMap<String, Route>;
 
-fn read(
+fn read<T: serde::Serialize + Send + 'static>(
     path: &str,
-    snapshot: impl Fn() -> Result<SettingsSnapshot> + Send + Sync + 'static,
+    snapshot: impl Fn() -> Result<T> + Send + Sync + 'static,
 ) -> Router {
     let snapshot = Arc::new(snapshot);
     Router::new().route(
@@ -34,9 +34,14 @@ fn read(
     )
 }
 
+fn database_bytes(root: &std::path::Path) -> Result<u64> {
+    Ok(std::fs::metadata(root.join("ledger.sqlite"))?.len())
+}
+
 pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
     let mut api = Router::new();
     if cfg.settings_usage {
+        let db = db.clone();
         let accounts = all.clone();
         api = api.merge(read("/v1/settings/usage", move || {
             let mut usage = Vec::new();
@@ -132,6 +137,30 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
         }));
     }
     if cfg.settings_about {
+        if cfg.settings_layout {
+            api = api.merge(layout::routes(db.clone()));
+        }
+        let ledger = cfg.ledger.clone();
+        api = api.merge(read("/v1/settings/metrics", move || {
+            let bytes = database_bytes(&ledger)?;
+            let status = std::fs::read_to_string("/proc/self/status")?;
+            let kib: u64 = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))
+                .and_then(|line| line.split_whitespace().next())
+                .context("resident size unavailable")?
+                .parse()?;
+            db.read_with(|tx| {
+                let count = |sql| tx.query_row(sql, [], |row| row.get::<_, u64>(0));
+                Ok(serde_json::json!({
+                    "db_bytes": bytes,
+                    "events_rows": count("SELECT count(*) FROM service_frames")?,
+                    "sessions_live": count("SELECT count(*) FROM service_sessions LEFT JOIN service_trash USING(session) WHERE service_trash.session IS NULL")?,
+                    "sessions_deleted": count("SELECT count(*) FROM service_trash")?,
+                    "daemon_rss_bytes": kib.checked_mul(1024).context("invalid resident size")?,
+                }))
+            })
+        }));
         api = api.merge(read("/v1/settings/about", || {
             Ok(SettingsSnapshot {
                 about: Some(env!("CARGO_PKG_VERSION").into()),
@@ -243,6 +272,15 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
+    #[test]
+    fn count_the_database_file_inside_the_ledger() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(database_bytes(root.path()).is_err());
+        std::fs::write(root.path().join("ledger.sqlite"), [0; 8192])?;
+        assert_eq!(database_bytes(root.path())?, 8192);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn only_people_read_settings() {
         for (caller, status) in [

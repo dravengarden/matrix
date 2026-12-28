@@ -1,5 +1,7 @@
-import { test } from "bun:test";
+import { test, expect } from "bun:test";
+import { authNavigationReady } from "../authNavigation";
 import { assertEquals } from "../../../tools/test-assert.ts";
+import { signInAnswer } from "./probeLater";
 import type {
   ProductMe,
   ProductPasskeyServerPolicy,
@@ -102,4 +104,38 @@ test("current session protection distinguishes browser, Passkey, and full sign-i
     "Due in 1d",
   );
   assertEquals(sessionDeadlineLabel(-1, 0), "Required now");
+});
+
+test("a refused sign-in names its reason once and leaves the address", () => {
+  const at = "https://fixture.invalid/";
+  assertEquals(signInAnswer(`${at}?session=n-1`), { message: null, href: `${at}?session=n-1` });
+  assertEquals(signInAnswer(`${at}?session=n-1&sign-in=cancelled`), {
+    message: "Sign-in was cancelled. Nothing changed.",
+    href: `${at}?session=n-1`,
+  });
+  for (const odd of ["constructor", "<b>x</b>", ""])
+    assertEquals(
+      signInAnswer(`${at}?sign-in=${encodeURIComponent(odd)}`).message,
+      "Sign-in did not work. Try again.",
+    );
+});
+
+test("old worker cannot release sign-in until the replacement controls the page", async () => {
+  const old = { postMessage() {} };
+  const workers = Object.assign(new EventTarget(), {
+    controller: old,
+    getRegistration: async () => undefined,
+  });
+  const container = workers as unknown as ServiceWorkerContainer;
+  expect(await authNavigationReady(container, 10)).toBe(false);
+  const pending = authNavigationReady(container, 500);
+  Object.assign(workers, { controller: {
+    postMessage(message: unknown, [port]: [MessagePort]) {
+      expect(message).toEqual({ type: "matrix.auth-navigation" });
+      port.postMessage({ ready: true });
+      port.close();
+    },
+  } });
+  workers.dispatchEvent(new Event("controllerchange"));
+  expect(await pending).toBe(true);
 });

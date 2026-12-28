@@ -148,6 +148,7 @@ impl Joined {
                     items.retain(|o|o["id"]!="mode");
                     for item in items { if item["id"]=="permission_mode"{item["id"]=json!("mode");} }
                 }
+                self.describe_choices(tx, session, &mut options)?;
                 if !options.is_null() && crate::generated::valid_json(&options, 0)
                     && serde_json::to_vec(&options)?.len() <= 8192 {
                     row.options = Some(options);

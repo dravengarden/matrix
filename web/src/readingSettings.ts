@@ -249,8 +249,6 @@ export function useReadingFontFaces(): void {
     const preset = getFontPreset(fontVariant);
     globalThis.document?.documentElement.style.setProperty("--matrix-reading-font", preset.stack);
     globalThis.document?.documentElement.style.setProperty("--cowboy-reading-font", preset.stack);
-    // Without a network the next face of the stack is shown. A rejection here
-    // would look like a missing part of the app and replace the whole page.
-    preset.load().catch(() => undefined);
+    void preset.load();
   }, [fontVariant]);
 }

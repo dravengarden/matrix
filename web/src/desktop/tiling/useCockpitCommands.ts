@@ -423,12 +423,11 @@ function buildCockpitCommands(
 function reviewSwitcherCommand(live: Live, host: React.MutableRefObject<CommandHostState>): DesktopCommand {
   return {
     id: "workspace.reviewSwitcher",
+    fallback: true,
     title: "Switch spec or pinned document",
     group: "Review",
     sequence: desktopLeaderSequence("F"),
     regions: ["conversation.transcript", "cockpit.doc", "topbar.controls"],
-    // The Artifacts tab has its own file switcher on this key.
-    fallback: true,
     when: () => !!(live.current.stage.root || pinnedDocId(live.current.stage.rootKey)) &&
       !document.activeElement?.closest("[data-artifact-browser]"),
     run: () => host.current.openPalette("all"),

@@ -15,6 +15,8 @@ export class Actions {
   #options = false;
   uploads = false;
   drafts = false;
+  queueControl = false;
+  sendFirst = false;
   moveDraft = false;
   scheduleDraft = false;
   #compact = false;
@@ -36,6 +38,8 @@ export class Actions {
     this.#fork = record(offers) && offers["fork"] === true;
     this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
+    this.queueControl = record(offers) && offers["queue_control"] === true;
+    this.sendFirst = record(offers) && offers["send_first"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
     this.moveDraft = this.drafts && record(offers) && offers["move_draft"] === true;
     this.scheduleDraft = this.drafts && record(offers) && offers["schedule_draft"] === true;
@@ -66,8 +70,8 @@ export class Actions {
       ...(row.changes === true ? { next_changes: true } : {}),
       ...(row.calls === true ? { next_calls: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
-      ...(row.wrap ? { wrap_up_steering: true } : {}),
-      ...(row.steer?.target ? { supports_current_turn: true } : {}),
+      ...(row.wrap !== undefined ? { wrap_up_steering: true } : {}),
+      ...(row.steer?.target !== undefined ? { supports_current_turn: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
   }
@@ -75,9 +79,10 @@ export class Actions {
     const reason = this.#fork ? notForkable(row) : undefined;
     return {
       ...(reason === undefined ? {} : { next_fork: reason }),
-      ...(row.fork_account ? {provider_account_id:row.fork_account,agent_id:agentId(row.provider,row.fork_account)} : {}),
-      ...(row.continued_from ? { continued_from: row.continued_from } : {}),
-      ...(row.handoff_resumed ? { handoff_resumed: true } : {}),
+      ...(row.fork_account !== undefined ? {provider_account_id:row.fork_account,agent_id:agentId(row.provider,row.fork_account)} : {}),
+      ...(row.agent !== undefined ? { agent_id: row.agent.id, agent_revision: row.agent.revision } : {}),
+      ...(row.continued_from !== undefined ? { continued_from: row.continued_from } : {}),
+      ...(row.handoff_resumed === true ? { handoff_resumed: true } : {}),
       ...(row.forked === undefined ? {} : { forked_from: row.forked.session }),
     };
   }
@@ -111,7 +116,7 @@ export class Actions {
   /** What of its checkout the service shows for this session. */
   checkout(session: string): Offered {
     const row = this.#rows.get(session);
-    return { ...(row?.pulls ? { pulls: true } : {}), ...(row?.extensions ? { extensions: true } : {}), ...(row?.worktree ? { worktree: row.worktree } : {}), ...(row?.repository ? { repository: true } : {}), tree: row?.tree === true, changes: row?.changes === true };
+    return { ...(row?.pulls === true ? { pulls: true } : {}), ...(row?.extensions === true ? { extensions: true } : {}), ...(row?.worktree !== undefined ? { worktree: row.worktree } : {}), ...(row?.repository === true ? { repository: true } : {}), tree: row?.tree === true, changes: row?.changes === true };
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {
@@ -124,9 +129,16 @@ export class Actions {
   /** What the page shows as chosen. The worker takes a mode over only before its next prompt. */
   shown(session: string, options: unknown): unknown {
     const mode = this.#rows.get(session)?.mode;
-    return mode === undefined || !array(options)
-      ? options
-      : options.map((o) => (record(o) && o["id"] === MODE ? { ...o, currentValue: mode } : o));
+    if (!array(options)) return options;
+    return options.map((option) => {
+      if (!record(option)) return option;
+      const { nextValue, ...reported } = option;
+      if (option["id"] === MODE && mode !== undefined) return { ...reported, currentValue: mode };
+      if (this.#options && this.#rows.get(session)?.options === options &&
+          supported(option["id"]) && typeof nextValue === "string" && offered(option, nextValue))
+        return { ...reported, currentValue: nextValue };
+      return reported;
+    });
   }
   async set(session: string, message: Json): Promise<string | undefined> {
     const option = message["config_id"];

@@ -1,8 +1,6 @@
-import { inlineDraftFiles } from "../joinedOffers";
 import { interceptBtw } from "../btw/btwActions";
 import { createDraftText, draftTextState } from "./draftText";
 import { deliveryDiagnostic, sendBlocked, settlementReporter } from "../deliveryUiTelemetry";
-import { useAskedState } from "../askedSession";
 import { type QueuedMessage, useStoreSelector } from "../store";
 import {
   type RefObject,
@@ -133,7 +131,6 @@ function applyDraftAppend(
 }
 
 function addFilesToDraft(
-  sessionId: string,
   editorRef: RefObject<ComposerEditorHandle | null>,
   setAttachments: ComposerDraftController["setAttachments"],
   files: File[],
@@ -175,8 +172,7 @@ function addFilesToDraft(
   void filesToAttachments(files).then((added) => {
     if (added.length === 0) return;
     setAttachments((previous) => [...previous, ...added]);
-    const inline = inlineDraftFiles(sessionId, added);
-    if (inline.length) editorRef.current?.insertImages(inline);
+    editorRef.current?.insertImages(added);
     if (options.preserveFocus) {
       // In compact touch mode, inserting the first image atomically promotes
       // the focused native textarea to CM6. Transfer focus once after React
@@ -384,8 +380,7 @@ export function useComposerDraftController(
     setDraft(sessionId, { text: "", attachments: [] });
   };
 
-  const settled = useAskedState(sessionId) === "ready";
-  const sendable = settled && (content === "content" || attachments.length > 0) &&
+  const sendable = (content === "content" || attachments.length > 0) &&
     !attachments.some((attachment) => attachment.pending);
   const commitTracked = (
     action: (cmid?: string) => Promise<void>,
@@ -446,7 +441,7 @@ export function useComposerDraftController(
     setAttachments,
     initialText,
     sendable,
-    addFiles: (files, options) => addFilesToDraft(sessionId, editorRef, setAttachments, files, options),
+    addFiles: (files, options) => addFilesToDraft(editorRef, setAttachments, files, options),
     pasteClipboardImages,
     removeAttachment,
     clear,

@@ -2,7 +2,6 @@ import { presentUiResponse } from "@cowboy/app-shell";
 import type React from "react";
 import { useCallback, useMemo, useRef } from "react";
 import { isMac } from "../../platform";
-import { heldCommand } from "../../service/heldCommand";
 import type { useDesktopWorkspace } from "../DesktopWorkspaceController";
 import { normalizeApprovalCommand } from "./approvalLeaderKeys";
 import { assertChromeShortcutAllowed } from "./chromeShortcutPolicy";
@@ -26,7 +25,7 @@ export function useDesktopCommandRegistry(
   const commands = useRef(store.map);
   const register = useCallback(
     (input: DesktopCommand): (() => void) => {
-      const command = normalizeApprovalCommand(heldCommand(input), store.map.values());
+      const command = normalizeApprovalCommand(input, store.map.values());
       if (
         (command.group === "Approval" || command.id.startsWith("approval.")) &&
         /^[0-9]$/.test(desktopLeaderKey(command) ?? "")

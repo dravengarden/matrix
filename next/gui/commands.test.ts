@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { commands } from "./commands.ts";
+import { commands, completionUpdate } from "./commands.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -73,7 +73,7 @@ function conversation(position: () => number | undefined) {
       const at = Number(body["after"] ?? 0) + 1;
       if (body["limit"] !== 1) {
         const events = [];
-        for (let n = at; n <= last; n++) events.push({ position: n, frame: frame(update("plan")) });
+        for (let n = at; n <= last; n++) events.push({ position: n, frame: frame(update("plan", "status")) });
         return Response.json({ events, first: Math.min(1, last), last });
       }
       asked.push(at);
@@ -159,4 +159,28 @@ test("no report and no offer are two things", async () => {
   position = undefined;
   expect(it.first(await it.line.bootstrap(SESSION))).toBeUndefined();
   expect(it.asked).toEqual([]);
+});
+
+test("legacy completions preserve worker inputs and exclude held or unoffered actions", () => {
+  const input = { hint: "branch" };
+  const review = { name: "review-branch", description: "Review", input };
+  const event = { sessionUpdate: "available_commands_update", availableCommands: [
+    { name: "logout" }, review, { name: "plan" }, { name: "$mine" }, { name: "mcp" },
+  ] };
+  expect(completionUpdate(event, false)["availableCommands"]).toEqual([]);
+  expect(completionUpdate(event, true)["availableCommands"]).toEqual([review, { name: "$mine" }]);
+  expect(event.availableCommands).toHaveLength(5);
+});
+
+test("live slash report precedes its history refresh and still reaches the original picker", async () => {
+  let position = 0;
+  const it = conversation(() => position);
+  await it.line.connect(message => it.sent.push(message));
+  await it.line.bootstrap(SESSION);
+  position = 1;
+  await it.line.changed(SESSION);
+  expect(it.sent.find(m => m["type"] === "event")).toMatchObject({
+    envelope: { update: { availableCommands: [{ name: "status" }] } },
+  });
+  await it.answer();
 });

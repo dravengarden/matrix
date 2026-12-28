@@ -279,3 +279,85 @@ test("wrap-up advertises a pinned turn without promising text injection", async 
   const options=await line.delivery(session,"delivery-options",undefined,req);
   expect(await options.json()).toMatchObject({target,steer:false,wrap_up_steering:true});
 });
+
+test("held delivery is visible and cannot fall back to the next turn", async () => {
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const sent: Json[] = [];
+  const line = new Matrix(new Service(async (_path, init) => {
+    const body = parse(init.body);
+    sent.push(body);
+    return Response.json({ tag: "listing", sessions: [
+      { ...summary, activity: "busy", holds: ["suspended"], steer: { prompt: "p", target } },
+    ] });
+  }));
+  await line.connect(() => undefined);
+  const url = "https://example.invalid";
+  const options = await line.delivery(session, "delivery-options", undefined, new Request(url));
+  expect(await options.json()).toMatchObject({ hold: "suspended", status: "busy" });
+  const response = await line.delivery(session, "prompt", undefined, new Request(url, {
+    method: "POST",
+    body: JSON.stringify({ text: "note", content: [], operation: "hint", delivery: "current_turn", target }),
+  }));
+  expect(await response.json()).toEqual({ status: "not_delivered" });
+  expect(sent.map(body => body["tag"])).toEqual(["list"]);
+});
+
+test("steering replay after reload checks only the original receipt even after the turn ends", async () => {
+  const writes: Json[] = [];
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const saved = new Map<string, string>();
+  const service = new Service(async (_path, init) => {
+    const body = parse(init.body);
+    if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [
+      writes.length ? summary : { ...summary, activity: "busy", steer: { prompt: "p", target } },
+    ] });
+    writes.push(body);
+    return new Response(null, { status: 502 });
+  });
+  const attempt = async (text: string, full = false) => {
+    const line = new Matrix(service, {
+      getItem: key => saved.get(key) ?? null,
+      setItem(key, value) {
+        if (full) throw new Error("full");
+        saved.set(key, value);
+      },
+    });
+    await line.connect(() => undefined);
+    return (await line.delivery(session, "prompt", undefined, new Request("https://example.invalid", {
+      method: "POST",
+      body: JSON.stringify({ text, operation: "hint", content: [], delivery: "current_turn", target }),
+    }))).json();
+  };
+  expect(await attempt(" /reset")).toEqual({ status: "not_delivered" });
+  expect(await attempt("hint", true)).toEqual({ status: "unknown" });
+  expect(writes).toEqual([]);
+  expect(await attempt("hint")).toEqual({ status: "unknown" });
+  expect(await attempt("hint")).toEqual({ status: "unknown" });
+  expect(writes.map(body => body["tag"])).toEqual(["steer", "lookup"]);
+});
+
+test("the original picker reads saved next-turn choices, never an unoffered value", async () => {
+  const options = [
+    { id: "model", currentValue: "a", nextValue: "b", options: [{ value: "a" }, { value: "b" }] },
+    { id: "reasoning_effort", currentValue: "medium", nextValue: "high", options: [{ value: "high" }] },
+    { id: "other", currentValue: "x", nextValue: "y", options: [{ value: "y" }] },
+    { id: "thought_level", currentValue: "low", nextValue: "missing", options: [{ value: "low" }] },
+  ];
+  const line = new Matrix(new Service(async (_, init) => {
+    const row = { ...summary, options };
+    return Response.json(parse(init.body)["tag"] === "list"
+      ? { tag: "listing", sessions: [row] }
+      : { ...history, summary: row });
+  }));
+  for (const enabled of [false, true]) {
+    const messages: Json[] = [];
+    await line.connect((m) => messages.push(m), { session_options: enabled });
+    await line.changed(session);
+    expect(messages.filter((m) => m["type"] === "config_options").at(-1)).toMatchObject({
+      options: [
+        { currentValue: enabled ? "b" : "a" }, { currentValue: enabled ? "high" : "medium" },
+        { currentValue: "x" }, { currentValue: "low" },
+      ],
+    });
+  }
+});

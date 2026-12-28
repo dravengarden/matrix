@@ -274,3 +274,19 @@ test("no order of reads, reconnects and rows loses text, and the last read is ex
     assertEquals(device.texts().join(""), raw.filter(isText).map(textOf).join(""), `round ${round}`);
   }
 });
+
+test("joined adapter replays overlapping raw windows after two cuts exactly once", () => {
+  const id = "n-stream";
+  const rows = Array.from({ length: 700 }, (_, i) => ({
+    ...chunk(i + 1, i % 7 ? String(i) + " " : "again "), session_id: id,
+  }));
+  let timeline = new Map<string, Envelope[]>();
+  for (const [start, end] of [[0, 211], [230, 510], [529, 700]] as const) {
+    for (const row of rows.slice(start, end)) timeline = applyEnvelope(timeline, row);
+    if (end === 700) break;
+    beginStreamEpoch();
+    timeline = mergeSnapshot(timeline, id, rows.slice(end - 109, end + 19));
+    timeline = mergeEvents(timeline, id, rows.slice(end - 200, end - 109));
+  }
+  assertEquals(timeline.get(id)?.map(textOf).join(""), rows.map(textOf).join(""));
+});

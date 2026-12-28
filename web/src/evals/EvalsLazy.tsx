@@ -1,6 +1,5 @@
 // Eager wrappers: the Desktop workspace tab body, the Mobile Settings route
 // body and the Settings link. The workspace itself is a lazy chunk.
-import { heldReason } from "../service/serviceFunctions";
 import { InsightsOutlined } from "@mui/icons-material";
 import { Box } from "@mui/material";
 import { lazy, Suspense, useEffect } from "react";
@@ -70,9 +69,7 @@ function openFromSettings() {
  * once a read shows evals mode off or operator-only access. */
 export function OpenEvalsLink() {
   const availability = useEvalsAvailability();
-  useEffect(() => {
-    if (!heldReason("page.evals")) probeEvalsAvailability();
-  }, []);
+  useEffect(() => probeEvalsAvailability(), []);
   if (evalsEntryHidden(availability)) return null;
   return (
     <Stack direction="row" align="center" justify="space-between" gap="sm" wrap>

@@ -1,3 +1,5 @@
+import { pageRequest } from "./pages.ts";
+import { taskMethod } from "./tasks.ts";
 import { dismissPath, dismissInput } from "./callVisibility.ts";
 import { stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
@@ -125,10 +127,15 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/hibernate$/.test(path))
+      return req.method === "POST" && !url.search && req.body === null ? "new" : "refused";
     if (dismissPath(path))
       return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
     if (stopPath(path))
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
+    if (pageRequest(path, url.searchParams)) return req.method === "GET" ? "new" : "refused";
+    const task = taskMethod(path);
+    if (task) return req.method === task && !url.search ? "new" : "refused";
     const child = childPath(path);
     if (child !== undefined) return child === req.method ? "new" : "refused";
     if (req.method === "POST" && checkoutRead(path)?.what === "checks" && !url.search) return "new";
@@ -158,6 +165,8 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
       return req.method === "GET" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/duplicate\/options$/.test(path))
+      return req.method === "POST" && !url.search ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")

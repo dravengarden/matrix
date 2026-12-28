@@ -223,3 +223,9 @@ impl Core {
         }
     }
 }
+
+/// Verify the resident challenge with the same SSHSIG format used for
+/// signed observations. The public key comes from the enrollment registry.
+pub fn verify_machine(key: &str, pin: &str, proof: &[u8], signature: &str) -> Result<(), Refusal> {
+    signature::Key::pinned(key, pin)?.verify(proof, signature)
+}

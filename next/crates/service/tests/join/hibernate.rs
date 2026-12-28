@@ -423,3 +423,178 @@ async fn provider_update_now_kill_each_step() -> Result<()> {
     }
     Ok(())
 }
+
+async fn enable_automatic(l: &mut Lab) -> Result<String> {
+    until_running(&l.host).await?;
+
+    let target = install_next(l)?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["automatic_updates"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let alive = vec![worker(&l.start, 3)];
+    again(l, true, alive).await?;
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    let set = |op: &str, revision: u64, enabled: bool| json!({"tag":"hibernate","session":"n-a","operation":op,"automatic":{"revision":revision,"enabled":enabled}});
+    let r = l
+        .host
+        .request(
+            service::PATH,
+            Some(&set("agent", 0, true).to_string()),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    ensure!(r.0 != 200, "agent switched it on {r:?}");
+    api(&l.host, &set("on", 0, true)).await?;
+    Ok(target)
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn automatic_question_queue_and_leaving() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let target = enable_automatic(&mut l).await?;
+    event(&mut l.ws, 4, json!({"event":"permission_request","request_id":"ask","tool_call":{"title":"t"},"options":[{"optionId":"yes","name":"Yes","kind":"allow_once"},{"optionId":"no","name":"No","kind":"reject_once"}]})).await?;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    quiet(&mut l.ws).await?;
+    api(&l.host, &more("queued")).await?;
+    event(
+        &mut l.ws,
+        5,
+        json!({"event":"permission_resolved","request_id":"ask","option_id":"no"}),
+    )
+    .await?;
+    let id = l.start["turn"].clone();
+    event(
+        &mut l.ws,
+        6,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    let f = workers::next(&mut l.ws, "prompt").await?;
+    assert_eq!(f["content"][0]["text"], "queued");
+    quiet(&mut l.ws).await?;
+    let id = &f["command_id"];
+    event(
+        &mut l.ws,
+        7,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    event(
+        &mut l.ws,
+        8,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    api(&l.host, &more("during")).await?;
+    let gone = vec![slept(&l.start, 8)];
+    again(&mut l, true, gone).await?;
+    let n = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(n["session"]["provider_generation_digest"], target);
+    assert_eq!(n["session"]["agent_session_id"], "thread");
+    let p = workers::ready(&mut l.ws, &n, "w2").await?;
+    assert_eq!(p["content"][0]["text"], "during");
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn automatic_hold_and_background() -> Result<()> {
+    // The turn ends on a usage limit: the account is held, nothing may move.
+    let mut l = lab_with(600_000, false, true).await?;
+    enable_automatic(&mut l).await?;
+    let id = l.start["turn"].clone();
+    event(&mut l.ws, 4, json!({"event":"turn_ended","turn_id":id,"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
+    let holds = wait_holds(&l.host).await?;
+    let seen = kinds_of(&frames(&mut l.ws, 4000).await?);
+    ensure!(
+        !seen
+            .iter()
+            .any(|k| k == "ensure_session" || k == "prompt" || k == "hibernate_session")
+    );
+    for h in holds {
+        account_request(
+            &l.host,
+            json!({"tag":"release","id":h["id"],"reason":h["reason"]}),
+        )
+        .await?;
+    }
+    let seen = kinds_of(&frames(&mut l.ws, 3000).await?);
+    assert_eq!(seen, ["hibernate_session"]);
+
+    l.host.stop().await?;
+    // A background task of the worker runs on after the turn.
+    let mut l = lab_with(600_000, false, true).await?;
+    enable_automatic(&mut l).await?;
+    let id = l.start["turn"].clone();
+    event(
+        &mut l.ws,
+        4,
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":1}}),
+    )
+    .await?;
+    event(
+        &mut l.ws,
+        5,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    let seen = kinds_of(&frames(&mut l.ws, 4000).await?);
+    ensure!(seen.is_empty());
+    event(
+        &mut l.ws,
+        6,
+        json!({"event":"update","update":{"sessionUpdate":"cowboy_background_tasks","count":0}}),
+    )
+    .await?;
+    let seen = kinds_of(&frames(&mut l.ws, 4000).await?);
+    assert_eq!(seen, ["hibernate_session"]);
+    l.host.stop().await
+}
+fn kinds_of(f: &[Value]) -> Vec<String> {
+    f.iter()
+        .map(|v| v["command"].as_str().unwrap_or("?").to_owned())
+        .collect()
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn automatic_failed_start_does_not_repeat() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let target = enable_automatic(&mut l).await?;
+    finish(&mut l).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    let gone = vec![slept(&l.start, 4)];
+    again(&mut l, true, gone).await?;
+    let n = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(n["session"]["provider_generation_digest"], target);
+    // The new worker crashes before it is ready; the service is killed twice.
+    let mut dead = snapshot(&n);
+    dead["worker_epoch"] = json!("w2");
+    dead["state"] = json!("crashed");
+    send(&mut l.ws, json!({"type":"snapshot","worker":dead})).await?;
+    let a = kinds_of(&frames(&mut l.ws, 3000).await?);
+    let w = vec![dead.clone()];
+    again(&mut l, true, w).await?;
+    let b = kinds_of(&frames(&mut l.ws, 3000).await?);
+    assert!(
+        a.iter()
+            .chain(&b)
+            .all(|k| k != "prompt" && k != "ensure_session"),
+        "{a:?} {b:?}"
+    );
+    // A person's prompt is not lost.
+    api(&l.host, &more("after")).await?;
+    let c = frames(&mut l.ws, 3000).await?;
+    assert!(c.is_empty(), "{c:?}");
+    let history = history(&l.host, "n-a").await?;
+    assert_eq!(
+        history["items"]
+            .as_array()
+            .context("items")?
+            .iter()
+            .filter(|item| item["text"] == "after")
+            .count(),
+        1
+    );
+    l.host.stop().await
+}

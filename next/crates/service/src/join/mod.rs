@@ -351,7 +351,11 @@ impl Joined {
                 next.await;
             }
         };
-        tokio::time::timeout(std::time::Duration::from_secs(1), drain).await??;
+        tokio::time::timeout(std::time::Duration::from_secs(1), drain)
+            .await
+            .map_err(|_| {
+                anyhow::anyhow!("not accepted: previous input still pending, command not sent")
+            })??;
         Ok(())
     }
     /// Opt in on a member before assembling the directory. Closing intake
@@ -789,10 +793,19 @@ impl Joined {
                     Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
                 )
             {
-                ensure!(
-                    matches!((self.gate)(session), StartGate::Open),
-                    "paid account unavailable"
-                );
+                // No intake yet. A later failure may still need receipt lookup.
+                let gate = (self.gate)(session);
+                if !matches!(gate, StartGate::Open) {
+                    let reason = match gate {
+                        StartGate::Brake => "the crash brake needs a person to review it",
+                        StartGate::CrashUntil(_) => "the crash brake is temporarily active",
+                        StartGate::LoginPending => "login confirmation is pending",
+                        StartGate::AccountHold => "the account is on hold",
+                        StartGate::Spacing => "the account must wait between starts",
+                        _ => "the account is unavailable",
+                    };
+                    anyhow::bail!("not accepted: command not sent because {reason}");
+                }
             }
             if !create {
                 ensure!(
@@ -853,7 +866,7 @@ impl Drop for Submission<'_> {
     fn drop(&mut self) {
         self.active
             .lock()
-            .expect("active operations")
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
             .remove(&self.key);
     }
 }
@@ -872,7 +885,10 @@ impl Joined {
             },
         };
         let key = (session.to_owned(), op.to_owned());
-        let mut active = self.active.lock().expect("active operations");
+        let mut active = self
+            .active
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         if let Some(first) = active.get(&key) {
             if first == owner || matches!(owner, Principal::Person(_)) {
                 return Err(problem("operation", crate::http::IN_PROGRESS, ""));
@@ -992,6 +1008,7 @@ impl Joined {
             let rule = if request.key().is_none() {
                 reason.to_owned()
             } else if reason.starts_with("unavailable,") {
+                crate::http::note_failure(&err);
                 "outcome unknown, look up the same operation ID before acting".into()
             } else {
                 format!("not accepted: {reason}")

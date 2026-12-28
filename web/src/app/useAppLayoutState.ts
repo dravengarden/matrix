@@ -2,8 +2,7 @@ import { useMediaQuery, useTheme } from "@mui/material";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { sameAppChromeSessions, sameDesktopLayoutSessions } from "../sessionIdentity";
 import { useClientUpdateSettings } from "../clientUpdatePreferences";
-import { useAskedSession } from "../askedSession";
-import { setActiveSessionId, useActiveSessionId } from "../controlPlane";
+import { getActiveSessionId, setActiveSessionId, useActiveSessionId } from "../controlPlane";
 import { useOptionalDesktopWorkspaceLayout } from "../desktop/DesktopWorkspaceController";
 import { DESKTOP_COMPACT_WIDTH_QUERY } from "../desktopLayout";
 import type { DraftFlush } from "../documents/DraftEditor";
@@ -278,7 +277,6 @@ export function useAppDraftAndLayout(args: {
   const activeId = useActiveSessionId();
   const errorOpen = shouldShowSessionErrorSnackbar(lastError, activeId, shownErrorSeq);
   const setActiveId = setActiveSessionId;
-  const askedSession = useAskedSession(activeId, sessions, trashedSessions);
   const observabilityMachineId = sessions.find((session) => session.id === activeId)?.machine_id;
   useEffect(() => {
     setObservabilityContext({
@@ -287,6 +285,8 @@ export function useAppDraftAndLayout(args: {
     });
   }, [activeId, observabilityMachineId]);
   const [transcriptScrollable, setTranscriptScrollable] = useState(false);
+  const restoredFocusRef = useRef<string | null>(getActiveSessionId());
+  const goneCheckedRef = useRef(false);
   return {
     draftRoute,
     draftLibrary,
@@ -315,10 +315,8 @@ export function useAppDraftAndLayout(args: {
     setActiveId,
     transcriptScrollable,
     setTranscriptScrollable,
+    restoredFocusRef,
+    goneCheckedRef,
     ...shell,
-    pendingCreatedSession:
-      askedSession === null || shell.pendingCreatedSession?.id === askedSession.id
-        ? shell.pendingCreatedSession
-        : askedSession,
   };
 }

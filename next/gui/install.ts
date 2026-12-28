@@ -1,6 +1,10 @@
+import { showMute, watchMute } from "./sessionMute.ts";
+import { pageRequest } from "./pages.ts";
+import { transcriptLink } from "./fileLinks.ts";
+import { ReviewState } from "./reviewState.ts";
+import { projectChecks } from "./checks.ts";
 import { ExtensionManagement } from "./extensionManagement.ts";
 const extensionManager = new ExtensionManagement();
-import { projectChecks } from "./checks.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -8,18 +12,18 @@ import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
-import { documents } from "./documents.ts";
+import { documents, documentRequest } from "./documents.ts";
 import { SessionTools } from "./sessionTools.ts";
 import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
+import { resources } from "./resources.ts";
+import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
-import { pins } from "./pins.ts";
-import { side } from "./side.ts";
-import { activity } from "./activity.ts";
+import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
@@ -36,11 +40,11 @@ import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
-import { LATER } from "./held.ts";
+import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
@@ -57,6 +61,15 @@ const Native = globalThis.WebSocket;
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
+if (!migrating) watchMute((id, muted) => {
+  const line = active;
+  const matrix = line?.connected();
+  if (!matrix || !record(choice) || choice["mute"] !== true) return;
+  if (!matrix.reviewSessions().some(row => row.session === id)) return;
+  void matrix.manage(id, { kind: "mute", muted }).then(result => {
+    if (line === active && result.state !== "done") line?.tell(result.reason ?? LATER);
+  }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
+});
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
 const library = new Library(call);
@@ -72,7 +85,6 @@ Object.assign(globalThis, {
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
     (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
-  matrixNotices: notices,
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -113,6 +125,8 @@ function publish(next: Access, finishReply = false): void {
     uploads.close();
     uploads = new Attachments();
     offerRead(undefined);
+    reviewState = new ReviewState();
+    extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -214,8 +228,11 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
   switch (req.method + " " + path) {
     case "POST /api/cards/query": {
       const asked: unknown = await req.json();
-      return record(asked) && asked["describe"] === "domains" ? Response.json("agent") : undefined;
+      if (choice === undefined) await readChoice(req.signal).catch(() => false);
+      return resources(asked, choice, call, req.signal).catch(() => no("Resource unavailable."));
     }
+    case "GET /api/admission/profiles":
+      return Response.json({ profiles: [] });
     case "GET /api/project-policies":
       return Response.json({
         schema: 1,
@@ -270,15 +287,9 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (req.method === "GET")
     switch (path) {
-      case "/api/pinned-docs": {
-        // The shell requests pins while restoring its call feed, even if
-        // this service never offered documents.
-        const generation = signOutGeneration;
-        await waitForList(req.signal);
-        if (req.signal.aborted || generation !== signOutGeneration || !active?.connected())
-          return no(away("new"));
-        return offered(choice, !migrating)["documents"] === true ? documents(call, req) : no(LATER, 409);
-      }
+      case "/api/pinned-docs":
+        if (choice === undefined) await readChoice(req.signal).catch(() => false);
+        return record(choice) && choice["documents"] === true ? documents(call, req, active?.connected()?.replies) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -291,6 +302,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (dashboardPath(path)) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
+    if (response) return response;
+  }
   const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
@@ -407,8 +423,12 @@ function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
     cancel: "Keep checking",
     signal,
   };
-  return (globalThis.matrixAsk?.(question) ?? Promise.resolve(false)).then(
-    (yes) => yes && !signal.aborted,
+  if (!globalThis.matrixAsk) {
+    active?.tell("Creation is unconfirmed. Check Sessions. Nothing was sent again.");
+    return Promise.resolve(false);
+  }
+  return globalThis.matrixAsk(question).then(
+    (yes) => yes && !signal.aborted && state === "ready",
   );
 }
 
@@ -476,6 +496,19 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
+    const answer = await notices.existing(req);
+    if (!answer.ok) active?.tell("Notification change unconfirmed. Check this browser’s settings.");
+    return answer;
+  }
+  if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
+      (req.method === "PUT" || req.method === "DELETE")) {
+    await waiting.show().catch(() => undefined);
+    return new Response(null, { status: 204 });
+  }
+  const document = await documentRequest(req,call,choice,active?.connected()?.replies);
+  if (document) return document;
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -495,10 +528,16 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
-      const called = callRead(decodeURIComponent(url.pathname));
-      // A restored tab can poll before the list arrives. A failed first read
-      // leaves the panel empty for the entire 20 second idle polling interval.
-      if (called !== undefined && req.method === "GET" && !active?.connected()) {
+      const path = decodeURIComponent(url.pathname);
+      // Before the first list, the signed-in HTTP route enforces the offer
+      // and owner itself. A known disabled offer still blocks the request here.
+      if (stopPath(path)) {
+        if (choice !== undefined && (!record(choice) || choice["call_stop"] !== true))
+          return no("Call stop unavailable", 409);
+        return stopCall(call, path, req.signal);
+      }
+      const called = callRead(path);
+      if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
@@ -507,8 +546,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return no("This action is unavailable for new sessions.", 409);
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (taskMethod(decodeURIComponent(url.pathname))) {
+        if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
+        const report = await tasks(req, call, matrix.children);
+        if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
+          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+        return report;
+      }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read?.what === "checks") {
         if (choice === undefined) await readChoice(req.signal);
@@ -516,7 +561,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-      if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
+      if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
@@ -525,12 +570,24 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
       if (parts[2] === "trash") return matrix.purge(await req.json());
+      if (parts[4] === "hibernate") {
+        if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
+        const result = await matrix.manage(session, { kind: "hibernate" });
+        return result.state === "done"
+          ? new Response(null, { status: 204 })
+          : no(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+      }
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "duplicate" && parts[5] === "options") {
+        const source = matrix.reviewSessions().find(row => row.session === session);
+        const options = source && duplicateOptions(choice, await req.json().catch(() => undefined), source);
+        return options ? Response.json(options) : no("Check the target agent and project.", 409);
+      }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
@@ -538,6 +595,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
       }
       try {
+        const page = pageRequest(parts.join("/"), url.searchParams);
+        if (page) {
+          if (!record(choice) || choice["conversation_pages"] !== true) return no("Pages unavailable", 409);
+          const answer = await matrix.pages(page, req.signal);
+          return answer ? Response.json(answer) : no("Question unavailable", 404);
+        }
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
@@ -557,12 +620,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, {
-  matrixActivity: activity(call, (session, worker) =>
-    active?.connected()?.children.assignments(session, worker)),
-});
-Object.assign(globalThis, { matrixSide: side(call) });
-Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
@@ -580,6 +637,7 @@ const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
 
+let reviewState = new ReviewState();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -603,6 +661,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
+    undefined, undefined, undefined, reviewState,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -688,6 +747,7 @@ class Line extends EventTarget {
       this.onopen?.(new Event("open"));
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
+    if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }
@@ -791,7 +851,7 @@ class Line extends EventTarget {
           // While the old server exists, titles, order, folders and Machines come from there.
           const shared =
             message["type"] === "machines" ||
-            (message["type"] === "sync_patch" && !String(message["state"]).startsWith("queue:"));
+            (message["type"] === "sync_patch" && !/^(queue|mobile-review):/.test(String(message["state"])));
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },
@@ -799,6 +859,13 @@ class Line extends EventTarget {
         (saved().read("new") ?? []).map((row) => String(row["id"])),
       );
       this.#connected();
+      const current = choice;
+      if (!migrating && record(current) && current["settings_machines"] === true) {
+        void snapshot("machines", call, this.#end.signal).then(rows => {
+          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
+          this.#matrix.offer({ ...current, machine_rows: rows });
+        }).catch(() => undefined);
+      }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
       if (!migrating) void draftsChanged();
       this.#heard = Date.now();
@@ -820,6 +887,9 @@ class Line extends EventTarget {
 
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
+    // Resolve any open side panel as unconfirmed while the page still
+    // accepts its matched event. A new connection must not resend it.
+    this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
     clearInterval(this.#alive);
@@ -827,7 +897,6 @@ class Line extends EventTarget {
       active = undefined;
       clearTimeout(timer);
     }
-    this.#matrix.close();
     this.#end.abort();
     this.#old?.close();
     this.onclose?.(new CloseEvent("close", { code, wasClean }));
@@ -904,6 +973,23 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    globalThis.addEventListener("keydown", event => {
+      if (!(event instanceof KeyboardEvent) || !(event.metaKey || event.ctrlKey) ||
+          (event.key !== "Enter" && event.code !== "Enter" && event.code !== "NumpadEnter") ||
+          !folderTrashConfirmation(event.composedPath(), true)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active?.tell(LATER);
+    }, true);
+    document.addEventListener("click", event => {
+      const path = event.composedPath();
+      if (!heldAction(path) && !folderTrashConfirmation(path)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active?.tell(LATER);
+    }, true);
+    document.addEventListener("click", event => transcriptLink(event,
+      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

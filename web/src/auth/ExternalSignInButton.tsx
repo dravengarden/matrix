@@ -1,7 +1,7 @@
 import { Button, type ButtonProps } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
 import { authNavigationReady } from "../authNavigation";
-import { newServiceOnly } from "../service/serviceFunctions";
+import { lastSignInAnswer, newServiceOnly } from "./probeLater";
 import { rememberSubscriptionSignIn } from "../subscriptionSignInLink";
 
 /** Keep ordinary redirects visible while the browser waits for the server. */
@@ -22,6 +22,10 @@ export function ExternalSignInButton({
   const callbacks = useRef({ onRedirectBusy, onRedirectError });
   callbacks.current = { onRedirectBusy, onRedirectError };
   useEffect(() => {
+    if (newServiceOnly() && props.href === "/auth/sign-in" && callbacks.current.onRedirectError) {
+      const answer = lastSignInAnswer();
+      if (answer) callbacks.current.onRedirectError(answer);
+    }
     const reset = (): void => {
       if (!pending.current) return;
       pending.current = false;
@@ -36,7 +40,7 @@ export function ExternalSignInButton({
       globalThis.removeEventListener("pageshow", reset);
       clearTimeout(timer.current);
     };
-  }, []);
+  }, [props.href]);
   const loading = busy || redirecting;
   return (
     <Button

@@ -1,4 +1,3 @@
-import { heldRow } from "../service/serviceFunctions";
 import { RenameLabel, sidebarRenameSlot, renameSlotSx } from "../rename/renameSlots";
 import {
   DeleteOutlineOutlined,
@@ -265,7 +264,7 @@ export function DesktopSidebarRowText({
 
 export function desktopSessionDockActions(
   runCommand: (command: SessionRowCommand, el: HTMLElement) => void,
-  options?: { canFork?: boolean; session?: string },
+  options?: { canFork?: boolean },
 ): readonly ContextDockAction[] {
   const run = (command: SessionRowCommand) => (row: HTMLElement) => {
     // Modal/menu restoration belongs to the durable row, not a transient
@@ -273,26 +272,13 @@ export function desktopSessionDockActions(
     row.focus({ preventScroll: true });
     runCommand(command, row);
   };
-  // Read when shown: what the service offers is known only once connected.
-  const held = (command: SessionRowCommand) => ({
-    get held() {
-      return options?.session === undefined ? undefined : heldRow(command, options.session);
-    },
-  });
   return [
-    {
-      key: "R",
-      label: "Rename",
-      icon: <EditNoteOutlined />,
-      ...held("rename"),
-      onInvoke: run("rename"),
-    },
+    { key: "R", label: "Rename", icon: <EditNoteOutlined />, onInvoke: run("rename") },
     {
       key: "M",
       label: "Move to folder",
       caption: "Move",
       icon: <DriveFileMoveOutlined />,
-      ...held("move"),
       onInvoke: run("move"),
     },
     {
@@ -300,7 +286,6 @@ export function desktopSessionDockActions(
       label: "Session settings",
       caption: "Settings",
       icon: <TuneOutlined />,
-      ...held("preferences"),
       onInvoke: run("preferences"),
     },
     ...(options?.canFork !== false
@@ -310,7 +295,6 @@ export function desktopSessionDockActions(
             label: "Replace or fork",
             caption: "Fork",
             icon: <ForkRightOutlined />,
-            ...held("replaceOrFork"),
             onInvoke: run("replaceOrFork"),
           },
         ]
@@ -320,7 +304,6 @@ export function desktopSessionDockActions(
       label: "Move to Trash",
       caption: "Trash",
       icon: <DeleteOutlineOutlined />,
-      ...held("trash"),
       onInvoke: run("trash"),
     },
     {
@@ -353,8 +336,8 @@ export function DesktopSessionRowActions({
   const suppressed = useContext(SidebarActionsSuppressed);
   const canFork = !session.system && !isManagedChild(session) && !handedOff;
   const actions = useMemo(
-    () => desktopSessionDockActions(runCommand, { canFork, session: session.id }),
-    [runCommand, canFork, session.id],
+    () => desktopSessionDockActions(runCommand, { canFork }),
+    [runCommand, canFork],
   );
   return (
     <SidebarPeek

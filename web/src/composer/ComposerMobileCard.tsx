@@ -1,5 +1,3 @@
-import { heldToolbar } from "../service/serviceFunctions";
-import { useSessionMeta } from "../service/sessionOffers";
 import { cssTint, tokenVar } from "../ui/themes/variables";
 import { ComposerMobileActionRow } from "./ComposerMobileActionRow";
 import { CloseFullscreen, KeyboardHide, OpenInFull } from "@mui/icons-material";
@@ -456,7 +454,6 @@ function ComposerMobileEditorAndExpand(props: ComposerMobileCardProps): React.JS
 }
 
 export function ComposerMobileCard(props: ComposerMobileCardProps): React.JSX.Element {
-  const row = useSessionMeta(props.sessionId);
   const {
     sessionId,
     desktop,
@@ -540,7 +537,6 @@ export function ComposerMobileCard(props: ComposerMobileCardProps): React.JSX.El
                   actions={
                     <MobileComposerFormatActions
                       commandIds={mobileToolbarIds}
-                      held={(id) => heldToolbar(id, sessionId, row)}
                       editorRef={editorRef}
                       onAttach={(): void => fileInputRef.current?.click()}
                       onPasteImages={pasteClipboardImages}

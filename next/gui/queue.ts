@@ -119,6 +119,8 @@ export async function editQueue(
   record: T_RecordPage | undefined,
   edit: Edit,
   drafts: readonly T_Draft[] = [],
+  operation: string = "c-" + crypto.randomUUID(),
+  beforeWrite?: () => void,
 ): Promise<Edited> {
   if (edit.kind === "check") return check(service, session, edit.operation);
   if (isDraft(edit)) {
@@ -136,7 +138,7 @@ export async function editQueue(
     if (Array.from(edit.text).length > 8192)
       return refused("Shorten the text to 8192 characters or fewer. Nothing was changed.");
   }
-  const operation = "c-" + crypto.randomUUID();
+  beforeWrite?.();
   const answer = await service.command({ operation, session, ...request(edit, drafts) });
   if (answer.tag === "refused") return refused(plain(answer.reason));
   // The door refused the sign-in before it read the command.
@@ -151,9 +153,11 @@ export async function editQueue(
 
 async function check(service: Service, session: string, operation: string): Promise<Edited> {
   const answer = await service.command({ tag: "lookup", operation, session });
-  if (answer.tag === "refused") return refused("The change did not arrive. Nothing was changed.");
+  if (answer.tag === "refused" && answer.reason === "never accepted")
+    return refused("The change did not arrive. Nothing was changed.");
   return answer.tag === "ok" &&
     answer.response.tag === "lookup_result" &&
+    answer.response.not_written === undefined &&
     answer.response.operation === operation &&
     answer.response.record.summary.session === session
     ? { state: "done" }

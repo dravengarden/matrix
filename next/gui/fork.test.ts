@@ -64,15 +64,18 @@ function service(rows: readonly Json[], replies: ((asked: Json) => Response)[] =
   return { it, asked, ranges };
 }
 
-test("a fork is asked for again under its own name and never twice", async () => {
-  const { it, asked } = service([], [cut, accepted]);
+test("a lost fork reply is checked by operation and session without replay", async () => {
+  const { it, asked } = service([], [cut, (q) => Response.json({
+    tag: "lookup_result", operation: q["operation"],
+    record: { tag: "record", summary: row(String(q["session"])), items: [] },
+  })]);
   const session = await copyId("n-a", "duplicate-1");
   expect(session).toMatch(/^n-[\da-f]{32}$/);
   const body = { operation: "duplicate-1", message_id: "m-1", config: {} };
   expect(await fork(it, "n-a", body)).toEqual({ state: "done", session });
   expect(asked).toEqual([
     { tag: "fork", operation: "duplicate-1", session, source: "n-a", message: "m-1" },
-    { tag: "fork", operation: "duplicate-1", session, source: "n-a", message: "m-1" },
+    { tag: "lookup", operation: "duplicate-1", session },
   ]);
   const silent = service([], [cut, cut, accepted]);
   expect((await fork(silent.it, "n-a", body)).state).toBe("unclear");
@@ -137,6 +140,8 @@ test("forking follows its offer and only the paths of a new session", async () =
   expect(await ask("n-a/fork", "POST")).toBe("new");
   expect(await ask("n-a/fork")).toBe("refused");
   expect(await ask("n-a/duplicate", "POST")).toBe("new");
+  expect(await ask("n-a/duplicate/options", "POST")).toBe("new");
+  expect(await ask("n-a/duplicate/options")).toBe("refused");
   expect(await ask("n-a/lineage")).toBe("new");
   expect(await ask("n-a/lineage/n-b/history?before_seq=4&edge_version=1&v=0")).toBe("new");
   expect(await ask("n-a/lineage/n-b/history?before_seq=x")).toBe("refused");
@@ -168,4 +173,22 @@ test("a fork names its exact agent and settings, a duplicate requests linked con
   expect(asked[1]?.["target"]).toMatchObject({linked:true,project:"demo",inherit:false,before:19});
   expect((await fork(it,"n-a",{...body,include_uncommitted:true},true)).state).toBe("refused");
   expect(asked).toHaveLength(2);
+});
+
+test("only a native copy of the pinned agent inherits its saved revision", async () => {
+  const agent = { id: "agt_0123456789", revision: 3 };
+  const { it, asked } = service([row("n-a", { agent, fork_account: "a" })], [accepted]);
+  const line = new Matrix(it);
+  let shown: unknown;
+  await line.connect((message) => {
+    if (message["type"] === "sessions") shown = message["sessions"];
+  }, { fork: true });
+  expect(shown).toMatchObject([{ id: "n-a", agent_id: agent.id, agent_revision: 3 }]);
+  const body = { operation: "copy-1", agent_id: agent.id };
+  expect((await line.fork("n-a", { ...body, agent_id: "agt_012345678a" })).state).toBe("refused");
+  expect((await line.fork("n-a", body, true)).state).toBe("refused");
+  expect((await line.fork("n-a", { ...body, provider: "codex" })).state).toBe("refused");
+  expect((await line.fork("n-a", body)).state).toBe("done");
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).not.toHaveProperty("target");
 });

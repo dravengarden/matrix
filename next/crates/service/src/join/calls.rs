@@ -80,22 +80,32 @@ pub(super) struct Record {
     text_digest: String,
     title: Option<String>,
     limits: Limits,
-    fence: Fence,
+    fence: Option<Fence>,
     authority: Authority,
-    source: (String, Fence),
     cancel: Option<String>,
     selected: Option<selection::Plan>,
 }
 #[derive(Clone)]
 enum Authority {
-    Agent { hosted: bool },
+    Agent {
+        hosted: bool,
+        scope: String,
+        fence: Fence,
+    },
     PersonStop(Principal),
 }
 
 impl Authority {
     fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
         match self {
-            Self::Agent { hosted } => live(tx, parent, *hosted),
+            Self::Agent {
+                hosted,
+                scope,
+                fence,
+            } => {
+                ensure!(*fence == Fence::read(tx, scope)?, "caller changed");
+                live(tx, parent, *hosted)
+            }
             Self::PersonStop(person) => {
                 let reg = Joined::registration_in(tx, parent)?.context("unknown parent")?;
                 ensure!(person.signed_in() && reg.owner == *person, "not the owner");
@@ -116,14 +126,28 @@ impl Record {
     ) -> Result<()> {
         let caller = &self.caller;
         self.authority.check(tx, caller)?;
-        ensure!(
-            self.source.1 == Fence::read(tx, &self.source.0)?,
-            "caller changed"
-        );
         let l = self.limits;
         ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=?1 AND (operation=?2 OR cancel_operation=?2))",(caller,&self.operation), |r|r.get::<_,bool>(0))?,"operation conflict");
         if let Some(id) = &self.cancel {
-            ensure!(tx.execute("UPDATE agent_calls SET cancel_operation=?,cancel_digest=? WHERE caller=? AND call=? AND child=? AND state='open' AND cancel_operation IS NULL",(&self.operation,&self.input_digest,caller,id,child))?==1,"call is not running");
+            // A hold can publish a notice while the original turn still runs.
+            // The child actor separately verifies the stored prompt against its current turn.
+            let person = matches!(&self.authority, Authority::PersonStop(_));
+            ensure!(
+                tx.execute(
+                    "UPDATE agent_calls SET cancel_operation=?,cancel_digest=?
+                 WHERE caller=? AND call=? AND child=? AND cancel_operation IS NULL
+                 AND (state='open' OR (? AND state IN ('needs_person','unclear')))",
+                    (
+                        &self.operation,
+                        &self.input_digest,
+                        caller,
+                        id,
+                        child,
+                        person
+                    )
+                )? == 1,
+                "call is not running"
+            );
             return Ok(());
         }
         ensure!(
@@ -142,7 +166,10 @@ impl Record {
                 );
             }
         }
-        ensure!(self.fence == Fence::read(tx, scope)?, "account changed");
+        ensure!(
+            self.fence.as_ref() == Some(&Fence::read(tx, scope)?),
+            "account changed"
+        );
         ensure!(
             !tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE child=?)",
@@ -446,18 +473,21 @@ async fn invoke_as(
         "session unavailable"
     );
     let reg = root.registration(&parent)?;
-    let source = route(root, &reg)?;
-    source.check_provider(&reg)?;
     ensure!(reg.owner.signed_in(), "children cannot call");
-    let source_fence = (
-        source.scope.clone(),
-        root.db.read_with(|tx| Fence::read(tx, &source.scope))?,
-    );
-    allowed(source, &parent)?;
+    // Only the live agent speaks through the source account. A person
+    // stops the recorded child even if the parent has no live placement.
     let authority = match &by {
-        Principal::Agent(session) if session == &parent => Authority::Agent {
-            hosted: source.recovered.is_some(),
-        },
+        Principal::Agent(session) if session == &parent => {
+            let source = route(root, &reg)?;
+            source.check_provider(&reg)?;
+            let fence = root.db.read_with(|tx| Fence::read(tx, &source.scope))?;
+            allowed(source, &parent)?;
+            Authority::Agent {
+                hosted: source.recovered.is_some(),
+                scope: source.scope.clone(),
+                fence,
+            }
+        }
         Principal::Person(_) if action == "calls.cancel" => Authority::PersonStop(by.clone()),
         _ => bail!("invalid call authority"),
     };
@@ -618,6 +648,15 @@ async fn invoke_as(
         preset.is_none() || root.session_tiers,
         "session tier unavailable"
     );
+    let fence = if cancel.is_none() {
+        Some(root.db.read_with(|tx| Fence::read(tx, &target.scope))?)
+    } else {
+        None
+    };
+    if matches!(authority, Authority::Agent { .. }) {
+        allowed(&target, child)?;
+        allowed(route(root, &reg)?, &parent)?;
+    }
     let record = Record {
         review,
         preset,
@@ -635,7 +674,6 @@ async fn invoke_as(
         },
         selected,
         authority,
-        source: source_fence,
         cancel,
         caller: parent.clone(),
         operation: op.clone(),
@@ -644,10 +682,8 @@ async fn invoke_as(
         title,
         text_digest: digest(&text)?,
         limits,
-        fence: root.db.read_with(|tx| Fence::read(tx, &target.scope))?,
+        fence,
     };
-    allowed(&target, child)?;
-    allowed(source, &parent)?;
     let _guard = target
         .entering(&by, &request)
         .map_err(|_| anyhow::anyhow!("operation in progress"))?;

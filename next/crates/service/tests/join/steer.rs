@@ -38,6 +38,17 @@ fn blocks_return(path: &std::path::Path) -> Result<bool> {
     Ok(refusal.is_some())
 }
 
+async fn refused_before_steering(service: &Joined, request: Value) -> Result<()> {
+    let (status, result) = post(service, request).await?;
+    assert_eq!(status, 409, "{result:?}");
+    assert!(matches!(result,Response::Problem(p) if p.rule.starts_with("not accepted: ")));
+    let lookup = json!({"tag":"lookup","session":"n-a","operation":"edit"});
+    assert!(
+        matches!(post(service,lookup).await?.1,Response::Problem(p) if p.rule=="never accepted")
+    );
+    Ok(())
+}
+
 async fn scenario(case: &str) -> Result<()> {
     eprintln!("case {case}");
     let root = tempfile::tempdir()?;
@@ -166,14 +177,14 @@ async fn scenario(case: &str) -> Result<()> {
 
     let mut stale = q.clone();
     stale["target"] = json!({"worker_epoch":"other","turn_id":"previous"});
-    assert!(!post(&service, stale).await?.0.is_success());
+    refused_before_steering(&service, stale).await?;
     let disabled = service.clone().with_steer(false);
     assert!(history(&disabled).await?["summary"]["steer"].is_null());
-    assert!(!post(&disabled, q.clone()).await?.0.is_success());
+    refused_before_steering(&disabled, q.clone()).await?;
     for (k, v) in [("prompt", "two"), ("text", " /option")] {
         let mut wrong = q.clone();
         wrong[k] = json!(v);
-        assert!(!post(&service, wrong).await?.0.is_success());
+        refused_before_steering(&service, wrong).await?;
     }
     use service::http::Backend;
     assert!(

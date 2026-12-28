@@ -1,4 +1,3 @@
-import { ServiceGate } from "../service/ServiceGate";
 import { BROWSER_SECTION_KEY } from "../sessionTree";
 import { Add, ExpandMore, ChevronRight, WebAssetOutlined } from "@mui/icons-material";
 import { Box, IconButton, Typography } from "@mui/material";
@@ -231,7 +230,6 @@ export function BrowserSection({
           : { mt: 0.5, borderTop: 1, borderColor: "divider" }),
       }}
     >
-      <ServiceGate fn="page.browsers">
       <BrowserSectionHeader
         collapsed={collapsed}
         running={running}
@@ -241,7 +239,6 @@ export function BrowserSection({
         desktop={ctx.desktop}
         onToggle={toggle}
       />
-      </ServiceGate>
       {!collapsed && (
         <Box
           sx={

@@ -188,7 +188,7 @@ impl Joined {
                 && self
                     .steer_target(s, &reg)?
                     .is_some_and(|t| t.prompt == q.prompt),
-            "steer unavailable"
+            "not accepted: Steer is unavailable for this turn or text."
         );
         let google = self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity);
         let actor = format!("steer:{s}");
@@ -204,7 +204,7 @@ impl Joined {
             "answer":{"tag":"accepted"},"effects":[{"effect_id":effect,"kind":"steer","class":"never_repeat","payload":input}]}}),
         )?;
         let result=self.db.clone().command_with(turn,&a::Input::Message(a::Message{tag:a::MessageTag::Message,payload:input}),|tx|{
-            let (prompt,turn,epoch,worker)=target(tx,s)?.context("turn changed")?;
+            let (prompt,turn,epoch,worker)=target(tx,s)?.context("not accepted: the turn changed")?;
             if q.checkpoint == Some(true) {
                 ensure!(q.target.is_some() && self.offers.checkpoint && checkpoint_live(tx,s)?, "not accepted: checkpoint unavailable");
                 tx.execute("INSERT INTO service_checkpoints VALUES(?)",[&effect])?;
@@ -212,8 +212,8 @@ impl Joined {
             if let Some(named) = &q.target {
                 ensure!(self.offers.delivery_steer && named.turn_id == turn && named.worker_epoch == worker,"not accepted: turn unavailable");
             }
-            ensure!(prompt==q.prompt && machine::pending_review(tx,s)?.is_none(),"turn changed");
-            ensure!(room(tx,s,&prompt)?,"steer unavailable");
+            ensure!(prompt==q.prompt && machine::pending_review(tx,s)?.is_none(),"not accepted: the turn changed");
+            ensure!(room(tx,s,&prompt)?,"not accepted: Steer is unavailable for this turn or text.");
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",(s,command(&q.operation)),|r|r.get::<_,bool>(0))?,"operation conflict");
             tx.execute("INSERT INTO service_reviews VALUES(?,?,?,?)",(s,&q.operation,&effect,receipt::Control::Steer.encode(owner)?))?;
             tx.execute("INSERT INTO service_steers(session,operation,scope,person,prompt,epoch,worker,turn,effect,text,google,state)

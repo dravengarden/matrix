@@ -1,3 +1,4 @@
+import { SideQuestions } from "./side.ts";
 import { Children } from "./children.ts";
 // Calls to the new service. A change is sent once per call and never repeated here.
 import { decodeCommandAnswer, Refusal as ContractRefusal } from "../contract/contract.generated.ts";
@@ -64,6 +65,7 @@ import { put, restore, Attachments } from "./uploads.ts";
 import type { Shelved } from "./trash.ts";
 export class Service {
   readonly children: Children;
+  readonly questions: SideQuestions;
   #link: Link | undefined;
   readonly #cache: Attachments;
 
@@ -77,7 +79,7 @@ export class Service {
   upload(session: string, item: Parameters<typeof put>[1]): ReturnType<typeof put> {
     if (!this.#link) return put(this.#call, item);
     return this.#cache.run(async () => {
-      const accepted = await put(this.#call, item, session);
+      const accepted = await put(this.#call, item, session, this.#cache);
       if (accepted) this.#cache.remember(session, item);
       return accepted;
     });
@@ -91,6 +93,7 @@ export class Service {
   constructor(call: Call, cache: Attachments = new Attachments()) {
     this.#cache = cache;
     this.children = new Children(call);
+    this.questions = new SideQuestions(call);
     this.#call = call;
   }
 
@@ -132,6 +135,13 @@ export class Service {
       receipt.draft.id === q.draft.id && receipt.draft.revision === q.draft.revision;
   }
 
+  /** A failed read says nothing about the original change. Never submit it again. */
+  async confirmed(session: string, operation: string): Promise<boolean> {
+    const answer = await this.command({ tag: "lookup", operation, session });
+    return answer.tag === "ok" && answer.response.tag === "lookup_result" &&
+      answer.response.operation === operation && answer.response.record.summary.session === session;
+  }
+
   async command(raw: unknown): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
@@ -147,6 +157,7 @@ export class Service {
         const answer = decodeCommandAnswer(rawReply);
         if (
           !(answer instanceof ContractRefusal) &&
+          request.tag !== "lookup" &&
           answer.tag === "not_accepted" &&
           (reply.ok || reply.status === 409 || reply.status === 422)
         )
@@ -169,7 +180,7 @@ export class Service {
         )
           return { tag: "refused", reason: "never accepted" };
       }
-      return (reply.status === 409 || reply.status === 422) &&
+      return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
         body.rule.startsWith("not accepted: ")
         ? { tag: "refused", reason: body.rule }
         : { tag: "unknown" };

@@ -1,9 +1,7 @@
-import { Notice } from "../../ui/primitives";
-import { heldSection } from "../../service/serviceFunctions";
 import { Box } from "@mui/material";
 import { useContext, useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { CardAccess, ResourceCards, resources } from "../ResourceCards";
-import { useSettingsCardAccess } from "../../useCardAccess";
+import { useCardAccess } from "../../useCardAccess";
 import {
   SETTINGS_V4_INDEX,
   settingsV4Section,
@@ -145,16 +143,6 @@ function SettingsSectionContent({
   onInspectUpgrades: () => void;
 }) {
   const access = useContext(CardAccess);
-  const held = heldSection(section);
-  if (held)
-    return (
-      <>
-        <SectionHeader section={section} breadcrumb="" query="" localOwner={localOwner} />
-        <Notice tone="neutral" sx={{ mt: uiSize(8) }}>
-          {held}
-        </Notice>
-      </>
-    );
   if (!access && resources.some((r) => r.index === section))
     return <span role="status">Loading Settings…</span>;
   if (access?.mode === "denied" && resources.some((r) => r.index === section))
@@ -311,7 +299,7 @@ function SettingsContentPane({
 
 export function DesktopSettingsCenter(props: CenterProps) {
   const { me } = useProductAuth();
-  const access = useSettingsCardAccess(true, me.user_id ?? me.account);
+  const access = useCardAccess(true, me.user_id ?? me.account);
   return (
     <CardAccess.Provider value={access}>
       <Center key={me.user_id ?? me.account} {...props} />
@@ -355,7 +343,7 @@ function Center(props: CenterProps) {
     setBreadcrumb("");
   }, [section]);
   useSettingsKeys({
-    order: useSettingsSections().order.filter((index) => !heldSection(index)),
+    order: useSettingsSections().order,
     matches,
     root,
     scroll,

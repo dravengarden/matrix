@@ -4,7 +4,6 @@ import {
   sessionFolderById,
   type SessionFoldersValue,
 } from "./sessionFolders";
-import { joinedSession } from "./joinedSession";
 import type { MachineSummary, SessionMeta } from "./protocol";
 import { sessionExecution } from "./sessionExecution";
 import {
@@ -23,8 +22,6 @@ export function inheritedReviewDirectory(
   tree: SessionFoldersValue,
   own: string | null | undefined,
 ) {
-  // The new Matrix shows the checkout of the session and nothing else.
-  if (joinedSession(session.id)) own = null;
   const folder = effectiveSessionFolder(session, tree);
   const defaults = resolveFolderDefaults(tree, folder);
   const sourceId = defaults.sources.review_directory;

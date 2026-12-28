@@ -32,7 +32,9 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
     throw new Error("Invalid text");
   const tokens = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)/g;
   const sections = textBody.split(tokens);
-  const inline = sections.length - 1;
+  // Both editors insert named tokens for files as well as images. The
+  // worker consumes one block per token, then appends unplaced blocks.
+  const inline = Array.from(textBody.matchAll(tokens), ([token]) => token.slice(2, token.indexOf("]")));
   const fragments: string[] = [];
   if (!array(content) || content.length > 17) throw new Error("Invalid attachments");
   const result: Upload[] = [];
@@ -80,8 +82,10 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   // text. Only the original crosses the API. Verify every inline slot.
   if (
     result.length > 8 ||
-    inline > result.length ||
-    result.slice(0, inline).some((v) => v.part.type !== "image") ||
+    inline.some((label, index) => {
+      const part = result[index]?.part;
+      return part === undefined || (part.type === "file" && part.name.replaceAll("]", "") !== label);
+    }) ||
     (fragments.length > 0 &&
       JSON.stringify(fragments) !== JSON.stringify(sections.filter((v) => v.trim().length > 0)))
   )
@@ -89,9 +93,12 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   return result;
 }
 
-export async function put(call: Call, { part, bytes, media }: Upload, session?: string): Promise<boolean> {
+export async function put(call: Call, { part, bytes, media }: Upload, session?: string, cache?: Attachments): Promise<boolean> {
   // The only repeat is the immutable PUT. Never advance on a missing receipt.
-  for (let n = 0; n < (session === undefined ? 2 : 1); n++) {
+  for (let n = 0; n < (session === undefined ? 2 : 3); n++) {
+    if (session !== undefined && n > 0)
+      await new Promise((resolve) => setTimeout(resolve, n === 1 ? 500 : 2500));
+    cache?.check();
     try {
       const reply = await call(path(part.digest), {
         ...init(),
@@ -160,24 +167,29 @@ export class Attachments {
   }
 }
 
+export class UnavailablePicture extends Error {}
+
 export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments): Promise<Json> {
   const local = cache?.read(session, part.digest);
-  const reply = await call(path(part.digest), cache ? {
+  const reply = await call(path(part.digest), cache !== undefined ? {
     ...init(),
     headers: {
       "matrix-session": session,
-      ...(local ? { "if-none-match": '"' + part.digest + '"' } : {}),
+      ...(local !== undefined ? { "if-none-match": '"' + part.digest + '"' } : {}),
     },
   } : init());
+  cache?.check();
+  if (cache !== undefined && [403, 404, 429].includes(reply.status))
+    throw new UnavailablePicture("Attachment unavailable");
   const same = local !== undefined && reply.status === 304;
-  if (cache ? !same && reply.status !== 200 : !reply.ok)
+  if (cache !== undefined ? !same && reply.status !== 200 : !reply.ok)
     throw new Error("Attachment unavailable");
   const bytes = new Uint8Array(await (same ? local : reply).arrayBuffer());
   const mimeType = reply.headers.get("content-type");
   if (mimeType === null || bytes.length > limit || (await hash(bytes)) !== part.digest)
     throw new Error("Invalid attachment");
   cache?.check();
-  if (cache && !same) cache.remember(session, { part, bytes, media: mimeType });
+  if (cache !== undefined && !same) cache.remember(session, { part, bytes, media: mimeType });
   let str = "";
   for (let i = 0; i < bytes.length; i += 16384)
     str += String.fromCharCode(...bytes.subarray(i, i + 16384));

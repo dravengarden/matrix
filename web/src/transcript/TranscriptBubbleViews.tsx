@@ -1,5 +1,3 @@
-import { usePinnedDocHost } from "../pinnedDocs/hostContext";
-import { joinedSession } from "../joinedSession";
 import { TRANSCRIPT_FIRST_LINE_GLYPH_SX, TRANSCRIPT_LEADING } from "./transcriptRowChrome";
 import { tokenVar } from "../ui/themes/variables";
 import { UI_RADIUS } from "../ui/tokens/designTokens";
@@ -23,7 +21,6 @@ import {
   Typography,
   useTheme,
 } from "@mui/material";
-import { UnsentPrompt } from "../JoinedQueue";
 import { useLayoutEffect, useRef, useState } from "react";
 import { attachmentDisplayParts, isLoadablePreviewUrl } from "../attachments";
 import {
@@ -234,7 +231,6 @@ export function ChunkView({
   previewLinks?: boolean;
   imagePreview?: ImagePreviewHandoff | undefined;
 }): React.JSX.Element {
-  const openLink = usePinnedDocHost()?.openLink;
   if (chunk.type === "image") {
     return <TranscriptImage src={chunk.src} alt={chunk.alt ?? ""} imagePreview={imagePreview} />;
   }
@@ -246,7 +242,7 @@ export function ChunkView({
   // scrolls sideways only when it really overflows (`hasHorizontalScroller`
   // then gives that pan to the block; prose still drives the drawer). The
   // live row window bounds how many such scrollers the peek carries.
-  return <TranscriptMarkdown text={chunk.text} shrink={shrink} invert={invert} streaming={streaming} previewLinks={previewLinks} {...(openLink ? { onLinkClick: openLink } : {})} />;
+  return <TranscriptMarkdown text={chunk.text} shrink={shrink} invert={invert} streaming={streaming} previewLinks={previewLinks} />;
 }
 
 // A user-message body that collapses when it's very tall — a pasted log / big
@@ -455,9 +451,7 @@ export function OptimisticUserBubble({
           </Typography>
         </Stack>
       )}
-      {failed && joinedSession(sessionId) ? (
-        <UnsentPrompt message={message} retry={(): void => retryMessage(sessionId, cmid)} />
-      ) : failed && (
+      {failed && (
         <Stack direction="row" spacing={0.25} alignItems="center">
           <Typography variant="caption" sx={{ color: "error.main" }}>
             {message.failure ?? "Delivery not confirmed. Your message is kept here."}
