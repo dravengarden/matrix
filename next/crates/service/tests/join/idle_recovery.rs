@@ -114,6 +114,25 @@ pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab>
         json!({"event":"turn_started","command_id":id,"turn_id":id}),
     )
     .await?;
+    // History already shows "running" once the write succeeds. Wait for
+    // the actor to consume turn_started too, or the test's next request
+    // can race that revision and get a legitimate busy refusal.
+    let db = rusqlite::Connection::open(root.path().join("ledger/ledger.sqlite"))?;
+    timeout(Duration::from_secs(5), async {
+        while !db.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_begin b
+             JOIN log l ON l.input_id='result:written:' || b.attempt
+             WHERE b.session='n-a' AND b.worker='w' AND b.attempt=?)",
+            [id.as_str().context("missing first prompt attempt")?],
+            |r| r.get::<_, bool>(0),
+        )? {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        anyhow::Ok(())
+    })
+    .await
+    .context("waiting for turn_started")??;
+    drop(db);
     let mut start = start;
     start["turn"] = id.clone();
     Ok(Lab {
