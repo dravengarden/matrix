@@ -1,0 +1,34 @@
+# From the repository root in the pinned shell. $1 is whole or shared, $2 an
+# opened installation, $3 a private file with the other built release inputs
+# (pkgs, previous, machine, worker, executor). Nothing runs on this host.
+set -euo pipefail
+export SCENARIO=$1 INSTALLATION=$2 INPUTS=$(realpath "$3")
+here=next/tests/claude/whole
+work=$(mktemp -d -p "$(bash tools/gate-tmpdir.sh)")
+trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+cargo build --quiet --locked -p cowboy-plugin-sdk --bin cowboy-plugin-pack
+(cd next/tools/cutover && cargo build --quiet --locked)
+kind=strict
+[ "$SCENARIO" = shared ] && kind=shared
+python3 "$here/content.py" "${CARGO_TARGET_DIR:-target}/debug/cowboy-plugin-pack" "$work/package" "$kind"
+export CONTENT=$work/package/content
+CUTOVER=$(cd next/tools/cutover && cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/debug/cutover
+export CUTOVER
+code=0
+nix build --impure --no-link --print-out-paths -L --expr '
+  let
+    env = builtins.getEnv;
+    inputs = import (builtins.toPath (env "INPUTS"));
+    file = name: variable: builtins.path { path = builtins.toPath (env variable); inherit name; };
+  in import (builtins.toPath (env "PWD" + "/next/tests/claude/whole/guest.nix")) (inputs // {
+    installation = builtins.storePath (env "INSTALLATION");
+    content = file "claude-content" "CONTENT";
+    cutover = file "cutover" "CUTOVER";
+    scenario = env "SCENARIO";
+  })' 2>&1 | tee "$work/log" || code=$?
+if [ "$SCENARIO" = shared ]; then
+  # The control must fail, and only for the repeated request.
+  [ "$code" != 0 ] && grep -q "duplicate request" "$work/log"
+else
+  exit "$code"
+fi

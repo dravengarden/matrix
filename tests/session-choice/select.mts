@@ -47,6 +47,8 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
+/** Sends that the service holds back until a person presses Retry. */
+const unsent = new Map<string, string>();
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
 /** Every file search, and what the Machine does with it. */
@@ -74,6 +76,9 @@ function summary(id: string): Json {
     questions: 0,
     queued: 0,
     start: { tag: "ready" },
+    ...(unsent.has(id)
+      ? { issue: { input_id: "unsent:" + (unsent.get(id) ?? ""), state: "held", reason: "Not sent. Press Retry to send it once." } }
+      : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -178,6 +183,11 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       trashed.delete(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
+    case "reevaluate":
+      if (asked["input_id"] !== "unsent:" + (unsent.get(id) ?? "")) return [409, { tag: "error", field: "input_id", rule: "not accepted: no longer held", value: "" }];
+      unsent.delete(id);
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "history":
       return [200, page(id)];
     case "create":
@@ -323,6 +333,54 @@ const cases: Readonly<
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     await settle(page, phone, id);
+  },
+  // The protected provider has its place in the list. Nobody can choose it
+  // until the service offers it.
+  async closed(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const form = await creation(page, phone);
+    const provider = form.locator('select[aria-label="Provider"]');
+    const rows = await provider.evaluate((el) =>
+      el instanceof HTMLSelectElement ? [...el.options].map((row) => [row.text, row.disabled]) : [],
+    );
+    assert.deepEqual(rows, [["codex", false], ["claude-code · not open yet", true]]);
+    assert.equal(await provider.inputValue(), "codex");
+    await whole(page, provider);
+    await shot(page, "closed", phone);
+    if (phone) await provider.tap();
+    else {
+      await provider.focus();
+      await page.keyboard.press("End");
+      await page.keyboard.press("Enter");
+    }
+    assert.equal(await provider.inputValue(), "codex");
+    commands = [];
+    await form.getByRole("button", { name: "Create session", exact: true }).click();
+    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    assert.equal(commands.find((row) => row["tag"] === "create")?.["provider"], "codex");
+  },
+  // A send that the service holds back leaves by one press, never by itself.
+  async retry(context, url, phone) {
+    const page = await opened(context, url, phone);
+    unsent.set("n-second", "first");
+    commands = [];
+    await page.goto(url + "?session=n-second");
+    const bar = page.locator("[data-service-unsent]");
+    await bar.waitFor();
+    await whole(page, bar);
+    assert.equal(await bar.locator("span").first().textContent(), "Title n-second: Not sent. Press Retry to send it once.");
+    const button = bar.getByRole("button", { name: "Retry" });
+    assert(((await button.boundingBox())?.height ?? 0) >= 44, "touch target");
+    await pause(1500);
+    await page.reload();
+    await bar.waitFor();
+    const sent = () => commands.filter((row) => !["list", "history", "lookup"].includes(String(row["tag"])));
+    assert.deepEqual(sent(), []);
+    await shot(page, "retry", phone);
+    await button.click();
+    await bar.waitFor({ state: "detached" });
+    await pause(1000);
+    assert.deepEqual(sent().map((row) => [row["tag"], row["session"], row["input_id"]]), [["reevaluate", "n-second", "unsent:first"]]);
   },
   async link(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -696,6 +754,19 @@ async function said(page: Page, phone: boolean, text: string, within = 12_000): 
   assert(Date.now() - start < within, "waited to send");
   assert.equal(String(prompts().at(-1)?.["text"]).trimEnd(), text);
 }
+async function whole(page: Page, part: Locator): Promise<void> {
+  const width = page.viewportSize()?.width ?? 0;
+  // The dialog still slides in at first.
+  await until("whole part", async () => {
+    const box = await part.boundingBox();
+    return box !== null && box.x >= 0 && box.x + box.width <= width;
+  });
+  await pause(400);
+}
+async function shot(page: Page, name: string, phone: boolean): Promise<void> {
+  const engine = page.context().browser()?.browserType().name() ?? "browser";
+  if (results !== undefined) await page.screenshot({ path: join(results, `${engine} ${phone ? "phone" : "desktop"} ${name}.png`) });
+}
 async function creation(page: Page, phone: boolean) {
   if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
   await page.getByRole("button", { name: /new session|create/i }).first().click();
@@ -713,6 +784,7 @@ async function opened(
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  unsent.clear();
   named.clear();
   searches = [];
   machine = "here";

@@ -7,7 +7,7 @@ It handles JSON and event streams, never forwards traffic and records only
 the selected response mode. Each POST counts before a reply, including a
 retry after a listener restart. The fixture does not contain a provider CLI.
 
-The only setting that opens the protected name is a thread-local boolean
+The component probes open the protected name with a thread-local boolean
 in the disposable Rust library test. It starts false, applies only to
 `claude-code`, and stays false on other threads. The intake probe runs the
 real session Pack with a synthetic catalog and no dispatch connection.
@@ -41,6 +41,28 @@ and a fake ACP program. It repeats the same invocation with a new transport
 ID, cuts the code link before the answer reaches the service, then checks
 the remote file, the call count, the local directories and the visible hold.
 
+## The whole way
+
+`whole/` runs one moved account from the frozen first service to daily use,
+cuts, refusals and the way back. It uses the opened installation, both real
+Machines, the release worker, the transfer tool and a signed package made
+from the reviewed manifest. Every program of the provider in it is a fake.
+What counts is the number of requests at the local endpoint.
+
+Supply the opened installation and a private Nix file with `pkgs`, `previous`
+(an ordinary service package), `machine`, `worker` and `executor`.
+
+```sh
+bash next/tests/claude/whole/run.sh whole "$installation" "$inputs"
+bash next/tests/claude/whole/run.sh shared "$installation" "$inputs"
+```
+
+`shared` is the control. It keeps the repeat of the shared package, and the
+run succeeds only when the counter reports the duplicate request. The page
+cases `closed` and `retry` of `tests/session-choice/select.sh` cover phone
+and desktop. The broken variants of the service rules run with
+`next/crates/service/test-claude-open.sh --breaks`.
+
 ## Evidence required for each case
 
 | Case | Probe or remaining integration |
@@ -60,6 +82,7 @@ the remote file, the call count, the local directories and the visible hold.
 | T13 | Omit each serialized account and session field independently. Check the strict state through the authority handover. |
 | T14 | Empty reply, 429 and 529 fixtures are available. Only the official CLI in the isolated guest can prove request counts. |
 
-A passing component probe covers only that component. The installed
-provider scenarios require a reviewed package and policy. Keep the release
-closed until the full guest matrix passes.
+A passing component probe covers only that component. The fakes in `whole/`
+prove what this repository does around the provider, not how often the
+official program itself asks. That last part of T9 and T14 needs the official
+program in an isolated guest. Keep the release closed until it passes.

@@ -1,5 +1,6 @@
 // A command that the service holds back until a person repeats it. Its text
-// is safe. Nothing sends it by itself, so the button is the only way on.
+// is safe. Nothing sends it by itself, so the button is the only way on. The
+// page keeps its open conversation to itself, so the bar names the one it means.
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
 import { plainButton } from "./held.ts";
@@ -9,12 +10,13 @@ interface Held {
   readonly session: string;
   readonly input: string;
   readonly reason: string;
+  readonly title: string;
 }
 
 export function unsent(row: T_Summary): Held | undefined {
   const issue = row.issue;
   return issue?.state === "held" && issue.input_id.startsWith(PREFIX)
-    ? { session: row.session, input: issue.input_id, reason: issue.reason }
+    ? { session: row.session, input: issue.input_id, reason: issue.reason, title: row.title }
     : undefined;
 }
 
@@ -33,14 +35,11 @@ export async function retry(service: Pick<Service, "command">, held: Held): Prom
     : "Retry unconfirmed. Check the conversation before you press again.";
 }
 
-const shown = (): string | null => new URLSearchParams(location.search).get("session");
-
 export class Retry {
   readonly #service: Service;
   readonly #held = new Map<string, Held>();
   #bar: HTMLElement | undefined;
   #at = "";
-  #timer: ReturnType<typeof setInterval> | undefined;
   constructor(service: Service) {
     this.#service = service;
   }
@@ -56,12 +55,8 @@ export class Retry {
   }
   #draw(): void {
     if (typeof document === "undefined") return;
-    // The page changes its conversation without telling anybody.
-    if (this.#held.size === 0) {
-      clearInterval(this.#timer);
-      this.#timer = undefined;
-    } else this.#timer ??= setInterval(() => this.#draw(), 400);
-    const held = this.#held.get(shown() ?? "");
+    // The longest waiting one first. The next follows when it is done.
+    const [held] = this.#held.values();
     const at = held === undefined ? "" : held.session + " " + held.input;
     if (at === this.#at) return;
     this.#at = at;
@@ -79,7 +74,7 @@ export class Retry {
       "background:#424f52;color:#fff;font:14px/1.4 system-ui,sans-serif";
     const text = document.createElement("span");
     text.style.flex = "1";
-    text.textContent = held.reason;
+    text.textContent = `${held.title}: ${held.reason}`;
     const button = plainButton("Retry");
     button.style.minWidth = "64px";
     button.onclick = () => {

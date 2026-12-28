@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import ssl
 import subprocess
+import time
 from threading import Thread
 from urllib.parse import urlsplit
 
@@ -27,7 +28,7 @@ TEXT = {"empty": "", "refusal": "", "plain": "account_on_hold", "normal": "answe
 def isolated():
     if (not __debug__ or os.getuid() != 1000 or
             not Path("/run/real-program-guest").is_file() or
-            os.listdir("/sys/class/net") != ["lo"]):
+            not set(os.listdir("/sys/class/net")) <= {"lo", "offline"}):
         raise SystemExit("requires loopback-only test VM")
     subprocess.run(["systemd-detect-virt", "--vm"], check=True, timeout=5)
 
@@ -88,6 +89,11 @@ class Messages(BaseHTTPRequestHandler):
                 return self.send_error(400)
         except (TypeError, ValueError):
             return self.send_error(400)
+        # A case may hold the answer back to cut a line in the middle.
+        for _ in range(3000):
+            if not (ROOT / "wait").exists():
+                break
+            time.sleep(.02)
         status, mime, body = response(self.server.mode, data.get("stream", False))
         self.send_response(status)
         self.send_header("Content-Type", mime)
@@ -116,13 +122,13 @@ def serve(mode):
             thread.join(3)
 
 
-def prompt(stream=True):
+def prompt(stream=True, text="one", seconds=4):
     tls = ssl.create_default_context(cafile=str(ROOT / "cert"))
-    client = HTTPSConnection("127.0.0.1", int((ROOT / "port").read_text()), timeout=4, context=tls)
+    client = HTTPSConnection("127.0.0.1", int((ROOT / "port").read_text()), timeout=seconds, context=tls)
     try:
         client.request("POST", "/v1/messages", json.dumps(dict(
             model="fixture", max_tokens=12, stream=stream,
-            messages=[dict(role="user", content="one")])), {"Content-Type": "application/json"})
+            messages=[dict(role="user", content=text)])), {"Content-Type": "application/json"})
         reply = client.getresponse()
         return reply.status, reply.read()
     finally:
@@ -137,7 +143,7 @@ if __name__ == "__main__":
     isolated()
     ROOT.mkdir(mode=0o700)
     subprocess.run(["openssl", "req", "-x509", "-newkey", "ec", "-pkeyopt", "ec_paramgen_curve:P-256",
-                    "-nodes", "-days", "1", "-subj", "/CN=fixture.invalid", "-addext",
+                    "-nodes", "-days", "30", "-subj", "/CN=fixture.invalid", "-addext",
                     "subjectAltName=IP:127.0.0.1", "-keyout", ROOT / "key", "-out", ROOT / "cert"],
                    check=True, timeout=10)
     # A retry after the listener restarts must still count twice.

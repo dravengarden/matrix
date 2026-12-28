@@ -2329,7 +2329,13 @@ fn anthropic_pin_and_restored_start_cannot_use_google_or_bypass_cutover() {
     peer.allow_google();
     assert!(check(Vendor::Google).is_ok());
     assert_eq!(check(Vendor::Anthropic), Err("No fresh observation".into()));
+    assert_eq!(link.bind(session("n-a", None)), Err(Error::Untrusted));
     peer.allow_anthropic();
+    // Only the opened build passes the floor, and only once it is confirmed.
+    if cfg!(feature = "claude-open") {
+        assert_eq!(check(Vendor::Anthropic), Ok(()));
+        return;
+    }
     assert_eq!(
         check(Vendor::Anthropic),
         Err("Provider not admitted".into())

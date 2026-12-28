@@ -22,7 +22,7 @@ let
     installPhase = "install -Dm755 bin/workerd $out/bin/workerd";
   };
   serviceTools = [ workerd util-linux bash openssh ];
-  gate = lib.optionals claudeOpen [ "--features" "service/claude-open" ];
+  gate = lib.optionals claudeOpen [ "--features" "service/claude-open,machine-fake/claude-open" ];
 in
 rustPlatform.buildRustPackage {
   pname = "next-workspace";

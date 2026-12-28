@@ -8,7 +8,7 @@ if root != Path(sys.argv[1]).resolve() / "source" or (root.parent / ".git").exis
 tests = root / "tests/claude"
 provider = root / "crates/service/src/join/provider.rs"
 source = provider.read_text()
-pin = "const BEFORE_CUTOVER: bool = true;"
+pin = 'const BEFORE_CUTOVER: bool = !cfg!(feature = "claude-open");'
 if source.count(pin) != 1 or source.count("!BEFORE_CUTOVER") != 2:
     raise SystemExit("review changed launch gates")
 source = source.replace(pin, """
@@ -27,7 +27,7 @@ source = source.replace("!BEFORE_CUTOVER", "guest(id)", 1)
 source = source.replace("!BEFORE_CUTOVER", "guest(&reg.provider)")
 provider.write_text(source + (tests / "guest.rs").read_text())
 with (root / "crates/account-authority/tests/rules.rs").open("a") as file:
-    file.write((tests / "import.rs").read_text())
+    file.write((tests / "import.rs").read_text().replace('"CODEX"', '"../../../host/accounts/codex.json"'))
 # Resolve against the pinned service fixture instead of duplicating its
 # capability grants, actor replay data or provider manifest.
 joined = (root / "crates/service/tests/joined.rs").read_text()

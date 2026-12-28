@@ -88,7 +88,7 @@ fn guest_other_budget_mutant() {
 fn budget(broken: bool) {
     let mut limits = policy();
     let other: serde_json::Value =
-        serde_json::from_str(include_str!("../../../host/accounts/codex.json")).unwrap();
+        serde_json::from_str(include_str!("CODEX")).unwrap();
     if broken {
         limits.alone = serde_json::from_value(other["alone"].clone()).unwrap();
     } else {

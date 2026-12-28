@@ -55,6 +55,11 @@ in runCommand "matrix-next-install" {
   if [ "$claudeOpen" = yes ]; then
     mkdir "$share/provider-claude"
     cp ${../plugins/claude-code/manifest.json} "$share/provider-claude/manifest.json"
+    # Inputs of the private configuration, no plugin of their own.
+    mkdir "$share/claude"
+    cp ${../plugins/claude-code/program.json} "$share/claude/program.json"
+    cp ${../plugins/claude-code/account.json} "$share/claude/account.json"
+    cp ${../host/accounts/claude-code.json} "$share/claude/policy.json"
   fi
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
