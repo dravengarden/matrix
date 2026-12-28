@@ -896,6 +896,23 @@ const cases: Readonly<
     for (const watcher of pages) watcher.write("{}\n");
     await page.getByText("Renamed folder", { exact: true }).filter({ visible: true }).first().waitFor();
     assert.equal(arranged.folders.length, 1);
+    if (phone) {
+      await page.getByRole("button", { name: "folder actions Renamed folder", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+    } else {
+      await page.locator("[data-desktop-folder-row]").filter({ hasText: "Renamed folder" }).first().focus();
+      await page.keyboard.press("x");
+    }
+    const sheet = page.getByRole("dialog").filter({ has: page.locator("[data-delete-folder-item]") });
+    await sheet.getByRole("button", { name: "Keep all" }).click();
+    const before = arranged.seen.size;
+    const primary = sheet.locator("[data-session-action-primary]");
+    if (!phone) await primary.press("Control+Enter");
+    await primary.click();
+    await page.getByText("Not available in the new Matrix yet", { exact: false }).first().waitFor();
+    assert.equal(arranged.seen.size, before);
+    assert.equal(arranged.places.get("n-second"), id);
+    assert.equal(arranged.folders.length, 1);
   },
   async legacyFork(context, url, phone) {
     start(["fork", "info", "folders"]);
