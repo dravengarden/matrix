@@ -103,3 +103,16 @@ test("a press opens its session, also when the open page cannot be moved", async
     expect(went).toEqual(refuses ? ["open " + to] : ["navigate " + to, "focus"]);
   }
 });
+
+test("terminal navigation bypasses the offline shell and its cache", () => {
+  const { receive } = listener("off-worker.js");
+  const excluded: string[] = [];
+  for (const path of ["/", "/v1/terminal", "/v1/terminal-other"]) {
+    receive({
+      request: new Request("https://fixture.invalid" + path),
+      stopImmediatePropagation: () => excluded.push(path),
+      respondWith: () => { throw new Error("expected normal browser navigation"); },
+    });
+  }
+  expect(excluded).toEqual(["/v1/terminal"]);
+});

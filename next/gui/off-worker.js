@@ -7,6 +7,11 @@ self.addEventListener("install", (event) => event.stopImmediatePropagation());
 // device proof or cache.
 self.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
+  // The terminal is never an offline document or a replacement for the chat shell.
+  if (url.origin === self.location.origin && url.pathname === "/v1/terminal") {
+    event.stopImmediatePropagation();
+    return;
+  }
   if (
     url.origin === self.location.origin &&
     (url.pathname.startsWith("/api/") || url.pathname === "/ws")
