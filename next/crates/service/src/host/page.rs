@@ -58,7 +58,9 @@ fn bundle_source(origin: &str) -> Result<String> {
     ensure!(
         uri.scheme_str() == Some("https")
             && uri.authority().is_some_and(|a| {
-                a.as_str().bytes().all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+                a.as_str()
+                    .bytes()
+                    .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
                     && origin == format!("https://{a}")
             }),
         "invalid bundle origin"
@@ -277,14 +279,20 @@ mod tests {
         let old = policy(b"")?;
         assert_eq!(
             policy(marker)?,
-            old.to_str()?.replace("ipc.localhost;", "ipc.localhost https://files.test;")
+            old.to_str()?
+                .replace("ipc.localhost;", "ipc.localhost https://files.test;")
         );
         assert!(worker_policy(b"// ordinary")?.is_none());
         assert_eq!(
             worker_policy(b"// bundle https://files.test\ncode")?.unwrap(),
             "connect-src 'self' https://files.test"
         );
-        for invalid in ["http://a", "https://*.test", "https://a; img-src *", "https://a/b"] {
+        for invalid in [
+            "http://a",
+            "https://*.test",
+            "https://a; img-src *",
+            "https://a/b",
+        ] {
             assert!(bundle_source(invalid).is_err());
         }
         Ok(())
