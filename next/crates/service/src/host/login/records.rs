@@ -188,7 +188,7 @@ impl Records {
     pub fn read(&self, id: Option<&str>) -> Result<Option<Row>> {
         self.db.read_with(|tx| self.select(tx, id, false))
     }
-    pub fn current(&self, b: &Binding) -> Result<u64> {
+    fn current(&self, b: &Binding) -> Result<u64> {
         let row = self.db.read_with(|tx| self.select(tx, None, true))?;
         Ok(row
             .filter(|r| {
@@ -274,5 +274,39 @@ impl Records {
             ensure!(changed == 1, "inactive login");
             Ok(())
         })
+    }
+}
+
+impl Records {
+    pub fn uncertain(&self) -> Result<bool> {
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM settings_logout WHERE scope=? AND confirmed=0)",
+                [&self.scope],
+                |r| r.get(0),
+            )?)
+        })
+    }
+    pub fn reserve_logout(&self, generation: u64, operation: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO settings_logout(scope,generation,operation) VALUES(?,?,?)",
+                (&self.scope, generation, operation),
+            )?;
+            Ok(())
+        })
+    }
+    pub fn confirm_logout(&self, generation: u64, operation: &str) -> Result<()> {
+        self.db.write_with(|tx|{
+            tx.execute("UPDATE settings_logout SET confirmed=1 WHERE scope=? AND generation=? AND operation=?",(&self.scope,generation,operation))?;
+            Ok(())
+        })
+    }
+}
+
+impl Records {
+    pub fn active(&self, b: &Binding) -> Result<u64> {
+        let n = self.current(b)?;
+        self.db.read_with(|tx|Ok(tx.query_row("SELECT CASE WHEN EXISTS(SELECT 1 FROM settings_logout WHERE scope=?1 AND generation=?2) THEN 0 ELSE ?2 END",(&self.scope,n),|r|r.get(0))?))
     }
 }

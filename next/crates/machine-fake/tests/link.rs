@@ -1044,7 +1044,7 @@ fn machine_observations_do_not_interrupt_inventory_or_a_turn() {
 }
 
 #[test]
-fn unused_worker_events_commit_in_order_before_ack() {
+fn context_and_unused_worker_events_commit_in_order_before_ack() {
     let (store, link) = setup(Some("w"));
     let peer = Machine::new(&store, None);
     let c = open(&link, &peer, "observe", vec![worker(0)]).unwrap();
@@ -1069,7 +1069,13 @@ fn unused_worker_events_commit_in_order_before_ack() {
     }
     peer.deliver(&link, c, &inputs[3], 5).unwrap();
     assert_eq!(peer.sent().last().unwrap()["frame"]["runtime_seq"], 5);
-    assert_eq!(store.kept(), inputs);
+    // Context usage is a typed ledger observation, not an opaque frame.
+    // Replaying it verifies the original frame was committed at its cursor.
+    peer.deliver(&link, c, &inputs[1], 5).unwrap();
+    assert_eq!(
+        store.kept(),
+        [inputs[0].clone(), inputs[2].clone(), inputs[3].clone()]
+    );
     unknown(run(link.lookup("p")));
     peer.deliver(&link, c, &started(5, "p"), 6).unwrap();
     written(run(link.lookup("p")));

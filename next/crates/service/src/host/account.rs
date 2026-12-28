@@ -59,6 +59,9 @@ impl Route {
                     },
                 ))?;
             }
+            Command::Logout(_) => {
+                login = login_command(cmd).map_err(|_| Code::CONFLICT)?;
+            }
             Command::AdoptLogin(_)
             | Command::BeginLogin(_)
             | Command::LoginStatus(_)
@@ -209,6 +212,7 @@ pub(super) fn routes(
             }
         });
     }
+    let show_login = cfg.settings_providers && cfg.settings_login;
     Ok(Router::new().route(
         &if cfg.scope == route.scope {
             "/v1/account".into()
@@ -216,12 +220,23 @@ pub(super) fn routes(
             format!("/v1/account/{}", route.scope)
         },
         post(
-            move |Extension(caller): Extension<Caller>, body: axum::body::Bytes| async move {
+            move |Extension(caller): Extension<Caller>,
+                  headers: axum::http::HeaderMap,
+                  body: axum::body::Bytes| async move {
                 let (who, cmd) = person_command(caller, &body)?;
-                route
-                    .apply(machines, who, cmd)
-                    .await
-                    .map(|v| ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(v)))
+                let target = headers.get("x-matrix-account");
+                if target.is_some_and(|label| label.as_bytes() != route.scope.as_bytes())
+                    || (matches!(cmd, Command::Logout(_)) && target.is_none())
+                    || (target.is_some() && !show_login && !matches!(cmd, Command::Logout(_)))
+                {
+                    return Err(Code::FORBIDDEN);
+                }
+                route.apply(machines, who, cmd).await.map(|mut v| {
+                    if target.is_some() {
+                        v.holds.clear();
+                    }
+                    ([(axum::http::header::CACHE_CONTROL, "no-store")], Json(v))
+                })
             },
         ),
     ))

@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod dashboard;
 #[path = "login.rs"]
 pub(super) mod login;
 use super::{Config, machine::Machines, now};
@@ -282,6 +283,21 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.settings_about {
+        list["settings_about"] = json!(true);
+    }
+    if cfg.settings_capacity {
+        list["settings_capacity"] = json!(true);
+    }
+    if cfg.settings_machines {
+        list["settings_machines"] = json!(true);
+    }
+    if cfg.settings_providers {
+        list["settings_providers"] = json!(true);
+    }
+    if cfg.settings_usage {
+        list["settings_usage"] = json!(true);
+    }
     if cfg.uploads {
         list["uploads"] = json!(true);
     }
@@ -521,6 +537,12 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, &routes);
+    controls = controls.merge(dashboard::routes(
+        cfg,
+        &routes,
+        db.clone(),
+        machines.clone(),
+    ));
     let mut tasks = Vec::new();
     for (scope, route) in routes {
         if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {
@@ -613,7 +635,9 @@ fn prepare(
         "unavailable provider"
     );
     a.policy = a.effective()?;
-    login::Login::open(a, db.clone(), scope)
+    let mut login = login::Login::open(a, db.clone(), scope)?;
+    login.allow_logout = cfg.settings_providers && cfg.settings_logout.contains(&a.place.machine);
+    Ok(login)
 }
 fn pin_routes(
     db: &Journal,

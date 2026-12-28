@@ -30,6 +30,7 @@ struct Live {
 }
 pub(in crate::host) struct Login {
     records: Records,
+    pub(super) allow_logout: bool,
     binding: Binding,
     package: Package,
     generation: AtomicU64,
@@ -76,9 +77,10 @@ impl Login {
             "wrong login method"
         );
         let records = Records::install(db, scope, &b.machine)?;
-        let generation = AtomicU64::new(records.current(&b)?);
+        let generation = AtomicU64::new(records.active(&b)?);
         Ok(Self {
             records,
+            allow_logout: false,
             package,
             binding: b,
             generation,
@@ -155,6 +157,7 @@ impl Login {
                     .all(|c| c.is_ascii_alphanumeric() || b"-_".contains(&c)),
             "unavailable login"
         );
+        ensure!(!self.records.uncertain()?, "sign-out unconfirmed");
         let state = route
             .authority
             .state(&route.scope)
@@ -214,6 +217,16 @@ impl Login {
             );
         }
         let id = match &cmd {
+            Command::Logout(q) => {
+                ensure!(
+                    online
+                        && live.installed
+                        && who.strip_prefix("person:").is_some_and(|p| !p.is_empty()),
+                    "person required"
+                );
+                self.logout(route, q, send)?;
+                return Ok(None);
+            }
             Command::AdoptLogin(q) => {
                 ensure!(
                     q.account_id == self.binding.account_id.as_str() && q.generation > 0,
@@ -326,6 +339,14 @@ impl Login {
         if let Event::PluginInventory { plugins, .. } = event {
             self.inventory(plugins);
             return Ok(());
+        }
+        if let Event::NativeLogoutObserved {
+            request_id,
+            observation: Some(observation),
+            busy: None,
+        } = event
+        {
+            return self.confirm_logout(request_id, observation);
         }
         if !event.private_reply() {
             return Ok(());
@@ -571,6 +592,112 @@ fn view(row: &Row, live: &mut Live, time: u64) -> LoginView {
     v
 }
 
+// The Machine owns the native profile. Revoke admission before dispatch and
+// keep the uncertain outcome across a cut. Never stop a worker to sign out.
+impl Login {
+    pub(super) fn can_logout(&self) -> Result<bool> {
+        Ok(self.allow_logout
+            && self
+                .records
+                .read(None)?
+                .is_some_and(|r| r.state == "completed" && r.binding == self.binding))
+    }
+    pub(super) fn status(&self) -> Result<(bool, bool, bool)> {
+        let live = self.live.lock().unwrap();
+        Ok((
+            live.installed,
+            self.records.read(None)?.is_some_and(|r| r.open()),
+            self.records.uncertain()?,
+        ))
+    }
+    fn logout(
+        &self,
+        route: &Route,
+        q: &crate::account_contract::Logout,
+        send: &SendFrame,
+    ) -> Result<()> {
+        ensure!(
+            self.allow_logout
+                && self.binding.provider == "codex"
+                && Some(q.generation) == self.current(),
+            "unavailable"
+        );
+        let row = self.records.read(None)?.context("missing profile")?;
+        ensure!(
+            row.state == "completed"
+                && row.generation == q.generation
+                && row.binding == self.binding,
+            "profile changed"
+        );
+        let state = || {
+            route
+                .authority
+                .state(&route.scope)
+                .map_err(|_| anyhow::anyhow!("account unavailable"))
+        };
+        let idle = |s: &ac::State| {
+            s.sessions.values().all(|v| {
+                v.start.is_none() && v.turn.is_none() && v.aside.is_none() && v.more.is_none()
+            })
+        };
+        let before = state()?;
+        ensure!(
+            before.owner == ac::Owner::New
+                && idle(&before)
+                && before
+                    .logins
+                    .get(&route.machine)
+                    .is_some_and(|l| l.usable && l.generation == q.generation),
+            "account unavailable"
+        );
+        self.records.reserve_logout(q.generation, &q.operation)?;
+        ensure!(
+            matches!(
+                route.authority.logged_out(&route.scope, &route.machine),
+                Ok(ac::Answer::Done)
+            ) && idle(&state()?),
+            "sign-out unconfirmed"
+        );
+        self.generation.store(0, Ordering::Release);
+        let logout = machine_wire::NativeLogoutRequest {
+            account_id: self.binding.account_id.clone(),
+            provider_id: self.binding.provider.clone(),
+            generation: q.generation,
+            login_request_id: row.id,
+            operation_id: q.operation.clone(),
+        };
+        ensure!(
+            send(Out::NativeLogout {
+                request_id: q.operation.clone(),
+                logout
+            }),
+            "unconfirmed"
+        );
+        Ok(())
+    }
+    fn confirm_logout(
+        &self,
+        id: &str,
+        answer: &machine_wire::NativeLogoutObservation,
+    ) -> Result<()> {
+        let q = &answer.request;
+        if q.account_id == self.binding.account_id
+            && q.provider_id == self.binding.provider
+            && q.operation_id == id
+            && answer.succeeded == Some(true)
+            && answer.process_trees_exited
+            && answer.profile_cleaned
+            && self.records.read(None)?.is_some_and(|r| {
+                r.id == q.login_request_id
+                    && r.generation == q.generation
+                    && r.binding == self.binding
+            })
+        {
+            self.records.confirm_logout(q.generation, id)?;
+        }
+        Ok(())
+    }
+}
 #[cfg(test)]
 #[path = "login/tests.rs"]
 mod tests;

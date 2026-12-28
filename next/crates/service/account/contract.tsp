@@ -25,10 +25,24 @@ model ReleaseHold { tag: ReleaseTag; id: Id; reason: Body; }
 alias StepJson = NonBlankText<60000>;
 model Handover { tag: HandoverTag; number: Count; step: StepJson; }
 model BrakeSeen { tag: BrakeSeenTag; }
-union AccountCommand { AccountStatus, OpenAccount, AdoptLogin, BeginLogin, LoginStatus, CancelLogin, SubmitLoginCode, ReleaseHold, Handover, BrakeSeen }
+alias LogoutTag = "logout";
+model Logout { tag: LogoutTag; operation: Id; generation: Count; }
+union AccountCommand { Logout, AccountStatus, OpenAccount, AdoptLogin, BeginLogin, LoginStatus, CancelLogin, SubmitLoginCode, ReleaseHold, Handover, BrakeSeen }
 alias Flag = Bool;
 model AccountHold { id: Id; reason: Body; releasable: Flag; group?: Body; }
 alias Holds = List<AccountHold, 1024>;
 model LoginView { request_id: Id; generation: Count; state: Id; detail?: Detail; verification_url?: Body; user_code?: Detail; input_required?: Flag; expires_at_ms: Count; }
 model AccountView { login?: LoginView; owner: Id; login_confirmed: Flag; brake_unseen: Flag; holds: Holds; }
 model Contract { command: AccountCommand; state: AccountView; }
+model TurnReading { read_ms: Count; total: Count; context_size?: Count; input?: Count; output?: Count; cached?: Count; reasoning?: Count; }
+model AccountReading { label: Id; turn?: TurnReading; }
+alias Readings = List<AccountReading, 1024>;
+model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
+alias Reasons = List<Detail, 1024>;
+model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; }
+alias ProviderRows = List<ProviderRow, 1024>;
+model MachineRow { machine: Id; connected: Flag; since_ms: Count; version?: Detail; maximum?: Count; used: Count; }
+alias MachineRows = List<MachineRow, 1024>;
+alias Holders = List<Id, 65536>;
+model CapacityRow { label: Id; machine: Id; maximum: Count; holders: Holders; }
+alias CapacityRows = List<CapacityRow, 1024>;

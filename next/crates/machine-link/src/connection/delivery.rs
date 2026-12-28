@@ -508,6 +508,11 @@ impl<L: Ledger> Link<L> {
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
         let allowed = match &command {
+            NativeLogout { logout, .. } => {
+                logout.provider_id == "codex"
+                    && !logout.account_id.is_default()
+                    && logout.generation > 0
+            }
             BeginNativeLogin {
                 provider,
                 account_id,
@@ -540,6 +545,7 @@ impl<L: Ledger> Link<L> {
         self.with(|i| {
             // The code frame carries no provider. Only the Google flow takes input.
             let vendor = match &command {
+                NativeLogout { logout, .. } => super::vendor(&logout.provider_id),
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }

@@ -224,6 +224,18 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   requests.push(path);
   if (path.startsWith("/v1/")) await pause(slow?.() ?? 0);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("settings") && path.startsWith("/v1/settings/")) {
+    const machine = "fixture", label = "demo";
+    const settings: Json = {
+      providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
+      machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
+      capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
+      usage: [{ label, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
+      about: "4.5.6",
+    };
+    const name = path.slice("/v1/settings/".length);
+    return json({ [name]: settings[name] });
+  }
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -236,6 +248,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...(offers.has("rename") ? { rename: true } : {}),
       ...(offers.has("trash") ? { trash: true } : {}),
       ...(offers.has("options") ? { session_options: true } : {}),
@@ -326,6 +339,37 @@ async function until(what: string, check: () => boolean | Promise<boolean>): Pro
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async settings(context, url, phone) {
+    const page = await opened(context, url, phone, ["settings"]);
+    const visit = async (tab: string) => {
+      await page.evaluate((tab) => {
+        window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab } }));
+      }, tab);
+    };
+    const visible = (text: RegExp) => page.getByText(text).filter({ visible: true }).first();
+    const check = async (text: RegExp, label: string) => {
+      await visible(text).waitFor();
+      if (results) await page.screenshot({ path: join(results, label + (phone ? "-phone" : "-desktop") + ".png") });
+    };
+    if (!phone) await page.locator("[data-desktop-quota]").getByText(/125 tokens/).first().waitFor();
+    await visit("providers");
+    await check(/On hold · Usage limit/, "accounts");
+    await visit("machines");
+    await check(/Program · 1.2.3/, "machines");
+    await visit("account");
+    if (!phone) await visible(/^Session capacity$/).click();
+    await check(/^n-first$/, "capacity");
+    if (phone) await visit("info");
+    else await visible(/^Runtime metrics and About$/).click();
+    await check(/Service · 4.5.6/, "about");
+    if (phone) {
+      await visit("settings");
+      await page.locator('[data-mobile-settings-route="usage"]').click();
+    } else await visit("info");
+    await check(/125 tokens · 105 input/, "usage");
+    await visible(/91 of 500 context tokens/).waitFor();
+    assert(!requests.some(path => path.startsWith("/v1/account")));
+  },
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);

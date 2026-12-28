@@ -1135,6 +1135,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 unchanged.position = s.position;
                 return save(tx, Some(prior), &unchanged);
             }
+            if self.service.offers.usage {
+                super::usage::record(tx, &s, prior, (self.service.now)())?;
+            }
             super::steer::event(tx, &s, prior, (self.service.now)())?;
             save(tx, Some(prior), next)?;
             if next.unreachable {

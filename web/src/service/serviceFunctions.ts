@@ -14,7 +14,14 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash" | "createOptions";
+type SettingsOffer =
+  | "settings_about"
+  | "settings_capacity"
+  | "settings_machines"
+  | "settings_providers"
+  | "settings_usage"
+  | never;
+type PageOffer = "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -95,17 +102,19 @@ export const SERVICE_RULES = {
   "page.undo": page,
   "page.evals": page,
   "settings.agents": page,
-  "settings.providers": page,
-  "settings.machines": page,
-  "settings.usage": page,
+  "settings.providers": { scope: "page", offer: "settings_providers" },
+  "settings.machines": { scope: "page", offer: "settings_machines" },
+  "settings.usage": { scope: "page", offer: "settings_usage" },
   "settings.integration": page,
   "settings.automations": page,
   "settings.observability": page,
   "settings.upgrades": page,
   "settings.experiments": page,
-  "settings.about": page,
+  "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
   "account.signOutAll": page,
+  "settings.maintenance": page,
+  "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
@@ -115,6 +124,9 @@ export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
 }
 
+function isPageOffer(key: Offer): key is PageOffer {
+  return key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+}
 function pageOffered(offer: PageOffer): boolean {
   return (
     (globalThis as { matrixOffers?: Partial<Record<PageOffer, unknown>> }).matrixOffers?.[offer] ===
@@ -140,7 +152,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "rename" || rule.offer === "trash" || rule.offer === "createOptions") {
+  if (rule.offer && isPageOffer(rule.offer)) {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

@@ -16,6 +16,7 @@ mod dispatch;
 mod machine;
 pub(crate) mod manage;
 pub(crate) mod modes;
+mod usage;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;

@@ -1,3 +1,5 @@
+import { ServiceAbout } from "./settings/ServiceAbout";
+import { newServiceOnly } from "./service/serviceFunctions";
 import { desktopSize, glyphSize } from "./surface/desktopSize";
 import { AboutLayoutEditor } from "./AboutLayoutEditor";
 import { useContext, Children, useEffect, useMemo, useState } from "react";
@@ -600,7 +602,11 @@ export function UsageInfoSection({ order, layoutAction, accounts, usage }: {
 
 // The Info tab's body — rendered inside the merged Settings sheet (no own Sheet
 // wrapper). Holds provider usage, storage, and client diagnostics.
-export function InfoContent({
+export function InfoContent(props: Parameters<typeof ManagedInfoContent>[0] = {}) {
+  return newServiceOnly() ? <ServiceAbout /> : <ManagedInfoContent {...props} />;
+}
+
+function ManagedInfoContent({
   desktop = false,
   aside,
 }: {

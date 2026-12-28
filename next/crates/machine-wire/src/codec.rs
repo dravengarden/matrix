@@ -406,6 +406,7 @@ impl MachineEvent {
             self,
             Self::ManagedCall { .. }
                 | Self::AdapterResponse { .. }
+                | Self::NativeLogoutObserved { .. }
                 | Self::NativeProfileCompleted { .. }
                 | Self::NativeProfileObserved { .. }
                 | Self::LoginState { .. }

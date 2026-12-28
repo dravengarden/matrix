@@ -40,6 +40,20 @@ pub struct Config {
     pub(super) steer: bool,
     #[serde(default)]
     pub(super) slash_commands: bool,
+    #[serde(default)]
+    pub(super) settings_about: bool,
+    #[serde(default)]
+    pub(super) settings_capacity: bool,
+    #[serde(default)]
+    pub(super) settings_machines: bool,
+    #[serde(default)]
+    pub(super) settings_providers: bool,
+    #[serde(default)]
+    pub(super) settings_login: bool,
+    #[serde(default)]
+    pub(super) settings_logout: BTreeSet<String>,
+    #[serde(default)]
+    pub(super) settings_usage: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
@@ -101,6 +115,7 @@ impl Config {
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,
+            usage: self.settings_usage,
             files: self.file_search.clone(),
         }
     }

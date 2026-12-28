@@ -10,6 +10,7 @@ pub(crate) struct Offers {
     pub trash: bool,
     /// The commands a worker names.
     pub commands: bool,
+    pub usage: bool,
     /// Machines which can search file names.
     pub files: std::collections::BTreeSet<String>,
 }

@@ -30,7 +30,10 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     } else {
         Journal::create(&path, &witness)?
     };
-    let login = Arc::new(Login::open(&a, db.clone(), "scope")?);
+    let enabled = root.join("allow-logout").exists();
+    let mut native = Login::open(&a, db.clone(), "scope")?;
+    native.allow_logout = enabled;
+    let login = Arc::new(native);
     let time = Time::new();
     let auth = Arc::new(Authority::new(
         Login::store(db.clone(), std::iter::once(login.as_ref())),
@@ -929,5 +932,54 @@ fn relay_worker_also_accepts_antigravity() -> Result<()> {
         adapter.plugin_vendor("n-google").unwrap(),
         Some(machine_link::Vendor::Google)
     );
+    Ok(())
+}
+
+#[test]
+fn settings_logout_once_and_only_matching_cleanup_confirms() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    fs::write(root.path().join("allow-logout"), "")?;
+    let (route, db) = fixture(root.path())?;
+    op(&route, begin(), &|_| true)?;
+    event(
+        &route,
+        json!({"event":"native_profile_completed","profile":profile(&route)}),
+    )?;
+    let logout =
+        |generation| json!({"tag":"logout","operation":"logout-test","generation":generation});
+    assert!(op(&route, logout(2), &|_| panic!()).is_err());
+    let sent = RefCell::new(None);
+    let login = route.login().unwrap();
+    login.operate(
+        &route,
+        serde_json::from_value(logout(1))?,
+        "person:owner",
+        true,
+        &|f| {
+            sent.replace(Some(serde_json::to_value(f).unwrap()));
+            true
+        },
+    )?;
+    assert!(login.current().is_none());
+    let frame = sent.into_inner().unwrap();
+    drop(route);
+    drop(db);
+    let (route, _) = fixture(root.path())?;
+    assert!(route.login().unwrap().current().is_none());
+    assert!(op(&route, logout(1), &|_| panic!()).is_err());
+    assert!(
+        op(
+            &route,
+            json!({"tag":"begin_login","operation":"second"}),
+            &|_| panic!()
+        )
+        .is_err()
+    );
+    let mut answer = json!({"event":"native_logout_observed","request_id":"logout-test","observation":{"request":frame["logout"],"succeeded":true,"profile_cleaned":true,"process_trees_exited":false}});
+    event(&route, answer.clone())?;
+    assert!(route.login().unwrap().status()?.2);
+    answer["observation"]["process_trees_exited"] = json!(true);
+    event(&route, answer)?;
+    assert!(!route.login().unwrap().status()?.2);
     Ok(())
 }

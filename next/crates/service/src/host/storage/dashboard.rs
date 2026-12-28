@@ -1,0 +1,266 @@
+use super::*;
+use crate::{account_contract::*, http::Caller};
+use anyhow::Context;
+use axum::{
+    Extension, Json, Router,
+    http::{StatusCode, header},
+    routing::get,
+};
+use rusqlite::OptionalExtension;
+use std::collections::BTreeMap;
+
+type Routes = BTreeMap<String, Route>;
+
+fn read(
+    path: &str,
+    snapshot: impl Fn() -> Result<SettingsSnapshot> + Send + Sync + 'static,
+) -> Router {
+    let snapshot = Arc::new(snapshot);
+    Router::new().route(
+        path,
+        get(move |Extension(caller): Extension<Caller>| async move {
+            if !matches!(caller, Caller::Person { .. }) {
+                return Err(StatusCode::FORBIDDEN);
+            }
+            let data = tokio::task::spawn_blocking(move || snapshot())
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+            Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
+        }),
+    )
+}
+
+pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
+    let mut api = Router::new();
+    if cfg.settings_usage {
+        let accounts = all.clone();
+        api = api.merge(read("/v1/settings/usage", move || {
+            let mut usage = Vec::new();
+            for (label, route) in &accounts {
+                let Some(a) = route.account.as_ref().filter(|a| a.provider == "codex") else {
+                    continue;
+                };
+                let generation = a.generation();
+                let text: Option<String> = db.read_with(|tx| {
+                    Ok(tx
+                        .query_row(
+                            "SELECT reading FROM settings_turn WHERE scope=? AND generation=?",
+                            (label, generation),
+                            |r| r.get(0),
+                        )
+                        .optional()?)
+                })?;
+                usage.push(AccountReading {
+                    label: label.clone(),
+                    turn: text.map(|s| serde_json::from_str(&s)).transpose()?,
+                });
+            }
+            Ok(SettingsSnapshot {
+                about: None,
+                capacity: None,
+                machines: None,
+                providers: None,
+                usage: Some(usage),
+            })
+        }));
+    }
+    if cfg.settings_providers {
+        let accounts = all.clone();
+        let primary = cfg.scope.clone();
+        let sign_in = cfg.settings_login;
+        api = api.merge(read("/v1/settings/providers", move || {
+            let providers = accounts
+                .values()
+                .filter(|r| {
+                    r.account
+                        .as_ref()
+                        .is_some_and(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                })
+                .map(|r| provider(r, &primary, sign_in))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(SettingsSnapshot {
+                about: None,
+                capacity: None,
+                machines: None,
+                providers: Some(providers),
+                usage: None,
+            })
+        }));
+    }
+    if cfg.settings_machines {
+        let accounts = all.clone();
+        api = api.merge(read("/v1/settings/machines", move || {
+            let mut rows = machines.inventory();
+            for account in accounts.values().filter(|r| r.account.is_some()) {
+                if let Some(row) = rows.iter_mut().find(|m| m.machine == account.machine) {
+                    row.used += holders(account)?.len() as u64;
+                }
+            }
+            Ok(SettingsSnapshot {
+                about: None,
+                capacity: None,
+                machines: Some(rows),
+                providers: None,
+                usage: None,
+            })
+        }));
+    }
+    if cfg.settings_capacity {
+        let accounts = all.clone();
+        api = api.merge(read("/v1/settings/capacity", move || {
+            let mut rows = Vec::new();
+            for (label, route) in &accounts {
+                let Some(a) = &route.account else { continue };
+                rows.push(CapacityRow {
+                    label: label.clone(),
+                    machine: route.machine.clone(),
+                    maximum: a.policy.limits.sessions_at_once.into(),
+                    holders: holders(route)?,
+                });
+            }
+            Ok(SettingsSnapshot {
+                about: None,
+                capacity: Some(rows),
+                machines: None,
+                providers: None,
+                usage: None,
+            })
+        }));
+    }
+    if cfg.settings_about {
+        api = api.merge(read("/v1/settings/about", || {
+            Ok(SettingsSnapshot {
+                about: Some(env!("CARGO_PKG_VERSION").into()),
+                capacity: None,
+                machines: None,
+                providers: None,
+                usage: None,
+            })
+        }));
+    }
+    api
+}
+
+// Same reservation as account-authority's sessions_at_once, including
+// uncertain starts that have no positive end evidence.
+fn holders(route: &Route) -> Result<Vec<String>> {
+    let state = route
+        .authority
+        .state(&route.scope)
+        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+    Ok(state
+        .sessions
+        .into_iter()
+        .filter_map(|(id, s)| s.start.map(|_| id))
+        .collect())
+}
+
+fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
+    let a = r.account.as_ref().context("missing account")?;
+    let login = r.login().context("missing login")?;
+    let (installed, pending, uncertain) = login.status()?;
+    let state = r
+        .authority
+        .state(&r.scope)
+        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+    let generation = a.generation().unwrap_or_default();
+    let signed_in = state
+        .logins
+        .get(&r.machine)
+        .is_some_and(|l| l.usable && l.generation == generation);
+    let available = installed && !uncertain && state.owner == ac::Owner::New;
+    let mut holds: Vec<String> = state
+        .holds
+        .iter()
+        .map(|h| {
+            match h.reason.as_str() {
+                "usageLimitExceeded" | "usage_limit" | "quota" | "rate_limited" => "Usage limit",
+                "serverOverloaded" => "Provider overloaded",
+                "verification_required" => "Verification required",
+                "suspended" => "Account suspended",
+                "location_unsupported" => "Location unsupported",
+                "policy_violation" => "Provider policy",
+                "login_rejected" => "Sign-in refused",
+                "end_account_workers" => "Workers stopped",
+                _ if h.lift == ac::Lift::Login => "New sign-in required",
+                _ => "Provider refusal",
+            }
+            .into()
+        })
+        .collect();
+    if state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true) {
+        holds.push("Account not admitted".into());
+    }
+    if state.brake_unseen || state.looping {
+        holds.push("Repeated restarts".into());
+    }
+    if r.service.workspace_hold().is_some() {
+        holds.push("Workspace unavailable".into());
+    }
+    if !installed {
+        holds.push("Machine or provider unavailable".into());
+    }
+    Ok(ProviderRow {
+        label: r.scope.clone(),
+        provider: a.provider.clone(),
+        primary: primary == r.scope,
+        signed_in,
+        generation,
+        holds,
+        pending,
+        uncertain,
+        can_login: available
+            && sign_in
+            && (!signed_in || pending || state.holds.iter().any(|h| h.lift == ac::Lift::Login)),
+        can_logout: available
+            && !pending
+            && signed_in
+            && a.provider == "codex"
+            && login.can_logout()?
+            && state.sessions.values().all(|s| s.start.is_none()),
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    #[tokio::test]
+    async fn only_people_read_settings() {
+        for (caller, status) in [
+            (
+                Caller::AgentSession {
+                    session: "n-test".into(),
+                },
+                403,
+            ),
+            (
+                Caller::Person {
+                    subject: "owner".into(),
+                },
+                200,
+            ),
+        ] {
+            let response = read("/test", || {
+                Ok(SettingsSnapshot {
+                    about: None,
+                    capacity: None,
+                    machines: None,
+                    providers: None,
+                    usage: Some(Vec::new()),
+                })
+            })
+            .layer(Extension(caller))
+            .oneshot(Request::get("/test").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+            assert_eq!(response.status(), status);
+            if status == 200 {
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            }
+        }
+    }
+}

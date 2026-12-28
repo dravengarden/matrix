@@ -1,6 +1,8 @@
 import { DevicesOutlined, DevicesRounded, KeyRounded, RefreshRounded } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
 import type { ReactNode } from "react";
+import { ServiceCapacity } from "../settings/ServiceCapacity";
+import { heldReason } from "./serviceFunctions";
 import { ServiceGate } from "./ServiceGate";
 
 const CARD = { border: 1, borderColor: "divider", borderRadius: 3, p: 2 } as const;
@@ -38,6 +40,8 @@ function Panel({ icon, title, text, children }: { icon: ReactNode; title: string
  * each of them asks its server as soon as it appears. */
 export function HeldAccountPanels(): React.JSX.Element {
   return (
+    <>
+    {!heldReason("settings.capacity") && <ServiceCapacity />}
     <ServiceGate fn="settings.security" block>
       <Stack spacing={2}>
         <Panel icon={<DevicesRounded />} title="Sessions & capacity" text="Signed-in sessions and active clients">
@@ -52,5 +56,6 @@ export function HeldAccountPanels(): React.JSX.Element {
         </Panel>
       </Stack>
     </ServiceGate>
+    </>
   );
 }

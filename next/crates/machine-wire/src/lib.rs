@@ -88,6 +88,10 @@ pub enum MachineCommand {
         request_id: String,
         query: Box<InstallTargetQuery>,
     },
+    NativeLogout {
+        request_id: String,
+        logout: NativeLogoutRequest,
+    },
     BeginNativeLogin {
         request_id: String,
         provider: String,
@@ -150,6 +154,12 @@ pub enum MachineEvent {
         detail: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         refusal: Option<serde_json::Value>,
+    },
+    NativeLogoutObserved {
+        request_id: String,
+        observation: Option<NativeLogoutObservation>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        busy: Option<AccountBusy>,
     },
     NativeProfileCompleted {
         profile: NativeProfileReceipt,
@@ -341,4 +351,24 @@ pub struct Grant {
     pub agent_actions: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub mcp: bool,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLogoutRequest {
+    pub account_id: ProviderAccountId,
+    pub provider_id: String,
+    pub generation: u64,
+    pub login_request_id: String,
+    pub operation_id: String,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct NativeLogoutObservation {
+    pub request: NativeLogoutRequest,
+    pub succeeded: Option<bool>,
+    pub profile_cleaned: bool,
+    pub process_trees_exited: bool,
+    pub credential_cleared: Option<bool>,
+    pub history_retained: Option<bool>,
 }
