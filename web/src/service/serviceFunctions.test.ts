@@ -115,6 +115,15 @@ describe("in the page of the new service", () => {
     expect(heldRow("move", undefined, true)).toBe(SERVICE_LATER);
     expect(heldRow("preferences", undefined)).toBe(SERVICE_LATER);
     expect(heldReason("session.detach", "n-1")).toBe(SERVICE_LATER);
+    offer({ fork: true });
+    for (const fn of ["session.fork", "message.fork"] as const) {
+      expect(heldReason(fn, "n-1", {})).toBeUndefined();
+      expect(heldReason(fn, "n-1", { next_fork: "Only this" })).toBe("Only this");
+    }
+    expect(commandHeld("topbar.replaceOrFork", "n-1")).toBeUndefined();
+    expect(heldRow("replaceOrFork", "n-1")).toBeUndefined();
+    expect(heldReason("session.replace", "n-1")).toBe(SERVICE_LATER);
+    expect(heldReason("session.context", "n-1")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

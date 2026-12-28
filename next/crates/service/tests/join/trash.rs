@@ -23,7 +23,16 @@ pub(super) async fn soon(host: &Process, request: &Value) -> Result<Value> {
     .with_context(|| request.to_string())
 }
 pub(super) fn older(root: &Path) -> Result<String> {
-    // Of a copy, the service still runs.
+    // Of a copy, the service still runs. One taken in the middle of a write
+    // has that write unfinished, so it is taken again.
+    loop {
+        let text = older_copy(root)?;
+        if !text.contains("readonly database") {
+            return Ok(text);
+        }
+    }
+}
+fn older_copy(root: &Path) -> Result<String> {
     let copy = tempfile::tempdir()?;
     for file in fs::read_dir(root.join("ledger"))? {
         let file = file?;

@@ -85,7 +85,13 @@ impl Machines {
                 peer.link
                     .attest_workspace(conn, id.clone(), a.pending.clone(), a.cwd.clone())
             }
-            None => peer.link.prepare_workspace(conn, id.clone(), &name, &root),
+            None => {
+                let Ok(base) = service.fork_tree(session) else {
+                    return false;
+                };
+                peer.link
+                    .prepare_workspace(conn, id.clone(), &name, &root, base.as_deref())
+            }
         };
         if sent.is_ok() {
             state.preparing.insert(

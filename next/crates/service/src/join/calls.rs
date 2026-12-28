@@ -473,7 +473,9 @@ pub async fn invoke(
     let _guard = target
         .entering(&by, &request)
         .map_err(|_| anyhow::anyhow!("operation in progress"))?;
-    let result = target.accept_with(by, &request, Some(record), None).await;
+    let result = target
+        .accept_with(by, &request, Some(record), None, None)
+        .await;
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);

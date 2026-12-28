@@ -179,7 +179,7 @@ impl Joined {
         let _submission = self
             .entering(&by, &req)
             .map_err(|_| anyhow::anyhow!("busy"))?;
-        self.accept_with(by, &req, None, Some(n)).await?;
+        self.accept_with(by, &req, None, Some(n), None).await?;
         Ok(())
     }
 

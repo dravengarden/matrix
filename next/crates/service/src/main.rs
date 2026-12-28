@@ -181,7 +181,21 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         ORDER BY 1",
         &[],
     )?;
+    // The older reader would start an empty conversation, and cannot read
+    // the start of a worker that copies one.
+    let forks = named(
+        "SELECT f.session FROM service_forks f LEFT JOIN link_views v USING(session)
+        WHERE v.body IS NULL OR json_extract(CAST(v.body AS TEXT),'$.materialized') IS NOT 1
+        OR (json_extract(CAST(v.body AS TEXT),'$.exited') IS NOT 1
+          AND json_extract(CAST(v.body AS TEXT),'$.binding.launch.agent_session_id') IS NULL)
+        ORDER BY 1",
+        &[],
+    )?;
     let blocked: Vec<_> = [
+        (
+            "Let the first worker of a fork start and end before rollback",
+            forks,
+        ),
         (
             "Let the answer to a question reach its worker before rollback",
             answers,

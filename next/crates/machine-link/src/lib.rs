@@ -133,6 +133,10 @@ pub trait Ledger: Send {
     fn observe(&mut self, _view: &View, _position: u64) -> Result<(), Error> {
         Ok(())
     }
+    /// The thread that the first worker of this session copies.
+    fn native_fork(&self, _session: &str) -> Result<Option<machine_wire::NativeFork>, Error> {
+        Ok(None)
+    }
     fn initial_options(
         &self,
         _session: &str,

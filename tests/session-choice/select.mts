@@ -47,7 +47,11 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate", "mute", "folders"];
+const wide = ["info", "hibernate", "mute", "folders", "fork"];
+/** Each copy, where it comes from and the first position it does not have. */
+const copies = new Map<string, { readonly session: string; readonly before: number }>();
+/** The answer to the next fork is lost after it was stored. */
+let loseFork = false;
 let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
@@ -81,7 +85,8 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    last: id === failedStart?.id ? 0 : 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
@@ -99,7 +104,7 @@ function summary(id: string): Json {
     ...later(),
   };
 }
-function transcript(id: string, after = 0, limit = 128): Json {
+function transcript(id: string, after = 0, limit = 128, before = Infinity): Json {
   const events: Json[] = [];
   function put(event: unknown, prompt?: string): void {
     const position = events.length + 1;
@@ -121,7 +126,14 @@ function transcript(id: string, after = 0, limit = 128): Json {
     update: { sessionUpdate, content: { type: "text", text } },
   });
   if (id === failedStart?.id) return { events, first: 0, last: 0 };
-  put(say("agent_message_chunk", history(id)));
+  if (!copies.has(id)) put(say("agent_message_chunk", history(id)));
+  for (const turn of offers.has("fork") && !copies.has(id) ? ["1", "2"] : []) {
+    put({ event: "turn_started", turn_id: turn, command_id: turn });
+    put(say("user_message_chunk", "Question " + turn), turn);
+    const content = { type: "text", text: `Answer ${turn} of ${id}` };
+    put({ event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: "m-" + turn, content } });
+    put({ event: "turn_ended", turn_id: turn, stop_reason: "end_turn" });
+  }
   if (named.has(id))
     put({
       event: "update",
@@ -136,7 +148,11 @@ function transcript(id: string, after = 0, limit = 128): Json {
     put(say("user_message_chunk", text), operation);
     put({ event: "turn_ended", turn_id: operation, stop_reason: "end_turn" });
   }
-  return { events: events.slice(after, after + limit), first: 1, last: events.length };
+  return {
+    events: events.slice(after, Math.min(after + limit, before - 1)),
+    first: Math.min(1, events.length),
+    last: events.length,
+  };
 }
 function page(id: string): Json {
   const items: Json[] = (sessions.get(id) ?? []).map(({ operation, text }) => ({
@@ -161,6 +177,18 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   if (asked["tag"] === "create") {
     sessions.set(id, []);
     if (typeof asked["mode"] === "string") chosenModes.set(id, asked["mode"]);
+  }
+  if (asked["tag"] === "fork") {
+    if (!copies.has(id)) {
+      const source = String(asked["source"]);
+      copies.set(id, { session: source, before: asked["message"] === "m-1" ? 6 : 10 });
+      titles.set(id, `Title ${source} (fork)`);
+      sessions.set(id, []);
+    }
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    const lose = loseFork;
+    loseFork = false;
+    return lose ? [502, {}] : [200, { tag: "accepted", session: id, operation }];
   }
   const prompts = sessions.get(id);
   if (prompts === undefined)
@@ -190,7 +218,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "info":
-      return [200, { tag: "info", session: id, account: "main", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
+      return [200, { tag: "info", session: id, account: "fixture", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
     case "mute":
       if (asked["muted"] === true) muted.add(id);
       else muted.delete(id);
@@ -281,7 +309,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
   }
-  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128)));
+  if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/folders") {
     if (body === "") return json(arranged.read());
     const { operation, change } = asked;
@@ -524,7 +552,7 @@ const cases: Readonly<
     page = await opened(context, url, phone, ["info"]);
     row = (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ });
     await row.click();
-    for (const text of ["/tree/n-second", "/src/demo", "main", "fixture"])
+    for (const text of ["/tree/n-second", "/src/demo", "fixture"])
       await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
   },
   async hibernate(context, url, phone) {
@@ -651,6 +679,75 @@ const cases: Readonly<
     assert.deepEqual([...arranged.places.values()], [undefined, undefined]);
     await drawer();
     await page.getByText("Title n-second").filter({ visible: true }).first().waitFor();
+  },
+  // The copy opens with the conversation of its source and runs nothing itself.
+  async fork(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const item = async () =>
+      (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Replace or fork/ });
+    assert.equal(await (await item()).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["fork", "info"]);
+    if (phone) await (await item()).click();
+    else {
+      await rowMenu(page, phone, "n-second");
+      await page.keyboard.press("f");
+    }
+    const editor = page.locator("[data-new-session-editor]");
+    const button = (name: RegExp) => page.getByRole("dialog").getByRole("button", { name });
+    await editor.waitFor();
+    // Only the copy is offered, unchanged: the rest stays in place and says so.
+    await page.locator("[data-service-later]").getByRole("button", { name: /^Replace( this session)?/ }).waitFor();
+    await editor
+      .locator("[data-service-later^='In the new Matrix a fork keeps']")
+      .getByRole("combobox")
+      .first()
+      .waitFor();
+    commands = [];
+    loseFork = true;
+    await button(/^Fork( to new session)?(?! with)/).last().click();
+    const forks = () => commands.filter((one) => one["tag"] === "fork");
+    await until("fork", () => copies.size === 1);
+    const whole = [...copies.keys()][0] ?? "";
+    const inherited = async (id: string, texts: readonly string[], not: readonly string[]) => {
+      const lines = page.locator(`[data-inline-ancestor-transcript="${id}"]`).filter({ visible: true });
+      for (const text of texts) await lines.getByText(text).first().waitFor();
+      for (const text of not) assert.equal(await lines.getByText(text).count(), 0, text);
+    };
+    await inherited(whole, [history("n-second"), "Answer 1 of n-second", "Answer 2 of n-second"], []);
+    assert.equal(forks().length, 2, "the lost answer is asked for once more");
+    assert.deepEqual(forks()[0], forks()[1]);
+    assert.equal(forks()[0]?.["message"], undefined);
+    assert.deepEqual(commands.filter((one) => ["prompt", "create"].includes(String(one["tag"]))), []);
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await inherited(whole, ["Answer 2 of n-second"], []);
+
+    // From the first answer: at the message on a desktop, in the form on a phone.
+    commands = [];
+    if (phone) {
+      await (await item()).click();
+      await editor.locator("[data-fork-point-picker]").getByRole("combobox").click();
+      await page.getByRole("option", { name: /Question 1/ }).click();
+    } else {
+      await rowOf(page, "n-second").click();
+      const answer = page.locator("[data-message-copy-role=assistant]").filter({ hasText: "Answer 1 of n-second" }).last();
+      await answer.click();
+      await page.locator("[data-ui-context-dock-action=B]").filter({ visible: true }).waitFor();
+      await page.keyboard.press("Shift+B");
+    }
+    await editor.getByText(/^Turn 2/).first().waitFor();
+    await button(/^Fork( to new session)?(?! with)/).last().click();
+    await until("fork of a turn", () => copies.size === 2);
+    assert.equal(forks().length, 1);
+    assert.equal(forks()[0]?.["message"], "m-1");
+    const part = [...copies.keys()][1] ?? "";
+    await inherited(part, [history("n-second"), "Answer 1 of n-second"], ["Question 2", "Answer 2 of n-second"]);
+    await type(page, phone, "goes on");
+    await send(page, phone, 5000);
+    // The desktop shows a copy beside its source, so it asks which one is meant.
+    if (!phone) await page.getByRole("button", { name: /^Send to Title n-second \(fork\)/ }).last().click();
+    await until("prompt", () => prompts().length > 0);
+    assert.deepEqual(prompts().map((one) => [one["session"], one["text"]]), [[part, "goes on"]]);
   },
   // The browser's own push service is replaced, the panel and its writes are real.
   async notices(context, url, phone) {
@@ -1128,6 +1225,8 @@ async function opened(
   pushRefuses = false;
   muted.clear();
   arranged = new Arrangement();
+  copies.clear();
+  loseFork = false;
   named.clear();
   searches = [];
   machine = "here";

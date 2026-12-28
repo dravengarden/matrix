@@ -10,7 +10,7 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands" | "next_fork"
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
@@ -21,6 +21,7 @@ const PAGE_OFFERS = [
   "rename",
   "trash",
   "folders",
+  "fork",
   "createOptions",
 ] as const;
 type PageOffer = (typeof PAGE_OFFERS)[number];
@@ -73,7 +74,12 @@ export const SERVICE_RULES = {
   "session.compact": session,
   "session.clear": session,
   "session.reload": session,
-  "session.fork": session,
+  "session.fork": { scope: "session", offer: "fork" },
+  "session.replace": session,
+  "session.forkTarget": {
+    scope: "session",
+    reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
+  },
   "session.signIn": session,
   "session.providerUpdate": session,
   "session.subagents": session,
@@ -81,7 +87,7 @@ export const SERVICE_RULES = {
   "session.review": session,
   "session.extensions": session,
   // The conversation
-  "message.fork": session,
+  "message.fork": { scope: "session", offer: "fork" },
   "message.pin": session,
   "conversation.branches": session,
   "conversation.pages": session,
@@ -154,6 +160,8 @@ export function heldReason(
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
   if (pageOffer(rule.offer)) {
+    // Offered in general, but not for this session.
+    if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

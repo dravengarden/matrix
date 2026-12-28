@@ -18,6 +18,8 @@ export interface ServiceRow {
   next_files?: boolean;
   /** The commands of its worker, or why there are none now. */
   next_commands?: readonly AvailableCommand[] | string;
+  /** Why this session cannot be forked. */
+  next_fork?: string;
   next_steer_prompt?: string;
   /** The whole editable order, and the rows whose text must stay as it is. */
   next_queue?: { readonly prompts: readonly string[]; readonly fixed: readonly string[] };

@@ -1,7 +1,35 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderRenameTag, decodeFolderRenameTag, type T_Id, decodeId, type T_FolderName, decodeFolderName, array, type T_FolderProject, decodeFolderProject, brand, type T_FolderCreate, decodeFolderCreate, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_Events, decodeEvents, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, newer, type T_FolderCreateTag, decodeFolderCreateTag, type T_Id, decodeId, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, array, brand, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_Events, decodeEvents, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail } from "./contract.part3.generated.ts";
 
+
+export type T_FolderCreate = { readonly tag: T_FolderCreateTag; readonly id: T_Id; readonly name: T_FolderName; readonly parent?: T_Id; readonly project?: T_FolderProject };
+
+export function decodeFolderCreate(raw: unknown): T_FolderCreate | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "id", "name", "parent", "project"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeFolderCreateTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "name")) return new Refusal("name", "required");
+  const v_name = decodeFolderName(raw["name"]);
+  if (v_name instanceof Refusal) return v_name.at("name");
+  const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
+  if (v_parent instanceof Refusal) return v_parent.at("parent");
+  const v_project = Object.hasOwn(raw, "project") ? decodeFolderProject(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
+  return { tag: v_tag, id: v_id, name: v_name, ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_project === undefined ? {} : { project: v_project }) };
+}
+
+export type T_FolderRenameTag = "rename";
+
+export function decodeFolderRenameTag(raw: unknown): T_FolderRenameTag | Refusal {
+  return raw === "rename" ? raw : refusal;
+}
 
 export type T_FolderRename = { readonly tag: T_FolderRenameTag; readonly id: T_Id; readonly name: T_FolderName };
 

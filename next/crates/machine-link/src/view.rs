@@ -152,6 +152,12 @@ impl View {
             .clone()
             .unwrap_or_else(|| format!("unbound-start-{}", self.binding.epoch))
     }
+    /// The conversation a later worker can continue or copy.
+    pub fn thread_id(&self) -> Option<&str> {
+        self.native
+            .as_deref()
+            .filter(|id| self.materialized && !id.trim().is_empty())
+    }
     pub fn missing_conversation(&self) -> bool {
         self.conversation
             && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
@@ -227,6 +233,8 @@ impl View {
                 let mut l = l.clone();
                 l.provider_behavior
                     .clone_from(&self.binding.launch.provider_behavior);
+                // Only the start names it. The ledger of the session keeps it.
+                l.native_fork = None;
                 l == self.binding.launch
             })
     }

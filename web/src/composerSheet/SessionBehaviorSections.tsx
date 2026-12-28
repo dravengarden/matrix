@@ -19,7 +19,7 @@ export function SessionBehaviorSections({
     <>
       {/* Right under the Agent block: model and reasoning apply in place;
           another subscription or Provider is a Switch with Back. */}
-      <ServiceGate fn="session.context" session={session.id} block>
+      <ServiceGate fn="session.fork" session={session.id} offers={session} block>
         <SessionContextSettings session={session} />
       </ServiceGate>
       <Divider />

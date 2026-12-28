@@ -1,4 +1,5 @@
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
+import { notForkable } from "./fork.ts";
 import type { Service } from "./service.ts";
 import type { Told } from "./placements.ts";
 import type { Json } from "./wire.ts";
@@ -12,6 +13,7 @@ export interface Outcome {
 export class Actions {
   #options = false;
   uploads = false;
+  #fork = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
   constructor(service: Service) {
@@ -20,7 +22,11 @@ export class Actions {
   reset(offers: unknown): void {
     this.#rows.clear();
     this.#options = record(offers) && offers["session_options"] === true;
+    this.#fork = record(offers) && offers["fork"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
+  }
+  row(session: string): T_Summary | undefined {
+    return this.#rows.get(session);
   }
   show(row: T_Summary): Json {
     this.#rows.set(row.session, row);
@@ -31,10 +37,18 @@ export class Actions {
         ? { next_options: true }
         : {}),
       ...this.#mode(row),
+      ...this.#copies(row),
       ...(row.files === true ? { next_files: true } : {}),
       ...(row.start.tag === "refused" && row.trashed_ms === undefined ? { next_resume: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
+    };
+  }
+  #copies(row: T_Summary): Json {
+    const reason = this.#fork ? notForkable(row) : undefined;
+    return {
+      ...(reason === undefined ? {} : { next_fork: reason }),
+      ...(row.forked === undefined ? {} : { forked_from: row.forked.session }),
     };
   }
   /** What the workers of the listed sessions can be set to, the newest session first. */

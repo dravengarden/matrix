@@ -86,6 +86,10 @@ const PREFIX = "service:";
 const REVISION = 1;
 const NAMES: Readonly<Record<string, string>> = { codex: "Codex", antigravity: "Antigravity" };
 
+/** The agent of the creation form that stands for one account. */
+export const agentId = (provider: string, account: string): string =>
+  PREFIX + provider + ":" + account;
+
 /** `GET /api/agents`, in the order of the providers. */
 export function agents(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
@@ -93,7 +97,7 @@ export function agents(raw: unknown): Json[] {
     accounts
       .filter((a) => a.provider === provider && projects.some((p) => p.machine === a.machine))
       .map((a) => ({
-        id: PREFIX + provider + ":" + a.scope,
+        id: agentId(provider, a.scope),
         revision: REVISION,
         name: NAMES[provider] ?? provider,
         runtime: provider,
@@ -132,6 +136,7 @@ export function machines(raw: unknown): Json[] {
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),
     components: [],
     plugins: [],
+    ...(record(raw) && raw["fork"] === true ? { capabilities: { native_fork: true } } : {}),
     capacity: { max_sessions: 0, draining: false },
     active_sessions: 0,
   }));

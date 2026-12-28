@@ -10,6 +10,7 @@ pub(crate) struct Offers {
     pub hibernate: bool,
     pub mute: bool,
     pub folders: bool,
+    pub fork: bool,
     pub rename: bool,
     pub trash: bool,
     /// The commands a worker names.
@@ -131,7 +132,7 @@ impl Joined {
     }
 
     /// Also a session created by another one: it has no person of its own.
-    fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
+    pub(super) fn check_person(&self, caller: &Principal, session: &str) -> Result<()> {
         let reg = self.registration(session)?;
         ensure!(
             caller.signed_in() && (caller == &reg.owner || !reg.owner.signed_in()),
@@ -266,7 +267,7 @@ impl Joined {
         })
     }
 
-    fn latest(&self, s: &str) -> Result<(u64, Value)> {
+    pub(super) fn latest(&self, s: &str) -> Result<(u64, Value)> {
         let prior = self.db.read(&key(s), None)?.context("unknown session")?;
         Ok((
             prior.expected_rev + 1,
@@ -274,7 +275,7 @@ impl Joined {
         ))
     }
 
-    fn check_revision(tx: &Transaction<'_>, s: &str, revision: u64) -> Result<()> {
+    pub(super) fn check_revision(tx: &Transaction<'_>, s: &str, revision: u64) -> Result<()> {
         ensure!(
             tx.query_row(
                 "SELECT max(revision)=? FROM log WHERE actor=?",

@@ -120,6 +120,7 @@ impl Request {
             Self::Rename(x) => Some((&x.operation, &x.session)),
             Self::SetOption(x) => Some((&x.operation, &x.session)),
             Self::Create(x) => Some((&x.operation, &x.session)),
+            Self::Fork(x) => Some((&x.operation, &x.session)),
             Self::Prompt(x) => Some((&x.operation, &x.session)),
             Self::Dismiss(x) => Some((&x.operation, &x.session)),
             Self::Reevaluate(x) => Some((&x.operation, &x.session)),
@@ -157,6 +158,7 @@ impl Request {
                 }
                 Ok(())
             }
+            Self::Fork(x) => id("source", &x.source),
             Self::Prompt(x) => prompt_text(&x.text, x.content.as_ref()),
             Self::Reevaluate(Reevaluate { input_id, .. })
             | Self::Dismiss(Dismiss { input_id, .. }) => {
@@ -318,6 +320,8 @@ impl Response {
                 }
                 request.key() == Some((&x.operation, &x.session))
                     && match (&x.start, request) {
+                        // Provider and project are those of the source.
+                        (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
                             parent: None,
                             call: None,
@@ -329,6 +333,7 @@ impl Response {
                             files: None,
                             commands: None,
                             muted: None,
+                            forked: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,
@@ -345,7 +350,7 @@ impl Response {
                             provider: q.provider.clone(),
                             start: start.clone(),
                         }),
-                        (None, Request::Create(_)) | (Some(_), _) => false,
+                        (None, Request::Create(_) | Request::Fork(_)) | (Some(_), _) => false,
                         (None, _) => true,
                     }
             }

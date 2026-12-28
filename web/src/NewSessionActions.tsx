@@ -4,6 +4,7 @@ import { tokenVar } from "./ui/themes/variables";
 import { useEffect, useRef } from "react";
 import { Button, Stack } from "@mui/material";
 import { Kbd } from "./Kbd";
+import { ServiceGate } from "./service/ServiceGate";
 import { ENTER_LABEL, MOD_LABEL } from "./platform";
 
 /** Replace or fork's two actions. Keyboard first on Desktop: from anywhere
@@ -22,6 +23,7 @@ export function NewSessionActions({
   canFork,
   emphasizeFork = false,
   busy,
+  replaceSession,
   onReplace,
   onFork,
 }: NewSessionActionsProps): React.JSX.Element {
@@ -67,6 +69,7 @@ export function NewSessionActions({
           replaceReason,
           allowFork,
           busy,
+          replaceSession,
           onReplace,
           onFork,
         }}
@@ -75,7 +78,7 @@ export function NewSessionActions({
   return (
     <Stack ref={own} direction="row" spacing={1} useFlexGap flexWrap="wrap" alignItems="center">
       {!forkOnly && (
-        <Button
+        <ServiceGate fn={replaceSession ? "session.replace" : undefined} session={replaceSession}><Button
           variant="contained"
           data-new-session-continue-run
           disabled={!canReplace}
@@ -87,7 +90,7 @@ export function NewSessionActions({
             keys={`${MOD_LABEL}${ENTER_LABEL}`}
             availability={canReplace ? "available" : "inactive"}
           />
-        </Button>
+        </Button></ServiceGate>
       )}
       {allowFork && (
         <Button
@@ -125,6 +128,8 @@ type NewSessionActionsProps = {
   canFork: boolean;
   emphasizeFork?: boolean;
   busy: boolean;
+  /** The session Replace would end, held where that is not possible yet. */
+  replaceSession?: string | undefined;
   onReplace: () => Promise<void>;
   onFork: () => Promise<void>;
 };
@@ -140,6 +145,7 @@ function CompactSessionActions({
   replaceReason,
   allowFork,
   busy,
+  replaceSession,
   onReplace,
   onFork,
 }: Omit<NewSessionActionsProps, "desktop"> & { own: React.RefObject<HTMLDivElement | null> }) {
@@ -219,7 +225,11 @@ function CompactSessionActions({
         </Box>
       )}
       <Stack direction="row" justifyContent="flex-end" alignItems="center" gap={uiSize(8)}>
-        {!forkOnly && action(false)}
+        {!forkOnly && (
+          <ServiceGate fn={replaceSession ? "session.replace" : undefined} session={replaceSession}>
+            {action(false)}
+          </ServiceGate>
+        )}
         {allowFork && action(true)}
       </Stack>
     </Stack>

@@ -41,6 +41,8 @@ pub struct Config {
     /// Folders and the order of the session list.
     #[serde(default)]
     pub(super) folders: bool,
+    #[serde(default)]
+    pub(super) fork: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -114,6 +116,7 @@ impl Config {
             hibernate: self.hibernate,
             mute: self.mute,
             folders: self.folders,
+            fork: self.fork,
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,

@@ -18,6 +18,7 @@ import {
 import { SessionSubscription, subscriptionChoices, type useSessionSubscription } from "../../SessionSubscription";
 import type { useProjectPlacement } from "../../useProjectPlacement";
 import type { installationPresetsForAccount, useTargetPreset } from "../../newSessionPreset";
+import { ServiceGate } from "../../service/ServiceGate";
 import { ContextField } from "./ContextField";
 /** Bring the project field into reach: Desktop shows it, touch discloses it. */
 export function ContextNotice({
@@ -60,6 +61,8 @@ const targetGridSx = {
 
 export interface NewSessionFormFieldsProps {
   choice: ReturnType<typeof useAgentChoice>;
+  /** The source whose agent, project and settings a fork takes over unchanged. */
+  keptBy: string | undefined;
   compact: boolean;
   desktop: boolean;
   placement: ReturnType<typeof useProjectPlacement>;
@@ -93,6 +96,14 @@ export interface NewSessionFormFieldsProps {
   setOverrides: ReturnType<typeof useScopedForkOverrides>[1];
   savedInherit: boolean;
   sourceProvider: string;
+}
+/** Shows what the copy keeps, in the usual place and out of use. */
+function Kept({ by, children }: { by: string | undefined; children: React.ReactNode }) {
+  return (
+    <ServiceGate fn={by ? "session.forkTarget" : undefined} session={by} block>
+      {children}
+    </ServiceGate>
+  );
 }
 export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
   const {
@@ -156,7 +167,7 @@ export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
     <>
       <TargetFields {...props} />
       {!compact && outcome}
-      {!placement.loading && !placement.error && !placement.project && (
+      {!placement.loading && !placement.error && !placement.project && !props.keptBy && (
         <ContextNotice
           compact={compact}
           tone="warning"
@@ -173,7 +184,7 @@ export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
           {desktop ? "Choose a project below first." : "Choose a project in More options first."}
         </ContextNotice>
       )}
-      <ForkConfiguration
+      <Kept by={props.keptBy}><ForkConfiguration
         agentMode={!props.choice.legacy}
         disclosure={
           <Button
@@ -203,7 +214,7 @@ export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
         advanced={advanced}
         locked={locked}
         project={compact ? null : project}
-      />
+      /></Kept>
       {compact && outcome}
     </>
   );
@@ -211,6 +222,7 @@ export function NewSessionFormFields(props: NewSessionFormFieldsProps) {
 
 function TargetFields({
   choice,
+  keptBy,
   compact,
   desktop,
   placement,
@@ -242,7 +254,7 @@ function TargetFields({
     const savedName =
       current && initial.current[label] !== current ? initial.current[label] : undefined;
     return compact ? (
-      <ContextField label={label} shortcut={shortcut} detail={detail} savedName={savedName} onStep={onStep}>
+      <ContextField label={label} shortcut={shortcut} detail={detail} savedName={savedName} onStep={keptBy && label !== "Fork from" ? undefined : onStep}>
         {children}
       </ContextField>
     ) : (
@@ -263,8 +275,8 @@ function TargetFields({
   );
   return (
     <>
-      {placement.error && !choice.legacy && <ContextNotice compact={compact} tone="warning">{placement.error}</ContextNotice>}
-      <AgentFields choice={choice} placement={placement} disabled={locked} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
+      {placement.error && !choice.legacy && !keptBy && <ContextNotice compact={compact} tone="warning">{placement.error}</ContextNotice>}
+      <Kept by={keptBy}><AgentFields choice={choice} placement={placement} disabled={locked} unavailable={Boolean(placement.project && !placement.loading && !placement.ready)}>
       <Box
         data-new-session-target
         sx={desktop && !compact ? targetGridSx : { display: "contents" }}
@@ -303,8 +315,8 @@ function TargetFields({
           (delta) => stepChoice(subscriptionChoices(subscription.data, provider, subscription.loginReason).filter((item) => !item.reason).map((item) => item.id), subscription.value, delta, subscription.select),
         )}
       </Box>
-      </AgentFields>
-      {compact && field("Project", "W", project, placement.project?.help, placement.project?.label, (delta) => stepChoice(placement.projects.filter((item) => !item.hidden || item.value === placement.project?.value).map((item) => item.value), placement.project?.value, delta, placement.selectProject))}
+      </AgentFields></Kept>
+      {compact && <Kept by={keptBy}>{field("Project", "W", project, placement.project?.help, placement.project?.label, (delta) => stepChoice(placement.projects.filter((item) => !item.hidden || item.value === placement.project?.value).map((item) => item.value), placement.project?.value, delta, placement.selectProject))}</Kept>}
       {allowFork &&
         samePlacement &&
         field(

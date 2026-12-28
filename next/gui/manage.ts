@@ -33,14 +33,17 @@ const NAMES = [
   "rename",
   "trash",
   "folders",
+  "fork",
 ] as const satisfies readonly (T_Request["tag"] | "folders")[];
 
-/** Published for the page before the first list. An older service names nothing.
- *  Folders belong to the old server as long as it stands beside the new one. */
+/** Their pages ask the old server as long as it stands beside the new one. */
+const ALONE: readonly string[] = ["folders", "fork"];
+
+/** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown, alone = true): Json {
   const on = (name: string): boolean => record(offers) && offers[name] === true;
   return {
-    ...Object.fromEntries(NAMES.map((name) => [name, on(name) && (alone || name !== "folders")])),
+    ...Object.fromEntries(NAMES.map((name) => [name, on(name) && (alone || !ALONE.includes(name))])),
     createOptions: on("session_options"),
   };
 }

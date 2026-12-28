@@ -77,6 +77,12 @@ impl Joined {
         if self.members.is_empty() {
             return Ok(self.clone());
         }
+        // A copy runs where its source does, whoever answers for that.
+        if let Request::Fork(q) = req
+            && let Some(source) = self.find_registration(&q.source)?
+        {
+            return self.member(&source).cloned().context("unavailable account");
+        }
         if let Request::Create(c) = req {
             let mut choices = self.members.values().filter(|(p, s)| {
                 p == &c.provider && self.selected.as_ref().is_none_or(|id| id == &s.scope)

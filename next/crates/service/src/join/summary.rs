@@ -80,6 +80,7 @@ impl Joined {
             calls::describe(tx, row)?;
             row.trashed_ms = manage::trashed(tx, &row.session)?;
             row.muted = manage::muted(tx, &row.session)?.then_some(true);
+            fork::describe(tx, row)?;
             row.files = self.files_in(tx, &row.session)?.map(|_| true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)

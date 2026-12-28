@@ -251,6 +251,27 @@ fn sort(tx: &Transaction<'_>, name: &str, keys: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// A copy goes where its source is, directly behind it.
+pub(super) fn beside(tx: &Transaction<'_>, source: &str, copy: &str) -> Result<()> {
+    let filed = tx.execute(
+        "INSERT INTO service_places SELECT ?,folder FROM service_places WHERE session=?",
+        (copy, source),
+    )?;
+    let mut keys = order(tx, "sessions")?;
+    let at = keys.iter().position(|key| key == source);
+    if let Some(at) = at {
+        keys.insert(at + 1, copy.into());
+        sort(tx, "sessions", &keys)?;
+    }
+    if filed == 1 || at.is_some() {
+        tx.execute(
+            "INSERT INTO service_folder_ops(operation,intent) VALUES(?,'')",
+            [format!("fork/{copy}")],
+        )?;
+    }
+    Ok(())
+}
+
 impl Joined {
     fn arranges(&self, caller: &Caller) -> bool {
         self.offers.folders && matches!(caller, Caller::Person { .. })

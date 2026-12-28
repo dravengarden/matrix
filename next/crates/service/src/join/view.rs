@@ -174,6 +174,7 @@ impl Joined {
             files: None,
             commands: None,
             muted: None,
+            forked: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,

@@ -157,5 +157,8 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("muted") {
             row.muted = None;
         }
+        if !reads("forked") {
+            row.forked = None;
+        }
     }
 }
