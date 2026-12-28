@@ -357,6 +357,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "history":
       return [200, page(id)];
     case "create":
+      // The service publishes the committed session to the watch, as for a fork.
+      changed();
       return [200, { tag: "accepted", session: id, operation }];
     case "prompt":
       if (asked["draft"] !== undefined) {
@@ -1269,12 +1271,14 @@ const cases: Readonly<
     await page.goto(url + "?session=n-first");
     await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
     const form = await creation(page, phone);
+    const title = await form.getByRole("textbox", { name: "Title", exact: true }).inputValue();
+    assert(title.trim().length > 0);
     await form.getByRole("button", { name: START }).click();
     await until("creation", () => commands.some(q => q["tag"] === "create"));
     const creates = commands.filter(q => q["tag"] === "create");
     assert.equal(creates.length, 1);
     const id = String(creates[0]?.["session"]);
-    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await destination(page, phone, id, title);
     await type(page, phone, "only this session");
     await send(page, phone, 5000);
     await until("sent", () => prompts().length > 0);
@@ -1694,12 +1698,14 @@ const cases: Readonly<
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);
     commands = [];
+    const title = await form.getByRole("textbox", { name: "Title", exact: true }).inputValue();
+    assert(title.trim().length > 0);
     await form.getByRole("button", { name: START }).click();
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
     // The page stays loaded, and the first text goes to the new conversation.
     await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
-    await settle(page, phone, id);
+    await settle(page, phone, id, title);
   },
   // Opened before the live list: the choices come by themselves once connected.
   async createEarly(context, url, phone) {
@@ -1712,10 +1718,12 @@ const cases: Readonly<
     assert.equal(await form.getByRole("button", { name: START }).isDisabled(), true);
     commands = [];
     held = 0;
+    const title = await form.getByRole("textbox", { name: "Title", exact: true }).inputValue();
+    assert(title.trim().length > 0);
     await form.getByRole("button", { name: START }).click();
     await until("create", () => commands.some((row) => row["tag"] === "create"));
     const id = String(commands.find((row) => row["tag"] === "create")?.["session"]);
-    await settle(page, phone, id);
+    await settle(page, phone, id, title);
   },
   async notificationTarget(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -4320,15 +4328,15 @@ const sendControl = (page: Page, phone: boolean) =>
   page.locator(phone ? '[data-mobile-primary-composer] button:is([aria-label="send"],[aria-label="Choose delivery"],[aria-label="Enqueue message"])' : '[data-composer-action="send"]').first();
 
 /** Assert the rendered title and the transcript before pressing Send. */
-async function destination(page: Page, phone: boolean, id: string): Promise<void> {
+async function destination(page: Page, phone: boolean, id: string, expectedTitle = "Title " + id): Promise<void> {
   const title = phone
     ? `[data-rename-surface="title"][data-rename-key="${id}"]`
     : `[data-desktop-tab="${id}"][aria-selected="true"]`;
-  await page.locator(title).filter({ visible: true, hasText: "Title " + id }).first().waitFor();
+  await page.locator(title).filter({ visible: true, hasText: expectedTitle }).first().waitFor();
   await page.locator(`[data-transcript-session="${id}"]`).getByText(history(id)).filter({visible:true}).first().waitFor();
 }
 /** Type and send at once, then again once the list is there. */
-async function settle(page: Page, phone: boolean, id: string): Promise<void> {
+async function settle(page: Page, phone: boolean, id: string, expectedTitle?: string): Promise<void> {
   const early = "early " + id;
   const waiting = !!listGate || held > 0 || slow !== undefined;
   if (waiting) {
@@ -4351,7 +4359,7 @@ async function settle(page: Page, phone: boolean, id: string): Promise<void> {
     console.error("Expected", id, "saw", await page.locator("[data-transcript-session]").first().getAttribute("data-transcript-session", { timeout: 500 }).catch(() => null));
     throw error;
   });
-  await destination(page, phone, id);
+  await destination(page, phone, id, expectedTitle);
   if (waiting) await until("Send enabled", () => sendControl(page, phone).isEnabled());
   await pause(600);
   held = 0;
