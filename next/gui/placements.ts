@@ -1,3 +1,4 @@
+import { decodeSettingsSnapshot, Refusal as SnapshotError } from "../crates/service/account/contract.generated.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
@@ -165,19 +166,28 @@ export const places = (raw: unknown): ReadonlyMap<string, string> =>
 export function machines(raw: unknown): Json[] {
   const { accounts, projects } = offer(raw);
   const names = new Set([...accounts, ...projects].map((row) => row.machine));
-  return Array.from(names, (name) => ({
+  const snapshot = decodeSettingsSnapshot({ machines: record(raw) && raw["settings_machines"] === true ? raw["machine_rows"] : [] });
+  const rows = snapshot instanceof SnapshotError ? [] : (snapshot.machines ?? []);
+  for (const row of rows) names.add(row.machine);
+  return Array.from(names, (name) => {
+    const row = rows.find(r => r.machine === name);
+    const connected = row?.connected ?? true;
+    return ({
     id: name,
     display_name: name,
     platform: "linux",
     architecture: "x86_64",
-    status: "online",
+    status: connected ? "online" : "offline",
     local: false,
-    connected: true,
-    schedulable: true,
+    connected,
+    schedulable: connected,
     workspaces: projects
       .filter((p) => p.machine === name)
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),
-    components: [],
+    components: row?.version === undefined ? [] : [{
+      id: { kind:"machine_host" }, state:connected?"active":"offline", version:row.version,
+      generation:"", active_leases:row.used,
+    }],
     plugins: [],
     ...(record(raw) && (raw["fork"] === true || raw["hibernate"] === true)
       ? { capabilities: {
@@ -185,9 +195,9 @@ export function machines(raw: unknown): Json[] {
           ...(raw["hibernate"] === true ? { hibernation: true } : {}),
         } }
       : {}),
-    capacity: { max_sessions: 0, draining: false },
-    active_sessions: 0,
-  }));
+    capacity: { max_sessions: row?.maximum ?? 0, draining: false },
+    active_sessions: row?.used ?? 0,
+  });});
 }
 
 /** The message of the Machine list, whose revision has to grow. */

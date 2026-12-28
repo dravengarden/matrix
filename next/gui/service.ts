@@ -1,3 +1,4 @@
+import { SideQuestions } from "./side.ts";
 import { Children } from "./children.ts";
 // Calls to the new service. A change is sent once per call and never repeated here.
 import { decodeCommandAnswer, Refusal as ContractRefusal } from "../contract/contract.generated.ts";
@@ -61,6 +62,7 @@ import { policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 export class Service {
   readonly children: Children;
+  readonly questions: SideQuestions;
   #link: Link | undefined;
   readonly #cache: Attachments;
 
@@ -88,6 +90,7 @@ export class Service {
   constructor(call: Call, cache: Attachments = new Attachments()) {
     this.#cache = cache;
     this.children = new Children(call);
+    this.questions = new SideQuestions(call);
     this.#call = call;
   }
 

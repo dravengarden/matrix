@@ -1,3 +1,8 @@
+import { questionPages, type PageRequest } from "./pages.ts";
+import { ANSWER_LIMIT } from "./questions.ts";
+import { fileLink } from "./fileLinks.ts";
+import { ReplyRanges } from "./documents.ts";
+import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
@@ -13,6 +18,7 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
+import { pageEdit, queueFrame } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
 import { listMessage, SessionList } from "./sessionList.ts";
@@ -79,8 +85,6 @@ export const questionKey = async (raw: unknown): Promise<string | undefined> => 
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   return "acp-" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 };
-/** The most characters the service takes as the content of a form. */
-const ANSWER_LIMIT = 8192;
 /** The one refusal of the service that asks for the same command again. */
 const BUSY = "not accepted: session busy, retry with the same operation ID";
 /** The GUI puts the content of a form behind its option, the service takes it apart. */
@@ -160,6 +164,7 @@ export class Matrix {
   #branches = false;
   #observeChildren = false;
   readonly checkout: Checkout;
+  readonly replies: ReplyRanges = new ReplyRanges();
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
@@ -175,11 +180,9 @@ export class Matrix {
   // once, never replay an empty workspace on reconnect or refresh.
   readonly #reviewReady = new Set<string>();
   #review(row: T_Summary, send: Send): void {
-    if (!row.pulls || this.#reviewReady.has(row.session)) return;
+    if (this.#reviewReady.has(row.session)) return;
     this.#reviewReady.add(row.session);
-    send({ type: "sync_patch", state: "mobile-review:" + row.session, version: 1,
-      value: { mode: "git", tabs: [], progress: {}, positions: {}, remote_selected: false },
-      confirmed: [], resync: true });
+    send(this.review.seed(row.session, !!row.tree && !row.changes));
   }
   readonly #list = new SessionList();
   #generation = 0;
@@ -190,15 +193,18 @@ export class Matrix {
   #send: Send | undefined;
   readonly settleMs: number;
   readonly busyMs: number;
+  readonly review: ReviewState;
 
   constructor(
     service: Service,
     receipts?: Receipts,
     settleMs = 10_000,
     busyMs = 300,
+    review: ReviewState = new ReviewState(),
   ) {
     this.settleMs = settleMs;
     this.busyMs = busyMs;
+    this.review = review;
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
@@ -330,6 +336,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      ...this.#service.questions.metadata(summary.session),
       ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
@@ -477,6 +484,7 @@ export class Matrix {
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
     this.#locations.clear();
+    this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
     this.#actions.reset(offered);
     this.#list.reset(offered);
     this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
@@ -501,6 +509,19 @@ export class Matrix {
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
   }
+  followFile(session: string, href: string): boolean {
+    const row = this.#actions.row(session);
+    const link = fileLink(session, row?.folder ?? "", href, row?.worktree);
+    if (!link) return false;
+    if (!row?.tree) this.#error(session, "Files are unavailable for this session.");
+    else if (link === "outside") this.#error(session, "This file is not in the checkout of this session.");
+    else {
+      const patch = this.review.reveal(session,link.path,link.line);
+      if (patch) this.#send?.(patch);
+    }
+    return true;
+  }
+
   reviewOffer(session: string, name: string): boolean {
     const row = this.#actions.row(session);
     if (!row?.repository) return false;
@@ -517,7 +538,21 @@ export class Matrix {
     return this.#actions.told();
   }
 
+  readonly #taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // One invalidation per read. Only a mounted task reader requests another list.
+  expireTasks(session: string): void {
+    clearTimeout(this.#taskTimers.get(session));
+    this.#taskTimers.set(session, setTimeout(() => {
+      this.#taskTimers.delete(session);
+      this.#send?.({ type: "session_tasks_updated", session_id: session,
+        controller_boot_epoch: "refresh", controller_watermark_seq: ++this.#version });
+    }, 4000));
+  }
+
   close(): void {
+    this.#service.questions.reset(false);
+    for (const timer of this.#taskTimers.values()) clearTimeout(timer);
+    this.#taskTimers.clear();
     this.#generation++;
     this.#send = undefined;
   }
@@ -629,6 +664,7 @@ export class Matrix {
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
       const raw: unknown = JSON.parse(event.frame);
@@ -641,6 +677,13 @@ export class Matrix {
     return result;
   }
 
+  #probeSide(session: string): void {
+    void this.#service.questions.probe(session, () => {
+      const summary = this.#sessions.get(session)?.record?.summary;
+      if (summary) this.#send?.({ type: "session_updated", session: this.#meta(summary) });
+    });
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
@@ -649,6 +692,7 @@ export class Matrix {
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
+      this.#probeSide(session);
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
@@ -756,11 +800,28 @@ export class Matrix {
     );
   }
 
+  async pages(request: PageRequest, signal: AbortSignal): Promise<Json | undefined> {
+    const { session, source } = request;
+    if (!this.#actions.row(session)) return;
+    const edge = lineage((id) => this.#actions.row(id), session).find(
+      (hop) => hop["session_id"] === source && hop["history_state"] === "live",
+    );
+    const end = edge?.["before_seq"];
+    if (source !== session && typeof end !== "number") return;
+    return questionPages(request, typeof end === "number" ? end : undefined,
+      (before) => this.#projected(source, before), signal);
+  }
+
   async older(session: string, before: number): Promise<Json> {
+    const { rows, reached, from } = await this.#projected(session, before);
+    return { events: rows, next_before_seq: reached ? null : from, reached_start: reached };
+  }
+
+  async #projected(session: string, before?: number) {
     const { pages, from, reached, projection } = await this.#window(session, before);
     await this.#noticeHistory(session, pages);
     return {
-      events: pages.flatMap((page) =>
+      rows: pages.flatMap((page) =>
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
@@ -768,8 +829,7 @@ export class Matrix {
             : [];
         }),
       ),
-      next_before_seq: reached ? null : from,
-      reached_start: reached,
+      from, reached,
     };
   }
 
@@ -836,6 +896,7 @@ export class Matrix {
     return this.#serial(session, async () => {
       const known = this.#known(session);
       if (this.#opened.has(session)) {
+        this.#probeSide(session);
         let until: number | undefined;
         for (;;) {
           const page = await this.#service.transcript(session, { after: known.position });
@@ -869,6 +930,13 @@ export class Matrix {
     if (listMessage(message))
       return this.#list.receive(message, (id) => this.#actions.row(id) !== undefined,
         (id, wish, operation) => this.manage(id, wish, operation), (m) => this.#send?.(m));
+    const state = message["state"];
+    if (message["type"] === "sync" && typeof state === "string" && state.startsWith("mobile-review:")) {
+      if (!this.#reviewReady.has(state.slice(14))) return;
+      const patch = this.review.apply(message);
+      if (patch) this.#send?.(patch);
+      return;
+    }
     if (arranges(message)) return this.#folders.receive(message);
     if (typeof session !== "string" || !newSession(session)) return;
     try {
@@ -879,7 +947,12 @@ export class Matrix {
   }
 
   async #receive(session: string, message: Json): Promise<void> {
+    if (queueFrame(message["type"])) return this.#pageQueue(session, message);
     switch (message["type"]) {
+      case "btw_discard":
+        return this.#service.questions.discard(session, message["conversation_id"]);
+      case "btw_ask":
+        return this.#service.questions.ask(session, message, (event) => this.#send?.(event));
       case "cancel_subagent":
         return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
@@ -1071,6 +1144,40 @@ export class Matrix {
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
     await this.#serial(session, async () => {
       this.#send?.(await this.#queue(await this.#history(session), [operation]));
+    });
+  }
+
+  async #pageQueue(session: string, message: Json): Promise<void> {
+    // No edit lease exists on this service. Leave the page's hold unconfirmed.
+    if (message["type"] === "set_queue_editing") return;
+    const cmid = message["cmid"];
+    const reject = (reason: string): void => {
+      if (typeof cmid === "string")
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "rejected", message: reason });
+      else this.#error(session, reason);
+    };
+    const oneShot = message["type"] === "clear_queue" || message["type"] === "reorder_queue" ||
+      message["type"] === "queued_to_draft";
+    if (!oneShot && (typeof cmid !== "string" || !cmid)) return reject("Missing operation ID.");
+    const operation = typeof cmid === "string" ? cmid : "c-" + crypto.randomUUID();
+    const key = "matrix.queue." + JSON.stringify([session, operation]);
+    const storage = this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
+    const { record, drafts } = this.#known(session);
+    await this.#serial(session, async () => {
+      const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      const edit = posted ? { kind: "check" as const, operation } :
+        await pageEdit(message, record, drafts.items, this.#actions);
+      if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
+      const result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
+        if (typeof cmid === "string") {
+          storage?.setItem(key, "1");
+          this.#posted.add(key);
+        }
+      });
+      if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
+      if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+      const confirmed = result.state === "done" && typeof cmid === "string" ? [cmid] : [];
+      this.#send?.(await this.#queue(await this.#history(session), confirmed));
     });
   }
 
