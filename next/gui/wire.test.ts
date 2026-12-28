@@ -1135,10 +1135,10 @@ test("a fork question stays lookup-only across cuts and unrelated receipts", asy
     if (n === 1 || n === 3 || n === 5)
       return Response.json({ tag: "error", field: "operation", rule: "never accepted", value: "" }, { status: 422 });
     if (n === 2) throw new Error("cut");
-    const item = { prompt: operation, text: n === 4 ? "other" : "question", state: { tag: "ended", reason: "done" } };
+    const item = { prompt: n === 4 ? "another-operation" : operation, text: n === 4 ? "other" : "edited", state: { tag: "ended", reason: "done" } };
     return Response.json({ tag: "lookup_result", operation, record: { ...history, items: [item] } });
   }), undefined, 1);
-  expect(await line.reviewOutcome(session, operation, "question", { never: 0 })).toBe("confirmed");
+  expect(await line.reviewOutcome(session, operation, { never: 0 })).toBe("confirmed");
   expect(calls).toEqual(Array(6).fill({ tag: "lookup", session, operation }));
 });
 

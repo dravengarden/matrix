@@ -258,7 +258,7 @@ export class Matrix {
     settleMs = 10_000,
     busyMs = 300,
     review: ReviewState = new ReviewState(),
-    progress = new Map<string, { never: number; due: number }>(),
+    progress: Map<string, { never: number; due: number }> = new Map(),
   ) {
     this.#progress = progress;
     this.settleMs = settleMs;
@@ -1855,10 +1855,21 @@ export class Matrix {
     return confirmed;
   }
 
+  async deletedFork(session: string): Promise<boolean> {
+    if (this.#deleted.has(session)) return true;
+    // Absence from a list or a failed read is not evidence of deletion.
+    return this.#deletes && (await gone(this.#service, [session])).some(row => row.session === session);
+  }
+
   reviewOutcome(
-    session: string, operation: string, text: string, checks: { never: number },
-  ): Promise<"confirmed" | "never" | "unknown"> {
-    return this.#lookupPrompt(session, operation, receipt => promptMatches(receipt, session, operation, text, []), checks);
+    session: string, operation: string, checks: { never: number },
+  ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
+    // A queued question can be edited. Its identity remains the original
+    // prompt operation in the same fork, even when the visible text changes.
+    return this.#lookupPrompt(session, operation, receipt =>
+      receipt.tag === "lookup_result" && receipt.operation === operation &&
+      receipt.record.summary.session === session &&
+      receipt.record.items.some(item => item.prompt === operation), checks);
   }
 
   /** A prompt that never reached the service goes back to its person. Only the
@@ -1891,7 +1902,7 @@ export class Matrix {
   async #lookupPrompt(
     session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
     progress?: { never: number; due: number },
-  ): Promise<"confirmed" | "never" | "unknown"> {
+  ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     const generation = this.#generation;
     const checks = review ?? progress ?? { never: 0 };
     while (checks.never < 2) {
@@ -1907,6 +1918,9 @@ export class Matrix {
         if (matches(answer.response)) return "confirmed";
         if (!review) return "unknown";
       }
+      // A fork can disappear while this watch stays open.
+      if (review && answer.tag !== "ok" && await this.deletedFork(session)) return "deleted";
+      if (generation !== this.#generation) return "unknown";
       if (answer.tag === "refused" && answer.reason === "never accepted") checks.never = previous + 1;
     }
     return "never";

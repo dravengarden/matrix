@@ -1021,8 +1021,9 @@ async function openWorkSession(context: BrowserContext, url: string, offered: re
   return page;
 }
 
-async function selection(context: BrowserContext, url: string, phone: boolean) {
-  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts"]);
+async function selection(context: BrowserContext, url: string, phone: boolean, deletion = false) {
+  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts",
+    ...(deletion ? ["trash", "delete_permanently"] : [])]);
   const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
   await button(phone ? "Open code" : /^New work tab/).click();
   if (phone) await button("Git changes").click();
@@ -1037,8 +1038,8 @@ async function selection(context: BrowserContext, url: string, phone: boolean) {
 }
 
 async function reviewPost(context: BrowserContext, url: string, phone: boolean,
-  cut: NonNullable<typeof forkCut>, reload: boolean) {
-  const page = await selection(context, url, phone);
+  cut: NonNullable<typeof forkCut>, reload: boolean, changed?: "edited" | "deleted") {
+  const page = await selection(context, url, phone, changed === "deleted");
   forkCut = cut;
   // Keep the replacement watch healthy through both spaced lookups,
   // as for ordinary Send. Only the POST connection is cut.
@@ -1056,9 +1057,23 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
     const kept = () => page.evaluate(text => Object.keys(localStorage).some(key =>
       key.startsWith("matrix.fork-question.") && JSON.parse(localStorage.getItem(key) ?? "null")?.text === text
     ), question["text"]);
+    if (changed === "deleted") {
+      sessions.delete(id);
+      erased.add(id);
+    } else if (changed === "edited") {
+      sessions.set(id, [{ operation: String(question["operation"]), text: "edited after acceptance" }]);
+    }
     await until("line back", () => !unreachable);
     if (reload) await page.reload();
     await pause(1200);
+    if (changed) {
+      await until("retired fork question", async () => !await kept(), 25000);
+      if (changed === "edited") assert(checks().length > 0);
+      else assert(commands.some(q => q["tag"] === "gone" && Array.isArray(q["sessions"]) && q["sessions"].includes(id)));
+      assert.equal(prompts().length, 1);
+      assert(!commands.some(q => q["tag"] === "save_draft"));
+      return;
+    }
     assert.equal(await kept(), true, "the POST mark is not a receipt");
     assert.deepEqual(draftTexts(id), []);
     if (cut !== "after") {
@@ -3310,6 +3325,8 @@ const cases: Readonly<
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  reviewPostEdited: (c, u, p) => reviewPost(c, u, p, "after", true, "edited"),
+  reviewPostDeleted: (c, u, p) => reviewPost(c, u, p, "after", true, "deleted"),
   reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),
   reviewPostBeforeReload: (c, u, p) => reviewPost(c, u, p, "before", true),
   reviewPostAfter: (c, u, p) => reviewPost(c, u, p, "after", false),
