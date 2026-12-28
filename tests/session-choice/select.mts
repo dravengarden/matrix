@@ -427,7 +427,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({}, 404);
   }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
-    const machine = "fixture", label = "demo";
+    if(path.endsWith("/security")) return json({ sessions: [{ current: true, expires_ms: at + 300000 }] });
+    if(path.endsWith("/metrics")) return json({ sessions_live:1,sessions_deleted:2,events_rows:20,daemon_rss_bytes:300,db_bytes:1024 });
+    const machine = "fixture", label = "fixture";
     const settings: Json = {
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
@@ -488,7 +490,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
-      ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
+      ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
       ...(offers.has("trash") ? { trash: true } : {}),
@@ -983,34 +985,42 @@ const cases: Readonly<
     if (results) await page.screenshot({ path: join(results, phone ? "work-phone.png" : "work-desktop.png") });
   },
   async settings(context, url, phone) {
-    const page = await opened(context, url, phone, ["settings"]);
-    const visit = async (tab: string) => {
-      await page.evaluate((tab) => {
-        window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab } }));
-      }, tab);
-    };
-    const visible = (text: RegExp) => page.getByText(text).filter({ visible: true }).first();
-    const check = async (text: RegExp, label: string) => {
-      await visible(text).waitFor();
-      if (results) await page.screenshot({ path: join(results, label + (phone ? "-phone" : "-desktop") + ".png") });
-    };
-    if (!phone) await page.locator("[data-desktop-quota]").getByText(/125 tokens/).first().waitFor();
-    await visit("providers");
-    await check(/On hold · Usage limit/, "accounts");
-    await visit("machines");
-    await check(/Program · 1.2.3/, "machines");
-    await visit("account");
-    if (!phone) await visible(/^Session capacity$/).click();
-    await check(/^n-first$/, "capacity");
-    if (phone) await visit("info");
-    else await visible(/^Runtime metrics and About$/).click();
-    await check(/Service · 4.5.6/, "about");
+    start(["settings"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    const snapshot = await page.evaluate(async () => {
+      const query = async (from: string) => (await fetch("/api/cards/query", {
+        method: "POST", body: JSON.stringify({ from }),
+      })).json();
+      return {
+        accounts: await query("account"),
+        machines: await query("machine"),
+        usage: await (await fetch("/api/provider-accounts/usage")).json(),
+        metrics: await (await fetch("/api/metrics")).json(),
+        about: await (await fetch("/v1/settings/about")).json(),
+      };
+    });
+    const account = snapshot.accounts.items[0];
+    assert.equal(account.state, "On hold · Usage limit");
+    assert.equal(account.facts.sessions, "n-first");
+    assert.equal(account.facts.places, "1 of 4");
+    assert.equal(snapshot.machines.items[0].facts.version, "1.2.3");
+    assert.match(snapshot.usage.accounts[0].message, /125 tokens · 105 input/);
+    assert.match(snapshot.usage.accounts[1].message, /91 of 500 context tokens/);
+    assert.equal(snapshot.metrics.events_rows, 20);
+    assert.equal(snapshot.about.about, "4.5.6");
     if (phone) {
-      await visit("settings");
-      await page.locator('[data-mobile-settings-route="usage"]').click();
-    } else await visit("info");
-    await check(/125 tokens · 105 input/, "usage");
-    await visible(/91 of 500 context tokens/).waitFor();
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=account]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="10"]').click();
+      await page.getByText(/^Session capacity$/).filter({visible:true}).first().click();
+    }
+    await page.getByText(/^This browser · Expires/).filter({visible:true}).first().waitFor();
+    await page.locator('a[href="/auth/sign-in"]').filter({visible:true}).first().waitFor();
     assert(!requests.some(path => path.startsWith("/v1/account")));
   },
   async piUsage(context, url, phone) {
