@@ -169,6 +169,24 @@ pub fn command(
                     history: vec![],
                 }
             }
+            Action::Wrap { worker, turn }
+                if worker == &worker_epoch
+                    && stream.turn() == Some(turn)
+                    && s.current_turn_id.as_ref() == Some(turn)
+                    && s.wrap_up_steering
+                    && !s.supports_current_turn
+                    && !s.native_cycle_active
+                    && !s.drain_requested
+                    && matches!(s.state, WorkerState::Busy | WorkerState::Running) =>
+            {
+                CoreCommand::WrapUpHint {
+                    session_id,
+                    target: machine_wire::DeliveryTarget {
+                        worker_epoch,
+                        turn_id: turn.clone(),
+                    },
+                }
+            }
             Action::Steer {
                 worker,
                 turn,
@@ -230,7 +248,11 @@ pub fn command(
             _ => return Err(Error::Conflict),
         }
     };
-    encode(&runtime(Frame::CoreCommand { command }))
+    let raw = encode(&runtime(Frame::CoreCommand { command }))?;
+    if matches!(req.action, Action::Wrap { .. }) && raw.len() > 512 {
+        return Err(Error::Limit);
+    }
+    Ok(raw)
 }
 
 pub fn encode(frame: &MachineFrame) -> Result<String, Error> {

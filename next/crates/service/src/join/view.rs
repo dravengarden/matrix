@@ -168,6 +168,7 @@ impl Joined {
             call: None,
             calls_open: None,
             steer: None,
+            wrap: None,
             options: None,
             mode: None,
             trashed_ms: None,
@@ -725,6 +726,7 @@ impl Joined {
             page.summary.worker = self.worker_view(session)?;
             if page.summary.activity == Activity::Busy {
                 page.summary.steer = self.steer_target(session, &reg)?;
+                page.summary.wrap = self.wrap_target(session, &reg)?;
             }
             if let Some(worker) = &mut page.summary.worker
                 && worker.state == WorkerState::Ended

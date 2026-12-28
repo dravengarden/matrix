@@ -60,6 +60,7 @@ mod steer;
 mod summary;
 pub(crate) mod uploads;
 mod view;
+mod wrap;
 
 use crate::{
     generated::*,
@@ -514,6 +515,16 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if c.wrap.is_some() && !repeated {
+                    ensure!(
+                        caller.signed_in()
+                            && c.front == Some(true)
+                            && c.draft.is_none()
+                            && c.after_stop.is_none()
+                            && self.wrap_target(session, reg)? == c.wrap,
+                        "not accepted: wrap up unavailable"
+                    );
+                }
                 if c.front == Some(true) {
                     ensure!(by == "person", "person required");
                     ensure!(
@@ -717,6 +728,12 @@ impl Joined {
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
             ensure!(result != a::Commit::Stale, CHANGED);
+            if let Request::Prompt(q) = request
+                && let Some(target) = &q.wrap
+            {
+                // Optional and payload-free. The front prompt already has its own receipt.
+                let _ = self.wrap_up(q, target, reg);
+            }
         } else {
             self.check_draft_receipt(request)?;
         }

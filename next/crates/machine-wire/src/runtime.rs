@@ -240,6 +240,10 @@ pub struct SpanRecord {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
+    WrapUpHint {
+        session_id: String,
+        target: DeliveryTarget,
+    },
     BtwAsk {
         session_id: String,
         command_id: String,

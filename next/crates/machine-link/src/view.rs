@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Action {
+    Wrap {
+        worker: String,
+        turn: String,
+    },
     Aside {
         worker: String,
         question: String,
@@ -100,6 +104,8 @@ pub struct View {
     pub steer_turn: Option<String>,
     #[serde(skip)]
     pub checkpoint: bool,
+    #[serde(skip)]
+    pub wrap_turn: Option<String>,
     pub permissions: BTreeSet<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub crashed: bool,
@@ -143,6 +149,7 @@ impl View {
             turn: None,
             steer_turn: None,
             checkpoint: false,
+            wrap_turn: None,
             permissions: BTreeSet::new(),
             crashed: false,
             uncertain_sequence: None,
@@ -201,6 +208,16 @@ impl View {
         self.checkpoint = self.steer_turn.is_some()
             && s.delivery_controls.version > 0
             && s.delivery_controls.next_checkpoint;
+        self.wrap_turn = s.current_turn_id.clone().filter(|_| {
+            s.wrap_up_steering
+                && !s.supports_current_turn
+                && !s.drain_requested
+                && !s.native_cycle_active
+                && matches!(
+                    s.state,
+                    machine_wire::WorkerState::Busy | machine_wire::WorkerState::Running
+                )
+        });
         self.crashed = s.state == machine_wire::WorkerState::Crashed;
         self.uncertain_sequence = s.uncertain_effect.as_ref().map(|x| x.sequence.max(1));
         if self.drain_ack.as_ref().map(|(_, n)| *n) != self.uncertain_sequence {

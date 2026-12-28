@@ -257,3 +257,14 @@ test("drafts are read once per change and stay apart from kept texts", async () 
   await line.receive({ ...add, cmid: "lost", kept_reason: "Not confirmed" });
   expect(sent.filter((body) => body["tag"] === "save_draft")).toHaveLength(2);
 });
+
+test("wrap-up requires a front prompt and the exact delivery target", async () => {
+  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept);
+  await ready;
+  const submit = { type: "submit", session_id: session, text: "words", content: [], wrap_up: true };
+  const wrap = {worker_epoch:"w",turn_id:"a"};
+  await line.receive({ ...submit, cmid: "x", front: true });
+  await line.receive({ ...submit, cmid: "y", wrap_up_target: wrap });
+  await line.receive({ ...submit, cmid: "z", front: true, wrap_up_target: wrap });
+  expect(sent).toEqual([{ tag: "prompt", operation: "z", session, text: "words", front: true, wrap }]);
+});

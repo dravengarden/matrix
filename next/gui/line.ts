@@ -969,7 +969,8 @@ export class Matrix {
       });
     const content = message["content"];
     const front = message["front"] === true;
-    if (message["force"] === true || message["wrap_up"] === true)
+    const wrap = message["wrap_up"] === true ? message["wrap_up_target"] : undefined;
+    if (message["force"] === true || (message["wrap_up"] === true && (!front || !wrap)))
       return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
@@ -1033,6 +1034,7 @@ export class Matrix {
           text: message["text"],
           ...(refs.length > 0 ? { content: refs } : {}),
           ...(front ? { front } : {}),
+          ...(wrap ? { wrap } : {}),
         };
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.

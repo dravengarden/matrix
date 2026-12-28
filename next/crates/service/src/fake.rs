@@ -331,6 +331,7 @@ impl Session {
             call: None,
             calls_open: None,
             steer: None,
+            wrap: None,
             options: None,
             mode: None,
             trashed_ms: None,

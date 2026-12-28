@@ -192,6 +192,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             row.fork_account = None;
             row.handoff_version = None;
         }
+        if !reads("delivery") {
+            row.wrap = None;
+        }
         if !reads("delivery")
             && let Some(steer) = &mut row.steer
         {

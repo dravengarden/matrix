@@ -438,6 +438,7 @@ pub async fn invoke(
                 q.text = format!("{header}\nNotes:\n{}", q.text);
             }
             let req = Request::Prompt(Prompt {
+                wrap: None,
                 content: None,
                 tag: PromptTag::Prompt,
                 operation: id.clone(),

@@ -267,3 +267,15 @@ test("the picker cannot silently downgrade checkpoint to immediate steering", as
     else expect(writes).toHaveLength(0);
   }
 });
+
+test("wrap-up advertises a pinned turn without promising text injection", async () => {
+  const target = { worker_epoch: "w", turn_id: "turn" };
+  const line = new Matrix(new Service(async (_path, init) => {
+    expect(parse(init.body)["tag"]).toBe("list");
+    return Response.json({ tag: "listing", sessions: [{...summary, activity:"busy",wrap:target}] });
+  }));
+  await line.connect(() => undefined);
+  const req=new Request("https://example.invalid");
+  const options=await line.delivery(session,"delivery-options",undefined,req);
+  expect(await options.json()).toMatchObject({target,steer:false,wrap_up_steering:true});
+});

@@ -31,6 +31,7 @@ impl Reservation {
             Action::Aside { worker, question } => link.aside(&attempt, worker, question).await,
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write_prompt(&attempt, text).await,
+            Action::Wrap { worker, turn } => link.wrap_hint(&attempt, worker, turn).await,
             Action::Steer {
                 worker,
                 turn,

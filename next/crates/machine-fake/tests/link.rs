@@ -453,6 +453,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Hibernate => restarted.hibernate(&req.attempt),
                         Action::Aside { .. }
                         | Action::Steer { .. }
+                        | Action::Wrap { .. }
                         | Action::Start
                         | Action::StopSession => {
                             unreachable!()

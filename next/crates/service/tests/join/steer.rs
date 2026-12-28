@@ -9,6 +9,8 @@ async fn steer_delivery() -> Result<()> {
         "unknown",
         "refusal",
         "google-stop",
+        "google-wrap",
+        "google-wrap-cut",
         "google-cancel",
         "google-cancel-protocol",
     ] {
@@ -55,6 +57,12 @@ async fn scenario(case: &str) -> Result<()> {
     } else {
         service
     };
+    let wrap = case.starts_with("google-wrap");
+    let service = if wrap {
+        service.with_front_steering(true)
+    } else {
+        service
+    };
     let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
     call(&service, create.clone()).await?;
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
@@ -83,7 +91,12 @@ async fn scenario(case: &str) -> Result<()> {
     let start = send().await?;
     assert_eq!(peer.commands().len(), 1);
     link.bind(session("n-a", Some("w"))).unwrap();
-    feed(frame(json!({"type":"snapshot","worker":worker(0)})));
+    let mut started_worker = worker(0);
+    if wrap {
+        started_worker["wrap_up_steering"] = json!(true);
+        started_worker["supports_current_turn"] = json!(false);
+    }
+    feed(frame(json!({"type":"snapshot","worker":started_worker})));
     feed(event(0, json!({"event":"status","state":"running"})));
     let state = account::state(&db)?;
     let entry = state.sessions["n-a"].start.as_ref().unwrap();
@@ -113,6 +126,41 @@ async fn scenario(case: &str) -> Result<()> {
     assert_eq!(page["items"][0]["state"]["tag"], "running");
     service.follow("n-a", "w", 3).await?;
     let page = history(&service).await?;
+    if wrap {
+        assert!(page["summary"]["steer"].is_null());
+        let target = json!({"worker_epoch":"w","turn_id":prompt.attempt_id});
+        let mut front = json!({"tag":"prompt","session":"n-a","operation":"front","front":true,"wrap":target,"text":"next"});
+        front["wrap"]["turn_id"] = json!("stale");
+        assert!(!post(&service, front.clone()).await?.0.is_success());
+        front["wrap"] = target.clone();
+        call(&service, front.clone()).await?;
+        call(&service, front).await?;
+        if case == "google-wrap-cut" {
+            link.disconnect(c).unwrap();
+            service.recover(4).await?;
+            assert!(service.reserve("n-a")?.is_none());
+            assert_eq!(peer.commands().len(), 2);
+            return Ok(());
+        }
+        let _hint = send().await?;
+        assert_eq!(
+            peer.commands()[2],
+            json!({"command":"wrap_up_hint","session_id":"n-a","target":target})
+        );
+        feed(event(
+            2,
+            json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"EndTurn"}),
+        ));
+        service.step("n-a", 4).await?;
+        service.step("n-a", 4).await?;
+        link.flush_reports().unwrap();
+        assert!(account::state(&db)?.sessions["n-a"].more.is_none());
+        service.follow("n-a", "w", 4).await?;
+        let _front = send().await?;
+        assert_eq!(peer.commands()[3]["content"][0]["text"], "next");
+        assert_eq!(peer.commands().len(), 4);
+        return Ok(());
+    }
     assert_eq!(page["summary"]["steer"]["prompt"], "one");
     let q = json!({"tag":"steer","session":"n-a","operation":"edit","prompt":"one","text":"additional"});
 

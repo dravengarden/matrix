@@ -5621,6 +5621,8 @@ pub struct Prompt {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub front: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<DeliveryTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub draft: Option<DraftMark>,
 }
 impl<'de> serde::Deserialize<'de> for Prompt {
@@ -5638,6 +5640,8 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             after_stop: Option<QueueChoice>,
             #[serde(default, deserialize_with = "present")]
             front: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            wrap: Option<DeliveryTarget>,
             #[serde(default, deserialize_with = "present")]
             draft: Option<DraftMark>,
         }
@@ -5692,6 +5696,7 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             content: wire.content,
             after_stop: wire.after_stop,
             front: wire.front,
+            wrap: wire.wrap,
             draft: wire.draft,
         })
     }
@@ -8180,6 +8185,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steer: Option<SteerTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<DeliveryTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<SessionOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub mode: Option<Id>,
@@ -8252,6 +8259,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             calls_open: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             steer: Option<SteerTarget>,
+            #[serde(default, deserialize_with = "present")]
+            wrap: Option<DeliveryTarget>,
             #[serde(default, deserialize_with = "present")]
             options: Option<SessionOptions>,
             #[serde(default, deserialize_with = "present")]
@@ -8547,6 +8556,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             call: wire.call,
             calls_open: wire.calls_open,
             steer: wire.steer,
+            wrap: wire.wrap,
             options: wire.options,
             mode: wire.mode,
             trashed_ms: wire.trashed_ms,

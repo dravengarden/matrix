@@ -286,6 +286,9 @@ impl<L: Ledger> Link<L> {
     pub async fn aside(&self, a: &Attempt, worker: String, question: String) -> Outcome {
         self.deliver(a, Action::Aside { worker, question }).await
     }
+    pub async fn wrap_hint(&self, a: &Attempt, worker: String, turn: String) -> Outcome {
+        self.deliver(a, Action::Wrap { worker, turn }).await
+    }
     pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
         self.deliver_steer(a, worker, turn, text, false).await
     }

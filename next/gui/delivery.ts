@@ -32,7 +32,7 @@ export async function delivery(
   const target = row.steer?.target;
   if (path === "delivery-options") {
     return Response.json({
-      target: target ?? null, steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
+      target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       status: row.activity, paused: row.paused === true, hold: row.issue?.reason ?? null,
       policy: { mode: "next_turn", revision: 0 },
     });
