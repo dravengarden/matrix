@@ -36,7 +36,7 @@ export function pins(call: Call) {
     if (result instanceof Refusal) throw new Error("Invalid pinned reply");
     return result;
   }
-  return {
+  const service = {
     async list(
       session: string,
       signal?: AbortSignal,
@@ -82,5 +82,66 @@ export function pins(call: Call) {
       if (result.doc.id !== id) throw new Error("Unexpected pinned reply");
       return result;
     },
+  };
+  return {
+    ...service,
+    async documents(session: string, signal?: AbortSignal) {
+      return (await service.list(session, signal)).map(metadata);
+    },
+    async pin(session: string, first: number, last: number, signal?: AbortSignal) {
+      return pageDetail(await service.save(session, first, last, signal));
+    },
+    async document(id: string, remove: boolean, signal?: AbortSignal) {
+      return pageDetail(await service.get(id, remove, signal));
+    },
+  };
+}
+
+function metadata(m: T_PinMeta) {
+  return {
+    id: m.id,
+    owner_user_id: "",
+    session_id: m.session,
+    presented_by: "human",
+    status: "active",
+    source_kind: "session_message",
+    title: m.title,
+    title_source: "controller",
+    summary: null,
+    change_id: null,
+    workspace_path: null,
+    message_id: `reply-${m.first}-${m.last}`,
+    draft_id: null,
+    machine_id: null,
+    branch: null,
+    worktree_head_sha: null,
+    closed_commit_sha: null,
+    revision_label: "Reply",
+    spec_digest: null,
+    snapshot_sha: m.digest,
+    previous_snapshot_sha: null,
+    promoted_to_sidebar: false,
+    sidebar_folder_id: "",
+    trashed_at_ms: null,
+    card_id: null,
+    card_event_seq: null,
+    created_at_ms: m.created,
+    updated_at_ms: m.created,
+  };
+}
+function pageDetail(s: T_PinDetail) {
+  return {
+    doc: metadata(s.doc),
+    state: "live",
+    text: s.text,
+    previous_text: null,
+    snapshot_truncated: false,
+    disk_changed: false,
+    provenance: { machine_id: null, branch: null, head_sha: null },
+    spec: null,
+    closed_in: null,
+    living_spec_targets: [],
+    originating_session_status: null,
+    diagnostic: null,
   };
 }
