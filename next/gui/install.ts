@@ -616,6 +616,10 @@ let cameBack = 0;
 const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
+/** One of them, and the answers that are read for it. */
+const BEAT_MS = 15_000;
+/** What waited for the page while it slept arrives within this time. */
+const WAKE_MS = 3000;
 
 let reviewState = new ReviewState();
 class Line extends EventTarget {
@@ -646,6 +650,7 @@ class Line extends EventTarget {
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
   #heard = Date.now();
+  #silence: ReturnType<typeof setTimeout> | undefined;
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
   connected(): Matrix | undefined {
@@ -687,10 +692,18 @@ class Line extends EventTarget {
 
   /** An attempt from before the return waits for an answer the phone has cut.
    *  Its end lets the GUI open the next one at once. A line that is up is asked
-   *  by the GUI's own probe, unless it waits for such an answer itself. */
+   *  by the GUI's own probe, unless it waits for such an answer itself. That
+   *  probe does not use the stream, which can be cut without a word: it has to
+   *  say something in time. */
   returned(): void {
     const since = this.#both.open ? this.#reading : this.#begun;
-    if (since !== undefined && cameBack - since > 2000) this.#finish(1006, false);
+    if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false);
+    if (migrating || !this.#both.open) return;
+    const heard = this.#heard;
+    clearTimeout(this.#silence);
+    this.#silence = setTimeout(() => {
+      if (this.#heard === heard && this.#reading === undefined) this.#finish(1006, false);
+    }, Math.max(WAKE_MS, heard + BEAT_MS - Date.now()));
   }
 
   // Without an old side the limit is one per answer: a slow line gets through
@@ -871,6 +884,7 @@ class Line extends EventTarget {
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
+    clearTimeout(this.#silence);
     clearInterval(this.#alive);
     if (active === this) {
       active = undefined;
