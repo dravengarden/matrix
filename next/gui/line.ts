@@ -645,9 +645,11 @@ export class Matrix {
     });
   }
   trashWaits(dataset: unknown): Promise<Response | undefined> {
+    if (!this.#deletes) return Promise.resolve(undefined);
     return waits(this.#service, dataset);
   }
   trashKeepFor(body: Json, dataset: unknown): Promise<Response | undefined> {
+    if (!this.#deletes) return Promise.resolve(undefined);
     return keepFor(this.#service, body, dataset);
   }
 
