@@ -154,10 +154,11 @@ export class Checkout {
     if (ask instanceof Refusal) return refuse(422, "Invalid commit path");
     const diff = await this.#ask("/v1/repository/patch", ask, decodeFileDiff, signal);
     if (diff.mark !== oid) return refuse(502, "The Machine returned another patch");
-    const lines = diff.text.split("\n").slice(2);
+    const first = diff.text.search(/^@@ /m);
+    const lines = first < 0 ? [] : diff.text.slice(first).split("\n");
     return Response.json({ apiVersion: 1, path, revision: oid, text: diff.text,
-      added: lines.filter((line) => line.startsWith("+") && !line.startsWith("+++ ")).length,
-      removed: lines.filter((line) => line.startsWith("-") && !line.startsWith("--- ")).length,
+      added: lines.filter((line) => line.startsWith("+")).length,
+      removed: lines.filter((line) => line.startsWith("-")).length,
       limited: diff.limited, truncated: diff.limited,
     });
   }
@@ -168,7 +169,7 @@ export class Checkout {
     try {
       if (what === "extensions" || what === "extensions/resources") {
         if (!this.extensions(session)) return refuse(409, "Extensions are unavailable here");
-        return await extensionRead(this.#service, question, this.#offered(session).pulls === true);
+        return await this.#slot(() => extensionRead(this.#service, question, this.#offered(session).pulls === true));
       }
       if (what === "repository" || what === "commit" || what === "commit-diff") {
         if (this.repository(session)) return await this.#history(question);
@@ -421,9 +422,7 @@ export class Checkout {
     decode: (raw: unknown) => T | Refusal,
     signal: AbortSignal,
   ): Promise<T> {
-    if (this.#running >= PARALLEL) await new Promise<void>((next) => this.#waiting.push(next));
-    else this.#running++;
-    try {
+    return this.#slot(async () => {
       for (let again = 0; ; again++) {
         signal.throwIfAborted();
         const read: Read<T> = await this.#service.read(path, ask, decode);
@@ -432,6 +431,16 @@ export class Checkout {
         if (read.status !== 429 || again === 2) throw new Refused(read.status, read.reason);
         await new Promise((resolve) => setTimeout(resolve, 400 * (again + 1)));
       }
+    });
+  }
+
+  // Inventory, pull requests and local Git all use the Machine's same
+  // limited checkout channel. A slow discovery must not crowd out history.
+  async #slot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.#running >= PARALLEL) await new Promise<void>((next) => this.#waiting.push(next));
+    else this.#running++;
+    try {
+      return await run();
     } finally {
       const next = this.#waiting.shift();
       if (next === undefined) this.#running--;

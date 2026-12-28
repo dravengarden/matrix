@@ -465,6 +465,13 @@ export class Matrix {
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
   }
+  reviewOffer(session: string, name: string): boolean {
+    const row = this.#actions.row(session);
+    if (!row?.repository) return false;
+    return (name === "worktrees" && !!row.worktree) ||
+      (name === "pulls" && row.pulls === true && row.extensions === true) ||
+      (name === "explain" && this.#actions.explain);
+  }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
   }

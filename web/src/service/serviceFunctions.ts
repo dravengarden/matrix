@@ -22,7 +22,7 @@ type SettingsOffer =
   | "settings_usage"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
-type Offer = RowOffer | PageOffer | "repository" | "extensions";
+type Offer = RowOffer | PageOffer | "repository" | "extensions" | "worktrees" | "pulls" | "explain";
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
   readonly scope: "session" | "page";
@@ -89,6 +89,11 @@ export const SERVICE_RULES = {
   "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
   "session.review": { scope: "session", offer: "repository" },
+  "session.worktrees": { scope: "session", offer: "worktrees" },
+  "session.pulls": { scope: "session", offer: "pulls" },
+  "session.explain": { scope: "session", offer: "explain" },
+  "session.reviewFindings": session,
+  "session.reviewChecks": session,
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": { scope: "session", offer: "extensions" },
   // The conversation
@@ -191,6 +196,10 @@ export function heldReason(
     const read = (globalThis as { matrixExtensions?: (session: string) => boolean }).matrixExtensions;
     return id && read?.(id) ? undefined : SERVICE_LATER;
   }
+  if (rule.offer === "worktrees" || rule.offer === "pulls" || rule.offer === "explain") {
+    const read = (globalThis as { matrixReviewOffer?: (session: string, name: string) => boolean }).matrixReviewOffer;
+    return id && read?.(id, rule.offer) ? undefined : SERVICE_LATER;
+  }
   if (rule.offer === "repository") {
     const read = (globalThis as { matrixRepository?: (session: string) => boolean }).matrixRepository;
     return id && read?.(id) ? undefined : SERVICE_LATER;
@@ -260,12 +269,12 @@ const COMMANDS: readonly (readonly [string, ServiceFunction, "row"?])[] = [
   ["workspace.reviewSwitcher", "session.review"],
   ["workspace.extensions", "session.extensions"],
   ["review.history", "session.review"],
-  ["review.worktrees", "session.review"],
-  ["review.pulls", "session.review"],
+  ["review.worktrees", "session.worktrees"],
+  ["review.pulls", "session.pulls"],
   ["review.context", "session.review"],
-  ["review.explain", "session.review"],
-  ["review.delegate", "session.review"],
-  ["review.check", "session.review"],
+  ["review.explain", "session.explain"],
+  ["review.delegate", "session.reviewFindings"],
+  ["review.check", "session.reviewChecks"],
   ["review.", "session.changes"],
   ["item.rename", "session.rename", "row"],
   ["tabs.renameFocused", "session.rename", "row"],
