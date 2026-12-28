@@ -11,12 +11,11 @@
     await workers.register("/sw.js");
     if (!workers.controller) await claimed;
   }
-  const ready = Promise.race([
-    control().catch(() => undefined),
-    new Promise((done) => setTimeout(done, 3000)),
-  ]);
+  // Local registration includes the worker and its imported script on the
+  // slow link. Give it time independently of the 3 s remote file deadline.
+  const ready = control().catch(() => undefined);
   document.addEventListener("DOMContentLoaded", async () => {
-    await ready;
+    await Promise.race([ready, new Promise((done) => setTimeout(done, 6000))]);
     const source = document.getElementById("bundle-start").content.querySelector("script");
     const script = document.createElement("script");
     for (const attr of source.attributes) script.setAttribute(attr.name, attr.value);
