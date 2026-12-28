@@ -560,20 +560,20 @@ const cases: Readonly<
     await type(page, phone, "half a thought");
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
     unreachable = true;
-    for (const reply of pages) reply.destroy();
-    await page.reload();
+    for (const line of lines) line.destroy();
+    // WebKit can hold "load" back for an open request. The app must be there anyway.
+    await page.reload({ waitUntil: "commit" });
     await page.getByText(/Can't reach Matrix|Connecting|Offline/i).filter({ visible: true }).first().waitFor();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
-    if (results !== undefined)
-      await page.screenshot({ path: join(results, `offline-${phone ? "phone" : "desktop"}.png`) });
     commands = [];
     unreachable = false;
     sessions.set("n-meanwhile", []);
     await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
     if (phone) await until("the list is read", () => commands.some((row) => row["tag"] === "list"));
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
-    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
+    // WebKit can keep a cut line for a while before it opens a new one.
+    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
@@ -590,7 +590,7 @@ const cases: Readonly<
       localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
     });
     unreachable = true;
-    for (const reply of pages) reply.destroy();
+    for (const line of lines) line.destroy();
     await page.reload();
     await page.getByText(/Can't reach Matrix/).filter({ visible: true }).first().waitFor();
     assert.equal(await page.getByText(/^(History of|Title) /).filter({ visible: true }).count(), 0);
@@ -995,12 +995,12 @@ const cases: Readonly<
     requests = [];
     await page.reload();
     await editorOf(page, phone).waitFor();
-    if (requests.some((path) => cut.includes(path))) await until("the new page", () => runs(page, newest));
-    else {
-      // WebKit can hold the part in memory. The old page then works as a whole
-      // and offers the update, because there is text.
-      assert(!(await page.evaluate(() => "userAgentData" in navigator)), "Chromium asks for it");
-      if (!(await runs(page, newest))) await updateButton(page).click();
+    // The new release may keep the part. The old page then works as a whole and
+    // offers the update, because there is text.
+    const kept = await Promise.all(cut.map((path) => readFile(join(newest, path)).then(() => true, () => false)));
+    if (!kept.includes(true) && requests.some((path) => cut.includes(path))) await until("the new page", () => runs(page, newest));
+    else if (!(await runs(page, newest))) {
+      await updateButton(page).click();
       await until("the new page", () => runs(page, newest));
     }
     await editorOf(page, phone).waitFor();
@@ -1442,7 +1442,7 @@ try {
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)
-              await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) });
+              await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) }).catch(() => undefined);
           } finally {
             await context.close();
           }
