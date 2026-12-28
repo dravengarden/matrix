@@ -450,6 +450,7 @@ export class Matrix {
       do {
         const answer = await this.#service.command({
           tag: "drafts",
+          ...(this.#actions.draftOrder ? { expected: changes } : {}),
           session,
           ...(after === undefined ? {} : { after }),
         });
@@ -1072,6 +1073,26 @@ export class Matrix {
       case "unschedule_draft":
         if (!this.#actions.scheduleDraft) return this.#error(session, LATER);
         return this.#timeDraft(session, message);
+      case "reorder_drafts": {
+        if (!this.#actions.draftOrder) return this.#error(session, LATER);
+        const { drafts, record } = this.#known(session);
+        const { changes: expected, items } = drafts;
+        const order = message["order"];
+        // Kept prompts are projected above drafts and have no editable draft row.
+        const fixed = record?.items.filter(kept).map(item => item.prompt) ?? [];
+        const ids = new Set<string>(items.map(item => item.id));
+        const valid = array(order) && order.length === fixed.length + items.length &&
+          fixed.every((id, i) => order[i] === id) && items.length > 1 &&
+          order.slice(fixed.length).every(id => typeof id === "string" && ids.delete(id));
+        return this.#serial(session, async () => {
+          const result = valid
+            ? await this.#service.reorderDrafts({session, expected, order: order.slice(fixed.length)})
+            : "changed";
+          if (result === "changed") this.#error(session, "Check the current draft order. Nothing was changed.");
+          if (result === "unknown") this.#error(session, "Draft order unconfirmed. Check the list before moving again.");
+          this.#send?.(await this.#queue(await this.#history(session), []));
+        });
+      }
       case "move_draft": {
         const to = message["to_session"];
         if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
@@ -1188,7 +1209,7 @@ export class Matrix {
     const known = this.#known(session);
     return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
       this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
-      known.record?.queue?.editing);
+      known.record?.queue?.editing, this.#actions.deliveryPolicy);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {

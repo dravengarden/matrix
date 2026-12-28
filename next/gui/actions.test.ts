@@ -439,3 +439,39 @@ test("a saved steer sends one request and a lost reply only checks that operatio
     line.close();
   }
 });
+
+test("delivery options and policy use the selected session and expose conflicts", async () => {
+  const calls: Json[] = [];
+  const current = {mode:"tool_boundary",revision:2};
+  const line = new Matrix(new Service(async (path, init) => {
+    const q = parse(init.body);
+    if (q["tag"] === "list") return Response.json({tag:"listing",sessions:[summary]});
+    expect(path).toBe("/v1/delivery-policy");
+    calls.push(q);
+    return Response.json(current,{status:q["policy"] !== undefined ? 409 : 200});
+  }));
+  const url="https://example.invalid";
+  const put=()=>line.delivery(session,"delivery-policy",undefined,new Request(url,{method:"PUT",body:JSON.stringify({mode:"steer",revision:1})}));
+  await line.connect(()=>undefined,{});
+  expect((await put()).ok).toBe(false);
+  expect(calls).toHaveLength(0);
+  await line.connect(()=>undefined,{delivery_policy:true});
+  const options=await line.delivery(session,"delivery-options",undefined,new Request(url));
+  expect(await options.json()).toMatchObject({policy:current});
+  const saved=await put();
+  expect(saved.status).toBe(409);
+  expect(await saved.json()).toEqual(current);
+  expect(calls).toEqual([{session},{session,policy:{mode:"steer",revision:1}}]);
+});
+
+
+test("a delivery policy write never reports success for a mismatched receipt", async () => {
+  let writes = 0;
+  const service = new Service(async () => {
+    writes++;
+    return Response.json({ mode: "next_turn", revision: 8 });
+  });
+  const answer = await service.deliveryPolicy(session, { mode: "steer", revision: 7 });
+  expect(answer instanceof Response && answer.status).toBe(503);
+  expect(writes).toBe(1);
+});

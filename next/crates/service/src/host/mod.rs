@@ -144,6 +144,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.lease_routes(cfg.queue_lease))
+        .merge(service.delivery_policy_routes(cfg.delivery_policy))
+        .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
         .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
         .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))
         .merge(service.library_routes(cfg.draft_library))

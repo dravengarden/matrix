@@ -432,3 +432,177 @@ async fn timer_follows_a_move_but_stale_cancellation_cannot_change_it() -> Resul
 
 #[path = "draft_guards.rs"]
 mod guards;
+
+async fn settings(l: &Lab, path: &str, body: Value) -> Result<(u16, Value)> {
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (code, text) = l
+        .host
+        .request(path, Some(&body.to_string()), &headers)
+        .await?;
+    Ok((code, serde_json::from_str(&text).unwrap_or(Value::Null)))
+}
+
+async fn enable(l: &mut Lab, offer: &str) -> Result<()> {
+    let mut config: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    config[offer] = json!(true);
+    fs::write(&l.cfg, config.to_string())?;
+    let live = worker(&l.start, 3);
+    again(l, true, vec![live]).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn shared_delivery_policy_is_revisioned_and_durable() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    let path = "/v1/delivery-policy";
+    let read = json!({"session":"n-a"});
+    assert_ne!(settings(&l, path, read.clone()).await?.0, 200);
+    enable(&mut l, "delivery_policy").await?;
+    assert_eq!(
+        settings(&l, path, read.clone()).await?,
+        (200, json!({"mode":"steer","revision":0}))
+    );
+    let set = |mode: &str, revision: u64| json!({"session":"n-a","policy":{"mode":mode,"revision":revision}});
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    assert_eq!(
+        l.host
+            .request(
+                path,
+                Some(&set("next_turn", 0).to_string()),
+                &format!("Authorization: Bearer {token}\r\n")
+            )
+            .await?
+            .0,
+        403
+    );
+    assert_ne!(settings(&l, path, set("other", 0)).await?.0, 200);
+    let (a, b) = tokio::try_join!(
+        settings(&l, path, set("tool_boundary", 0)),
+        settings(&l, path, set("next_turn", 0))
+    )?;
+    assert!(matches!((a.0, b.0), (200, 409) | (409, 200)));
+    assert_eq!(a.1, b.1);
+    assert_eq!(a.1["revision"], 1);
+    kill_host(&mut l, true, 3).await?;
+    assert_eq!(settings(&l, path, read).await?, (200, a.1));
+    assert_eq!(
+        settings(&l, path, set("steer", 1)).await?,
+        (200, json!({"mode":"steer","revision":2}))
+    );
+    assert_eq!(queue(&l).await?, json!([]));
+    assert_eq!(
+        history(&l.host, "n-a").await?["items"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn shared_draft_order_serializes_devices_and_preserves_content() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    for id in ["a", "b", "c"] {
+        api(&l.host, &save(id, &format!("body-{id}"))).await?;
+    }
+    let path = "/v1/drafts/order";
+    let order =
+        |revision: u64, ids: Vec<&str>| json!({"session":"n-a","expected":revision,"order":ids});
+    let a = order(3, vec!["c", "a", "b"]);
+    let b = order(3, vec!["b", "c", "a"]);
+    assert_ne!(settings(&l, path, a.clone()).await?.0, 200);
+    enable(&mut l, "draft_order").await?;
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    assert_eq!(
+        l.host
+            .request(
+                path,
+                Some(&a.to_string()),
+                &format!("Authorization: Bearer {token}\r\n")
+            )
+            .await?
+            .0,
+        403
+    );
+    for ids in [
+        vec!["a", "b"],
+        vec!["a", "a", "c"],
+        vec!["a", "b", "foreign"],
+    ] {
+        assert_eq!(settings(&l, path, order(3, ids)).await?.0, 409);
+    }
+    let (x, y) = tokio::try_join!(settings(&l, path, a.clone()), settings(&l, path, b.clone()))?;
+    let winning = match (x.0, y.0) {
+        (200, 409) => a.clone(),
+        (409, 200) => b,
+        _ => anyhow::bail!("expected one winner {x:?} {y:?}"),
+    };
+    assert_eq!(settings(&l, path, a).await?.0, 409);
+    kill_host(&mut l, true, 3).await?;
+    let rows = drafts(&l).await?;
+    for (i, id) in winning["order"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(
+            rows[i],
+            json!({"id":id,"revision":1,"text":format!("body-{}",id.as_str().unwrap())})
+        );
+    }
+    assert_eq!(history(&l.host, "n-a").await?["summary"]["drafts"], 4);
+    api(
+        &l.host,
+        &with(save("edit", "edited"), "draft", mark("a", 1)),
+    )
+    .await?;
+    assert_eq!(
+        settings(&l, path, order(4, vec!["a", "b", "c"])).await?.0,
+        409
+    );
+    api(&l.host, &drop_draft("drop", mark("b", 1))).await?;
+    api(&l.host, &save("d", "appended")).await?;
+    let rows = drafts(&l).await?;
+    assert_eq!(rows[2]["id"], "d");
+    assert_eq!(rows[0]["id"], "c");
+    assert_eq!(rows[1], json!({"id":"a","revision":2,"text":"edited"}));
+    for n in 0..31 {
+        api(&l.host, &save(&format!("z{n}"), "more")).await?;
+    }
+    let page = api(
+        &l.host,
+        &json!({"tag":"drafts","session":"n-a","expected":38}),
+    )
+    .await?;
+    let mut ids = vec!["c".to_owned(), "a".into(), "d".into()];
+    ids.extend((0..31).map(|n| format!("z{n}")));
+    ids.reverse();
+    assert_eq!(
+        settings(&l, path, json!({"session":"n-a","expected":38,"order":ids}))
+            .await?
+            .0,
+        200
+    );
+    assert!(
+        api(
+            &l.host,
+            &json!({"tag":"drafts","session":"n-a","expected":38,"after":page["next"]})
+        )
+        .await
+        .is_err()
+    );
+    let page = api(
+        &l.host,
+        &json!({"tag":"drafts","session":"n-a","expected":39}),
+    )
+    .await?;
+    let end = api(
+        &l.host,
+        &json!({"tag":"drafts","session":"n-a","expected":39,"after":page["next"]}),
+    )
+    .await?;
+    assert_eq!(page["items"][0]["id"], "z30");
+    assert_eq!(end["items"][1]["id"], "c");
+    assert_eq!(queue(&l).await?, json!([]));
+    l.host.stop().await
+}

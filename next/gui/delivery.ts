@@ -51,17 +51,25 @@ export async function delivery(
   id: string | undefined, req: Request, posted: Set<string>,
   receipts?: Pick<Storage, "getItem" | "setItem">,
   saved?: Saved, editing?: T_Editing,
+  shared = false,
 ): Promise<Response> {
   if (row === undefined) return new Response(null, { status: 404 });
   if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
   const target = row.steer?.target;
   const hold = row.holds?.[0] ?? row.issue?.reason ?? null;
+  if (path === "delivery-policy") {
+    if (!shared || req.method !== "PUT") return new Response(null, {status: 404});
+    const saved = await service.deliveryPolicy(row.session, await req.json().catch(() => null));
+    return saved instanceof Response ? saved : Response.json(saved);
+  }
   if (path === "delivery-options") {
+    const saved = shared ? await service.deliveryPolicy(row.session) : undefined;
+    if (saved instanceof Response) return saved;
     return Response.json({
       target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       editing: !!editing, editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
       status: status(row), paused: row.paused === true, hold,
-      policy: { mode: "next_turn", revision: 0 },
+      policy: saved ?? { mode: "next_turn", revision: 0 },
     });
   }
   const body: unknown = await req.json().catch(() => undefined);

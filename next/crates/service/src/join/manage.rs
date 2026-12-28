@@ -31,6 +31,7 @@ pub(crate) struct Offers {
     pub session_login: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
+    pub delivery_policy: bool,
     pub schedule_draft: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
