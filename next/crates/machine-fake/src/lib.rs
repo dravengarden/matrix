@@ -370,6 +370,7 @@ impl Machine {
                         | "execution"
                         | "managed_call_reply"
                         | "query_native_profile"
+                        | "apply_provider_auth"
                         | "cancel_login_request"
                         | "submit_login_code"
                 )

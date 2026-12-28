@@ -2570,3 +2570,38 @@ fn steer_capability_requires_live_evidence() {
             .is_none()
     );
 }
+
+#[test]
+fn pi_openai_apply_requires_named_account_and_positive_generation() {
+    let (store, link) = setup(None);
+    let peer = Machine::new(&store, None);
+    let c = open(&link, &peer, "a", vec![]).unwrap();
+    let send = |provider: &str, account: &str, generation: u64, action: &str| {
+        let cmd = serde_json::from_value(json!({
+            "command":"apply_provider_auth","request_id":"apply","envelope":{
+                "envelope_schema":2,"provider_id":provider,"account_id":account,
+                "auth_generation":generation,"auth_contract_fingerprint":"contract",
+                "projection_schema":"matrix-pi-openai-env-v1","action":action,
+                "ephemeral_public_key":"fixture","nonce":"fixture","ciphertext":"sealed",
+                "service_public_key":"fixture","signature":"fixture"
+            }
+        }))
+        .unwrap();
+        link.login(c, cmd)
+    };
+    let id = "11111111-2222-3333-4444-555555555555";
+    let pi = "matrix-pi-openai";
+    let before = peer.sent().len();
+    assert!(send(pi, "default", 1, "apply").is_err());
+    assert!(send(pi, id, 0, "apply").is_err());
+    assert!(send(pi, id, 1, "wipe").is_err());
+    assert!(send("matrix-pi-anthropic", id, 1, "apply").is_err());
+    assert!(send("matrix-pi-unknown", id, 1, "apply").is_err());
+    assert_eq!(peer.sent().len(), before);
+    send(pi, id, 1, "apply").unwrap();
+    assert_eq!(peer.sent().len(), before + 1);
+    assert_eq!(
+        peer.sent().last().unwrap()["command"]["envelope"]["provider_id"],
+        pi
+    );
+}
