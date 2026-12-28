@@ -171,7 +171,7 @@ export function MobileProductShell(
   const reviewPageRef = useRef<HTMLDivElement>(null);
   const workspace = useActiveWorkspaceBinding();
   const activeId = useActiveSessionId();
-  const joined = heldReason("session.workTabs", activeId, useSessionMeta(activeId)) !== undefined;
+  const joined = heldReason("session.code", activeId, useSessionMeta(activeId)) !== undefined;
   const agentOnly = draft.active || joined;
   useReviewOpenRequest(joined ? undefined : workspace?.sessionId, () => openMobileProduct("review"));
   const draftActiveRef = useRef(agentOnly);

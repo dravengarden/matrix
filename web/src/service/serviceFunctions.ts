@@ -12,7 +12,7 @@ type SessionOffers = Pick<
   SessionMeta,
   "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_tree" | "next_changes" | "next_calls" | "next_commands"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "workTabs" | "commands";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type PageOffer = "rename" | "trash";
 type Offer = RowOffer | PageOffer;
@@ -71,6 +71,8 @@ export const SERVICE_RULES = {
   "call.clear": session,
   // Beside the conversation: files and changes, the other kinds of tab are held.
   "session.workTabs": { scope: "session", offer: "workTabs" },
+  // The code screen of a phone, which shows files and changes but no calls.
+  "session.code": { scope: "session", offer: "code" },
   "session.files": { scope: "session", offer: "tree" },
   "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
@@ -146,6 +148,7 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   tree: (row) => row.next_tree === true,
   changes: (row) => row.next_changes === true,
   calls: (row) => row.next_calls === true,
+  code: (row) => row.next_tree === true || row.next_changes === true,
   workTabs: (row) => row.next_tree === true || row.next_changes === true || row.next_calls === true,
   commands: (row) => Array.isArray(row.next_commands),
 };

@@ -115,6 +115,9 @@ describe("in the page of the new service", () => {
     expect(commandHeld("review.refresh", "n-1", tree)).toBe(SERVICE_LATER);
     const calls = { next_calls: true };
     expect(heldReason("session.workTabs", "n-1", calls)).toBeUndefined();
+    expect(heldReason("session.code", "n-1", calls)).toBe(SERVICE_LATER);
+    expect(heldReason("session.code", "n-1", { next_tree: true })).toBeUndefined();
+    expect(heldReason("session.code", "n-1", { next_changes: true })).toBeUndefined();
     for (const kind of ["tasks", "call", "session"])
       expect(heldReason(tabFunction({ kind }), "n-1", calls)).toBeUndefined();
     expect(commandHeld("prompt.focusCalls", "n-1", calls)).toBeUndefined();
