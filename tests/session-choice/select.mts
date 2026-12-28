@@ -354,6 +354,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const name = path.slice("/v1/settings/".length);
     return json({ [name]: settings[name] });
   }
+  if (offers.has("activity") && path === "/v1/activity")
+    return json({
+      worker: "w", position: 2, truncated: false,
+      rows: [{ kind: "terminal", title: "Worker build", status: "running",
+        slot: 0, changed: at, position: 2, fresh: true, stop: false }],
+    });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -366,6 +372,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("activity") ? { activity: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
@@ -1354,6 +1361,18 @@ const cases: Readonly<
     assert.equal(context.pages().length, 1, "no other window");
   },
   // The calls of the session. They open here, a person cannot stop or clear one.
+  async combinedTasks(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
+    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
+    if (phone) await pause(500);
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    for (const title of ["Worker build", "Check n-open", "Check n-done"])
+      await panel.getByText(title).filter({ visible: true }).first().waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
+    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
+  },
   async calls(context, url, phone) {
     let page = await opened(context, url, phone);
     const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();

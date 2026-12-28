@@ -383,7 +383,7 @@ export function useBackgroundTasks(
     const stopping = new Set(
       [...stopStates].filter(([, stop]) => stop.outcome === "stopping").map(([key]) => key),
     );
-    return mergeUnifiedTasks(hasActivity(sessionId) ? [] : buildTaskSummaries({
+    return mergeUnifiedTasks(buildTaskSummaries({
       subagents,
       calls,
       watches,

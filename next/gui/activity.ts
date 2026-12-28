@@ -8,7 +8,9 @@ import {
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
-export function activity(call: Call) {
+type Assignments = (session: string, worker: string) => ReadonlySet<number> | undefined;
+
+export function activity(call: Call, assignments?: Assignments) {
   async function post(
     path: string,
     body: unknown,
@@ -33,7 +35,16 @@ export function activity(call: Call) {
       const raw: unknown = await response.json();
       const answer = fromService(() => decodeWorkList(raw));
       if (answer instanceof Refusal) throw new Error("Invalid worker report");
-      return answer;
+      // A transcript child already has its own reader and stop target.
+      // Keep every other worker row, including tasks without a transcript.
+      const shown = assignments?.(session, answer.worker);
+      if (!shown?.size) return answer;
+      return {
+        ...answer,
+        rows: answer.rows.filter(
+          (r) => r.kind !== "subagent" || r.slot !== 0 || !shown.has(r.position),
+        ),
+      };
     },
     async stop(input: unknown): Promise<void> {
       const response = await post(
