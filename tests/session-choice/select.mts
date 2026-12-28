@@ -68,7 +68,6 @@ const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** Texts kept with a session for every device. */
-const parked = new Map<string, { readonly id: string; readonly text: string }[]>();
 /** Which move to the Trash it was. No number comes twice. */
 const moves = new Map<string, number>();
 // A parent relation alone never places a session in another move's confirmation.
@@ -161,7 +160,7 @@ function summary(id: string): Json {
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
-    ...(drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
+    ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
@@ -171,7 +170,6 @@ function summary(id: string): Json {
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
-    ...(offers.has("drafts") ? { drafts: parked.get(id)?.length ?? 0 } : {}),
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
@@ -295,12 +293,6 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   if (trashed.has(id) && ["prompt", "save_draft"].includes(String(asked["tag"])))
     return [422, { tag: "error", field: "operation", rule: "not accepted: this session is in Trash, restore it first", value: "" }];
   switch (asked["tag"]) {
-    case "save_draft":
-      parked.set(id, [...(parked.get(id) ?? []), { id: operation, text: String(asked["text"]) }]);
-      changed();
-      return [200, { tag: "stored", session: id, operation }];
-    case "drafts":
-      return [200, { tag: "drafts", session: id, items: (parked.get(id) ?? []).map((it) => ({ ...it, revision: 1 })) }];
     case "approve":
       if (!asks.approve(asked))
         return [409, { tag: "error", field: "request", rule: "not accepted: no open question", value: "" }];
@@ -3278,7 +3270,9 @@ const cases: Readonly<
     await until("the text after the restore", kept);
     assert(asks().every((row) => row["text"] === text));
     // The page may keep it as a draft by now, under its first ID and never twice.
-    assert((parked.get("n-second")?.length ?? 0) <= 1);
+    assert(draftTexts("n-second").length <= 1);
+    assert(asks().filter(row => row["tag"] === "save_draft" && row["operation"] !== undefined)
+      .every((row, _, saves) => row["operation"] === saves[0]?.["operation"]));
     assert.deepEqual(sessions.get("n-second"), []);
   },
   // The question stays open while another device changes what it is about.
@@ -4151,7 +4145,6 @@ function start(offered: readonly string[]): void {
   chosenModes.clear();
   titles.clear();
   trashed.clear();
-  parked.clear();
   contents.clear();
   erased.clear();
   kept.clear();

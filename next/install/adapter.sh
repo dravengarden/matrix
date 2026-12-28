@@ -13,6 +13,9 @@ cp -R "$1" "$stage/gui"
 if [[ -f "$1/../install/prompt-guard.ts" ]]; then
   mkdir -p "$stage/install"
   cp "$1/../install/prompt-guard.ts" "$stage/install/"
+  if [[ -f "$1/../install/phone-guard.ts" ]]; then
+    cp "$1/../install/phone-guard.ts" "$stage/install/"
+  fi
   if [[ -f "$1/../install/session-menu-guard.ts" ]]; then
     cp "$1/../install/session-menu-guard.ts" "$stage/install/"
   fi
