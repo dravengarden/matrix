@@ -66,6 +66,9 @@ let signedIn = true;
 let unreachable = false;
 /** The line is cut, and what is asked over it never gets an answer. */
 let hanging = false;
+/** The next prompt is cut on its way and never reaches the service. */
+let dropped = false;
+let beats: ReturnType<typeof setInterval> | undefined;
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
@@ -214,6 +217,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       }
       return [200, { tag: "accepted", session: id, operation }];
     default:
+      if (operation.startsWith("c-") && !prompts.some((row) => row.operation === operation))
+        return [422, { tag: "error", field: "operation", rule: "never accepted", value: "" }];
       return [200, { tag: "lookup_result", operation, record: page(id) }];
   }
 }
@@ -302,6 +307,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       : json({ files: ["src/main.rs", "README.md"] });
   }
   if (path.endsWith("/v1/commands")) {
+    if (dropped && asked["tag"] === "prompt") return void reply.destroy();
     commands.push(asked);
     const [status, answer] = await command(asked);
     return json(answer, status);
@@ -613,6 +619,12 @@ const cases: Readonly<
     let answers = 0;
     await line(context, url, phone, () => (++answers % 3 === 0 ? 4000 : 300));
   },
+  earlyStay: (...it) => early(...it, "stay", false),
+  earlyReload: (...it) => early(...it, "reload", false),
+  earlyClose: (...it) => early(...it, "close", false),
+  earlyCutStay: (...it) => early(...it, "stay", true),
+  earlyCutReload: (...it) => early(...it, "reload", true),
+  earlyCutClose: (...it) => early(...it, "close", true),
   // Without a live list the page says so and sends nothing.
   async unanswered(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -1005,6 +1017,68 @@ function renew(): void {
   for (const watcher of pages) watcher.end();
 }
 
+/** Sent while the page connects, on a line whose answers take their own time.
+ *  The text arrives exactly once or is back in the editor, also when the page is
+ *  loaded again or the app is closed in that moment, or when the line is cut. */
+async function early(
+  context: BrowserContext,
+  url: string,
+  phone: boolean,
+  then: "stay" | "reload" | "close",
+  cut: boolean,
+): Promise<void> {
+  let page = await opened(context, url, phone);
+  let answers = 0;
+  slow = () => (++answers % 3 === 0 ? 4000 : 300);
+  dropped = cut;
+  beats = setInterval(() => {
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+  }, 10_000);
+  commands = [];
+  await page.goto(url + "?session=n-second");
+  const text = "early text";
+  await editorOf(page, phone).waitFor();
+  await type(page, phone, text);
+  const typed = async (): Promise<boolean> => (await read(page, phone)) === text;
+  // Pressed until the page takes it.
+  for (const end = Date.now() + 30_000; (await typed()) && Date.now() < end; ) await send(page, phone, 300);
+  assert(!(await typed()), "never taken");
+  if (then === "reload") await page.reload();
+  if (then === "close") {
+    const next = await context.newPage();
+    await page.close();
+    page = next;
+    await page.goto(url + "?session=n-second");
+  }
+  const seen = (what: string) => page.getByText(what).filter({ visible: true }).first();
+  await seen(history("n-second")).waitFor({ timeout: 45_000 });
+  // Until the service has said twice that it never came, it stands in the conversation.
+  const refused = "Your message did not arrive. Nothing was sent.";
+  for (const end = Date.now() + 75_000; prompts().length === 0 && Date.now() < end; ) {
+    assert(await seen(text).isVisible(), "gone");
+    if (await seen(refused).isVisible()) break;
+    await pause(500);
+  }
+  slow = undefined;
+  if (cut) {
+    // It stays, is not sent by itself, and goes out once when a person says so.
+    dropped = false;
+    await seen(refused).waitFor();
+    await page.reload();
+    await seen(refused).waitFor();
+    await pause(12_000);
+    assert.deepEqual(prompts(), [], "sent by itself");
+    assert(await seen(text).isVisible(), "gone after a reload");
+    if (results !== undefined)
+      await page.screenshot({ path: join(results, `refused-${phone ? "phone" : "desktop"}.png`) });
+    if (!phone) await page.getByRole("button", { name: /^Retry send/ }).first().click();
+  }
+  if (!cut || !phone) await until("one prompt", () => prompts().length > 0);
+  await pause(6000);
+  assert.deepEqual(prompts().map((row) => row["text"]), cut && phone ? [] : [text]);
+  await seen(text).waitFor();
+}
+
 async function line(
   context: BrowserContext,
   url: string,
@@ -1114,6 +1188,8 @@ async function opened(
   signedIn = true;
   unreachable = false;
   hanging = false;
+  dropped = false;
+  clearInterval(beats);
   devices = [];
   held = 0;
   slow = undefined;
@@ -1261,6 +1337,7 @@ try {
         }
       }
 } finally {
+  clearInterval(beats);
   server.closeAllConnections();
   server.close();
   await rm(dir, { recursive: true, force: true });
