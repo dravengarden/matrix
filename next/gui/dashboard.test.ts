@@ -41,3 +41,14 @@ test("the resource directory pages through real accounts and omits private hold 
  expect(await(await query({ref:"account:other"})).json()).toMatchObject({name:"other"});
  expect(await(await query({ref:"account:unknown"})).json()).toEqual({error:"not_found"});
 });
+test("about reads only complete nonnegative service counters",async()=>{
+ const path="/api/metrics";
+ const fetchMetrics=(data:unknown)=>dashboard(new Request("https://example.test"+path),path,raw,dataset,async route=>{
+ expect(route).toBe("/v1/settings/metrics");return Response.json(data);
+ });
+ const counters={events_rows:44,sessions_deleted:1,sessions_live:4,daemon_rss_bytes:99,db_bytes:2000};
+ const result=await(await fetchMetrics({...counters,internal:"private"}))?.json();
+ expect(result).toMatchObject(counters);expect(result).not.toHaveProperty("internal");
+ await expect(fetchMetrics({...counters,db_bytes:-1})).rejects.toThrow();
+ await expect(fetchMetrics({})).rejects.toThrow();
+});

@@ -35,11 +35,26 @@ function registry(dataset:Json,rows:readonly T_ProviderRow[]){
  }))}});
 }
 export function dashboardPath(path:string): boolean {
- return ["/api/provider-accounts","/api/provider-accounts/usage","/api/usage","/api/usage/executors","/api/preferences/about"].includes(path)
+ return ["/api/metrics","/api/provider-accounts","/api/provider-accounts/usage","/api/usage","/api/usage/executors","/api/preferences/about"].includes(path)
  || /^\/api\/provider-accounts\/bound-[\w-]+\/usage$/.test(path);
 }
 export async function dashboard(req:Request,path:string,raw:unknown,dataset:Json,call:Call):Promise<Response | undefined> {
  if(!record(raw)||!dashboardPath(path)) return undefined;
+ if(path==="/api/metrics"){
+ if(req.method!=="GET"||raw["settings_about"]!==true)return undefined;
+ const response=await call("/v1/settings/metrics",{cache:"no-store",signal:req.signal,redirect:"error"});
+ if(!response.ok)throw Error("Unavailable");
+ const data:unknown=await response.json();
+ if(!record(data))throw Error("Invalid metrics");
+ // This service has no telemetry batch exporter or backlog.
+ const result:Record<string,number>={observability_pending:0,observability_accepted_batches:0,observability_dropped_batches:0,observability_failed_log_batches:0,observability_failed_metric_batches:0};
+ for(const key of ["db_bytes","events_rows","sessions_live","sessions_deleted","daemon_rss_bytes"]){
+ const n=data[key];
+ if(typeof n!=="number"||!Number.isSafeInteger(n)||n<0)throw Error("Invalid metric");
+ result[key]=n;
+ }
+ return answer(result);
+ }
  const placed=accounts(raw);
  const machines=[...new Set(placed.map(a=>a.machine))];
  const providers=async()=>{
