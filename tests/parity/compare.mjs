@@ -52,10 +52,10 @@ for (const { name, count, remaining, percent } of rows.sort((a, b) => b.percent 
 writeFileSync(dir + ".md", table.join("\n") + "\n");
 console.log(rows.length, "pairs");
 assert.ok(rows.length);
-if (!process.env.FILTER) assert.equal(rows.length, 136, "Incomplete comparison");
+if (!process.env.FILTER) assert.equal(rows.length, 140, "Incomplete comparison");
 
 if (process.argv.includes("--gate")) {
-  assert.ok(!process.env.FILTER && rows.length === 136, "Release requires the full comparison");
+  assert.ok(!process.env.FILTER && rows.length === 140, "Release requires the full comparison");
   const failed = rows.filter((row) => row.remaining);
   if (failed.length) {
     console.error(failed.length, "screens differ outside dimming. See", dir + ".md");

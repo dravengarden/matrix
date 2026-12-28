@@ -22,7 +22,8 @@ A phone is a WebKit touch viewport. The keyboard case reduces available
 height after typing. It does not run a physical IME. The slow case delays
 requests by 150 ms. The offline case cuts the connection with a session open.
 The update case starts a fresh context one shell generation behind with the
-same assets and checks promotion on reload. Every case uses a fresh browser context with
+same assets and checks promotion on reload. Capture both the arrival frame
+and the restored conversation. All 140 pairs use fresh browser contexts with
 service workers. The pixel counter includes disabled controls and every other
 visible difference. Identical dimensions are required.
 

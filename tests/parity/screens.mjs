@@ -163,7 +163,7 @@ async function capture(browser, phone, theme, i, screen) {
       }
       // Compare a restored conversation on both sides. Keep a separate
       // immediate image so a loading regression remains inspectable.
-      await page.screenshot({ path: base + "-arrival.png", animations: "disabled", caret: "hide" });
+      await shot("update-arrival");
       await page.getByText("I read the file first.").first().waitFor();
     }
     if (
