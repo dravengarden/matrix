@@ -206,6 +206,10 @@ export class Matrix {
   readonly #pending = new Map<string, string>();
   #leases: QueueLeases | undefined;
   #steerSource = false;
+  readonly #submissions = new Map<string, {
+    tail: Promise<boolean>;
+    operations: Set<string>;
+  }>();
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
   readonly #settling = new Set<string>();
@@ -663,6 +667,7 @@ export class Matrix {
     this.#service.questions.reset(false);
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
+    this.#submissions.clear();
     this.#generation++;
     this.#send = undefined;
   }
@@ -1188,7 +1193,7 @@ export class Matrix {
       case "cancel_subagent":
         return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
-        return this.#submit(session, message);
+        return this.#enqueue(session, message);
       case "schedule_draft":
       case "unschedule_draft":
         if (!this.#actions.scheduleDraft) return this.#error(session, LATER);
@@ -1513,17 +1518,52 @@ export class Matrix {
 
   canSubmit?: (session: string) => boolean;
 
-  async #submit(session: string, message: Json): Promise<void> {
+  // The page replays a durable outbox in a burst. Keep prompt order separate
+  // from the snapshot cursor: confirmation itself needs that cursor, and a
+  // busy writer must not delay Stop or a different session.
+  async #enqueue(session: string, message: Json): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
-    const reject = (reason: string): void =>
-      this.#send?.({
-        type: "command_result",
-        session_id: session,
-        cmid: operation,
-        outcome: "rejected",
-        message: reason,
+    const batch = this.#submissions.get(session) ?? {
+      tail: Promise.resolve(true), operations: new Set<string>(),
+    };
+    if (batch.operations.has(operation)) return;
+    batch.operations.add(operation);
+    this.#submissions.set(session, batch);
+    const generation = this.#generation;
+    const current = () => generation === this.#generation;
+    const reject = (reason: string): void => {
+      if (current()) this.#send?.({
+        type: "command_result", session_id: session, cmid: operation,
+        outcome: "rejected", message: reason,
       });
+    };
+    const next = batch.tail.then(async (ready) => {
+      if (!current()) return;
+      if (!ready) {
+        // The original page holds this row durably, including after reload.
+        reject("Waiting for an earlier message. Check it first, then retry in order.");
+        return;
+      }
+      return this.#submit(session, message, operation, reject, current);
+    });
+    // Acceptance orders writes. A slow or failed history read must not
+    // turn an accepted operation into a refusal of the next message.
+    const tail = next.then(refresh => !!refresh, () => false);
+    batch.tail = tail;
+    try {
+      const refresh = await next;
+      if (current() && refresh) await refresh();
+    } finally {
+      if (batch.tail === tail && this.#submissions.get(session) === batch)
+        this.#submissions.delete(session);
+    }
+  }
+
+  async #submit(
+    session: string, message: Json, operation: string,
+    reject: (reason: string) => void, current: () => boolean,
+  ): Promise<(() => Promise<void>) | void> {
     const content = message["content"];
     const front = message["front"] === true;
     const wrap = message["wrap_up"] === true ? message["wrap_up_target"] : undefined;
@@ -1584,6 +1624,7 @@ export class Matrix {
           );
         }
     }
+    if (!current()) return;
     const already = sent();
     // The conversation may have changed while preparing attachments.
     if (!already && this.canSubmit?.(session) === false) return reject(WRONG_TARGET);
@@ -1606,13 +1647,15 @@ export class Matrix {
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; !this.#service.adaptive && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
+      if (!current()) break;
       answer = await this.#service.command(request);
     }
     // What the service never accepted may be sent under the same ID, by a person.
     const release = (): void => {
       this.#posted.delete(key);
+      if (refs.length) return markPending(JSON.stringify(refs));
       if (storage?.removeItem !== undefined) storage.removeItem(key);
       else storage?.setItem(key, "");
     };
@@ -1620,7 +1663,11 @@ export class Matrix {
       release();
       return reject("Sign in again. Your prompt was not sent.");
     }
-    if (!already && answer.tag === "refused") return reject(answer.reason);
+    if (!already && answer.tag === "refused") {
+      release();
+      return reject(answer.reason);
+    }
+    if (!current()) return;
     const response = answer.tag === "ok" ? answer.response : undefined;
     const matches = (receipt: T_Response | undefined): boolean =>
       receipt?.tag === "lookup_result" && receipt.operation === operation &&
@@ -1643,7 +1690,7 @@ export class Matrix {
       this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
       return;
     }
-    await confirmPrompt();
+    return confirmPrompt;
   }
 
   /** A prompt that never reached the service goes back to its person. Only the
