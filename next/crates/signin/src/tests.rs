@@ -1317,3 +1317,22 @@ async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
     assert_ne!(end(ask(&current)).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(w.who(ask(&later)), owner());
 }
+
+#[tokio::test]
+async fn a_browser_cannot_register_while_all_sessions_are_ending() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    let auth = w.signin.clone();
+    let api = w
+        .signin
+        .all_browsers(move || auth.browser_registration().is_err());
+    let ask = Ask::default().session(&token).origin(ORIGIN);
+    let response = call(api, Method::POST, "/auth/sign-out-all", ask).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()["x-matrix-revoked"], "1");
+    assert!(w.signin.browser_registration().is_ok());
+    assert_eq!(
+        w.who(Ask::default().session(&token)),
+        Err(Refusal::BadCredential)
+    );
+}

@@ -396,22 +396,34 @@ impl SignIn {
         {
             return Err(StatusCode::PRECONDITION_REQUIRED);
         }
-        inner
+        let others = inner
             .persons
             .remove_others(&key, &inner.config.issuer, &subject)
             .map_err(|_| unavailable)?;
         if !clear() {
             return Err(unavailable);
         }
-        inner
+        let current = inner
             .persons
             .remove(scope, token)
             .map_err(|_| unavailable)?;
         let mut response = StatusCode::NO_CONTENT.into_response();
+        response.headers_mut().insert(
+            "x-matrix-revoked",
+            HeaderValue::from(others + u64::from(current)),
+        );
         response.headers_mut().append(
             header::SET_COOKIE,
             set_cookie(SESSION_COOKIE, "", 0).map_err(|_| unavailable)?,
         );
         Ok(response)
+    }
+}
+
+impl SignIn {
+    /// Hold across a browser registration, including a fresh identity check.
+    /// A concurrent revocation means the caller cannot register.
+    pub fn browser_registration(&self) -> io::Result<std::fs::File> {
+        self.0.persons.shared()
     }
 }

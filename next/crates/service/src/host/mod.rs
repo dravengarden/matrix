@@ -99,6 +99,11 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             }).is_ok()
         });
     }
+    let notifications = if cfg.settings_sign_out_all && cfg.push.is_some() && !db.needs_review() {
+        push::serialize_edits(notifications, auth.clone())
+    } else {
+        notifications
+    };
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();

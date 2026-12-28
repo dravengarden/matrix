@@ -232,7 +232,9 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
       notices.signedOut();
       waiting.clear().catch(() => undefined);
       signedOut();
-      return Response.json({ ok: true });
+      const count = all.headers.get("x-matrix-revoked");
+      return Response.json({ ok: true, scope: "all", provider_logout_url: null,
+        revoked_sessions: count && /^\d{1,15}$/.test(count) ? Number(count) : undefined });
     }
     // Its address can be taken back only with the sign-in that is still there.
     await notices.forget();

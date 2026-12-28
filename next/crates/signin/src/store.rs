@@ -253,7 +253,8 @@ impl Persons {
     }
 
     // Keep the requesting session until all other removals are durable.
-    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<()> {
+    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<u64> {
+        let mut count = 0;
         for entry in fs::read_dir(&self.0.0)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -268,10 +269,20 @@ impl Persons {
             if person.issuer == issuer && person.subject == subject {
                 match fs::remove_file(entry.path()) {
                     Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    result => result?,
+                    Ok(()) => count += 1,
+                    Err(e) => return Err(e),
                 }
             }
         }
-        self.0.sync()
+        self.0.sync()?;
+        Ok(count)
+    }
+}
+
+impl Persons {
+    pub fn shared(&self) -> io::Result<File> {
+        let dir = File::open(&self.0.0)?;
+        dir.try_lock_shared()?;
+        Ok(dir)
     }
 }
