@@ -52,7 +52,7 @@ const modes = [
 ];
 /** Offers for every session alike which the page reads by the same name. */
 const wide = ["info", "hibernate", "mute", "folders", "fork"];
-const area = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
+const area = ["activity", "side_questions", "conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -415,6 +415,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
+  if (offers.has("activity") && path === "/v1/activity")
+    return json({
+      worker: "w", position: 2, truncated: false,
+      rows: [{ kind: "terminal", title: "Worker build", status: "running",
+        slot: 0, changed: at, position: 2, fresh: true, stop: false }],
+    });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -1788,7 +1794,31 @@ const cases: Readonly<
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
   },
-  // The calls of the session. They open here, a person cannot stop or clear one.
+  async callsReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    held = 2000;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const response = await page.evaluate(async () => {
+      const read = await fetch("/api/sessions/n-first/calls");
+      if (!read.ok) return read.status;
+      const body: unknown = await read.json();
+      return typeof body === "object" && body !== null && "calls" in body ? body.calls : null;
+    });
+    assert(Array.isArray(response), String(response));
+    assert.deepEqual(response.map((call: Json) => call["call_id"]).sort(), ["c-n-done", "c-n-open"]);
+  },
+  async combinedTasks(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
+    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
+    if (phone) await pause(500);
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    for (const title of ["Worker build", "Check n-open", "Check n-done"])
+      await panel.getByText(title).filter({ visible: true }).first().waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
+    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
+  },
   async calls(context, url, phone) {
     let page = await opened(context, url, phone);
     const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();

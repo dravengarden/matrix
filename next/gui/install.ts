@@ -184,14 +184,22 @@ function offerRead(list: unknown): void {
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }
-async function readChoice(signal: AbortSignal): Promise<boolean> {
-  // A form can be opened before the live list. It waits for the line, not for a retry.
-  if (active?.connected() === undefined)
+async function waitForList(signal: AbortSignal): Promise<void> {
+  if (!signal.aborted && active?.connected() === undefined)
     await new Promise<void>((resolve) => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
       end.addEventListener("abort", () => resolve(), { once: true });
-      globalThis.addEventListener(CONNECTED, () => resolve(), { once: true, signal: end });
+      // A superseded line can finish its list while its replacement is opening.
+      const ready = (): void => {
+        if (!active?.connected()) return;
+        globalThis.removeEventListener(CONNECTED, ready);
+        resolve();
+      };
+      globalThis.addEventListener(CONNECTED, ready, { signal: end });
     });
+}
+async function readChoice(signal: AbortSignal): Promise<boolean> {
+  await waitForList(signal);
   // The line has just read them. A creation reads them again before it is sent.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -471,6 +479,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      const path = decodeURIComponent(url.pathname);
+      const called = callRead(path);
+      if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+      }
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
@@ -481,12 +496,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
+      if (stopPath(path)) return record(choice) && choice["call_stop"] === true
+        ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-      const called = callRead(decodeURIComponent(url.pathname));
-      if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
+      if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
