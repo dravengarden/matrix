@@ -1108,7 +1108,7 @@ if (!migrating) {
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
     phoneEdit(() => enabled("queue_control"));
     addEventListener("keydown", event => {
-      if (!event.isTrusted || event.repeat || !enabled("terminal") || !event.ctrlKey || !event.shiftKey || event.code !== "KeyY") return;
+      if (!(event instanceof KeyboardEvent) || !event.isTrusted || event.repeat || !enabled("terminal") || !event.ctrlKey || !event.shiftKey || event.code !== "KeyY") return;
       event.preventDefault();
       event.stopImmediatePropagation();
       const session = screen() ?? "";
