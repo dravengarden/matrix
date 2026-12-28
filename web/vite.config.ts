@@ -5,7 +5,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import { splashLoadingCss } from "../components/app-shell/loading";
 import { EDITOR_PLUGIN_SANDBOX_BOOT, EDITOR_PLUGIN_SANDBOX_BOOT_ID } from "./src/editorPlugins/sandboxBoot";
-import { checkedBootAssets, looseStylesheets, readingAssetPaths } from "./bootAssets";
+import { checkedBootAssets, looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
 
 const webRoot = dirname(fileURLToPath(import.meta.url));
 
@@ -50,7 +50,7 @@ export default defineConfig({
           includeDependenciesRecursively: false,
           groups: [
             { name: "react-vendor", priority: 10, test: /\/node_modules\/(react|react-dom|scheduler)\// },
-            { name: "preload", priority: 10, test: /vite\/preload-helper/ },
+            { name: "preload", priority: 10, test: /vite\/preload-helper|\/web\/lazyParts\.ts$/ },
             { name: "babel-runtime", priority: 10, test: /\/node_modules\/@babel\/runtime\// },
             { name: "mui", test: /\/node_modules\/(@mui|@emotion)\// },
             { name: "highlighter", priority: 5, includeDependenciesRecursively: true, test: /\/node_modules\/(react-syntax-highlighter|refractor|highlight\.js|prismjs)\// },
@@ -121,10 +121,11 @@ export default defineConfig({
     },
     react(),
     {
-      name: "cowboy-loose-stylesheets",
+      name: "cowboy-lazy-parts",
       apply: "build",
       transform(code, id) {
-        return id.includes("vite/preload-helper") ? { code: looseStylesheets(code), map: null } : null;
+        if (!id.includes("vite/preload-helper")) return null;
+        return { code: repeatedReads(looseStylesheets(code), resolve(webRoot, "lazyParts.ts")), map: null };
       },
     },
     {

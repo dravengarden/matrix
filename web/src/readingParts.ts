@@ -5,6 +5,8 @@
 // second import() of it, or of anything that needs it, never asks again. A read
 // can be repeated. The import after it finds every file on this device.
 
+import { readWhole } from "../lazyParts";
+
 const QUIET_MS = 20_000;
 const WORKER_MS = 15_000;
 const LONGEST_PAUSE_MS = 30_000;
@@ -15,33 +17,6 @@ export interface ReadingPartsOptions {
   readonly read?: (path: string) => Promise<void>;
   readonly worker?: () => Promise<unknown>;
   readonly pause?: (ms: number) => Promise<void>;
-}
-
-/** Rejects when nothing was heard for a while: a cut line can stay silent. */
-async function readWhole(path: string): Promise<void> {
-  const stop = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const heard = <T>(step: Promise<T>): Promise<T> => {
-    clearTimeout(timer);
-    return Promise.race([
-      step,
-      new Promise<never>((_, reject) => {
-        timer = setTimeout(() => {
-          reject(new Error("No answer."));
-          stop.abort();
-        }, QUIET_MS);
-      }),
-    ]);
-  };
-  try {
-    const response = await heard(fetch(path, { credentials: "omit", signal: stop.signal }));
-    const type = response.headers.get("content-type") ?? "";
-    if (!response.ok || !/javascript|text\/css/i.test(type) || !response.body) throw new Error("No such file.");
-    const reader = response.body.getReader();
-    while (!(await heard(reader.read())).done);
-  } finally {
-    clearTimeout(timer);
-  }
 }
 
 /** A new installation gets its worker right after the first screen. Files that
@@ -69,7 +44,7 @@ function listed(): string[] {
  *  a growing pause; the page is never reloaded for it. */
 export async function readingParts(
   paths: readonly string[] = listed(),
-  { read = readWhole, worker = workerReady, pause = wait }: ReadingPartsOptions = {},
+  { read = (path) => readWhole(path, QUIET_MS), worker = workerReady, pause = wait }: ReadingPartsOptions = {},
 ): Promise<void> {
   if (paths.length === 0) return;
   await worker();
