@@ -42,6 +42,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             options::install(tx)?; modes::install(tx)?; manage::install(tx)?; reads::install(tx)?; commands::install(tx)?; form::install(tx)?;
             activity::install(tx)?;
             side::install(tx)?;
+            pins::install(tx)?;
             Ok(())
         })
     }

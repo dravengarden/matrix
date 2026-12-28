@@ -11,8 +11,9 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     api(&host, &create("n-a")).await?;
     let id = request(&mut ws, "n-a").await?;
     reply(&mut ws, id, "/worktrees/n-a", true).await?;
-    let start = workers::next(&mut ws, "ensure_session").await?;
-    workers::ready(&mut ws, &start, "w").await?;
+    let mut start = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    start["prompt_id"] = prompt["command_id"].clone();
     Ok((host, ws, start))
 }
 async fn post(host: &Process, path: &str, q: Value) -> Result<(u16, String)> {
@@ -39,6 +40,7 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
         loop {
             let (_, body) = post(&host, read, list.clone()).await.unwrap();
             if body.contains("Compile") {
+                assert!(body.contains("\"status\":\"running\""));
                 break;
             }
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -73,8 +75,19 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn side_question_only_on_advertised_worker() -> Result<()> {
+    question(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn side_question_disconnect_is_unknown_after_restart() -> Result<()> {
+    question(true).await
+}
+
+async fn question(disconnect: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let (host, mut ws, start) = start(root.path(), "side_questions").await?;
+    let config_path = root.path().join("config");
     let q = json!({"session":"n-a","operation":"side1","worker":"w","question":"why?"});
     let query = json!({"session":"n-a"});
     assert_eq!(post(&host, "/v1/side", q.clone()).await?.0, 409);
@@ -108,9 +121,61 @@ async fn side_question_only_on_advertised_worker() -> Result<()> {
     let cmd = workers::next(&mut ws, "btw_ask").await?;
     assert_eq!(cmd["question"], "why?");
     assert_ne!(post(&host, "/v1/side", q).await?.0, 202);
+    if disconnect {
+        drop(ws);
+        host.stop().await?;
+        let reopened = Process::start(&config_path).await?;
+        let status = post(&reopened, "/v1/side/read", query).await?;
+        assert!(status.1.contains("unclear"), "{status:?}");
+        return reopened.stop().await;
+    }
     send(&mut ws,json!({"type":"btw_event","worker_epoch":"w","session_id":"n-a","request_id":cmd["request_id"],"conversation_id":cmd["conversation_id"],"event":{"kind":"completed","answer":"because","synthetic":false}})).await?;
     workers::next(&mut ws, "btw_discard").await?;
     let status = post(&host, "/v1/side/read", query).await?;
     assert!(status.1.contains("because"), "{status:?}");
+    let another = json!({"session":"n-a","operation":"side2","worker":"w","question":"again?"});
+    assert_eq!(post(&host, "/v1/side", another).await?.0, 409);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pin_completed_reply_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, start) = start(root.path(), "message_pins").await?;
+    let id = &start["prompt_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    for (seq, text) in [(3, "one"), (4, " two")] {
+        event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}})).await?;
+    }
+    let req = json!({"session":"n-a","first":3,"last":4});
+    assert_eq!(post(&host, "/v1/pins", req.clone()).await?.0, 409);
+    event(
+        &mut ws,
+        5,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    let detail = timeout(Duration::from_secs(5), async {
+        loop {
+            let (code, s) = post(&host, "/v1/pins", req.clone()).await.unwrap();
+            if code == 200 {
+                break s;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await?;
+    assert!(detail.contains("one two"));
+    assert_eq!(post(&host, "/v1/pins", req).await?.1, detail);
+    let key = json!({"id":serde_json::from_str::<Value>(&detail)?["doc"]["id"]});
+    assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, detail);
+    assert_eq!(post(&host, "/v1/pins/remove", key.clone()).await?.0, 200);
+    assert_eq!(post(&host, "/v1/pins/read", key).await?.0, 409);
     host.stop().await
 }

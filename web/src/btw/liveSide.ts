@@ -1,4 +1,4 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useCallback, useSyncExternalStore } from "react";
 import { joinedSession } from "../joinedSession";
 import { heldReason } from "../service/serviceFunctions";
 import { getBtw, patchBtw, receiveBtw } from "./btwStore";
@@ -32,6 +32,8 @@ function api(id: string) {
   return (globalThis as { matrixSide?: Side }).matrixSide;
 }
 globalThis.addEventListener?.("cowboy:product-sign-out", () => {
+  for (const stop of polls.values()) stop();
+  polls.clear();
   live.clear();
   cleared.clear();
 });
@@ -42,38 +44,48 @@ function publish(id: string, value: Answer) {
   live.set(id, value);
   for (const notify of listeners.get(id) ?? []) notify();
 }
-export function useLiveSide(id: string) {
-  useEffect(() => {
-    const service = api(id);
-    if (!service) return;
-    let closed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function update() {
-      if (!service) return;
-      try {
-        const result = await service.read(id);
-        if (!closed) publish(id, result);
-      } catch {
-        if (!closed) publish(id, { state: "unclear" });
-      }
-      if (!closed) timer = setTimeout(() => void update(), 10000);
+const polls = new Map<string, () => void>();
+function poll(id: string, service: Side) {
+  let closed = false;
+  let timer: ReturnType<typeof setTimeout>;
+  async function update() {
+    try {
+      const result = await service.read(id);
+      if (!closed) publish(id, result);
+    } catch {
+      if (!closed) publish(id, { state: "unclear" });
     }
-    void update();
-    return () => {
-      closed = true;
-      clearTimeout(timer);
-    };
-  }, [id]);
-  return useSyncExternalStore(
-    (notify) => {
+    if (!closed) timer = setTimeout(() => void update(), 10000);
+  }
+  void update();
+  return () => {
+    closed = true;
+    clearTimeout(timer);
+  };
+}
+export function useLiveSide(id: string) {
+  const service = api(id);
+  const subscribe = useCallback(
+    (notify: () => void) => {
+      if (!service) return () => {};
       const set = listeners.get(id) ?? new Set();
       set.add(notify);
       listeners.set(id, set);
+      if (!polls.has(id)) polls.set(id, poll(id, service));
       return () => {
         set.delete(notify);
-        if (!set.size) listeners.delete(id);
+        if (!set.size) {
+          listeners.delete(id);
+          polls.get(id)?.();
+          polls.delete(id);
+          live.delete(id);
+        }
       };
     },
+    [id, service],
+  );
+  return useSyncExternalStore(
+    subscribe,
     () => sideCaps(id),
     () => unsupported,
   );

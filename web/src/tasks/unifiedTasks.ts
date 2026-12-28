@@ -74,6 +74,7 @@ export function useUnifiedTasks(sessionId: string): SessionTasks | null {
       unsubscribe();
     };
   }, [sessionId]);
+  const activity = hasActivity(sessionId);
   return useSyncExternalStore(
     useCallback((notify: () => void) => {
       if (!sessionId) return () => {};
@@ -84,8 +85,9 @@ export function useUnifiedTasks(sessionId: string): SessionTasks | null {
         refreshUnifiedTasks(sessionId);
       }
       read.listeners.add(notify);
-        const timer = read.listeners.size === 1 && hasActivity(sessionId) ? setInterval(() => refreshUnifiedTasks(sessionId), 4000) : undefined;
-        if (timer !== undefined) read.timer = timer;
+      if (activity && read.timer === undefined) {
+        read.timer = setInterval(() => refreshUnifiedTasks(sessionId), 4000);
+      }
       return () => {
         read.listeners.delete(notify);
         if (read.listeners.size === 0) {
@@ -94,7 +96,7 @@ export function useUnifiedTasks(sessionId: string): SessionTasks | null {
           reads.delete(sessionId);
         }
       };
-    }, [sessionId]),
+    }, [sessionId, activity]),
     () => reads.get(sessionId)?.snapshot ?? null,
     () => null,
   );

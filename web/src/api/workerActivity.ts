@@ -3,6 +3,7 @@ import { joinedSession } from "../joinedSession";
 import { heldReason } from "../service/serviceFunctions";
 
 interface Work {
+  status: "queued" | "starting" | "running" | "waiting_input" | "stopping";
   kind: "terminal" | "tool" | "subagent";
   position: number;
   slot: number;
@@ -39,8 +40,8 @@ export async function workerActivity(session: string, signal: AbortSignal): Prom
       kind: row.kind === "terminal" ? "command" : row.kind,
       entity_type: row.kind,
       source: "worker",
-      status: "running",
-      needs_user_action: false,
+      status: row.status,
+      needs_user_action: row.status === "waiting_input",
       outcome_detail: null,
       reporting_freshness: row.fresh ? "live" : "stale",
       title: row.title,
@@ -65,10 +66,7 @@ export async function workerActivity(session: string, signal: AbortSignal): Prom
     controller_watermark_seq: data.position,
     complete: !data.truncated,
     active_count: items.length,
-    unobserved_extra_count: Math.max(
-      0,
-      data.background ?? 0,
-    ),
+    unobserved_extra_count: Math.max(0, data.background ?? 0),
     items,
   };
 }

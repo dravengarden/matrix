@@ -451,7 +451,10 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Permission { .. } => run(restarted.answer(&permission(&store))),
                         Action::Cancel => run(restarted.stop(&req.attempt)),
                         Action::Hibernate => restarted.hibernate(&req.attempt),
-                        Action::Steer { .. } | Action::Start | Action::StopSession => {
+                        Action::Aside { .. }
+                        | Action::Steer { .. }
+                        | Action::Start
+                        | Action::StopSession => {
                             unreachable!()
                         }
                     };

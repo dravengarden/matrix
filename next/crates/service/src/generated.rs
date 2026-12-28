@@ -2367,6 +2367,237 @@ impl TryFrom<String> for PendingTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PinDetail {
+    pub doc: PinMeta,
+    pub text: PromptText,
+}
+impl<'de> serde::Deserialize<'de> for PinDetail {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            doc: PinMeta,
+            text: PromptText,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.text.chars().count() > 262144 {
+            return Err(serde::de::Error::custom(format!(
+                "PinDetail.text: expected length <= 262144, got {:?}",
+                wire.text.chars().count()
+            )));
+        }
+        Ok(Self {
+            doc: wire.doc,
+            text: wire.text,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PinList {
+    pub docs: PinRows,
+}
+impl<'de> serde::Deserialize<'de> for PinList {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            docs: PinRows,
+        }
+        let wire: Wire = object(d)?;
+        if wire.docs.len() > 128 {
+            return Err(serde::de::Error::custom(format!(
+                "PinList.docs: expected length <= 128, got {:?}",
+                wire.docs.len()
+            )));
+        }
+        Ok(Self { docs: wire.docs })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PinMessage {
+    pub session: Id,
+    pub first: Count,
+    pub last: Count,
+}
+impl<'de> serde::Deserialize<'de> for PinMessage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            first: Count,
+            last: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PinMessage.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.first) {
+            return Err(serde::de::Error::custom(format!(
+                "PinMessage.first: expected 0..=9007199254740991, got {:?}",
+                wire.first
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.last) {
+            return Err(serde::de::Error::custom(format!(
+                "PinMessage.last: expected 0..=9007199254740991, got {:?}",
+                wire.last
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            first: wire.first,
+            last: wire.last,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PinMeta {
+    pub id: Id,
+    pub session: Id,
+    pub first: Count,
+    pub last: Count,
+    pub digest: UploadDigest,
+    pub title: Detail,
+    pub created: Count,
+}
+impl<'de> serde::Deserialize<'de> for PinMeta {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            session: Id,
+            first: Count,
+            last: Count,
+            digest: UploadDigest,
+            title: Detail,
+            created: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.first) {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.first: expected 0..=9007199254740991, got {:?}",
+                wire.first
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.last) {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.last: expected 0..=9007199254740991, got {:?}",
+                wire.last
+            )));
+        }
+        if wire.digest.len() > 64
+            || !wire
+                .digest
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .digest
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.digest: expected UploadDigest token up to 64, got {:?}",
+                wire.digest
+            )));
+        }
+        if wire.title.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.title: expected length <= 512, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.created) {
+            return Err(serde::de::Error::custom(format!(
+                "PinMeta.created: expected 0..=9007199254740991, got {:?}",
+                wire.created
+            )));
+        }
+        Ok(Self {
+            id: wire.id,
+            session: wire.session,
+            first: wire.first,
+            last: wire.last,
+            digest: wire.digest,
+            title: wire.title,
+            created: wire.created,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PinRead {
+    pub id: Id,
+}
+impl<'de> serde::Deserialize<'de> for PinRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PinRead.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        Ok(Self { id: wire.id })
+    }
+}
+
+pub type PinRows = Vec<PinMeta>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Problem {
     pub tag: ErrorTag,
     pub field: Detail,
@@ -5451,6 +5682,7 @@ impl<'de> serde::Deserialize<'de> for WorkRead {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WorkRow {
     pub kind: WorkKind,
+    pub status: WorkStatus,
     pub position: Count,
     pub slot: Count,
     pub title: Detail,
@@ -5464,6 +5696,7 @@ impl<'de> serde::Deserialize<'de> for WorkRow {
         #[serde(deny_unknown_fields)]
         struct Wire {
             kind: WorkKind,
+            status: WorkStatus,
             position: Count,
             slot: Count,
             title: Detail,
@@ -5500,6 +5733,7 @@ impl<'de> serde::Deserialize<'de> for WorkRow {
 
         Ok(Self {
             kind: wire.kind,
+            status: wire.status,
             position: wire.position,
             slot: wire.slot,
             title: wire.title,
@@ -5511,6 +5745,34 @@ impl<'de> serde::Deserialize<'de> for WorkRow {
 }
 
 pub type WorkRows = Vec<WorkRow>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum WorkStatus {
+    #[serde(rename = "queued")]
+    Queued,
+    #[serde(rename = "starting")]
+    Starting,
+    #[serde(rename = "running")]
+    Running,
+    #[serde(rename = "waiting_input")]
+    WaitingInput,
+    #[serde(rename = "stopping")]
+    Stopping,
+}
+impl TryFrom<String> for WorkStatus {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "queued" => Ok(Self::Queued),
+            "starting" => Ok(Self::Starting),
+            "running" => Ok(Self::Running),
+            "waiting_input" => Ok(Self::WaitingInput),
+            "stopping" => Ok(Self::Stopping),
+            _ => Err(format!("expected WorkStatus, got {:?}", value)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WorkStop {

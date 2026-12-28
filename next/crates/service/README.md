@@ -685,3 +685,26 @@ each refuse Anthropic before cutover, even with fresh evidence. The link
 checks the vendor of both the launch name and the registered plugin.
 Conflicting protected vendors are refused. Google evidence never grants
 Anthropic permission.
+
+### Optional conversation controls
+
+All four settings default to false. The page discovers each from the project list.
+
+* `reviews` also requires `agent_calls.mode` set to `reviews`. A person supplies
+  the two full commit IDs. When Changes is available, a file from that list
+  can guide the reviewer. The list includes working files, which the child
+  does not receive. The usual call limits and one completion notice apply.
+* `activity` reads the attached worker's current reports. A partial list is
+  possible after 512 relevant events or 4 MiB. Stop requires the current
+  assignment and a matching worker capability. A submitted stop still needs
+  a later report to confirm completion.
+* `side_questions` requires a live Codex worker advertising side questions.
+  The service records the question and answer separately from the transcript.
+  Clearing the panel only hides the exchange. Only a person can ask, with
+  one exchange in flight, at least ten seconds apart and within the account's
+  allowance. A lost connection can leave the outcome unknown and blocks
+  another question on that worker. Run the call rollback check before
+  returning to a reader that predates these attempts.
+* `message_pins` records up to 128 completed reply ranges per session.
+  The service reads the original text from the transcript for each open.
+  Removing a pin leaves the reply in place.

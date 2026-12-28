@@ -1,5 +1,6 @@
 import { Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
+import { fetchCodeChanges } from "../review/codeApi";
 import { joinedSession } from "../joinedSession";
 import { useStoreSelector } from "../store";
 import { heldReason } from "./serviceFunctions";
@@ -70,12 +71,54 @@ function Result({ service, session, row }: { service: Reviews; session: string; 
   );
 }
 
+// The work-tabs comparison includes working files. Its revision is a
+// fingerprint, never a commit id. Only a chosen path becomes review focus.
+function ChangeFocus({ session, add }: { session: string; add: (path: string) => void }) {
+  const [paths, setPaths] = useState<string[]>([]);
+  const [partial, setPartial] = useState(false);
+  useEffect(() => {
+    const abort = new AbortController();
+    void fetchCodeChanges(session, abort.signal)
+      .then(async (current) => {
+        const list = current.defaultComparison
+          ? await fetchCodeChanges(session, abort.signal, current.defaultComparison)
+          : current;
+        if (!abort.signal.aborted) {
+          setPaths(list.changes.map((c) => c.path));
+          setPartial(list.truncated);
+        }
+      })
+      .catch(() => {});
+    return () => abort.abort();
+  }, [session]);
+  if (!paths.length) return null;
+  return (
+    <TextField
+      select
+      label="Focus on a changed file"
+      value=""
+      helperText={
+        partial
+          ? "Partial list, including working files. Only commits are reviewed."
+          : "Includes working files. Only commits are reviewed."
+      }
+      onChange={(e) => add(e.target.value)}
+    >
+      {paths.map((path) => (
+        <MenuItem key={path} value={path}>
+          {path}
+        </MenuItem>
+      ))}
+    </TextField>
+  );
+}
+
 export function ReviewCalls({ session }: { session: string }) {
   const service = api();
   const source = useStoreSelector((s) => s.sessions.find((row) => row.id === session));
   const project = source?.cwd;
-  const [accounts, setAccounts] = useState<Reviewer[]>([]);
-  const [account, setAccount] = useState("");
+  const changes = (source as { next_changes?: boolean } | undefined)?.next_changes === true;
+  const { accounts, account, setAccount } = useReviewers(service, project);
   const [base, setBase] = useState("");
   const [commit, setCommit] = useState("");
   const [notes, setNotes] = useState("");
@@ -85,24 +128,6 @@ export function ReviewCalls({ session }: { session: string }) {
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
   const [offline, setOffline] = useState(false);
-  useEffect(() => {
-    if (!service || !project) return;
-    let stale = false;
-    void service.accounts(project).then(
-      (rows) => {
-        if (!stale) {
-          setAccounts(rows);
-          setAccount(rows[0]?.account ?? "");
-        }
-      },
-      () => {
-        if (!stale) setMessage("Reviewers unavailable");
-      },
-    );
-    return () => {
-      stale = true;
-    };
-  }, [project, service]);
   useEffect(() => {
     if (!service) return;
     let stale = false;
@@ -192,6 +217,14 @@ export function ReviewCalls({ session }: { session: string }) {
             value={commit}
             onChange={(e) => setCommit(e.target.value.trim())}
           />
+          {changes && (
+            <ChangeFocus
+              session={session}
+              add={(path) =>
+                setNotes((old) => [old, "Check " + JSON.stringify(path)].filter(Boolean).join("\n"))
+              }
+            />
+          )}
           <TextField
             label="Focus (optional)"
             multiline
@@ -218,4 +251,28 @@ export function ReviewCalls({ session }: { session: string }) {
       {!!before && <Button onClick={() => setBefore(undefined)}>Latest reviews</Button>}
     </Stack>
   );
+}
+
+function useReviewers(service: Reviews | undefined, project: string | undefined) {
+  const [accounts, setAccounts] = useState<Reviewer[]>([]);
+  const [account, setAccount] = useState("");
+  useEffect(() => {
+    if (!service || !project) return;
+    let stale = false;
+    void service.accounts(project).then(
+      (rows) => {
+        if (!stale) {
+          setAccounts(rows);
+          setAccount(rows[0]?.account ?? "");
+        }
+      },
+      () => {
+        if (!stale) setAccounts([]);
+      },
+    );
+    return () => {
+      stale = true;
+    };
+  }, [project, service]);
+  return { accounts, account, setAccount };
 }

@@ -4,6 +4,7 @@ mod account;
 mod activity;
 pub mod calls;
 mod calls_notice;
+mod pins;
 mod placement;
 pub(crate) mod project;
 mod side;

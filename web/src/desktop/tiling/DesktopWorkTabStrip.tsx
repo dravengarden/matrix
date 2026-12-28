@@ -309,7 +309,8 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
   const tokens = useUiTokens();
   const current = activeTab(stage.state, pane.id);
   const tabs = pane.tabs.filter(
-    (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX),
+    (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX) &&
+      !(tab.id === "reviews" && reviewsAvailable(stage.root?.id ?? "")) && !(tab.id === "tasks:all" && hasActivity(stage.root?.id ?? "")),
   );
   const agents = useAgentsGroup();
   const isToolTab = (tab: WorkPaneTab) => {
@@ -387,7 +388,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
       </Stack>
       {!root.system && (
         <>
-          {!heldReason("session.workTabs", root.id) && <OpenWorkTabs pane={pane} tabs={unique} />}
+          {(!heldReason("session.workTabs", root.id) || !heldReason("message.pin", root.id)) && <OpenWorkTabs pane={pane} tabs={unique} />}
           <ServiceGate fn="session.subagents" session={root.id}>
           <DesktopAgentsGroup
             paneId={pane.id}

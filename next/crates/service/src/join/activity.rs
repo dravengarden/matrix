@@ -8,6 +8,22 @@ use std::collections::BTreeSet;
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch("CREATE TABLE IF NOT EXISTS work_events(session TEXT,epoch TEXT,seq INTEGER,PRIMARY KEY(session,epoch,seq)) STRICT, WITHOUT ROWID;
     CREATE TABLE IF NOT EXISTS work_stops(session TEXT,operation TEXT,epoch TEXT,seq INTEGER,slot INTEGER,PRIMARY KEY(session,operation)) STRICT;")?;
+    // The previous service can advance the transcript while this index
+    // stands still. Reconcile live streams before accepting a stop, so an
+    // old report cannot outlive a newer empty membership on rollback.
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS work_scan(session TEXT,epoch TEXT,seq INTEGER,PRIMARY KEY(session,epoch)) STRICT;
+        INSERT OR IGNORE INTO work_events
+        SELECT f.session,f.epoch,f.seq FROM service_runs r
+        JOIN service_frames f ON f.session=r.session AND f.epoch=r.worker
+        JOIN transcript_events e ON e.session=f.session AND e.epoch=f.epoch AND e.seq=f.seq
+        LEFT JOIN work_scan w ON w.session=f.session AND w.epoch=f.epoch
+        WHERE r.exited=0 AND f.seq>coalesce(w.seq,0)
+          AND (instr(frame,'tool_call') OR instr(frame,'cowboy_worker_task_report')
+            OR instr(frame,'cowboy_subagent') OR instr(frame,'turn_ended') OR instr(frame,'turn_started'));
+        INSERT OR REPLACE INTO work_scan
+        SELECT f.session,f.epoch,max(f.seq) FROM service_runs r
+        JOIN service_frames f ON f.session=r.session AND f.epoch=r.worker
+        WHERE r.exited=0 GROUP BY f.session,f.epoch;")?;
     Ok(())
 }
 
@@ -24,6 +40,17 @@ struct Work {
     seen: BTreeSet<(String, String)>,
     ended: bool,
     partial: bool,
+}
+
+// The Codex worker reports the terminal first, then its owning tool.
+// Their titles are not identities: concurrent commands can have the same text.
+fn tool_id<'a>(update: &Value, id: &'a str) -> &'a str {
+    if let Some(terminal) = id.strip_prefix("acp-terminal:")
+        && update["_meta"]["terminal_info"]["terminal_id"].as_str() == Some(terminal)
+    {
+        return terminal;
+    }
+    id
 }
 
 impl Work {
@@ -49,6 +76,7 @@ impl Work {
         let u = &event["update"];
         let row = |kind, title: &Value, slot, fresh| WorkRow {
             kind,
+            status: WorkStatus::Running,
             position: seq,
             slot,
             title: title
@@ -71,10 +99,14 @@ impl Work {
                 if u["status"].is_null() && u["sessionUpdate"] != "tool_call" {
                     return;
                 }
-                if self.seen.insert(("tool".into(), id.into()))
+                if self.seen.insert(("tool".into(), tool_id(u, id).into()))
                     && matches!(u["status"].as_str(), None | Some("pending" | "in_progress"))
                 {
-                    self.add(row(WorkKind::Tool, &u["title"], 0, true), None);
+                    let mut tool = row(WorkKind::Tool, &u["title"], 0, true);
+                    if u["status"] == "pending" {
+                        tool.status = WorkStatus::Queued;
+                    }
+                    self.add(tool, None);
                 }
             }
             Some("cowboy_subagent") if u["tier"] != "durable" => {
@@ -90,9 +122,16 @@ impl Work {
                         Some("running" | "starting" | "requires_action")
                     )
                 {
+                    let fresh = u["reporting"] != false;
+                    let mut child = row(WorkKind::Subagent, &u["title"], 0, fresh);
+                    child.status = match u["state"].as_str() {
+                        Some("requires_action") => WorkStatus::WaitingInput,
+                        Some("starting") => WorkStatus::Starting,
+                        _ => WorkStatus::Running,
+                    };
                     self.add(
-                        row(WorkKind::Subagent, &u["title"], 0, true),
-                        w.supports_subagent_cancel.then(|| (id.into(), None)),
+                        child,
+                        (fresh && w.supports_subagent_cancel).then(|| (id.into(), None)),
                     );
                 }
             }
@@ -107,12 +146,12 @@ impl Work {
                 }
                 let fresh = r["fresh"] == true;
                 for (n, t) in r["tasks"].as_array().into_iter().flatten().enumerate() {
-                    if !matches!(
-                        t["status"].as_str(),
-                        Some("queued" | "starting" | "running" | "waiting_input" | "stopping")
-                    ) {
+                    let Some(status) = t["status"]
+                        .as_str()
+                        .and_then(|s| WorkStatus::try_from(s.to_owned()).ok())
+                    else {
                         continue;
-                    }
+                    };
                     let kind = match t["entity_type"].as_str() {
                         Some("terminal") => WorkKind::Terminal,
                         Some("subagent") => WorkKind::Subagent,
@@ -142,7 +181,9 @@ impl Work {
                     } else {
                         None
                     };
-                    self.add(row(kind, &t["title"], n as u64, fresh), target);
+                    let mut task = row(kind, &t["title"], n as u64, fresh);
+                    task.status = status;
+                    self.add(task, target);
                 }
             }
             _ => {}
@@ -220,4 +261,15 @@ impl Joined {
             Ok(target)
         })
     }
+}
+
+#[test]
+fn only_the_reported_terminal_alias_shares_a_tool_identity() {
+    let meta = json!({"_meta":{"terminal_info":{"terminal_id":"one"}}});
+    assert_eq!(
+        tool_id(&meta, "acp-terminal:one"),
+        tool_id(&Value::Null, "one")
+    );
+    assert_ne!(tool_id(&meta, "acp-terminal:two"), "two");
+    assert_ne!(tool_id(&Value::Null, "acp-terminal:one"), "one");
 }

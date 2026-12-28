@@ -247,7 +247,7 @@ function PaneBody({
   if (session && surface?.kind === "tasks" && hasActivity(session.id)) {
     return <StageTaskPane parent={session.id} taskKey={surface.itemId} paneId={pane.id} />;
   }
-  if (session && heldReason("session.workTabs", session.id) && surface?.kind !== "session") {
+  if (session && heldReason("session.workTabs", session.id) && surface?.kind !== "session" && !(surface?.kind === "pinned_doc" && surface.itemId.startsWith("n-pin-") && !heldReason("message.pin",session.id))) {
     return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
   }
   const reviewAllowed =
