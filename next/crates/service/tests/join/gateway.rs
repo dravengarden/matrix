@@ -42,7 +42,16 @@ async fn parent(root: &Path, mode: &str) -> Result<(Process, Socket, Value)> {
 async fn setup(
     root: &Path,
     mode: &str,
-) -> Result<(Process, Socket, Value, PathBuf, PathBuf, String, Value)> {
+) -> Result<(
+    Process,
+    Socket,
+    Value,
+    PathBuf,
+    PathBuf,
+    String,
+    Value,
+    Value,
+)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
@@ -58,8 +67,8 @@ async fn setup(
     reply(&mut ws, id, "/worktrees/n-a", true).await?;
     let g = grant(&mut ws).await?;
     let start = workers::next(&mut ws, "ensure_session").await?;
-    workers::ready(&mut ws, &start, "w").await?;
-    Ok((host, ws, g, cfg, key, enc, start))
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    Ok((host, ws, g, cfg, key, enc, start, prompt))
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
@@ -236,7 +245,7 @@ async fn task_continuation_after_mode_change() -> Result<()> {
 
 async fn continuation(purpose: &str) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, g, cfg, key, enc, start) = setup(root.path(), "reviews").await?;
+    let (host, mut ws, g, cfg, key, enc, start, _) = setup(root.path(), "reviews").await?;
     let review = json!({"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)});
     let first = if purpose == "review" { review } else { task() };
     let result = ask(&mut ws, &g, invoke("calls.start", first)).await?;
@@ -283,7 +292,7 @@ mod notice_limits;
 #[ignore = "staged Pack"]
 async fn person_review_uses_one_gateway_receipt() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, ws, _, cfg, key, enc, start) = setup(root.path(), "reviews").await?;
+    let (host, ws, _, cfg, key, enc, start, _) = setup(root.path(), "reviews").await?;
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
     let path = "/v1/reviews";
     let mut body = json!({"session":"n-a","operation":"from-page","request":{"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)}});
@@ -344,8 +353,79 @@ async fn person_review_uses_one_gateway_receipt() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn person_stop_names_the_original_call() -> Result<()> {
+    stop_child(Parent::Running).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_stop_after_parent_exit() -> Result<()> {
+    stop_child(Parent::Exited).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_stop_after_parent_sleep() -> Result<()> {
+    stop_child(Parent::Asleep).await
+}
+
+enum Parent {
+    Running,
+    Exited,
+    Asleep,
+}
+
+async fn sleep_parent(
+    host: &Process,
+    ws: &mut Socket,
+    start: &Value,
+    prompt: &Value,
+) -> Result<()> {
+    let id = &prompt["command_id"];
+    event(
+        ws,
+        2,
+        json!({"event":"turn_started","turn_id":id,"command_id":id}),
+    )
+    .await?;
+    event(
+        ws,
+        3,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    let history = json!({"tag":"history","session":"n-a"});
+    timeout(Duration::from_secs(5), async {
+        while api(host, &history).await?["summary"]["worker"]["state"] != "available" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    api(
+        host,
+        &json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id}),
+    )
+    .await?;
+    let sleep = workers::next(ws, "hibernate_session").await?;
+    assert_eq!(sleep["expected_worker_epoch"], "w");
+    let mut ended = snapshot(start);
+    ended["last_runtime_seq"] = json!(3);
+    ended["state"] = json!("exited");
+    ended["exit_detail"] = json!("hibernated");
+    send(ws, json!({"type":"snapshot","worker":ended})).await?;
+    timeout(Duration::from_secs(5), async {
+        while api(host, &history).await?["summary"]["worker"]["state"] != "ended" {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await??;
+    Ok(())
+}
+
+async fn stop_child(parent: Parent) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let (host, mut ws, g, _, _, _, original, prompt) = setup(root.path(), "tasks").await?;
     let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",task())}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     // The preparation can precede the gateway response.
@@ -392,6 +472,31 @@ async fn person_stop_names_the_original_call() -> Result<()> {
     })
     .await?;
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    if matches!(parent, Parent::Asleep) {
+        sleep_parent(&host, &mut ws, &original, &prompt).await?;
+    } else if matches!(parent, Parent::Exited) {
+        event(
+            &mut ws,
+            2,
+            json!({"event":"status","state":"exited","detail":null}),
+        )
+        .await?;
+        timeout(Duration::from_secs(5), async {
+            let db = rusqlite::Connection::open_with_flags(
+                root.path().join("ledger/ledger.sqlite"),
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+            )?;
+            while !db.query_row(
+                "SELECT exited FROM service_runs WHERE session='n-a' AND worker='w'",
+                [],
+                |r| r.get::<_, bool>(0),
+            )? {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            Ok::<_, anyhow::Error>(())
+        })
+        .await??;
+    }
     for (parent, status) in [("n-foreign", 403), ("n-a", 202), ("n-a", 202)] {
         let q = json!({"session":parent,"call":id,"operation":"stop1"});
         let response = host
@@ -399,6 +504,10 @@ async fn person_stop_names_the_original_call() -> Result<()> {
             .await?;
         assert_eq!(response.0, status, "{response:?}");
     }
+    let cancel = workers::next(&mut ws, "cancel_turn").await?;
+    assert_eq!(cancel["session_id"], child);
+    assert_eq!(cancel["target"]["worker_epoch"], "child");
+    assert_eq!(cancel["target"]["turn_id"], *turn);
     host.stop().await
 }
 
@@ -422,6 +531,35 @@ async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
         assert_eq!(tx.execute("UPDATE agent_calls SET state='finished',ended_ms=1,notice='queued',notice_text='done' WHERE call=?",[id.as_str().unwrap()])?,1);
         Ok(())
     })?;
+    // Use a real settled call and its actual parent. An unknown parent or
+    // an open call would conflict even without the ownership check.
+    let owner = |subject: &str| -> Result<()> {
+        Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?.write_with(|tx| {
+            let bytes: Vec<u8> = tx.query_row(
+                "SELECT registration FROM service_sessions WHERE session='n-a'",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut registration: Value = serde_json::from_slice(&bytes)?;
+            registration["owner"] = json!({"Person": subject});
+            tx.execute(
+                "UPDATE service_sessions SET registration=? WHERE session='n-a'",
+                [serde_json::to_vec(&registration)?],
+            )?;
+            Ok(())
+        })
+    };
+    owner("other")?;
+    let foreign = Process::start(&cfg).await?;
+    assert_eq!(
+        foreign
+            .request(path, Some(&q.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    foreign.stop().await?;
+    owner("person")?;
     let host = Process::start(&cfg).await?;
     let read = json!({"session":"n-a","call_ids":[id]});
     let mut undo = q.clone();
@@ -487,7 +625,7 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, ws, _, cfg, key, enc, start) = setup(root.path(), "tasks").await?;
+    let (host, ws, _, cfg, key, enc, start, _) = setup(root.path(), "tasks").await?;
     drop(ws);
     host.stop().await?;
     let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;

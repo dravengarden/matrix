@@ -68,11 +68,30 @@ pub(super) struct Record {
     title: Option<String>,
     limits: Limits,
     fence: Fence,
-    hosted: bool,
+    authority: Authority,
     source: (String, Fence),
     cancel: Option<String>,
     selected: Option<selection::Plan>,
 }
+#[derive(Clone)]
+enum Authority {
+    Agent { hosted: bool },
+    PersonStop(Principal),
+}
+
+impl Authority {
+    fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
+        match self {
+            Self::Agent { hosted } => live(tx, parent, *hosted),
+            Self::PersonStop(person) => {
+                let reg = Joined::registration_in(tx, parent)?.context("unknown parent")?;
+                ensure!(person.signed_in() && reg.owner == *person, "not the owner");
+                Ok(())
+            }
+        }
+    }
+}
+
 impl Record {
     pub(super) fn save(
         &self,
@@ -83,7 +102,7 @@ impl Record {
         create: bool,
     ) -> Result<()> {
         let caller = &self.caller;
-        live(tx, caller, self.hosted)?;
+        self.authority.check(tx, caller)?;
         ensure!(
             self.source.1 == Fence::read(tx, &self.source.0)?,
             "caller changed"
@@ -357,6 +376,50 @@ async fn invoke_with(
     let Caller::AgentSession { session: parent } = caller else {
         bail!("session required")
     };
+    invoke_as(
+        root,
+        (Principal::Agent(parent.clone()), parent),
+        action,
+        args,
+        operation,
+        limits,
+        selected,
+    )
+    .await
+}
+
+/// The person's right to stop this call survives sleep or exit of its parent.
+/// Keep the same receipt and exact child prompt as an agent cancellation.
+pub(crate) async fn person_stop(
+    root: &Joined,
+    who: Caller,
+    q: PersonStop,
+    limits: Limits,
+) -> Result<Value> {
+    let Caller::Person { subject } = who else {
+        bail!("person required")
+    };
+    invoke_as(
+        root,
+        (Principal::Person(subject), q.session),
+        "calls.cancel",
+        json!({"call": q.call}),
+        Some(q.operation),
+        limits,
+        None,
+    )
+    .await
+}
+
+async fn invoke_as(
+    root: &Joined,
+    (by, parent): (Principal, String),
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+    selected: Option<selection::Plan>,
+) -> Result<Value> {
     ensure!(
         parent.starts_with("n-")
             && crate::id("session", &parent).is_ok()
@@ -372,9 +435,14 @@ async fn invoke_with(
         root.db.read_with(|tx| Fence::read(tx, &source.scope))?,
     );
     allowed(source, &parent)?;
-    root.db
-        .read_with(|tx| live(tx, &parent, source.recovered.is_some()))?;
-    let by = Principal::Agent(parent.clone());
+    let authority = match &by {
+        Principal::Agent(session) if session == &parent => Authority::Agent {
+            hosted: source.recovered.is_some(),
+        },
+        Principal::Person(_) if action == "calls.cancel" => Authority::PersonStop(by.clone()),
+        _ => bail!("invalid call authority"),
+    };
+    root.db.read_with(|tx| authority.check(tx, &parent))?;
     let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
     match action {
         "calls.list" => {
@@ -536,7 +604,7 @@ async fn invoke_with(
             None
         },
         selected,
-        hosted: source.recovered.is_some(),
+        authority,
         source: source_fence,
         cancel,
         caller: parent.clone(),
