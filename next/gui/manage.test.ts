@@ -350,3 +350,22 @@ test("reload needs its offer and an explicit confirmation bound to a known turn"
   expect(await inspect(new Request(url + "?confirm_active_turn=true", { method: "POST" }))).toBe("new");
   expect(await inspect(new Request(url + "?upgrade_provider=true", { method: "POST" }))).toBe("refused");
 });
+
+test("offline Zion reports each outage once and does not park the session", async () => {
+  const message = "Zion is unavailable. Work continues without shared memory.";
+  let row: Json = { ...summary, memory_notice: message };
+  const { it } = service([], () => row);
+  const sent: Json[] = [];
+  const line = new Matrix(it);
+  await line.connect((m) => sent.push(m));
+  const boot = await line.bootstrap(SESSION);
+  expect(boot?.["messages"]).toContainEqual({ type: "error", message });
+  await line.changed(SESSION);
+  expect(sent.filter((m) => m["type"] === "error")).toEqual([]);
+  row = summary;
+  await line.changed(SESSION);
+  row = { ...summary, memory_notice: message };
+  await line.changed(SESSION);
+  expect(sent.filter((m) => m["type"] === "error")).toEqual([{ type: "error", message }]);
+  expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).not.toHaveProperty("resource_wait");
+});

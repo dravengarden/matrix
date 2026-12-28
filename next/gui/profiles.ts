@@ -1,0 +1,111 @@
+// The form uses the stable agent id. Only the service resolves and pins the
+// selected revision under the session creation lock.
+import { array, record, decodeAgentRef, Refusal } from "../crates/service/contract.generated.ts";
+import type { Json } from "./wire.ts";
+
+export function profiles(raw: unknown): Json[] | undefined {
+  if (!record(raw) || raw["settings_agents"] !== true || !array(raw["agent_profiles"]))
+    return undefined;
+  return raw["agent_profiles"]
+    .filter(record)
+    .filter(
+      (p) =>
+        typeof p["id"] === "string" &&
+        /^agt_[0-9a-hjkmnp-tv-z]{10}$/.test(p["id"]) &&
+        typeof p["runtime"] === "string" &&
+        p["runtime"] === p["backend"] &&
+        typeof p["account_id"] === "string" &&
+        typeof p["name"] === "string" &&
+        typeof p["archived"] === "boolean" &&
+        typeof p["allow_session_override"] === "boolean" &&
+        !(decodeAgentRef({ id: p["id"], revision: p["revision"] }) instanceof Refusal),
+    );
+}
+
+export function selectProfile(rows: Json[], asked: Json): Json | undefined {
+  const agent = rows.find(
+    (a) =>
+      a["id"] === asked["agent_id"] &&
+      a["revision"] === asked["agent_revision"] &&
+      a["usable"] === true &&
+      !a["archived"],
+  );
+  if (!agent) return undefined;
+  const overrides = record(asked["overrides"]) ? asked["overrides"] : {};
+  if (!agent["allow_session_override"] && Object.keys(overrides).length) return undefined;
+  const model = overrides["model"] ?? agent["model"];
+  const effort = overrides["effort"] ?? agent["effort"];
+  return {
+    ...asked,
+    agent_id: "service:" + String(agent["runtime"]) + ":" + String(agent["account_id"]),
+    agent_revision: 1,
+    overrides: { model: model ?? undefined, effort: effort ?? undefined },
+  };
+}
+
+function error(message: string, status = 409) {
+  return Response.json({ error: { message } }, { status });
+}
+export async function profileRequest(
+  req: Request,
+  path: string,
+  raw: Json,
+  rows: Json[],
+  call: (path: string, init: RequestInit) => Promise<Response>,
+  update: (next: unknown) => void,
+): Promise<Response | undefined> {
+  const list = profiles(raw);
+  if (!list) return undefined;
+  const match = /^\/api\/agents\/(agt_[a-z0-9]+)(?:\/(archive|duplicate|slug))?$/.exec(path);
+  if (!match && !(path === "/api/agents" && req.method === "POST")) return undefined;
+  const id = match?.[1],
+    verb = match?.[2];
+  const source = rows.find((p) => p["id"] === id);
+  if (match && !source) return error("Agent not found", 404);
+  if (req.method === "GET" && !verb) return Response.json(source);
+  if ((match && !verb ? "PATCH" : "POST") !== req.method)
+    return error("Unsupported agent change", 405);
+  const input: unknown = await req.json().catch(() => null);
+  if (!record(input)) return error("Invalid agent", 422);
+  const { expected_revision, step_up: _, ...draft } = input;
+  if (verb === "slug" && input["slug"] === undefined) {
+    if (expected_revision !== source?.["revision"]) return error("Agent changed. Reload the list.");
+    const slug = String(source?.["name"])
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "");
+    return Response.json({ slug: slug || source?.["slug"] });
+  }
+  const edit = !match
+    ? { action: "create", draft }
+    : verb === "duplicate"
+      ? { action: verb, id, expected_revision: source?.["revision"], name: input["name"] }
+      : verb === "archive"
+        ? { action: verb, id, expected_revision }
+        : verb === "slug"
+          ? { action: verb, id, expected_revision, slug: input["slug"] }
+          : { action: "edit", id, expected_revision, draft };
+  const response = await call("/v1/settings/agents", {
+    method: "POST",
+    signal: req.signal,
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ operation: "agent-" + crypto.randomUUID(), edit }),
+  });
+  if (response.status === 428) return error("Sign in again to confirm this change.", 428);
+  if (response.status === 409)
+    return error("Check the agent, account and revision. Reload before editing again.");
+  if (!response.ok) return response;
+  const result: unknown = await response.json();
+  const saved = profiles({ ...raw, agent_profiles: [result] })?.[0];
+  if (!saved) return error("Agent change unconfirmed. Reload the list.", 503);
+  const next = [...list];
+  const i = next.findIndex((p) => p["id"] === saved["id"]);
+  if (i === -1) next.push(saved);
+  else next[i] = saved;
+  update({ ...raw, agent_profiles: next });
+  return Response.json({
+    ...saved,
+    usable: !saved["archived"],
+    account_label: saved["account_id"],
+  });
+}

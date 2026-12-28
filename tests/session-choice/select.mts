@@ -36,12 +36,14 @@ const rounds = Number(process.env["ROUNDS"] ?? "2");
 const sessions = new Map<string, Prompt[]>();
 let asks = new Questions();
 let commands: Json[] = [];
+const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
 const modes = [
@@ -111,6 +113,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
@@ -270,6 +273,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "hibernate":
+      if (record(asked["automatic"])) return [200,{tag:"stored",session:id,operation}];
       asleep.add(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
@@ -358,6 +362,42 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
+    const digest = "sha256:" + "1".repeat(64);
+    const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
+    if (path === "/v1/extension-management") return json({
+      plugins: [{ ...identity, artifact_digest: digest, package_digest: digest, publisher: "fixture", release_state: "ready",
+        supported_platforms: [{os:"linux",architecture:"x86_64"}], compatibility_requirements: {
+          plugin_sdk_version: "1.9.0", manifest_schema: 1, package_schema: 1, release_schema: 3, plugin_kind: identity.plugin_kind, payload_schema: 1,
+        } }],
+      machines: { fixture: { platform: "linux", architecture: "x86_64", targets: {tools:installedExtension ? "active" : "vacant"},
+        plugins: installedExtension ? [{ ...identity, generation_digest: digest, contract_fingerprint: digest, state: "active",
+          active_session_leases: 0, replica_state: "absent", materialization_state: "current" }] : [],
+        plugin_contracts: {
+          plugin_sdk_version: "1.9.0",
+          ...Object.fromEntries(["manifest","package","release","agent_provider","authentication_provider","code_intelligence","host_bundle","host"].flatMap(key=>[
+            ["min_"+key+"_schema",1],["max_"+key+"_schema",key==="release"?3:1],
+          ])),
+        },
+      } },
+    });
+    if (path.endsWith("/history")) return json({}, 503);
+    const asked = JSON.parse(body);
+    assert.equal(asked.target, installedExtension ? "active" : "vacant");
+    if (path.endsWith("/uninstall-plan")) return json({plan_id:"one",machine_id:"fixture",plugin_id:"tools",affected_sessions:[]});
+    if (path.endsWith("/install")) {
+      assert.equal(asked.install.version, "1.0.0");
+      assert.equal(asked.install.digest, digest);
+      assert.match(asked.install.operation_id, /^installation-/);
+      installedExtension = true;
+    } else {
+      assert.equal(path,"/v1/extension-management/fixture/tools/uninstall");
+      assert.deepEqual(asked.removal,{plan_id:"one",confirm_active_sessions:false});
+      installedExtension = false;
+    }
+    reply.writeHead(204).end();
+    return;
+  }
   if (offers.has("experiments") && path === "/v1/settings/experiments") return json({ enabled: false, total: 0 });
   if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
@@ -413,6 +453,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
+  if (offers.has("activity") && path === "/v1/activity")
+    return json({
+      worker: "w", position: 2, truncated: false,
+      rows: [{ kind: "terminal", title: "Worker build", status: "running",
+        slot: 0, changed: at, position: 2, fresh: true, stop: false }],
+    });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -425,18 +471,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...later(),
         },
       ],
-      ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
+      ...(offers.has("checks") ? { project_checks: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
+      ...(offers.has("activity") ? { activity: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -527,6 +577,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
       revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
         additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
+  }
+  if (path.startsWith("/v1/checks/") && offers.has("checks")) {
+    if (body !== "") {
+      assert.deepEqual(Object.keys(asked).sort(), ["check", "epoch", "operation"]);
+      assert.equal(asked["check"], "lint");
+      assert.equal(asked["epoch"], "test");
+      checks.push(asked);
+      return json({ status: "accepted", run: { runId: asked["operation"] } });
+    }
+    return json({
+      apiVersion: 1, epoch: "test", allowed: true, runnable: true,
+      declared: [{ id: "lint", format: "lines", timeoutSeconds: 10 }],
+      runs: checks.map((q) => ({
+        runId: q["operation"], check: "lint", state: "passed", startedAtMs: Date.now(),
+        finishedAtMs: Date.now(), exitCode: 0, diagnostics: [], outputTruncated: false, truncated: false,
+      })),
+    });
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
@@ -715,6 +782,29 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async extensionManagement(context, url, phone) {
+    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+    if (phone) {
+      await button("Open code").click();
+      await button("Git changes").click();
+      await page.getByText("fresh.txt").filter({ visible: true }).first().waitFor();
+      await button("More review actions").click();
+      await button("Open extensions").click();
+    } else {
+      await page.getByRole("button",{name:/Open the Desktop leader/}).click();
+      await page.keyboard.press("x");
+    }
+    await button("Manage extensions").click();
+    await button("Install").click();
+    await page.getByText("1.0.0 · active", {exact:true}).first().waitFor();
+    await button("Uninstall").click();
+    await page.getByText("Uninstall extension",{exact:true}).filter({visible:true}).first().waitFor();
+    await page.locator("button.MuiButton-contained").filter({hasText:"Uninstall",visible:true}).last().click();
+    await page.getByText("Extension uninstalled.",{exact:true}).first().waitFor();
+    assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
+    assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
+  },
   async emptyExperiments(context, url, phone) {
     const page = await opened(context, url, phone, ["experiments"]);
     await page.evaluate(() => {
@@ -961,6 +1051,18 @@ const cases: Readonly<
       }));
     },
   ])),
+  async automaticUpdates(context,url,phone){
+    const page=await opened(context,url,phone,["automatic_updates"]);
+    if(phone){
+      await settings(page,phone);
+      await page.getByRole("button",{name:"Expand session actions",exact:true}).click();
+      await page.getByRole("button",{name:"reload session from session settings"}).click();
+    }else await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
+    const box=page.getByRole("checkbox",{name:/Automatically load compatible Provider updates/});
+    await box.click();
+    await until("auto update saved",()=>box.isChecked());
+    assert.deepEqual(commands.filter(c=>record(c["automatic"])).map(c=>c["automatic"]),[{enabled:true,revision:0}]);
+  },
   async sessionUpdate(context,url,phone){
     const page=await opened(context,url,phone,["session_provider_update"]);
     if(phone) await settings(page,phone);
@@ -971,6 +1073,23 @@ const cases: Readonly<
     await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
     await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
     assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
+  },
+  async tierTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click();
+    await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
+    await until("preset policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
+  },
+  async memoryTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_memory"]);
+    await settings(page,phone);
+    const toggle=page.locator("[data-session-tools] input[aria-label='Memory tools']").filter({visible:true}).first();
+    await toggle.click({force:true});
+    await until("session policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{memory_tools:false}]);
   },
   async sessionTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools"]);
@@ -1715,7 +1834,32 @@ const cases: Readonly<
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
   },
-  // The calls of the session. They open here, a person cannot stop or clear one.
+  async callsReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    held = 2000;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const response = await page.evaluate(async () => {
+      const read = await fetch("/api/sessions/n-first/calls");
+      if (!read.ok) return read.status;
+      const body: unknown = await read.json();
+      return typeof body === "object" && body !== null && "calls" in body ? body.calls : null;
+    });
+    assert(!requests.includes("/v1/documents"), "unoffered document read during restore");
+    assert(Array.isArray(response), String(response));
+    assert.deepEqual(response.map((call: Json) => call["call_id"]).sort(), ["c-n-done", "c-n-open"]);
+  },
+  async combinedTasks(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
+    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
+    if (phone) await pause(500);
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    for (const title of ["Worker build", "Check n-open", "Check n-done"])
+      await panel.getByText(title).filter({ visible: true }).first().waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
+    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
+  },
   async calls(context, url, phone) {
     let page = await opened(context, url, phone);
     const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();
@@ -1778,6 +1922,34 @@ const cases: Readonly<
     await shown("review.ts").click();
     await shown("updated").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
+  },
+  async checks(context, url, phone) {
+    checks.length = 0;
+    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) {
+      await button("Worktree files").click();
+      await pause(700);
+      if (await button("Open file tree sidebar").isVisible()) await button("Open file tree sidebar").click();
+      await page.getByText("README.md", { exact: true }).filter({ visible: true }).last().click();
+      await page.getByRole("link", { name: "the code" }).first().click();
+    } else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+      await page.locator('[data-review-navigator-tab="files"]').filter({ visible: true }).first().click();
+      for (const name of ["src", "main.rs"])
+        await page.getByText(name, { exact: true }).filter({ visible: true }).first().click();
+      if (!await page.locator("[data-review-inspector]").first().isVisible()) await button(/Inspector/).click();
+    }
+    const action = page.locator('[data-review-check-action="lint"]').filter({ visible: true }).first();
+    await action.waitFor();
+    assert.equal(checks.length, 0);
+    await action.click();
+    await until("check submitted", () => checks.length === 1);
+    await page.getByText(/Checks · no findings in this file/).filter({ visible: true }).first().waitFor();
+    assert.equal(checks.length, 1);
+    if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
@@ -2360,6 +2532,7 @@ function start(offered: readonly string[]): void {
   rate = undefined;
   cutAt = undefined;
   offers = new Set(offered);
+  installedExtension = false;
   chosenModes.clear();
   titles.clear();
   trashed.clear();

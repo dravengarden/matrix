@@ -6,7 +6,10 @@ mod codec;
 mod connection;
 pub mod execution;
 pub mod extensions;
+mod memory;
+pub use memory::*;
 mod plugin;
+pub mod removal;
 mod runtime;
 mod usage;
 pub use codec::*;
@@ -61,6 +64,15 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    MemoryRelay {
+        request_id: String,
+        identity: MemoryIdentity,
+        request: MemoryRequest,
+    },
+    MemoryRelayReply {
+        request_id: String,
+        response: MemoryResponse,
+    },
     ManagedCallReply {
         request_id: String,
         response: serde_json::Value,
@@ -75,6 +87,10 @@ pub enum MachineCommand {
         pending: Box<execution::ColocatedPendingV1>,
         expected_cwd: String,
         allow_in_place: bool,
+    },
+    UninstallPluginStep {
+        request_id: String,
+        step: Box<removal::UninstallStep>,
     },
     InstallPluginStep {
         request_id: String,
@@ -140,6 +156,17 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    MemoryRelayRequest {
+        request_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_no: Option<u32>,
+        request: MemoryRequest,
+    },
+    MemoryRelayResponse {
+        request_id: String,
+        response: MemoryResponse,
+    },
     ManagedCall {
         request_id: String,
         grant: Grant,
@@ -195,6 +222,10 @@ pub enum MachineEvent {
     BackgroundCommandCapability {
         capability: BackgroundCapability,
         observed_at_ms: i64,
+    },
+    PluginUninstallStep {
+        request_id: String,
+        observation: Box<removal::StepObservation>,
     },
     PluginInstallationStep {
         request_id: String,
@@ -320,10 +351,31 @@ pub enum AdapterPayload {
     View(CheckoutView),
 }
 
-/// What the program of a file search shows besides names. It writes nothing.
+/// Only a declared id can be started. A renewal cannot create a run.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CheckAction {
+    List,
+    Start {
+        check: String,
+        operation: String,
+        epoch: String,
+    },
+    Renew {
+        operation: String,
+        ticket: String,
+    },
+}
+
+/// Operations on a prepared checkout. Only a check start runs project code.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckoutView {
+    Checks {
+        root: String,
+        session: String,
+        action: CheckAction,
+    },
     Tree {
         root: String,
         path: String,

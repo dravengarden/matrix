@@ -1,3 +1,6 @@
+import { ExtensionManagement } from "./extensionManagement.ts";
+const extensionManager = new ExtensionManagement();
+import { projectChecks } from "./checks.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -249,10 +252,21 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (record(choice) && choice["settings_extension_management"] === true) {
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    if (reply !== undefined) return reply;
+  }
   if (req.method === "GET")
     switch (path) {
-      case "/api/pinned-docs":
-        return documents(call, req);
+      case "/api/pinned-docs": {
+        // The shell requests pins while restoring its call feed, even if
+        // this service never offered documents.
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration || !active?.connected())
+          return no(away("new"));
+        return offered(choice, !migrating)["documents"] === true ? documents(call, req) : no(LATER, 409);
+      }
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -469,9 +483,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
-      // Restoring a fork can mount its history before the list. A failed
-      // first read leaves only the source link until the next navigation.
-      if (req.method === "GET" && decodeURIComponent(url.pathname).split("/")[4] === "lineage") {
+      const path = decodeURIComponent(url.pathname);
+      const called = callRead(path);
+      // Restore can mount history or poll the calls panel before the list arrives.
+      if (req.method === "GET" && (path.split("/")[4] === "lineage" || (called !== undefined && !active?.connected()))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
@@ -481,9 +496,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
+      if (read?.what === "checks") {
+        if (choice === undefined) await readChoice(req.signal);
+        return projectChecks(req, read.session, choice, call);
+      }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-      const called = callRead(decodeURIComponent(url.pathname));
       if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
@@ -524,7 +542,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixActivity: activity(call, (session) => active?.connected()?.hasWorker(session) === true) });
+Object.assign(globalThis, {
+  matrixActivity: activity(call, (session) => active?.connected()?.hasWorker(session) === true,
+    (session, worker) => active?.connected()?.children.assignments(session, worker)),
+});
 Object.assign(globalThis, { matrixSide: side(call, (session) => active?.connected()?.isCodex(session) === true) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 

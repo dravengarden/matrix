@@ -47,6 +47,7 @@ pub(crate) struct Offers {
     pub changes: BTreeSet<String>,
     pub pulls: BTreeSet<String>,
     pub extensions: BTreeSet<String>,
+    pub project_checks: BTreeSet<String>,
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
     pub selection: BTreeSet<String>,
@@ -328,6 +329,9 @@ impl Joined {
     /// Only marks this worker. The dispatcher ends it the way it ends one that
     /// was idle for long enough, so the next prompt starts it again.
     pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        if let Some(policy) = &q.automatic {
+            return self.set_auto(caller, q, policy);
+        }
         if let Some(wish) = &q.update {
             return self.request_update(caller, q, wish);
         }
@@ -501,9 +505,108 @@ impl Joined {
     }
 }
 
+impl Joined {
+    /// A worker replacement, hold or end invalidates the permission to continue.
+    pub(crate) fn check_worker(&self, who: &Caller, s: &str) -> Result<Option<String>> {
+        let Caller::Person { subject } = who else {
+            return Ok(None);
+        };
+        let reg = self.registration(s)?;
+        if reg.owner != Principal::Person(subject.clone()) {
+            return Ok(None);
+        }
+        let lane = self.reader(&reg);
+        lane.check_provider(&reg)?;
+        if lane.db.needs_review()
+            || !lane.owns(s)?
+            || !matches!((lane.gate)(s), StartGate::Open)
+            || lane.login_block(s, &reg)?.is_some()
+            || lane.blocked(s)?
+            || lane.pending_end(s)?.is_some()
+        {
+            return Ok(None);
+        }
+        lane.db.read_with(|tx| {
+            if trashed(tx, s)?.is_some() || resting(tx, s)? {
+                return Ok(None);
+            }
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            if v.exited
+                || v.unreachable
+                || v.crashed
+                || v.worker_fault
+                || v.held
+                || v.uncertain_effect
+                || v.missing_conversation()
+                || v.binding.account != lane.scope
+            {
+                return Ok(None);
+            }
+            let Some(policy) = super::check_policy::grant(tx, s, reg.project())? else {
+                return Ok(None);
+            };
+            Ok(v.binding
+                .worker
+                .map(|w| format!("{}:{w}:{policy}", v.binding.epoch)))
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::Place;
+
+    #[test]
+    fn worktrees_exclude_another_person_on_the_same_machine_and_source() -> anyhow::Result<()> {
+        use super::{Caller, Joined, Journal, Principal, Registration};
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        let project = super::project::Project {
+            name: "demo".into(),
+            machine: "fixture".into(),
+            source_path: "/source".into(),
+        };
+        let mut service = Joined::new(db.clone(), Default::default(), "fixture".into())
+            .with_projects(&[project], "fixture");
+        db.write_with(|tx| {
+            for (id, person) in [("n-a", "one"), ("n-b", "two"), ("n-c", "one")] {
+                let reg = Registration {
+                    owner: Principal::Person(person.into()),
+                    scope: Some("project/fixture/demo".into()),
+                    provider: "fixture".into(),
+                    digest: "digest".into(),
+                    creation: "setup".into(),
+                    idle_restart: false,
+                };
+                tx.execute(
+                    "INSERT INTO service_sessions(session,registration) VALUES(?,?)",
+                    (id, serde_json::to_vec(&reg)?),
+                )?;
+                service.pin_project(tx, id, &reg)?;
+                tx.execute(
+                    "UPDATE service_projects SET cwd=? WHERE session=?",
+                    (format!("/trees/{id}"), id),
+                )?;
+            }
+            Ok(())
+        })?;
+        service.offers.worktrees.insert("fixture".into());
+        let paths = |person: &str, session: &str| {
+            let caller = Caller::Person {
+                subject: person.into(),
+            };
+            let place = service
+                .place(caller.clone(), session, |offers| &offers.worktrees)?
+                .unwrap();
+            service.worktrees(&caller, session, &place)
+        };
+        assert_eq!(paths("one", "n-c")?, ["/trees/n-c", "/trees/n-a"]);
+        assert_eq!(paths("two", "n-b")?, ["/trees/n-b"]);
+        Ok(())
+    }
 
     #[test]
     fn names_the_part_of_the_repository_a_checkout_is() {

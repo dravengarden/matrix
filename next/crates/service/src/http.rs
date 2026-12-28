@@ -164,6 +164,12 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("memory_notice") {
+            row.memory_notice = None;
+        }
+        if !reads("automatic") {
+            row.automatic = None;
+        }
         if !reads("update") {
             row.update = None;
         }
@@ -227,6 +233,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         {
             steer.target = None;
             steer.checkpoint = None;
+        }
+        if !reads("agent") {
+            row.agent = None;
         }
         if !reads("forked") {
             row.forked = None;

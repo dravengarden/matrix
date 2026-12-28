@@ -365,3 +365,22 @@ and workspace list together. Preserve state and the enrollment receipt.
 Run `python3 next/install/machine-test.py` for export checks. The isolated
 `import ./next/install/machine-guest.nix { inherit pkgs; }` test exercises
 the packaged unit with a fake resident across a kill and guest reboot.
+
+### Review project checks
+
+The empty-by-default `project_checks` list names Machines with the packaged
+checkout reader and sandbox. As on the old page, the inherited Project language
+servers directory default controls project code. An explicit off denies it.
+A folder revision change ends outstanding authorizations. The launcher supplies the local broker path to identify the
+session worker's cgroup. The reader accepts check messages only from its parent
+resident. The service admits only the signed-in owner of an active session.
+
+A check receives its writable checkout at `/work`, read-only system tools and
+store, private temporary files, a clean environment and no external network.
+Each check runs under `matrixchecks.slice`, with 128 tasks, 1 GiB of memory,
+two CPUs, up to 30 minutes and 8 MiB of output per stream. At most four checks
+run per Machine and one per session. A worker exit closes the authorization
+pipe. Lost service renewals expire within four seconds of the last renewal.
+A check can change project files before it fails or stops. Inspect those files
+before requesting a new run. Receipts and diagnostics live in the reader
+process. A restart invalidates old requests and never replays them.

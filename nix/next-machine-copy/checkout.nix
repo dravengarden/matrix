@@ -23,7 +23,15 @@ let
     '';
   });
 in pkgs.writeShellScript "checkout-git" ''
-  exec ${pkgs.coreutils}/bin/timeout --kill-after=1s 24s \
+  # git_transport puts -C and the repository before the subcommand.
+  op=$1
+  if [[ $op == -C ]]; then op=$3; fi
+  case "$op" in
+    fetch|ls-remote) limit=45s ;;
+    *) limit=24s ;;
+  esac
+  status=0
+  ${pkgs.coreutils}/bin/timeout --kill-after=1s "$limit" \
     ${pkgs.coreutils}/bin/env -i PATH=${pkgs.lib.makeBinPath [ git pkgs.openssh ]} \
       HOME="$HOME" SSH_AUTH_SOCK="''${SSH_AUTH_SOCK-}" \
       ''${GIT_INDEX_FILE:+GIT_INDEX_FILE="$GIT_INDEX_FILE"} \
@@ -31,5 +39,10 @@ in pkgs.writeShellScript "checkout-git" ''
       GIT_ALLOW_PROTOCOL=ssh:https GIT_TERMINAL_PROMPT=0 GIT_NO_LAZY_FETCH=1 \
       GIT_NO_REPLACE_OBJECTS=1 \
       ${git}/bin/git --no-pager -c core.hooksPath=/dev/null -c core.fsmonitor=false \
-        -c maintenance.auto=false -c gc.auto=0 "$@"
+        -c maintenance.auto=false -c gc.auto=0 "$@" || status=$?
+  if [[ $status == 124 || $status == 137 ]]; then
+    # The transport recognises this prefix and retries within its 60s budget.
+    echo "git timed out in $op after $limit" >&2
+  fi
+  exit "$status"
 ''

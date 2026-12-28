@@ -429,3 +429,6 @@ async fn timer_follows_a_move_but_stale_cancellation_cannot_change_it() -> Resul
     assert_eq!(drafts(&l).await?, json!([]));
     l.host.stop().await
 }
+
+#[path = "draft_guards.rs"]
+mod guards;

@@ -53,6 +53,7 @@ const SILENCE: Duration = Duration::from_secs(30);
 // accept a command before the first byte leaves. The rest of a short leased
 // frame leaves only under the same lease, see wire.rs.
 mod floor;
+mod memory;
 mod wire;
 struct Controls {
     floor: floor::Floor,
@@ -105,11 +106,13 @@ impl account_authority::Stream for Controls {
     }
 }
 
+pub(super) mod extensions;
 mod search;
 mod workspace;
 pub(super) use search::Refusal;
 
 struct Presence {
+    extensions: extensions::Inventory,
     version: Option<String>,
     maximum: Option<u32>,
     connected_since: u64,
@@ -126,6 +129,8 @@ struct Peer {
     presence: Mutex<Presence>,
 }
 pub(super) struct Machines {
+    memory: Arc<memory::Relay>,
+    memory_home: Option<String>,
     peers: BTreeMap<String, Arc<Peer>>,
     keys: Keys,
     db: Journal,
@@ -152,6 +157,7 @@ impl Machines {
                         link: Link::new(id.clone(), adapter, keys.clone()),
                         routes,
                         presence: Mutex::new(Presence {
+                            extensions: Default::default(),
                             version: None,
                             maximum: None,
                             connected_since: 0,
@@ -166,6 +172,8 @@ impl Machines {
             })
             .collect();
         Ok(Arc::new(Self {
+            memory: Arc::default(),
+            memory_home: cfg.memory_home.clone().filter(|_| cfg.session_memory),
             peers,
             keys,
             db,
@@ -311,12 +319,23 @@ impl Machines {
                 .map_err(|_| anyhow::anyhow!("proof refused"))?;
             for route in &peer.routes {
                 route.workspaces(&hello.workspaces);
+                if let Some(m) = route.memory_service().and_then(|s| s.memory.as_ref()) {
+                    m.installed.store(
+                        hello.plugins.iter().any(|p| {
+                            p.plugin_id == "zion"
+                                && p.plugin_kind == machine_wire::PluginKind::MemoryBackend
+                                && p.state == machine_wire::PluginInstallationState::Active
+                        }),
+                        std::sync::atomic::Ordering::Relaxed,
+                    );
+                }
             }
             for login in peer.routes.iter().filter_map(Route::login) {
                 login.disconnected();
                 login.inventory(&hello.plugins);
                 login.recipient(hello.encryption_public_key.as_deref());
             }
+            state.extensions = extensions::Inventory::from_hello(&hello);
             state.preparing.clear();
             state.searches.disconnected();
             state.version = Some(hello.host_build).filter(|v| {
@@ -351,13 +370,18 @@ impl Machines {
                             let floor=text.starts_with(machine_link::FLOOR_PREFIX);
                             let peer=session.peer.clone();
                             let id=session.id;
+                            let relay=self.memory.clone();let home=self.memory_home.as_ref().and_then(|m|self.peers.get(m).cloned());
                             spawn_blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
                                 if floor {for route in &peer.routes {route.wake();}return Ok(())}
                                 let decoded=machine_wire::decode(&text);
+                                if let Ok(MachineFrame::Event{event:event @ (machine_wire::MachineEvent::MemoryRelayRequest{..}|machine_wire::MachineEvent::MemoryRelayResponse{..})})=decoded {
+                                    drop(state);relay.event(home,peer,id,event); return Ok(())
+                                }
                                 if let Ok(MachineFrame::Event{event})=&decoded {
+                                    if state.extensions.receive(event) {return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();

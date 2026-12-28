@@ -4,6 +4,18 @@ pub(crate) mod selection;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
+/// Only a policy refusal inside the admission transaction produces this
+/// error. The caller rechecks the receipt before propagating it.
+#[derive(Debug)]
+pub(crate) struct ToolLimit(pub(super) &'static str);
+
+impl std::fmt::Display for ToolLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.0)
+    }
+}
+impl std::error::Error for ToolLimit {}
+
 #[derive(Clone, Copy, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Limits {
@@ -58,6 +70,8 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    pub(super) review: Option<route_review::Selection>,
+    pub(super) preset: Option<call_presets::Preset>,
     defaults: Option<(String, String, String)>,
     caller: String,
     operation: String,
@@ -67,11 +81,30 @@ pub(super) struct Record {
     title: Option<String>,
     limits: Limits,
     fence: Fence,
-    hosted: bool,
+    authority: Authority,
     source: (String, Fence),
     cancel: Option<String>,
     selected: Option<selection::Plan>,
 }
+#[derive(Clone)]
+enum Authority {
+    Agent { hosted: bool },
+    PersonStop(Principal),
+}
+
+impl Authority {
+    fn check(&self, tx: &Transaction<'_>, parent: &str) -> Result<()> {
+        match self {
+            Self::Agent { hosted } => live(tx, parent, *hosted),
+            Self::PersonStop(person) => {
+                let reg = Joined::registration_in(tx, parent)?.context("unknown parent")?;
+                ensure!(person.signed_in() && reg.owner == *person, "not the owner");
+                Ok(())
+            }
+        }
+    }
+}
+
 impl Record {
     pub(super) fn save(
         &self,
@@ -82,7 +115,7 @@ impl Record {
         create: bool,
     ) -> Result<()> {
         let caller = &self.caller;
-        live(tx, caller, self.hosted)?;
+        self.authority.check(tx, caller)?;
         ensure!(
             self.source.1 == Fence::read(tx, &self.source.0)?,
             "caller changed"
@@ -95,10 +128,19 @@ impl Record {
         }
         ensure!(
             self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
-            "session tools require owner defaults"
+            ToolLimit("session tools require owner defaults")
         );
+        if let Some(r) = &self.review {
+            r.check(tx)?;
+        }
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
+            if create {
+                ensure!(
+                    self.preset == call_presets::read(tx, caller, target)?,
+                    "call preset changed"
+                );
+            }
         }
         ensure!(self.fence == Fence::read(tx, scope)?, "account changed");
         ensure!(
@@ -115,12 +157,12 @@ impl Record {
         let count = |sql: &str| tx.query_row(sql, [caller], |r| r.get::<_, u32>(0));
         ensure!(
             count("SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'")? < l.open,
-            "open call limit"
+            ToolLimit("open call limit")
         );
         if create {
             ensure!(
                 count("SELECT count(DISTINCT child) FROM agent_calls WHERE caller=?")? < l.children,
-                "child limit"
+                ToolLimit("child limit")
             );
         } else {
             let last:String=tx.query_row("SELECT state FROM agent_calls WHERE caller=? AND child=? AND account=? ORDER BY rowid DESC LIMIT 1",(caller,child,scope),|r|r.get(0))?;
@@ -136,7 +178,7 @@ impl Record {
                 (caller, after),
                 |r| r.get::<_, u32>(0)
             )? < l.hourly,
-            "hourly call limit"
+            ToolLimit("hourly call limit")
         );
         ensure!(
             tx.query_row(
@@ -144,7 +186,7 @@ impl Record {
                 [after],
                 |r| r.get::<_, u32>(0)
             )? < l.total_hourly,
-            "service call limit"
+            ToolLimit("service call limit")
         );
         ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM agent_calls WHERE account=? AND text_digest=? AND state='open')",(scope,&self.text_digest),|r|r.get::<_,bool>(0))?,"same request still open");
         let id = call_id(caller, &self.operation)?;
@@ -353,6 +395,50 @@ async fn invoke_with(
     let Caller::AgentSession { session: parent } = caller else {
         bail!("session required")
     };
+    invoke_as(
+        root,
+        (Principal::Agent(parent.clone()), parent),
+        action,
+        args,
+        operation,
+        limits,
+        selected,
+    )
+    .await
+}
+
+/// The person's right to stop this call survives sleep or exit of its parent.
+/// Keep the same receipt and exact child prompt as an agent cancellation.
+pub(crate) async fn person_stop(
+    root: &Joined,
+    who: Caller,
+    q: PersonStop,
+    limits: Limits,
+) -> Result<Value> {
+    let Caller::Person { subject } = who else {
+        bail!("person required")
+    };
+    invoke_as(
+        root,
+        (Principal::Person(subject), q.session),
+        "calls.cancel",
+        json!({"call": q.call}),
+        Some(q.operation),
+        limits,
+        None,
+    )
+    .await
+}
+
+async fn invoke_as(
+    root: &Joined,
+    (by, parent): (Principal, String),
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+    selected: Option<selection::Plan>,
+) -> Result<Value> {
     ensure!(
         parent.starts_with("n-")
             && crate::id("session", &parent).is_ok()
@@ -368,9 +454,14 @@ async fn invoke_with(
         root.db.read_with(|tx| Fence::read(tx, &source.scope))?,
     );
     allowed(source, &parent)?;
-    root.db
-        .read_with(|tx| live(tx, &parent, source.recovered.is_some()))?;
-    let by = Principal::Agent(parent.clone());
+    let authority = match &by {
+        Principal::Agent(session) if session == &parent => Authority::Agent {
+            hosted: source.recovered.is_some(),
+        },
+        Principal::Person(_) if action == "calls.cancel" => Authority::PersonStop(by.clone()),
+        _ => bail!("invalid call authority"),
+    };
+    root.db.read_with(|tx| authority.check(tx, &parent))?;
     let get = |id: &str| lookup(root, &parent, id)?.context("unknown call");
     match action {
         "calls.list" => {
@@ -411,6 +502,7 @@ async fn invoke_with(
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);
     }
+    let mut review = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
             let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
@@ -427,7 +519,8 @@ async fn invoke_with(
             )
         }
         "calls.start" => {
-            let q: CallStart = serde_json::from_value(args)?;
+            let mut q: CallStart = serde_json::from_value(args)?;
+            review = route_review::select(root, &reg, &mut q)?;
             let (purpose, mut text) = instruction(&q, reg.project())?;
             if let Some(plan) = &selected {
                 text = plan.prompt(&q.text)?;
@@ -440,6 +533,7 @@ async fn invoke_with(
             );
             let req = Request::Create(Create {
                 sources: None,
+                agent: None,
                 tag: CreateTag::Create,
                 operation: id.clone(),
                 session: child,
@@ -514,7 +608,19 @@ async fn invoke_with(
     } else {
         false
     };
+    let preset = if let Request::Create(c) = &request {
+        root.db
+            .read_with(|tx| call_presets::read(tx, &parent, &c.provider))?
+    } else {
+        None
+    };
+    ensure!(
+        preset.is_none() || root.session_tiers,
+        "session tier unavailable"
+    );
     let record = Record {
+        review,
+        preset,
         defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
             let Principal::Person(owner) = &reg.owner else {
                 bail!("person required")
@@ -528,7 +634,7 @@ async fn invoke_with(
             None
         },
         selected,
-        hosted: source.recovered.is_some(),
+        authority,
         source: source_fence,
         cancel,
         caller: parent.clone(),
