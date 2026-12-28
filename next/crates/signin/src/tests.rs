@@ -1428,3 +1428,21 @@ async fn only_the_recent_browser_can_widen_an_edit() {
         })
         .unwrap();
 }
+
+#[tokio::test]
+async fn extension_proof_is_the_same_recent_browser_as_global_logout() {
+    let w = World::new();
+    let cookie = w.sign_in().await;
+    let ask = || Ask::default().session(&cookie).origin(ORIGIN).headers();
+    assert_eq!(w.signin.recent_browser(&ask()), Ok(w.issuer.now() + 300));
+    assert_eq!(
+        w.signin
+            .recent_browser(&Ask::default().session(&cookie).headers()),
+        Err(StatusCode::FORBIDDEN)
+    );
+    w.pass(300);
+    assert_eq!(
+        w.signin.recent_browser(&ask()),
+        Err(StatusCode::PRECONDITION_REQUIRED)
+    );
+}

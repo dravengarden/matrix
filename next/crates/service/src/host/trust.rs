@@ -41,7 +41,7 @@ pub(super) fn digest(token: &str) -> String {
     format!("{:x}", Sha256::digest(token.as_bytes()))
 }
 
-fn signing_key(key: &str) -> Result<Vec<u8>> {
+pub(super) fn signing_key(key: &str) -> Result<Vec<u8>> {
     let blob = STANDARD.decode(
         key.strip_prefix("ssh-ed25519 ")
             .context("expected SSH public key")?,

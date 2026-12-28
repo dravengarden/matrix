@@ -7,6 +7,7 @@ mod connection;
 pub mod execution;
 pub mod extensions;
 mod plugin;
+pub mod removal;
 mod runtime;
 mod usage;
 pub use codec::*;
@@ -75,6 +76,10 @@ pub enum MachineCommand {
         pending: Box<execution::ColocatedPendingV1>,
         expected_cwd: String,
         allow_in_place: bool,
+    },
+    UninstallPluginStep {
+        request_id: String,
+        step: Box<removal::UninstallStep>,
     },
     InstallPluginStep {
         request_id: String,
@@ -195,6 +200,10 @@ pub enum MachineEvent {
     BackgroundCommandCapability {
         capability: BackgroundCapability,
         observed_at_ms: i64,
+    },
+    PluginUninstallStep {
+        request_id: String,
+        observation: Box<removal::StepObservation>,
     },
     PluginInstallationStep {
         request_id: String,

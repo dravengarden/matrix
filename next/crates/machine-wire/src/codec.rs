@@ -405,7 +405,10 @@ impl MachineEvent {
     pub fn private_reply(&self) -> bool {
         matches!(
             self,
-            Self::ManagedCall { .. }
+            Self::PluginUninstallStep { .. }
+                | Self::PluginInstallationStep { .. }
+                | Self::PluginInstallationTarget { .. }
+                | Self::ManagedCall { .. }
                 | Self::AdapterResponse { .. }
                 | Self::NativeLogoutObserved { .. }
                 | Self::NativeProfileCompleted { .. }

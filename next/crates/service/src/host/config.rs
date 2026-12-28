@@ -15,6 +15,8 @@ use std::{
 pub struct Config {
     pub(super) link: Option<crate::generated::LinkBounds>,
     #[serde(default)]
+    pub(super) extension_catalog: Vec<super::extension::Pin>,
+    #[serde(default)]
     pub(super) uploads: bool,
     #[serde(default)]
     pub(super) pi_openai: bool,
