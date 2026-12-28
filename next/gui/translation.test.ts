@@ -46,3 +46,32 @@ test("the reader cannot redirect credentials, select a different account or wide
   expect(await translationRequest(req, path, {}, call, {})).toBeUndefined();
   expect((await translationRequest(req, path, on, call, {}))?.status).toBe(422);
 });
+
+test("enabling translation reports the missing confirmation without retrying", async () => {
+  const path = "/api/preferences";
+  const req = new Request("https://example.test" + path, {
+    method: "PUT",
+    headers: { "x-cowboy-dataset": view.dataset },
+    body: JSON.stringify({
+      changes: { enabled: true },
+      scope: "doc_translation",
+      operation: "one",
+      expected_revision: 0,
+    }),
+  });
+  let writes = 0;
+  const response = await translationRequest(
+    req,
+    path,
+    { settings_translation: true },
+    async (_, init) => {
+      if (init.method !== "PUT") return Response.json(view);
+      writes++;
+      return Response.json(view, { status: 428 });
+    },
+    {},
+  );
+  expect(response?.status).toBe(428);
+  expect(await response?.json()).toEqual({ error: { code: "step_up_required" } });
+  expect(writes).toBe(1);
+});

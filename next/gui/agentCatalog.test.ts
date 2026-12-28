@@ -68,3 +68,19 @@ test("one revision-bound save, no writes for unsupported features", async () => 
     { agent: "codex", customized: true, settings: edited },
   ]);
 });
+
+test("a fixed Agent rejects edits locally and leaves placement to the form", async () => {
+  const send = async () => {
+    throw new Error("unexpected call");
+  };
+  const ask = (path: string) =>
+    agentRequest(
+      new Request("https://example.test" + path, { method: "POST" }),
+      path,
+      sample,
+      send,
+      send,
+    );
+  expect((await ask("/api/agents/service%3Acodex%3Aa/archive"))?.status).toBe(409);
+  expect(await ask("/api/agents/placement")).toBeUndefined();
+});

@@ -57,7 +57,7 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                 let Caller::Person { subject } = caller else {
                     return Err(Code::FORBIDDEN);
                 };
-                let allowed = |name: &str| {
+                let allowed = move |name: &str| {
                     PROVIDERS
                         .into_iter()
                         .zip(s.providers)
@@ -72,7 +72,8 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     return Err(Code::UNPROCESSABLE_ENTITY);
                 }
                 tokio::task::spawn_blocking(move || {
-                    db.write_with(|tx| agent_defaults::change(tx, &subject, row, s.open))
+                    let offered: Vec<_> = PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
+                    db.write_with(|tx| agent_defaults::change(tx, &subject, row, s.open, &offered))
                 })
                 .await
                 .ok()

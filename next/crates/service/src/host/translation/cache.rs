@@ -124,6 +124,14 @@ pub(super) fn edit(
         if q.expected_revision != before.revision || before.revision >= 100000 {
             return Ok((Code::CONFLICT, before));
         }
+        // Match portable::narrowing under the revision lock. Until a
+        // confirmed preference operation is available, allow disabling
+        // an existing route but never enabling or changing one.
+        let mut permitted = before.values.clone();
+        permitted.enabled &= q.values.enabled;
+        if permitted != q.values {
+            return Ok((Code::PRECONDITION_REQUIRED, before));
+        }
         tx.execute("INSERT INTO reader_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,prefs=excluded.prefs",(&q.dataset,before.revision+1,serde_json::to_vec(&q.values)?))?;
         tx.execute(
             "INSERT INTO reader_receipts VALUES(?,?,?)",

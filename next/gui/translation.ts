@@ -142,6 +142,8 @@ export async function translationRequest(
     });
     if (edit instanceof Refusal) return unavailable();
     const reply = await send(page, edit, "PUT");
+    if (reply.status === 428)
+      return Response.json({ error: { code: "step_up_required" } }, { status: 428 });
     if (!reply.ok && reply.status !== 409) return reply.status === 422 ? unavailable() : invalid();
     const result = decodeReaderView(await reply.json().catch(() => undefined));
     if (result instanceof Refusal) return invalid();

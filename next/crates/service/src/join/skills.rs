@@ -206,6 +206,9 @@ pub(crate) fn write(
     if rev >= 100000 {
         return Ok(Some("preference_limit"));
     }
+    // Same narrowing rule as the portable owner document. A signed-in
+    // person alone cannot confirm a change to review or routing authority.
+    let mut permitted = c.clone();
     match (q.changes.review, q.changes.delegation) {
         (Some(r), None) => c.review = r,
         (None, Some(d)) => c.delegation = d,
@@ -213,6 +216,18 @@ pub(crate) fn write(
     }
     if !valid(&c) {
         return Ok(Some("invalid_skill_config"));
+    }
+    permitted.review.rounds.high_max = permitted
+        .review
+        .rounds
+        .high_max
+        .min(c.review.rounds.high_max);
+    permitted.delegation.default_max_parallel = permitted
+        .delegation
+        .default_max_parallel
+        .min(c.delegation.default_max_parallel);
+    if permitted != c {
+        return Ok(Some("step_up_required"));
     }
     tx.execute("INSERT INTO service_skill_config VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,configs=excluded.configs",(owner,rev+1,serde_json::to_vec(&c)?))?;
     tx.execute(
@@ -298,7 +313,22 @@ mod tests {
         q.operation = "next".into();
         assert_eq!(write(&tx, "owner", q.clone())?, Some("revision_conflict"));
         q.expected_revision = 1;
-        assert_eq!(write(&tx, "owner", q)?, Some("invalid_skill_config"));
+        assert_eq!(
+            write(&tx, "owner", q.clone())?,
+            Some("invalid_skill_config")
+        );
+        q.changes.review = Some(snapshot(&tx, "owner")?.configs.review);
+        q.changes.review.as_mut().unwrap().rounds.high_max = 3;
+        assert_eq!(write(&tx, "owner", q.clone())?, Some("step_up_required"));
+        q.changes.review = None;
+        let mut d = snapshot(&tx, "owner")?.configs.delegation;
+        d.default_max_parallel = 2;
+        q.changes.delegation = Some(d);
+        assert_eq!(write(&tx, "owner", q.clone())?, None);
+        q.operation = "increase".into();
+        q.expected_revision = 2;
+        q.changes.delegation.as_mut().unwrap().default_max_parallel = 3;
+        assert_eq!(write(&tx, "owner", q)?, Some("step_up_required"));
         assert_eq!(snapshot(&tx, "owner")?.configs.review.rounds.high_max, 2);
         Ok(())
     }

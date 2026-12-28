@@ -376,3 +376,39 @@ async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
     );
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, _, cfg, key, enc, start) = setup(root.path(), "tasks").await?;
+    drop(ws);
+    host.stop().await?;
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx| {
+        let denied = json!({"provider":"codex","revision":1,"settings":{
+            "enabled":false,"targets":["codex"],"preferred":"auto","concurrent":1,"per_turn":4
+        }});
+        assert_eq!(
+            tx.execute(
+                "INSERT INTO service_agent_defaults
+            SELECT json_extract(CAST(registration AS TEXT),'$.owner.Person'),'codex',?
+            FROM service_sessions WHERE session='n-a'",
+                [serde_json::to_vec(&denied)?]
+            )?,
+            1
+        );
+        Ok(())
+    })?;
+    drop(db);
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    let g = grant(&mut ws).await?;
+    let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(reply["state"], "error", "{reply}");
+    let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+    assert_eq!(list["value"]["calls"], json!([]), "{list}");
+    host.stop().await
+}

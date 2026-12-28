@@ -206,7 +206,11 @@ impl Local {
             );
         }
         if v.daily_tokens_used >= v.daily_token_budget {
-            return degraded(out, "daily_budget", "Daily translation budget reached.");
+            return degraded(
+                out,
+                "daily_budget_exceeded",
+                "Daily translation budget reached.",
+            );
         }
         let started = day();
         self.db
@@ -383,14 +387,28 @@ mod tests {
             change("other", edit.clone()).await.unwrap().0,
             Code::UNPROCESSABLE_ENTITY
         );
-        assert_eq!(change("owner", edit.clone()).await.unwrap().2.0.revision, 1);
-        assert_eq!(change("owner", edit.clone()).await.unwrap().2.0.revision, 1);
+        assert_eq!(
+            change("owner", edit.clone()).await.unwrap().0,
+            Code::PRECONDITION_REQUIRED
+        );
+        let mut narrowing = edit.clone();
+        narrowing.values.enabled = false;
+        assert_eq!(
+            change("owner", narrowing.clone())
+                .await
+                .unwrap()
+                .2
+                .0
+                .revision,
+            1
+        );
+        assert_eq!(change("owner", narrowing).await.unwrap().2.0.revision, 1);
         assert_eq!(
             change(
                 "owner",
                 ReaderWrite {
                     operation: "different".into(),
-                    ..edit
+                    ..edit.clone()
                 }
             )
             .await
@@ -398,6 +416,17 @@ mod tests {
             .0,
             Code::CONFLICT
         );
+        // Isolated fixture for a pre-existing enabled owner document.
+        local.db.write_with(|tx| {
+            assert_eq!(
+                tx.execute(
+                    "UPDATE reader_settings SET prefs=? WHERE owner=?",
+                    (serde_json::to_vec(&edit.values)?, &edit.dataset)
+                )?,
+                1
+            );
+            Ok(())
+        })?;
         assert!(call(true).await.unwrap().2.0.results.is_empty());
         assert_eq!(
             call(false).await.unwrap().2.0.degraded_reason.as_deref(),
@@ -432,6 +461,95 @@ mod tests {
         );
         Ok(())
     }
+    #[tokio::test]
+    async fn enabled_document_uses_one_private_flight_and_can_be_disabled() -> Result<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_root, local) = setup()?;
+        let mut view = local
+            .db
+            .read_with(|tx| cache::view(tx, &local.settings, "owner"))?;
+        view.values.enabled = true;
+        local.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO reader_settings VALUES(?,1,?)",
+                (&view.dataset, serde_json::to_vec(&view.values)?),
+            )?;
+            Ok(())
+        })?;
+        let listener = tokio::net::UnixListener::bind(&local.settings.socket)?;
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await?;
+            let mut data = [0; 8192];
+            let mut n = 0;
+            loop {
+                let read = stream.read(&mut data[n..]).await?;
+                ensure!(read > 0, "missing request");
+                n += read;
+                if let Some(i) = data[..n].windows(4).position(|w| w == b"\r\n\r\n")
+                    && let Ok(v) = serde_json::from_slice::<Value>(&data[i + 4..n])
+                {
+                    let headers = std::str::from_utf8(&data[..i])?.to_lowercase();
+                    assert!(headers.starts_with("post /v1/chat/completions "));
+                    assert!(!headers.contains("authorization:"));
+                    assert_eq!(v["model"], "fixture");
+                    break;
+                }
+            }
+            let content =
+                json!({"translations":[{"id":"b1","translated_md":"示例 MUST `example`"}]});
+            let body=json!({"usage":{"total_tokens":100},"choices":[{"message":{"content":content.to_string()}}]}).to_string();
+            stream
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                        body.len(),
+                        body
+                    )
+                    .as_bytes(),
+                )
+                .await?;
+            Ok::<_, anyhow::Error>(())
+        });
+        let read = || {
+            local.clone().blocks(
+                "owner".into(),
+                Documents {
+                    target_lang: "zh-CN".into(),
+                    blocks: vec![block()],
+                },
+                false,
+            )
+        };
+        let (first, second) = tokio::join!(read(), read());
+        server.await??;
+        let data = first.unwrap().2.0;
+        assert_eq!(data.results[0].status, "verified");
+        assert_eq!(second.unwrap().2.0, data);
+        let edit = ReaderWrite {
+            dataset: view.dataset,
+            operation: "off".into(),
+            expected_revision: 1,
+            values: Reader {
+                enabled: false,
+                ..view.values
+            },
+        };
+        let after = local
+            .clone()
+            .page("owner".into(), Some(edit), None)
+            .await
+            .unwrap()
+            .2
+            .0;
+        assert_eq!(after.daily_tokens_used, 100);
+        assert!(!after.values.enabled);
+        assert_eq!(
+            read().await.unwrap().2.0.degraded_reason.as_deref(),
+            Some("disabled")
+        );
+        Ok(())
+    }
+
     #[test]
     fn protected_fragments_and_private_cache_keys() -> Result<()> {
         let (_root, local) = setup()?;
