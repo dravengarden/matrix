@@ -136,7 +136,9 @@ pub(super) fn check(
     let good = match name {
         "calls.start" => {
             let q = CallStart::deserialize(args).map_err(|_| "invalid_argument")?;
-            if !matches!(q.provider.as_str(), "codex" | "antigravity") {
+            if !matches!(q.provider.as_str(), "codex" | "antigravity")
+                && !(q.provider == "auto" && q.purpose == CallPurpose::Review)
+            {
                 return Err("provider_refused");
             }
             match q.purpose {
@@ -215,6 +217,11 @@ async fn handle(
                 {
                     return ok(json!(format!(
                         "{HELP} Preferred provider when unspecified: {provider}."
+                    )));
+                }
+                if root.review_routing {
+                    return ok(json!(format!(
+                        "{HELP} Reviews may choose provider auto, risk routine or high (reason required for high), and the preset selected by the owner."
                     )));
                 }
                 ok(json!(HELP))

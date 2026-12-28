@@ -1,7 +1,49 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_RunningTag, decodeRunningTag, type T_Approval, decodeApproval, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_Waiting, decodeWaiting, type T_Delivered, decodeDelivered, type T_Kept, decodeKept, type T_Sending, decodeSending, type T_Unknown, decodeUnknown, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_Id, decodeId, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Detail, decodeDetail, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand, type T_AnswerInput, decodeAnswerInput } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, newer, type T_KeptTag, decodeKeptTag, type T_Detail, decodeDetail, type T_Id, decodeId, type T_Approval, decodeApproval, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_Waiting, decodeWaiting, type T_Delivered, decodeDelivered, type T_Unknown, decodeUnknown, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand, type T_AnswerInput, decodeAnswerInput } from "./contract.part3.generated.ts";
 
+
+export type T_Kept = { readonly tag: T_KeptTag; readonly reason: T_Detail };
+
+export function decodeKept(raw: unknown): T_Kept | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "reason"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeKeptTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeDetail(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { tag: v_tag, reason: v_reason };
+}
+
+export type T_SendingTag = "sending";
+
+export function decodeSendingTag(raw: unknown): T_SendingTag | Refusal {
+  return raw === "sending" ? raw : refusal;
+}
+
+export type T_Sending = { readonly tag: T_SendingTag; readonly attempt_id: T_Id };
+
+export function decodeSending(raw: unknown): T_Sending | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "attempt_id"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeSendingTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "attempt_id")) return new Refusal("attempt_id", "required");
+  const v_attempt_id = decodeId(raw["attempt_id"]);
+  if (v_attempt_id instanceof Refusal) return v_attempt_id.at("attempt_id");
+  return { tag: v_tag, attempt_id: v_attempt_id };
+}
+
+export type T_RunningTag = "running";
+
+export function decodeRunningTag(raw: unknown): T_RunningTag | Refusal {
+  return raw === "running" ? raw : refusal;
+}
 
 export type T_Running = { readonly tag: T_RunningTag; readonly approval?: T_Approval };
 
@@ -747,43 +789,4 @@ export function decodeSortSessions(raw: unknown): T_SortSessions | Refusal {
   const v_order = decodeRowKeys(raw["order"]);
   if (v_order instanceof Refusal) return v_order.at("order");
   return { tag: v_tag, order: v_order };
-}
-
-export type T_SortRowsTag = "sort_rows";
-
-export function decodeSortRowsTag(raw: unknown): T_SortRowsTag | Refusal {
-  return raw === "sort_rows" ? raw : refusal;
-}
-
-export type T_SortRows = { readonly tag: T_SortRowsTag; readonly order: T_RowKeys };
-
-export function decodeSortRows(raw: unknown): T_SortRows | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "order"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeSortRowsTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
-  const v_order = decodeRowKeys(raw["order"]);
-  if (v_order instanceof Refusal) return v_order.at("order");
-  return { tag: v_tag, order: v_order };
-}
-
-export type T_FolderChange = T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;
-
-export function decodeFolderChange(raw: unknown): T_FolderChange | Refusal {
-  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
-  switch (raw["tag"]) {
-    case "create": return decodeFolderCreate(raw);
-    case "rename": return decodeFolderRename(raw);
-    case "move": return decodeFolderMove(raw);
-    case "sort": return decodeFolderSort(raw);
-    case "bind": return decodeFolderBind(raw);
-    case "file": return decodeFolderFile(raw);
-    case "remove": return decodeFolderRemove(raw);
-    case "sort_sessions": return decodeSortSessions(raw);
-    case "sort_rows": return decodeSortRows(raw);
-    default: return new Refusal("tag", "known variant", raw["tag"]);
-  }
 }

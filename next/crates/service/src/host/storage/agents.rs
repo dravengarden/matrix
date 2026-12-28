@@ -11,11 +11,13 @@ use std::collections::BTreeMap;
 pub(super) struct Settings {
     providers: [bool; 2],
     open: u32,
+    routing: bool,
 }
 const PROVIDERS: [&str; 2] = ["codex", "antigravity"];
 
 pub(super) fn settings(cfg: &Config, routes: &BTreeMap<String, Route>) -> Option<Settings> {
     cfg.settings_agents.then(|| Settings {
+        routing: cfg.review_routing,
         providers: PROVIDERS.map(|p| {
             routes.values().any(|r| {
                 r.account
@@ -66,6 +68,14 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                         .zip(s.providers)
                         .any(|(p, on)| on && p == name)
                 };
+                if !s.routing
+                    && row
+                        .settings
+                        .as_ref()
+                        .is_some_and(|v| v.codex_preset.is_some() || v.antigravity_preset.is_some())
+                {
+                    return Err(Code::UNPROCESSABLE_ENTITY);
+                }
                 if !allowed(&row.provider)
                     || row
                         .settings

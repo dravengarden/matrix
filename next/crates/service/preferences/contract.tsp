@@ -4,6 +4,8 @@ alias Count = Int<0, 9007199254740991>;
 alias Flag = Bool;
 alias Providers = List<Id, 2>;
 model CallDefaults {
+  codex_preset?: Id;
+  antigravity_preset?: Id;
   enabled: Flag;
   targets: Providers;
   preferred: Id;

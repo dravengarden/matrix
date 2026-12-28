@@ -105,8 +105,8 @@ fn valid(c: &Configs) -> bool {
         unique(v)
             && v.iter().all(|t| {
                 supported(&t.provider)
-                    && t.family == "default"
-                    && (t.effort == "default" || explicit && t.effort == "*")
+                    && (super::route_review::candidate(t)
+                        || (explicit && t.effort == "*" && t.family == "default"))
             })
     };
     let tier = |v: &Candidates, blocked: &Candidates| {
@@ -147,7 +147,7 @@ fn valid(c: &Configs) -> bool {
             "off" | "routine" | "high_risk"
         )
 }
-fn read(tx: &Transaction<'_>, owner: &str) -> Result<(u64, Configs)> {
+pub(crate) fn read(tx: &Transaction<'_>, owner: &str) -> Result<(u64, Configs)> {
     let row: Option<(u64, Vec<u8>)> = tx
         .query_row(
             "SELECT revision,configs FROM service_skill_config WHERE owner=?",

@@ -864,6 +864,12 @@ impl<'de> serde::Deserialize<'de> for CallResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallStart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Id>,
     pub provider: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Id>,
@@ -882,6 +888,12 @@ impl<'de> serde::Deserialize<'de> for CallStart {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            risk: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            reason: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            preset: Option<Id>,
             provider: Id,
             #[serde(default, deserialize_with = "present")]
             account: Option<Id>,
@@ -896,6 +908,44 @@ impl<'de> serde::Deserialize<'de> for CallStart {
             base: Option<Id>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.risk.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallStart.risk: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.reason.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "CallStart.reason: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallStart.preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.provider.len() > 128
             || !wire.provider.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -983,6 +1033,9 @@ impl<'de> serde::Deserialize<'de> for CallStart {
             }
         }
         Ok(Self {
+            risk: wire.risk,
+            reason: wire.reason,
+            preset: wire.preset,
             provider: wire.provider,
             account: wire.account,
             project: wire.project,

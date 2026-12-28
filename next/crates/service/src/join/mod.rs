@@ -12,6 +12,7 @@ mod placement;
 pub(crate) mod profiles;
 pub(crate) mod project;
 pub mod return_check;
+pub(crate) mod route_review;
 mod side;
 pub(crate) mod skills;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -98,6 +99,7 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    pub(crate) review_routing: bool,
     pub(crate) agent_profiles: bool,
     pub(crate) settings_agents: bool,
     pub(crate) settings_integration: bool,
@@ -227,6 +229,7 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            review_routing: false,
             agent_profiles: false,
             settings_agents: false,
             settings_integration: false,
@@ -629,11 +632,15 @@ impl Joined {
             Request::Stop(c) => json!({"tag":"stop","prompt":c.prompt}),
             _ => bail!("not a command"),
         };
-        let initial = if let Request::Create(c) = request {
+        let mut initial = if let Request::Create(c) = request {
             self.creation_options(&caller, reg, c)?
         } else {
             Default::default()
         };
+        if create && let Some(route) = call.as_ref().and_then(|c| c.review.as_ref()) {
+            ensure!(self.session_options, "review options unavailable");
+            route.apply(&mut initial);
+        }
         // A deferred write has a durable NotWritten proof. Re-submit the
         // same prompt under a fresh internal input, retaining one receipt.
         let mut input_id = command(op);

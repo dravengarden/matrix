@@ -359,6 +359,7 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    let routing = cfg.review_routing;
     let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
     if cfg.settings_translation.is_some() {
@@ -500,6 +501,25 @@ fn choices(
                             db.read_with(|tx| crate::join::profiles::list(tx, &subject))
                                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
                         );
+                    }
+                    if routing {
+                        list["automatic_review"] = db
+                            .read_with(|tx| {
+                                let (_, config) = crate::join::skills::read(tx, &subject)?;
+                                let providers: Vec<_> = list["accounts"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|a| a["provider"].as_str())
+                                    .filter(|p| matches!(*p, "codex" | "antigravity"))
+                                    .map(str::to_owned)
+                                    .collect();
+                                Ok(crate::join::route_review::catalog(
+                                    &config.review,
+                                    &providers,
+                                ))
+                            })
+                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                     }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
@@ -714,6 +734,17 @@ pub(super) fn connect(
         service = service.with_uploads();
     }
     service.notices = notices;
+    ensure!(
+        !cfg.review_routing
+            || (cfg.settings_agents
+                && cfg.settings_integration
+                && cfg.session_options
+                && cfg
+                    .agent_calls
+                    .is_some_and(|p| p.mode == super::calls::Mode::Reviews)),
+        "review routing requires settings, session options and review calls"
+    );
+    service.review_routing = cfg.review_routing;
     service.agent_profiles = cfg.agent_profiles;
     service.settings_agents = cfg.settings_agents;
     service.settings_integration = super::skills::enabled(cfg);

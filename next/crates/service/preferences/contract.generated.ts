@@ -112,12 +112,16 @@ export function decodeBlockResults(raw: unknown): T_BlockResults | Refusal {
   return values;
 }
 
-export type T_CallDefaults = { readonly enabled: T_Flag; readonly targets: T_Providers; readonly preferred: T_Id; readonly concurrent: T_Count; readonly per_turn: T_Count };
+export type T_CallDefaults = { readonly codex_preset?: T_Id; readonly antigravity_preset?: T_Id; readonly enabled: T_Flag; readonly targets: T_Providers; readonly preferred: T_Id; readonly concurrent: T_Count; readonly per_turn: T_Count };
 
 export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["enabled", "targets", "preferred", "concurrent", "per_turn"];
+  const keys: readonly string[] = ["codex_preset", "antigravity_preset", "enabled", "targets", "preferred", "concurrent", "per_turn"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_codex_preset = Object.hasOwn(raw, "codex_preset") ? decodeId(raw["codex_preset"]) : undefined;
+  if (v_codex_preset instanceof Refusal) return v_codex_preset.at("codex_preset");
+  const v_antigravity_preset = Object.hasOwn(raw, "antigravity_preset") ? decodeId(raw["antigravity_preset"]) : undefined;
+  if (v_antigravity_preset instanceof Refusal) return v_antigravity_preset.at("antigravity_preset");
   if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
   const v_enabled = decodeFlag(raw["enabled"]);
   if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
@@ -133,7 +137,7 @@ export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
   if (!Object.hasOwn(raw, "per_turn")) return new Refusal("per_turn", "required");
   const v_per_turn = decodeCount(raw["per_turn"]);
   if (v_per_turn instanceof Refusal) return v_per_turn.at("per_turn");
-  return { enabled: v_enabled, targets: v_targets, preferred: v_preferred, concurrent: v_concurrent, per_turn: v_per_turn };
+  return { ...(v_codex_preset === undefined ? {} : { codex_preset: v_codex_preset }), ...(v_antigravity_preset === undefined ? {} : { antigravity_preset: v_antigravity_preset }), enabled: v_enabled, targets: v_targets, preferred: v_preferred, concurrent: v_concurrent, per_turn: v_per_turn };
 }
 
 export type T_Candidate = { readonly provider: T_Id; readonly family: T_Id; readonly effort: T_EffortName };

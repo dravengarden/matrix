@@ -263,6 +263,10 @@ pub type BlockResults = Vec<BlockResult>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallDefaults {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub codex_preset: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub antigravity_preset: Option<Id>,
     pub enabled: Flag,
     pub targets: Providers,
     pub preferred: Id,
@@ -274,6 +278,10 @@ impl<'de> serde::Deserialize<'de> for CallDefaults {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            codex_preset: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            antigravity_preset: Option<Id>,
             enabled: Flag,
             targets: Providers,
             preferred: Id,
@@ -281,6 +289,36 @@ impl<'de> serde::Deserialize<'de> for CallDefaults {
             per_turn: Count,
         }
         let wire: Wire = object(d)?;
+        for value in wire.codex_preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallDefaults.codex_preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.antigravity_preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallDefaults.antigravity_preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
 
         if wire.targets.len() > 2 {
             return Err(serde::de::Error::custom(format!(
@@ -329,6 +367,8 @@ impl<'de> serde::Deserialize<'de> for CallDefaults {
             )));
         }
         Ok(Self {
+            codex_preset: wire.codex_preset,
+            antigravity_preset: wire.antigravity_preset,
             enabled: wire.enabled,
             targets: wire.targets,
             preferred: wire.preferred,

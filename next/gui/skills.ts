@@ -19,6 +19,13 @@ export async function skillRequest(
     const data = decodeSkillRead(await response.json());
     if (data instanceof Refusal)
       return Response.json({ error: "Invalid directory" }, { status: 503 });
+    const routed = record(choice["automatic_review"]);
+    const review = routed
+      ? {
+          codex: ["default", "gpt-6.3-astra"],
+          antigravity: ["default", "gemini-4-neon", "gemini-helium"],
+        }
+      : undefined;
     const families = { codex: ["default"], antigravity: ["default"] };
     return Response.json({
       ...data,
@@ -31,8 +38,8 @@ export async function skillRequest(
       routing_source: { review: "skills" },
       choices: {
         providers: Object.keys(families),
-        efforts: ["default"],
-        families: { review: families, analysis: families, delegation: families },
+        efforts: routed ? ["default", "low", "medium", "high"] : ["default"],
+        families: { review: review ?? families, analysis: families, delegation: families },
         availability_fallback: ["switch_executor_then_planner", "planner", "stop"],
         post_delivery_review: ["off", "routine", "high_risk"],
       },

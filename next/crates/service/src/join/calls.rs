@@ -56,6 +56,7 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    pub(super) review: Option<route_review::Selection>,
     defaults: Option<(String, String, String)>,
     caller: String,
     operation: String,
@@ -89,6 +90,9 @@ impl Record {
         if let Some(id) = &self.cancel {
             ensure!(tx.execute("UPDATE agent_calls SET cancel_operation=?,cancel_digest=? WHERE caller=? AND call=? AND child=? AND state='open' AND cancel_operation IS NULL",(&self.operation,&self.input_digest,caller,id,child))?==1,"call is not running");
             return Ok(());
+        }
+        if let Some(r) = &self.review {
+            r.check(tx)?;
         }
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
@@ -383,6 +387,7 @@ pub async fn invoke(
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);
     }
+    let mut review = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
             let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
@@ -399,7 +404,8 @@ pub async fn invoke(
             )
         }
         "calls.start" => {
-            let q: CallStart = serde_json::from_value(args)?;
+            let mut q: CallStart = serde_json::from_value(args)?;
+            review = route_review::select(root, &reg, &mut q)?;
             let (purpose, text) = instruction(&q, reg.project())?;
             let child = format!("n-{id}");
             let project = q.project.or_else(|| reg.project().map(str::to_owned));
@@ -478,6 +484,7 @@ pub async fn invoke(
         false
     };
     let record = Record {
+        review,
         defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
             let Principal::Person(owner) = &reg.owner else {
                 bail!("person required")
