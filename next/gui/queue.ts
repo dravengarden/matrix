@@ -153,7 +153,8 @@ export async function editQueue(
 
 async function check(service: Service, session: string, operation: string): Promise<Edited> {
   const answer = await service.command({ tag: "lookup", operation, session });
-  if (answer.tag === "refused") return refused("The change did not arrive. Nothing was changed.");
+  if (answer.tag === "refused" && answer.reason === "never accepted")
+    return refused("The change did not arrive. Nothing was changed.");
   return answer.tag === "ok" &&
     answer.response.tag === "lookup_result" &&
     answer.response.not_written === undefined &&

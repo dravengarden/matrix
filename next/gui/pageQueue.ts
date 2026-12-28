@@ -10,7 +10,7 @@ export function queueFrame(type: unknown): boolean {
   return typeof type === "string" && [
     "edit_queued", "remove_queued", "request_send_queued", "force_push_queued",
     "queued_to_draft", "clear_queue", "reorder_queue", "activate_draft",
-    "edit_draft", "remove_draft", "set_queue_editing",
+    "remove_draft", "set_queue_editing",
   ].includes(type);
 }
 
@@ -26,18 +26,14 @@ export async function pageEdit(
   const type = message["type"];
   const id = message["id"];
   const text = message["text"];
-  if (type === "edit_draft" || type === "remove_draft" || type === "activate_draft") {
+  if (type === "remove_draft" || type === "activate_draft") {
     const source = drafts.find((item) => item.id === id);
     if (!source || !offers.drafts) return;
     const draft = { id: source.id, revision: source.revision };
     if (type === "remove_draft") return { kind: "drop_draft", draft };
-    if (type === "activate_draft") {
-      const front = message["front"] === true;
-      if ((front && !offers.sendFirst) || message["wrap_up"] === true) return;
-      return { kind: "send_draft", draft, text: source.text, ...(front ? { front } : {}) };
-    }
-    if (typeof text !== "string" || !(await sameParts(message, source.content))) return;
-    return { kind: "save_draft", draft, text };
+    const front = message["front"] === true;
+    if ((front && !offers.sendFirst) || message["wrap_up"] === true) return;
+    return { kind: "send_draft", draft, text: source.text, ...(front ? { front } : {}) };
   }
   const expected = history?.queue?.prompts;
   if (!expected || !history) return;

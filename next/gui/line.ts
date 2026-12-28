@@ -10,7 +10,7 @@ import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
-import { Commands } from "./commands.ts";
+import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { explain } from "./explain.ts";
@@ -664,6 +664,12 @@ export class Matrix {
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope" && result.envelope.kind === "update" &&
+        result.envelope.update["sessionUpdate"] === "available_commands_update") {
+      const position = this.#known(session).record?.summary.commands;
+      const update = completionUpdate(result.envelope.update, position === event.position);
+      return { ...result, envelope: { ...result.envelope, update } };
+    }
     if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
@@ -975,6 +981,7 @@ export class Matrix {
         if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
         return;
       }
+      case "edit_draft":
       case "add_draft":
         // The page keeps a text of unknown delivery with its reason. It is no draft.
         if (this.#actions.drafts && message["kept_reason"] === undefined)
@@ -1119,15 +1126,20 @@ export class Matrix {
         outcome: "rejected",
         message: reason,
       });
+    const editing = message["type"] === "edit_draft";
+    const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    if (editing && (!source || !array(message["content"])))
+      return reject("Check the draft and its attachments before editing.");
     const text = message["text"];
     const parts = await prepare(message["content"] ?? [], text).catch(() => undefined);
-    if (parts === undefined)
+    if (parts === undefined || (parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
     for (const part of parts)
       if (!(await this.#service.upload(session, part)))
         return reject("Attachment upload not confirmed. The draft was not saved.");
     const answer = await this.#service.command({
       tag: "save_draft",
+      ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
       operation,
       session,
       text,
@@ -1256,7 +1268,7 @@ export class Matrix {
     if (!sent() && pending() !== undefined && !hasParts)
       return reject("Missing attachments. Nothing sent.");
     const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
-    if (parts === undefined)
+    if (parts === undefined || (parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
     const refs = parts.map((p) => p.part);
     if (!sent()) {
