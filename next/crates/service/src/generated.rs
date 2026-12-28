@@ -482,10 +482,16 @@ pub enum AutomationAction {
     Challenge,
     #[serde(rename = "challenge_reject")]
     ChallengeReject,
+    #[serde(rename = "challenge_resume")]
+    ChallengeResume,
+    #[serde(rename = "challenge_archive")]
+    ChallengeArchive,
     #[serde(rename = "approve")]
     Approve,
     #[serde(rename = "reject")]
     Reject,
+    #[serde(rename = "archive")]
+    Archive,
     #[serde(rename = "pause")]
     Pause,
     #[serde(rename = "resume")]
@@ -504,8 +510,11 @@ impl TryFrom<String> for AutomationAction {
             "stage" => Ok(Self::Stage),
             "challenge" => Ok(Self::Challenge),
             "challenge_reject" => Ok(Self::ChallengeReject),
+            "challenge_resume" => Ok(Self::ChallengeResume),
+            "challenge_archive" => Ok(Self::ChallengeArchive),
             "approve" => Ok(Self::Approve),
             "reject" => Ok(Self::Reject),
+            "archive" => Ok(Self::Archive),
             "pause" => Ok(Self::Pause),
             "resume" => Ok(Self::Resume),
             "run" => Ok(Self::Run),

@@ -484,10 +484,10 @@ export function decodeAutoPolicy(raw: unknown): T_AutoPolicy | Refusal {
   return { enabled: v_enabled, revision: v_revision };
 }
 
-export type T_AutomationAction = "list" | "show" | "stage" | "challenge" | "challenge_reject" | "approve" | "reject" | "pause" | "resume" | "run" | "seen";
+export type T_AutomationAction = "list" | "show" | "stage" | "challenge" | "challenge_reject" | "challenge_resume" | "challenge_archive" | "approve" | "reject" | "archive" | "pause" | "resume" | "run" | "seen";
 
 export function decodeAutomationAction(raw: unknown): T_AutomationAction | Refusal {
-  return raw === "list" || raw === "show" || raw === "stage" || raw === "challenge" || raw === "challenge_reject" || raw === "approve" || raw === "reject" || raw === "pause" || raw === "resume" || raw === "run" || raw === "seen" ? raw : new Refusal("", "list | show | stage | challenge | challenge_reject | approve | reject | pause | resume | run | seen", raw);
+  return raw === "list" || raw === "show" || raw === "stage" || raw === "challenge" || raw === "challenge_reject" || raw === "challenge_resume" || raw === "challenge_archive" || raw === "approve" || raw === "reject" || raw === "archive" || raw === "pause" || raw === "resume" || raw === "run" || raw === "seen" ? raw : new Refusal("", "list | show | stage | challenge | challenge_reject | challenge_resume | challenge_archive | approve | reject | archive | pause | resume | run | seen", raw);
 }
 
 export type T_PromptText = string & { readonly [brand]: "Service.PromptText" };

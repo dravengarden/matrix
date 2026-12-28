@@ -173,3 +173,60 @@ fn catching_up_just_before_the_next_slot_does_not_start_a_burst() -> Result<()> 
     }
     Ok(())
 }
+
+#[test]
+fn resume_and_archive_require_distinct_recent_confirmation() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "job", 0)?;
+    let write = |q: &AutomationCommand, fresh| change(&tx, "owner", "job", q, 5, fresh, None);
+    write(&command(json!({"action":"pause","expected":2})), false)?;
+    let mut q = command(json!({"action":"challenge_resume","expected":3,"operation":"one"}));
+    q.token = write(&q, true)?;
+    q.action = A::Archive;
+    assert!(write(&q, true).is_err());
+    q.action = A::Resume;
+    assert!(write(&q, false).is_err());
+    write(&q, true)?;
+    let mut q = command(json!({"action":"challenge_archive","expected":4,"operation":"two"}));
+    q.token = write(&q, true)?;
+    q.action = A::Archive;
+    write(&q, true)?;
+    assert!(!schedule::enqueue(&tx, "owner", "job", 6, None)?);
+    Ok(())
+}
+
+#[test]
+fn deleting_a_run_does_not_refund_its_daily_or_due_slot() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "job", 0)?;
+    for i in 1..=24 {
+        assert!(schedule::enqueue(&tx, "owner", "job", i * 60000, Some(i))?);
+        tx.execute("DELETE FROM automation_runs", [])?;
+    }
+    assert!(!schedule::enqueue(
+        &tx,
+        "owner",
+        "job",
+        25 * 60000,
+        Some(25)
+    )?);
+    assert!(!schedule::enqueue(
+        &tx,
+        "owner",
+        "job",
+        90_000_000,
+        Some(24)
+    )?);
+    assert!(schedule::enqueue(
+        &tx,
+        "owner",
+        "job",
+        90_000_000,
+        Some(25)
+    )?);
+    Ok(())
+}

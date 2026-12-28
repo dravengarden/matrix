@@ -128,6 +128,12 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("checkpoint_live", SESSION),
     ("draft_departures", SESSION),
     ("draft_moves", SESSION),
+    ("automation_runs", SESSION),
+    // Definitions, operation deduplication and spent slots belong to the schedule.
+    ("automations", Not),
+    ("automation_ops", Not),
+    ("automation_revisions", Not),
+    ("automation_spent", Not),
     ("draft_timer_ops", SESSION),
     ("draft_timers", SESSION),
     ("execution_operations", SESSION),

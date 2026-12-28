@@ -155,6 +155,8 @@ function card(row: T_AutomationInfo) {
         approve: "/?automation=" + row.id + "&approval_intent=approve-" + rev,
         reject: "/?automation=" + row.id + "&approval_intent=reject-" + rev,
       } : {}),
+      ...(row.state === "paused" ? { resume: "/?automation=" + row.id + "&approval_intent=resume_circuit-" + rev } : {}),
+      ...(row.state !== "archived" ? { archive: "/?automation=" + row.id + "&approval_intent=archive-" + rev } : {}),
       ...(row.due === undefined ? {} : { due: new Date(row.due).toISOString() }),
     },
     facets: { definition: { rev }, history: { rev } },
@@ -166,18 +168,14 @@ function intent(data: T_AutomationResult, row: T_AutomationInfo, key: string) {
   const action = key.split("-")[0];
   if (
     !plan ||
-    row.state !== "pending" ||
-    (action !== "approve" && action !== "reject") ||
+    !((row.state === "pending" && (action === "approve" || action === "reject")) ||
+      (row.state === "paused" && action === "resume_circuit") ||
+      (row.state !== "archived" && action === "archive")) ||
     key !== action + "-" + String(row.revision)
   )
     return fail();
   return Response.json({
-    automation: {
-      ...row,
-      slug: row.id,
-      pause_epoch: row.revision,
-      pending_revision_id: String(row.revision),
-    },
+    automation: definition(row),
     intent: {
       action,
       automation_id: row.id,
@@ -273,7 +271,7 @@ export async function automationRequest(
         colocated_trusted_unattended_enabled: false,
       });
     }
-    const detail = /^\/api\/automations\/([\w-]+)(?:\/(runs|pause|run-now|resume))?$/.exec(path);
+    const detail = /^\/api\/automations\/([\w-]+)(?:\/(runs|pause|run-now))?$/.exec(path);
     if (detail?.[1] && detail[1] !== "triage" && detail[1] !== "push-preferences") {
       const id = detail[1],
         what = detail[2];
@@ -301,7 +299,7 @@ export async function automationRequest(
       if (
         req.method === "POST" &&
         what &&
-        ["pause", "resume", "run-now"].includes(what) &&
+        ["pause", "run-now"].includes(what) &&
         only(body, "operation_id")
       ) {
         const current = (await send({ action: "show", id })).rows[0];
@@ -331,7 +329,7 @@ export async function automationRequest(
       return fail();
     }
     const found =
-      /^\/api\/automations\/([\w-]+)\/(stage|challenges|approve|reject|intents|runs)(?:\/([\w-]+)(?:\/(seen|continue))?)?$/.exec(
+      /^\/api\/automations\/([\w-]+)\/(stage|challenges|approve|reject|resume|archive|intents|runs)(?:\/([\w-]+)(?:\/(seen|continue))?)?$/.exec(
         path,
       );
     if (!found) return undefined;
@@ -366,9 +364,9 @@ export async function automationRequest(
         operation = body["operation_id"];
       if (method === "challenges") {
         const action = body["action"];
-        if (action !== "approve" && action !== "reject") return fail();
+        if (action !== "approve" && action !== "reject" && action !== "resume_circuit" && action !== "archive") return fail();
         const result = await send({
-          action: action === "approve" ? "challenge" : "challenge_reject",
+          action: action === "approve" ? "challenge" : action === "reject" ? "challenge_reject" : action === "resume_circuit" ? "challenge_resume" : "challenge_archive",
           id,
           expected,
           operation,
@@ -386,7 +384,7 @@ export async function automationRequest(
         });
       }
       if (
-        (method === "approve" || method === "reject") &&
+        (method === "approve" || method === "reject" || method === "resume" || method === "archive") &&
         body["expected_pause_epoch"] === expected &&
         body["challenge_id"] === operation
       ) {

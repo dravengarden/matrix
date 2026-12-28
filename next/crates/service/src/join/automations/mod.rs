@@ -63,6 +63,9 @@ impl Joined {
                                 q.action,
                                 A::Challenge
                                     | A::ChallengeReject
+                                    | A::ChallengeArchive
+                                    | A::ChallengeResume
+                                    | A::Archive
                                     | A::Approve
                                     | A::Reject
                                     | A::Resume
@@ -132,7 +135,7 @@ impl Joined {
             let token = change(tx, owner, id, &q, now, fresh, binding)?;
             let mut reply = read(tx, owner, &q, fresh)?;
             reply.token = token;
-            if !matches!(q.action, A::Challenge | A::ChallengeReject) {
+            if challenge_for(&q.action).is_none() {
                 // A write receipt needs neither prompt text nor past runs.
                 reply.plan = None;
                 reply.runs.truncate(1);
@@ -243,6 +246,25 @@ fn read(
     Ok(result)
 }
 
+fn challenge_for(action: &A) -> Option<A> {
+    Some(match action {
+        A::Challenge => A::Approve,
+        A::ChallengeReject => A::Reject,
+        A::ChallengeResume => A::Resume,
+        A::ChallengeArchive => A::Archive,
+        _ => return None,
+    })
+}
+
+fn transition(action: &A, state: &str) -> Result<&'static str> {
+    match (action, state) {
+        (A::Approve, "pending") | (A::Resume, "paused") => Ok("active"),
+        (A::Reject, "pending") => Ok("rejected"),
+        (A::Archive, "pending" | "paused" | "active" | "rejected") => Ok("archived"),
+        _ => bail!("unavailable"),
+    }
+}
+
 fn change(
     tx: &Transaction<'_>,
     owner: &str,
@@ -290,12 +312,14 @@ fn change(
                 (owner,id,&p.title,rev+1,&p.account,serde_json::to_vec(p)?,p.every_ms,p.window_ms,binding))?;
             tx.execute("INSERT INTO automation_revisions SELECT owner,id,revision,plan,binding FROM automations WHERE owner=? AND id=?",key)?;
         }
-        A::Challenge | A::ChallengeReject if state == "pending" && fresh => {
+        ref action if fresh && challenge_for(action).is_some() => {
+            let target = challenge_for(action).context("invalid action")?;
+            transition(&target, &state)?;
             let token = random()?;
             tx.execute(
                 "UPDATE automations SET challenge=?,expires=?,operation=? WHERE owner=? AND id=?",
                 (
-                    digest(&serde_json::to_vec(&(q.action == A::Challenge, &token))?),
+                    digest(&serde_json::to_vec(&(target, &token))?),
                     now + 120_000,
                     &q.operation,
                     owner,
@@ -304,20 +328,17 @@ fn change(
             )?;
             return Ok(Some(token));
         }
-        A::Approve | A::Reject if state == "pending" && fresh => {
+        A::Approve | A::Reject | A::Resume | A::Archive if fresh => {
+            let next = transition(&q.action, &state)?;
             let token = digest(&serde_json::to_vec(&(
-                q.action == A::Approve,
+                &q.action,
                 q.token.as_deref().context("challenge required")?,
             ))?);
-            let approve = q.action == A::Approve;
             ensure!(tx.execute("UPDATE automations SET state=?,due=?,revision=revision+1,challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",
-                (if approve{"active"}else{"rejected"},(approve && every>0).then_some(now+every),owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
+                (next,(next=="active" && every>0).then_some(now+every),owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
         }
         A::Pause if state == "active" => {
             tx.execute("UPDATE automations SET state='paused',due=NULL,revision=revision+1 WHERE owner=? AND id=?",key)?;
-        }
-        A::Resume if state == "paused" && fresh => {
-            tx.execute("UPDATE automations SET state='active',due=?,revision=revision+1 WHERE owner=? AND id=?",((every>0).then_some(now+every),owner,id))?;
         }
         A::Run if state == "active" && fresh => {
             ensure!(schedule::enqueue(tx, owner, id, now, None)?, "run limit")

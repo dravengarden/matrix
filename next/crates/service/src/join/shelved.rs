@@ -280,6 +280,7 @@ mod tests {
         (Stays, "/v1/calls/stop", "host/call_stop.rs"),
         (Reads, "/v1/changes", "host/checkout.rs"),
         // The Machine's translator, not a page.
+        (Stays, "/v1/automations", "join/automations/mod.rs"),
         (Else, "/v1/chat/completions", "host/translation.rs"),
         // Runs only beside a live worker, which such a session has not.
         (Stays, "/v1/checks/{session}", "host/checks.rs"),
