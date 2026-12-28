@@ -393,7 +393,7 @@ const cases: Readonly<
   },
   // The whole start takes longer than any single limit, and still ends connected.
   async slow(context, url, phone) {
-    await line(context, url, phone, () => 1500);
+    await line(context, url, phone, () => 1500, false);
   },
   async slower(context, url, phone) {
     await line(context, url, phone, () => 3000);
@@ -797,14 +797,16 @@ async function line(
   url: string,
   phone: boolean,
   delay: () => number,
+  told = true,
 ): Promise<void> {
   const page = await opened(context, url, phone);
   slow = delay;
   commands = [];
   requests = [];
   await page.goto(url + "?session=n-second");
-  const notice = page.getByText("Connecting to Matrix", { exact: false });
-  await notice.waitFor();
+  const notice = page.getByText("Connecting to Matrix").filter({ visible: true });
+  // The GUI says so after three seconds without the live list.
+  if (told) await notice.first().waitFor();
   await settle(page, phone, "n-second");
   // One attempt was enough and nothing was asked twice.
   assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one list");
