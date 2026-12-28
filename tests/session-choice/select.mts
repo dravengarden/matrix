@@ -1626,7 +1626,11 @@ const cases: Readonly<
   async notices(context, url, phone) {
     const key = Buffer.from(pushKey, "base64url");
     await context.addInitScript((bytes: number[]) => {
+      localStorage.setItem("matrix:system-notifications", JSON.stringify({
+        schema: 2, enabled: true, categories: { input: true, completed: true, error: true },
+      }));
       const it = {
+        unsubscribe: async () => true,
         endpoint: "https://push.invalid/one",
         options: { applicationServerKey: new Uint8Array(bytes).buffer },
         toJSON: () => ({ endpoint: "https://push.invalid/one", keys: { auth: "a", p256dh: "b" } }),
@@ -1650,27 +1654,31 @@ const cases: Readonly<
       await page
         .locator(phone ? "[data-mobile-settings-route=notifications]" : "[data-settings-section='3']")
         .click();
-      const shown = page.getByRole("switch", { name: "Session notifications" });
-      await until("subscribed", async () => (await shown.count()) === 1 && (await shown.isChecked()));
+      await page.getByRole("button", { name: "Remove browser subscription" }).waitFor();
       return page;
     };
     pushChoices = { input: true, error: true, completed: true };
-    let page = await panel([]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isDisabled(), true);
-    page = await panel(["choices"]);
-    const finished = page.getByRole("switch", { name: "Turns finished" });
-    await until("choices loaded", () => finished.isEnabled());
+    const page = await panel(["choices"]);
+    const finished = page.getByRole("switch", { name: "Tasks finished" });
     assert.equal(await finished.isChecked(), true);
     await finished.click();
     await until("choice", () => pushChoices["completed"] === false);
-    page = await panel(["choices"]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isChecked(), false);
-    // The service refuses this one, so the switch goes back to what is true.
+    assert.deepEqual(pushChoices, { input: true, error: true, completed: false });
     pushRefuses = true;
-    const failures = page.getByRole("switch", { name: "Failures" });
-    await failures.click();
-    await page.getByText("Not confirmed. Check the choices").waitFor();
-    assert.equal(await failures.isChecked(), true);
+    const failed = await page.evaluate(async () => (await fetch("/api/web-push/subscription", {
+      method: "PUT", body: JSON.stringify({ endpoint: "https://push.invalid/one",
+        preferences: { schema: 2, categories: { input: false, error: false, completed: false } } }),
+    })).status);
+    assert.equal(failed, 409);
+    assert.equal(pushChoices["error"], true);
+    const refused = await page.evaluate(async () => (await fetch("/api/web-push/subscription", {
+      method: "DELETE", body: JSON.stringify({ endpoint: "https://push.invalid/another" }),
+    })).status);
+    assert.equal(refused, 409);
+    assert(!devices.some((d) => d["tag"] === "remove"));
+    await page.getByRole("button", { name: "Remove browser subscription" }).click();
+    await until("removed", () => devices.some((d) => d["tag"] === "remove"));
+    await page.getByRole("button", { name: "Remove browser subscription" }).waitFor({state:"detached"});
   },
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);

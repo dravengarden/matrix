@@ -71,7 +71,6 @@ Object.assign(globalThis, {
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
     (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
-  matrixNotices: notices,
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -460,6 +459,17 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
+    const answer = await notices.existing(req);
+    if (!answer.ok) active?.tell("Notification change unconfirmed. Check this browser’s settings.");
+    return answer;
+  }
+  if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
+      (req.method === "PUT" || req.method === "DELETE")) {
+    await waiting.show().catch(() => undefined);
+    return new Response(null, { status: 204 });
+  }
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
