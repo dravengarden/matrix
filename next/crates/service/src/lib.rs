@@ -104,12 +104,19 @@ impl Request {
     pub(crate) fn is_stored(&self) -> bool {
         matches!(
             self,
-            Self::Trash(_) | Self::Restore(_) | Self::Rename(_) | Self::SetOption(_)
+            Self::Mute(_)
+                | Self::Hibernate(_)
+                | Self::Trash(_)
+                | Self::Restore(_)
+                | Self::Rename(_)
+                | Self::SetOption(_)
         )
     }
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::Mute(x) => Some((&x.operation, &x.session)),
+            Self::Hibernate(x) => Some((&x.operation, &x.session)),
             Self::Trash(x) => Some((&x.operation, &x.session)),
             Self::Restore(x) => Some((&x.operation, &x.session)),
             Self::Rename(x) => Some((&x.operation, &x.session)),
@@ -127,7 +134,8 @@ impl Request {
             Self::Steer(x) => Some((&x.operation, &x.session)),
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
-            Self::ReadReply(_)
+            Self::Info(_)
+            | Self::ReadReply(_)
             | Self::Lookup(_)
             | Self::ListSessions(_)
             | Self::History(_)
@@ -228,9 +236,14 @@ impl Request {
                 }
                 Ok(())
             }
+            Self::Info(x) => id("session", &x.session),
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
-            Self::ListSessions(_) | Self::Trash(_) | Self::Restore(_) => Ok(()),
+            Self::ListSessions(_)
+            | Self::Mute(_)
+            | Self::Hibernate(_)
+            | Self::Trash(_)
+            | Self::Restore(_) => Ok(()),
         }
     }
 }
@@ -300,6 +313,7 @@ impl Response {
             Self::Stored(x) => {
                 request.is_stored() && request.key() == Some((&x.operation, &x.session))
             }
+            Self::SessionInfo(x) => matches!(request, Request::Info(q) if x.session == q.session),
             Self::ReplyPage(x) => {
                 matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
             }
@@ -319,6 +333,7 @@ impl Response {
                             trashed_ms: None,
                             files: None,
                             commands: None,
+                            muted: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

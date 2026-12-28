@@ -336,6 +336,7 @@ impl Session {
             trashed_ms: None,
             files: None,
             commands: None,
+            muted: None,
             title: self
                 .items
                 .first()
@@ -515,6 +516,7 @@ impl Memory {
                     record: session.page(self, false),
                 }));
             }
+            Request::Info(Info { session, .. }) => return Err(missing(session)),
             Request::ReadReply(x) => return Err(missing(&x.session)),
             Request::History(x) => &x.session,
             Request::Reasons(x) => &x.session,

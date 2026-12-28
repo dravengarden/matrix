@@ -1,6 +1,6 @@
 // What a person does with a session as a whole. The service keeps the receipt with
 // the change, so asking again under the same operation never changes it twice.
-import { record, type T_Request } from "../crates/service/contract.generated.ts";
+import { record, type T_Request, type T_SessionInfo } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -8,20 +8,25 @@ export interface Rename {
   readonly kind: "rename";
   readonly title: string;
 }
-/** Trash keeps the conversation and its worktree. Nothing deletes them yet. */
+/** Neither ends a turn, and Trash keeps the conversation and its worktree. */
 export interface Trash {
-  readonly kind: "trash" | "restore";
+  readonly kind: "hibernate" | "trash" | "restore";
 }
 /** Starts the worker again after a refused start. The kept prompt then goes first. */
 export interface Resume {
   readonly kind: "resume";
 }
-export type Change = Rename | Trash | Resume;
+/** For every device, unlike the choices of one browser. */
+export interface Mute {
+  readonly kind: "mute";
+  readonly muted: boolean;
+}
+export type Change = Rename | Trash | Mute | Resume;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
 }
-const NAMES = ["rename", "trash"] as const satisfies readonly (Change["kind"] & T_Request["tag"])[];
+const NAMES = ["info", "hibernate", "mute", "rename", "trash"] as const satisfies readonly T_Request["tag"][];
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {
@@ -30,6 +35,15 @@ export function offered(offers: unknown): Json {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
     createOptions: on("session_options"),
   };
+}
+
+/** Where a session runs, or undefined when the service does not say. */
+export async function details(
+  service: Service,
+  session: string,
+): Promise<T_SessionInfo | undefined> {
+  const answer = await service.command({ tag: "info", session });
+  return answer.tag === "ok" && answer.response.tag === "info" ? answer.response : undefined;
 }
 
 export async function change(service: Service, session: string, wish: Change): Promise<Changed> {

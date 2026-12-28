@@ -1,5 +1,5 @@
 import { test, expect } from "bun:test";
-import { sender, updateSubscription } from "./push.ts";
+import { choices, choose, sender, updateSubscription } from "./push.ts";
 test("no answer about push is a lost connection, not a missing function", async () => {
   expect(await sender(async () => new Response("", { status: 404 }))).toBeUndefined();
   for (const status of [401, 502, 503])
@@ -46,4 +46,31 @@ test("push needs a service offer and a matching receipt, with no retry after a c
       "op",
     ),
   ).toBe(true);
+});
+
+test("a browser chooses its kinds, and only a receipt confirms them", async () => {
+  const endpoint = "https://push.invalid/example";
+  const all = { input: true, error: true, completed: true };
+  // An earlier service knows no choices.
+  expect(await choices(async () => new Response("", { status: 400 }), endpoint)).toBeUndefined();
+  expect(
+    await choices(async () => Response.json({ tag: "chosen", choices: all }), endpoint),
+  ).toEqual(all);
+  const asked: Record<string, unknown>[] = [];
+  const answer = (replies: ((body: Record<string, unknown>) => Response)[]) =>
+    choose(
+      async (_, init) => {
+        const body: Record<string, unknown> = JSON.parse(String(init.body));
+        asked.push(body);
+        return replies.shift()?.(body) ?? new Response("", { status: 502 });
+      },
+      endpoint,
+      { ...all, completed: false },
+    );
+  const stored = (body: Record<string, unknown>) =>
+    Response.json({ tag: "stored", operation: body["operation"] });
+  expect(await answer([() => new Response("", { status: 502 }), stored])).toBe(true);
+  expect(asked[1]).toEqual(asked[0]);
+  expect(asked[0]).toMatchObject({ tag: "choose", endpoint, choices: { completed: false } });
+  expect(await answer([])).toBe(false);
 });

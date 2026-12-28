@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -82,11 +82,11 @@ export const SERVICE_RULES = {
   "conversation.branches": session,
   "conversation.pages": session,
   // One row of the session list
-  "session.info": session,
+  "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
   "session.move": session,
-  "session.mute": session,
-  "session.hibernate": session,
+  "session.mute": { scope: "session", offer: "mute" },
+  "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
   "session.deletePermanently": session,
   // The form for a new session
@@ -125,7 +125,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

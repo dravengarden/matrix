@@ -253,6 +253,9 @@ impl Ledger for Host {
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             summary::record(tx, session, self.now, self.intake.as_ref())?;
+            if self.intake.is_some() {
+                manage::wanted(tx, session)?;
+            }
             if let Some(i) = &self.intake
                 && let Some(record) = &i.call
             {

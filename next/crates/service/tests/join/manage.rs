@@ -9,6 +9,35 @@ fn rename(operation: &str, title: &str) -> Value {
 
 #[tokio::test]
 #[ignore = "staged session Pack"]
+async fn manage_info_is_for_a_person_and_an_offer() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let create = json!({"tag":"create","session":"n-a","provider":"codex","operation":"one"});
+    api(&host, &create).await?;
+    let info = json!({"tag":"info","session":"n-a"});
+    assert!(api(&host, &info).await.is_err());
+    host.child.kill().await?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["session_info"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let place = api(&host, &info).await?;
+    assert_eq!(place["session"], "n-a");
+    assert_eq!(place["account"], data["scope"]);
+    assert!(place["directory"].is_null(), "{place}");
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let (status, body) = host
+        .request(service::PATH, Some(&info.to_string()), &bearer)
+        .await?;
+    assert_eq!(status, 409, "{body}");
+    assert!(body.contains("person required"), "{body}");
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
 async fn manage_a_title_is_changed_once() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = prepare(root.path())?;

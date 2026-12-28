@@ -4,7 +4,8 @@ import { joinedSession } from "../joinedSession";
  * again before it answers, so the page shows what the service stored. */
 export type SessionChange =
   | { readonly kind: "rename"; readonly title: string }
-  | { readonly kind: "trash" | "restore" | "resume" };
+  | { readonly kind: "mute"; readonly muted: boolean }
+  | { readonly kind: "resume" | "hibernate" | "trash" | "restore" };
 type Manage = (
   session: string,
   change: SessionChange,

@@ -10,7 +10,7 @@ import {
 } from "./ui/toast";
 import { DesktopPanel } from "./desktop/DesktopPanel";
 import { Held } from "./service/ServiceGate";
-import { type Notices, NOTICES_HELD, serviceNotices } from "./service/serviceNotices";
+import { type Notices, type NoticeChoices, NOTICES_HELD, serviceNotices } from "./service/serviceNotices";
 import { isNativeShell } from "./nativeShell";
 import {
   disableSystemNotifications,
@@ -252,6 +252,16 @@ function LegacyBrowserNotifications({
 function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element | null {
   const service = serviceNotices();
   const [state, setState] = useState<Notices>();
+  const [choices, setChoices] = useState<NoticeChoices>();
+  useEffect(() => {
+    if (!service || state !== "on") {
+      setChoices(undefined);
+      return;
+    }
+    let current = true;
+    void service.preferences().then((v) => current && setChoices(v));
+    return () => { current = false; };
+  }, [service, state]);
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState<"unclear" | "failed">();
   useEffect(() => {
@@ -299,6 +309,25 @@ function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element 
       description="Notifications of this browser while Matrix is closed."
     >
       {held === undefined ? row : <Held reason={held} block>{row}</Held>}
+      {([["input", "Needs your input"], ["error", "Failures"], ["completed", "Turns finished"]] as const).map(([key, label]) => (
+        <PreferenceRow
+          key={key}
+          label={label}
+          description={choices ? "For this browser" : "Available with a supported subscription"}
+          checked={choices?.[key] ?? false}
+          disabled={busy || !choices}
+          onChange={(on) => {
+            if (!choices) return;
+            const wish = { ...choices, [key]: on };
+            setBusy(true);
+            setAnswer(undefined);
+            void service.select(wish).then(async (ok) => {
+              if (!ok) setAnswer("unclear");
+              setChoices(ok ? wish : await service.preferences());
+            }).catch(() => setAnswer("failed")).finally(() => setBusy(false));
+          }}
+        />
+      ))}
       {(state === "away" || state === "other") && <Alert severity="warning">{held}</Alert>}
       {answer && (
         <Alert severity="error">

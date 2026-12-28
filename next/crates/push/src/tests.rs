@@ -38,6 +38,7 @@ fn record(p: &Push, attempt: &str, request: Option<&str>) -> Result<()> {
             } else {
                 Kind::Finished
             },
+            false,
         )
     })
 }
@@ -84,7 +85,7 @@ async fn claim_survives_loss_and_payload_is_minimal() -> Result<()> {
     let p = Push::open(db, &cfg, "scope")?;
     edit(&p, subscription())?;
     let lost: Result<()> = p.db.write_with(|tx| {
-        p.record(tx, "n-test", "first", None, Kind::Finished)?;
+        p.record(tx, "n-test", "first", None, Kind::Finished, false)?;
         anyhow::bail!("rollback")
     });
     assert!(lost.is_err());
@@ -179,5 +180,60 @@ fn new_scope_cannot_inherit_a_device_or_a_pending_send() -> Result<()> {
     let p = Push::open(db, &cfg, "changed")?;
     record(&p, "later", None)?;
     assert!(p.take()?.is_none());
+    Ok(())
+}
+
+#[test]
+fn a_device_gets_only_what_it_chose_and_nothing_of_a_muted_session() -> Result<()> {
+    let (_root, db, cfg) = fixture()?;
+    let p = Push::open(db.clone(), &cfg, "scope")?;
+    let choose = |operation: &str, input: bool, completed: bool| json!({"tag":"choose","operation":operation,"endpoint":"https://push.invalid/a","choices":{"input":input,"error":true,"completed":completed}});
+    assert!(edit(&p, choose("early", true, true)).is_err());
+    edit(&p, subscription())?;
+    let read = |p: &Push| -> Result<_> {
+        Ok(serde_json::to_value(
+            p.choices("https://push.invalid/a")?.choices,
+        )?)
+    };
+    assert_eq!(
+        read(&p)?,
+        json!({"input":true,"error":true,"completed":true})
+    );
+    edit(&p, choose("one", true, false))?;
+    edit(&p, choose("one", true, false))?;
+    assert!(edit(&p, choose("one", false, false)).is_err());
+    let queued = || {
+        db.read_with(|tx| {
+            Ok(tx.query_row("SELECT count(*) FROM push_queue", [], |r| {
+                r.get::<_, u64>(0)
+            })?)
+        })
+    };
+    record(&p, "finished", None)?;
+    assert_eq!(queued()?, 0);
+    record(&p, "finished", Some("question"))?;
+    assert_eq!(queued()?, 1);
+    let quiet =
+        |muted| db.write_with(|tx| p.record(tx, "n-test", "quiet", None, Kind::Failed, muted));
+    quiet(true)?;
+    // Unmuting later tells nothing about the past.
+    quiet(false)?;
+    assert_eq!(queued()?, 1);
+    // New keys of the same browser keep its choices, a removal forgets them.
+    let mut keys = subscription();
+    keys["operation"] = json!("keys");
+    keys["keys"]["auth"] = json!(URL_SAFE_NO_PAD.encode([2; 16]));
+    edit(&p, keys)?;
+    let p = Push::open(db.clone(), &cfg, "scope")?;
+    assert_eq!(read(&p)?["completed"], false);
+    edit(
+        &p,
+        json!({"tag":"remove","operation":"gone","endpoint":"https://push.invalid/a"}),
+    )?;
+    assert!(read(&p).is_err());
+    let mut again = subscription();
+    again["operation"] = json!("again");
+    edit(&p, again)?;
+    assert_eq!(read(&p)?["completed"], true);
     Ok(())
 }

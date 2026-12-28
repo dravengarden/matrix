@@ -55,6 +55,7 @@ impl Joined {
         }
         let session = match req {
             Request::ListSessions(_) => return Ok(self.clone()),
+            Request::Info(q) => &q.session,
             Request::ReadReply(q) => &q.session,
             Request::Lookup(q) => &q.session,
             Request::History(q) => &q.session,

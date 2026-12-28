@@ -163,7 +163,7 @@ fn initialize_account(
     Ok(path)
 }
 async fn api(host: &Process, command: &Value) -> Result<Value> {
-    api_reading(host, command, "files,commands").await
+    api_reading(host, command, "files,commands,muted").await
 }
 /// The page says which newer fields of a row it can read.
 async fn api_reading(host: &Process, command: &Value, fields: &str) -> Result<Value> {
@@ -927,6 +927,11 @@ async fn r8_off_and_person_only() -> Result<()> {
     let agent = format!("Authorization: Bearer {token}\r\n");
     assert_eq!(host.request("/v1/push", Some(&q), &agent).await?.0, 403);
     assert_eq!(host.request("/v1/push", Some(&q), "").await?.0, 401);
+    let read = json!({"tag":"chosen","endpoint":"https://push.invalid/device"}).to_string();
+    assert_eq!(
+        host.request("/v1/push", Some(&read), &headers).await?.0,
+        404
+    );
     for _ in 0..2 {
         let (status, body) = host.request("/v1/push", Some(&q), &headers).await?;
         assert_eq!(status, 200, "{body}");

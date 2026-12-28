@@ -696,6 +696,12 @@ impl Joined {
             self.trash(&owner, q)
         } else if let Request::Restore(q) = &request {
             self.restore(&owner, q)
+        } else if let Request::Mute(q) = &request {
+            self.mute(&owner, q)
+        } else if let Request::Hibernate(q) = &request {
+            self.hibernate(&owner, q)
+        } else if let Request::Info(q) = &request {
+            self.info(&owner, q)
         } else if let Request::Rename(q) = &request {
             self.rename(&owner, q)
         } else if let Request::SetOption(q) = &request {

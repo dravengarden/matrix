@@ -1866,6 +1866,73 @@ impl TryFrom<String> for HeldTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Hibernate {
+    pub tag: HibernateTag,
+    pub operation: Id,
+    pub session: Id,
+}
+impl<'de> serde::Deserialize<'de> for Hibernate {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: HibernateTag,
+            operation: Id,
+            session: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Hibernate.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Hibernate.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum HibernateTag {
+    #[serde(rename = "hibernate")]
+    Hibernate,
+}
+impl TryFrom<String> for HibernateTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "hibernate" => Ok(Self::Hibernate),
+            _ => Err(format!("expected HibernateTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct History {
     pub tag: HistoryTag,
     pub session: Id,
@@ -1922,6 +1989,57 @@ impl TryFrom<String> for HistoryTag {
 }
 
 pub type Id = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Info {
+    pub tag: InfoTag,
+    pub session: Id,
+}
+impl<'de> serde::Deserialize<'de> for Info {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: InfoTag,
+            session: Id,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Info.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum InfoTag {
+    #[serde(rename = "info")]
+    Info,
+}
+impl TryFrom<String> for InfoTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "info" => Ok(Self::Info),
+            _ => Err(format!("expected InfoTag, got {:?}", value)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InputIssue {
@@ -2249,6 +2367,76 @@ impl TryFrom<String> for LookupTag {
         match value.as_str() {
             "lookup" => Ok(Self::Lookup),
             _ => Err(format!("expected LookupTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Mute {
+    pub tag: MuteTag,
+    pub operation: Id,
+    pub session: Id,
+    pub muted: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for Mute {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: MuteTag,
+            operation: Id,
+            session: Id,
+            muted: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Mute.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Mute.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            muted: wire.muted,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum MuteTag {
+    #[serde(rename = "mute")]
+    Mute,
+}
+impl TryFrom<String> for MuteTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "mute" => Ok(Self::Mute),
+            _ => Err(format!("expected MuteTag, got {:?}", value)),
         }
     }
 }
@@ -3350,6 +3538,9 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    Mute(Mute),
+    Hibernate(Hibernate),
+    Info(Info),
     Trash(Trash),
     Restore(Restore),
     Rename(Rename),
@@ -3377,6 +3568,7 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Response {
+    SessionInfo(SessionInfo),
     Stored(Stored),
     ReplyPage(ReplyPage),
     Accepted(Accepted),
@@ -3608,6 +3800,103 @@ impl TryFrom<String> for SendingTag {
             "sending" => Ok(Self::Sending),
             _ => Err(format!("expected SendingTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SessionInfo {
+    pub tag: InfoTag,
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub machine: Option<Id>,
+    pub account: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source: Option<Body>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub directory: Option<Body>,
+}
+impl<'de> serde::Deserialize<'de> for SessionInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: InfoTag,
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            machine: Option<Id>,
+            account: Id,
+            #[serde(default, deserialize_with = "present")]
+            source: Option<Body>,
+            #[serde(default, deserialize_with = "present")]
+            directory: Option<Body>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SessionInfo.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        for value in wire.machine.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionInfo.machine: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.account.len() > 128
+            || !wire.account.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.account.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SessionInfo.account: expected Id token up to 128, got {:?}",
+                wire.account
+            )));
+        }
+        for value in wire.source.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionInfo.source: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.directory.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "SessionInfo.directory: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            machine: wire.machine,
+            account: wire.account,
+            source: wire.source,
+            directory: wire.directory,
+        })
     }
 }
 
@@ -4168,6 +4457,8 @@ pub struct Summary {
     pub files: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub muted: Option<CallFlag>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -4211,6 +4502,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             files: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             commands: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            muted: Option<CallFlag>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -4299,6 +4592,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
                 )));
             }
         }
+
         if wire.title.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Summary.title: expected length <= 512, got {:?}",
@@ -4395,6 +4689,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trashed_ms: wire.trashed_ms,
             files: wire.files,
             commands: wire.commands,
+            muted: wire.muted,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,

@@ -304,6 +304,15 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.session_options {
         list["session_options"] = json!(true);
     }
+    if cfg.session_info {
+        list["info"] = json!(true);
+    }
+    if cfg.hibernate {
+        list["hibernate"] = json!(true);
+    }
+    if cfg.mute {
+        list["mute"] = json!(true);
+    }
     if cfg.rename {
         list["rename"] = json!(true);
     }

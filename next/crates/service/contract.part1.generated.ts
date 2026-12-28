@@ -684,6 +684,78 @@ export function decodeCallView(raw: unknown): T_CallView | Refusal {
   return { id: v_id, purpose: v_purpose, state: v_state, notice: v_notice };
 }
 
+export type T_MuteTag = "mute";
+
+export function decodeMuteTag(raw: unknown): T_MuteTag | Refusal {
+  return raw === "mute" ? raw : refusal;
+}
+
+export type T_Mute = { readonly tag: T_MuteTag; readonly operation: T_Id; readonly session: T_Id; readonly muted: T_CallFlag };
+
+export function decodeMute(raw: unknown): T_Mute | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session", "muted"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeMuteTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "muted")) return new Refusal("muted", "required");
+  const v_muted = decodeCallFlag(raw["muted"]);
+  if (v_muted instanceof Refusal) return v_muted.at("muted");
+  return { tag: v_tag, operation: v_operation, session: v_session, muted: v_muted };
+}
+
+export type T_HibernateTag = "hibernate";
+
+export function decodeHibernateTag(raw: unknown): T_HibernateTag | Refusal {
+  return raw === "hibernate" ? raw : refusal;
+}
+
+export type T_Hibernate = { readonly tag: T_HibernateTag; readonly operation: T_Id; readonly session: T_Id };
+
+export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeHibernateTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  return { tag: v_tag, operation: v_operation, session: v_session };
+}
+
+export type T_InfoTag = "info";
+
+export function decodeInfoTag(raw: unknown): T_InfoTag | Refusal {
+  return raw === "info" ? raw : refusal;
+}
+
+export type T_Info = { readonly tag: T_InfoTag; readonly session: T_Id };
+
+export function decodeInfo(raw: unknown): T_Info | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "session"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeInfoTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  return { tag: v_tag, session: v_session };
+}
+
 export type T_TrashTag = "trash";
 
 export function decodeTrashTag(raw: unknown): T_TrashTag | Refusal {
@@ -712,68 +784,4 @@ export type T_RestoreTag = "restore";
 
 export function decodeRestoreTag(raw: unknown): T_RestoreTag | Refusal {
   return raw === "restore" ? raw : refusal;
-}
-
-export type T_Restore = { readonly tag: T_RestoreTag; readonly operation: T_Id; readonly session: T_Id };
-
-export function decodeRestore(raw: unknown): T_Restore | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeRestoreTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  return { tag: v_tag, operation: v_operation, session: v_session };
-}
-
-export type T_RenameTag = "rename";
-
-export function decodeRenameTag(raw: unknown): T_RenameTag | Refusal {
-  return raw === "rename" ? raw : refusal;
-}
-
-export type T_Title = string & { readonly [brand]: "Service.Title" };
-
-export function isTitle(raw: unknown): raw is T_Title {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 160;
-}
-export function makeTitle(raw: unknown): T_Title | Refusal {
-  return isTitle(raw) ? raw : new Refusal("", "Title", raw);
-}
-
-export function decodeTitle(raw: unknown): T_Title | Refusal {
-  return makeTitle(raw);
-}
-
-export type T_Rename = { readonly tag: T_RenameTag; readonly operation: T_Id; readonly session: T_Id; readonly title: T_Title };
-
-export function decodeRename(raw: unknown): T_Rename | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "title"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeRenameTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
-  const v_title = decodeTitle(raw["title"]);
-  if (v_title instanceof Refusal) return v_title.at("title");
-  return { tag: v_tag, operation: v_operation, session: v_session, title: v_title };
-}
-
-export type T_SetOptionTag = "set_option";
-
-export function decodeSetOptionTag(raw: unknown): T_SetOptionTag | Refusal {
-  return raw === "set_option" ? raw : refusal;
 }

@@ -1,7 +1,10 @@
 import { SERVICE_LATER } from "./serviceFunctions";
 
 export type Notices = "later" | "unable" | "away" | "other" | "off" | "on";
+export type NoticeChoices = Record<"input" | "error" | "completed", boolean>;
 interface ServiceNotices {
+  preferences(): Promise<NoticeChoices | undefined>;
+  select(wish: NoticeChoices): Promise<boolean>;
   read(): Promise<Notices>;
   /** Has to be called from the press, or the browser asks for nothing. */
   change(tag: "subscribe" | "remove"): Promise<"done" | "unclear" | "failed">;

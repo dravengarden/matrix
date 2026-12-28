@@ -15,6 +15,10 @@ export interface SessionInfoPayload extends SessionMeta {
   event_count: number;
   queue_count: number;
   drafts_count: number;
+  /** What the new Matrix knows about its place. The live row names none. */
+  next_info?: Pick<SessionMeta, "machine_id" | "cwd" | "workspace_source_path"> & {
+    account: string;
+  };
 }
 
 export interface SessionOverviewRow {
@@ -37,6 +41,7 @@ export function mergeSessionOverview(
   return {
     ...info,
     ...live,
+    ...info.next_info,
     event_count: info.event_count,
     queue_count: info.queue_count,
     drafts_count: info.drafts_count,

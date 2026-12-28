@@ -33,6 +33,15 @@ pub struct Config {
     #[serde(default)]
     pub(super) access_modes: bool,
     #[serde(default)]
+    pub(super) session_info: bool,
+    #[serde(default)]
+    pub(super) hibernate: bool,
+    #[serde(default)]
+    pub(super) mute: bool,
+    /// Each device can choose which notifications it gets.
+    #[serde(default)]
+    pub(super) notification_choices: bool,
+    #[serde(default)]
     pub(super) rename: bool,
     #[serde(default)]
     pub(super) trash: bool,
@@ -112,6 +121,9 @@ fn digest(text: &str) -> bool {
 impl Config {
     pub(super) fn offers(&self) -> crate::join::manage::Offers {
         crate::join::manage::Offers {
+            info: self.session_info,
+            hibernate: self.hibernate,
+            mute: self.mute,
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,

@@ -49,9 +49,9 @@ impl Joined {
                 .map(|(_, _, holders)| holders.clone())
                 .unwrap_or_default()
         };
-        // They end at once, also with waiting prompts or after a stop.
-        let trashed = self.trashed_workers().unwrap_or_default();
-        if self.idle_delay.is_none() && owners.is_empty() && trashed.is_empty() {
+        // They end at once, those in Trash also with waiting prompts or after a stop.
+        let leaving = self.leaving_workers().unwrap_or_default();
+        if self.idle_delay.is_none() && owners.is_empty() && leaving.is_empty() {
             return;
         }
         let candidates = link.idle_workers();
@@ -67,11 +67,11 @@ impl Joined {
                 [s],|r|r.get::<_,bool>(0))?)).unwrap_or(true)
         });
         for (s, w) in candidates {
-            let trashed = trashed.contains(&s);
-            if !trashed && self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {
+            let leaving = leaving.contains(&s);
+            if !leaving && self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {
                 continue;
             }
-            match self.sleep_one(&s, &w, pressure && owners.contains(&s), trashed) {
+            match self.sleep_one(&s, &w, pressure && owners.contains(&s), leaving) {
                 Ok(true) => pressure = false,
                 Ok(false) => {}
                 Err(_) => {
@@ -81,7 +81,7 @@ impl Joined {
         }
     }
 
-    fn sleep_one(&self, s: &str, w: &str, pressure: bool, trashed: bool) -> Result<bool> {
+    fn sleep_one(&self, s: &str, w: &str, pressure: bool, leaving: bool) -> Result<bool> {
         let v = self
             .db
             .read_with(|tx| machine::view(tx, s))?
@@ -105,7 +105,7 @@ impl Joined {
         );
         let reg = self.registration(s)?;
         ensure!(
-            trashed || (self.host_idle(&reg) && self.issue(s, &reg)?.is_none()),
+            leaving || (self.host_idle(&reg) && self.issue(s, &reg)?.is_none()),
             "automatic restart unavailable"
         );
         let actor = key(s);
@@ -115,7 +115,7 @@ impl Joined {
         ensure!(
             c["phase"] == "ready"
                 && c["current"].is_null()
-                && (trashed || (c["queue"] == json!([]) && c["stopped"] != true))
+                && (leaving || (c["queue"] == json!([]) && c["stopped"] != true))
                 && state["decisions"] == json!([]),
             "session busy"
         );
@@ -133,7 +133,7 @@ impl Joined {
             }
             entry.2.elapsed()
         };
-        if !pressure && !trashed && !self.idle_delay.is_some_and(|d| age >= d) {
+        if !pressure && !leaving && !self.idle_delay.is_some_and(|d| age >= d) {
             return Ok(false);
         }
         let target = self
@@ -151,7 +151,7 @@ impl Joined {
             // A future lookup timer is not queued work. Any due input,
             // concurrent command or unprocessed frame invalidates this choice.
             let p = transcript::Stream::new(s, w)?.position(tx)?;
-            ensure!(!trashed || manage::trashed(tx, s)?.is_some(), "restored");
+            ensure!(!leaving || manage::leaving(tx, s)?, "wanted again");
             ensure!(
                 p.through == v.position
                     && p.observed == v.position

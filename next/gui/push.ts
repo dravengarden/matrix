@@ -1,9 +1,11 @@
 import {
   decodeServerKey,
   decodeRequest,
+  decodeChosen,
   decodeStored,
   fromService,
   Refusal,
+  type T_Choices,
 } from "../crates/push/contract.generated.ts";
 import type { Call } from "./service.ts";
 
@@ -57,6 +59,37 @@ export async function updateSubscription(
   }
 }
 
+async function ask(call: Call, body: unknown): Promise<unknown> {
+  const request = decodeRequest(body);
+  if (request instanceof Refusal) return undefined;
+  try {
+    const reply = await call(path, {
+      ...init(),
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    return reply.ok ? await reply.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** What this browser gets, or undefined when the service offers no choice. */
+export async function choices(call: Call, endpoint: string): Promise<T_Choices | undefined> {
+  const raw = await ask(call, { tag: "chosen", endpoint });
+  const found = fromService(() => decodeChosen(raw));
+  return found instanceof Refusal ? undefined : found.choices;
+}
+/** True once the service confirmed it. A lost answer is asked for once more. */
+export async function choose(call: Call, endpoint: string, wish: T_Choices): Promise<boolean> {
+  const operation = crypto.randomUUID();
+  for (let i = 0; i < 2; i++) {
+    const raw = await ask(call, { tag: "choose", operation, endpoint, choices: wish });
+    const stored = fromService(() => decodeStored(raw));
+    if (!(stored instanceof Refusal)) return stored.operation === operation;
+  }
+  return false;
+}
 function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
   const actual = sub.options.applicationServerKey;
   if (actual === null || actual.byteLength !== key.length) return false;
@@ -93,6 +126,18 @@ export class Subscription {
     this.#sub = await this.#manager.getSubscription();
     if (this.#sub === null) return "off";
     return sameSender(this.#sub, key) ? "on" : "other";
+  }
+
+  async preferences(): Promise<T_Choices | undefined> {
+    if (this.#sub && this.#key && sameSender(this.#sub, this.#key))
+      return choices(this.#call, this.#sub.endpoint);
+    return undefined;
+  }
+
+  async select(wish: T_Choices): Promise<boolean> {
+    if (this.#sub && this.#key && sameSender(this.#sub, this.#key))
+      return choose(this.#call, this.#sub.endpoint, wish);
+    return false;
   }
 
   /** Called from the press itself: a browser asks for permission only then. */

@@ -173,6 +173,7 @@ impl Joined {
             trashed_ms: None,
             files: None,
             commands: None,
+            muted: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,

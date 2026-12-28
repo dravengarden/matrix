@@ -6,7 +6,7 @@ import { array } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
-import { change, type Change, type Changed } from "./manage.ts";
+import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
 import type {
   T_Approval,
@@ -258,6 +258,7 @@ export class Matrix {
             next_title: named,
           }),
       created_at_ms: summary.created_ms,
+      ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.trashed_ms === undefined ? {} : { trashed_at_ms: summary.trashed_ms }),
       status: status(summary),
       origin: "web",
@@ -466,6 +467,28 @@ export class Matrix {
         ],
       };
     });
+  }
+
+  /** The details the page shows beside the row of a session. */
+  async info(session: string): Promise<Json | undefined> {
+    const [place, history] = await Promise.all([
+      details(this.#service, session),
+      this.#history(session),
+    ]);
+    if (place === undefined) return undefined;
+    const { source, directory, machine, account } = place;
+    return {
+      ...this.#meta(history.summary),
+      event_count: history.summary.last,
+      queue_count: history.items.filter(queued).length,
+      drafts_count: history.items.filter(kept).length,
+      next_info: {
+        account,
+        ...(machine === undefined ? {} : { machine_id: machine }),
+        ...(source === undefined ? {} : { workspace_source_path: source }),
+        cwd: directory ?? (source === undefined ? "Not recorded" : "Not prepared yet"),
+      },
+    };
   }
 
   /** One search at a time. While it runs only the newest text is kept. */
