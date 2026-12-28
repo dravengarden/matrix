@@ -343,6 +343,7 @@ impl Session {
             tree: None,
             folder: None,
             changes: None,
+            extensions: None,
             repository: None,
             worktree: None,
             calls: None,

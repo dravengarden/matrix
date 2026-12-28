@@ -119,6 +119,37 @@ impl Ask for DiffAsk {
     }
 }
 
+impl Ask for crate::generated::ExtensionAsk {
+    type Shown = machine_wire::extensions::Response;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        use machine_wire::extensions::{Identity, Operation, Request};
+        let operation = match self.resource {
+            None => Operation::Inventory,
+            Some(q) => Operation::Read {
+                identity: Identity {
+                    plugin_id: q.plugin,
+                    plugin_version: q.version,
+                    generation_digest: q.digest,
+                },
+                remote: q.remote,
+                view: q.view,
+                item: q.item,
+                filter: q.filter,
+                page: q.page as u32,
+                review: None,
+                discovery: None,
+            },
+        };
+        CheckoutView::Extension(Box::new(Request { root, operation }))
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.extensions
+    }
+}
+
 impl Ask for crate::generated::LogAsk {
     type Shown = crate::generated::LogPage;
     fn siblings(&self) -> bool {
@@ -174,6 +205,10 @@ impl Ask for crate::generated::PatchAsk {
 
 pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
     Router::new()
+        .route(
+            "/v1/extensions",
+            route::<crate::generated::ExtensionAsk>(&service, &machines),
+        )
         .route(
             "/v1/repository/log",
             route::<crate::generated::LogAsk>(&service, &machines),

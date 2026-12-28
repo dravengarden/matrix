@@ -2874,6 +2874,179 @@ impl<'de> serde::Deserialize<'de> for ExplainPoint {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExtensionAsk {
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub resource: Option<ExtensionResource>,
+}
+impl<'de> serde::Deserialize<'de> for ExtensionAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            resource: Option<ExtensionResource>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            resource: wire.resource,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExtensionResource {
+    pub plugin: ResourceName,
+    pub version: ResourceName,
+    pub digest: ResourceName,
+    pub remote: ResourceName,
+    pub view: ResourceName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub item: Option<ResourceNumber>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub filter: Option<ResourceFilter>,
+    pub page: ResourcePage,
+}
+impl<'de> serde::Deserialize<'de> for ExtensionResource {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            plugin: ResourceName,
+            version: ResourceName,
+            digest: ResourceName,
+            remote: ResourceName,
+            view: ResourceName,
+            #[serde(default, deserialize_with = "present")]
+            item: Option<ResourceNumber>,
+            #[serde(default, deserialize_with = "present")]
+            filter: Option<ResourceFilter>,
+            page: ResourcePage,
+        }
+        let wire: Wire = object(d)?;
+        if wire.plugin.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.plugin: expected length <= 256, got {:?}",
+                wire.plugin.chars().count()
+            )));
+        }
+        if wire.plugin.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.plugin: expected nonblank text, got {:?}",
+                wire.plugin.chars().count()
+            )));
+        }
+        if wire.version.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.version: expected length <= 256, got {:?}",
+                wire.version.chars().count()
+            )));
+        }
+        if wire.version.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.version: expected nonblank text, got {:?}",
+                wire.version.chars().count()
+            )));
+        }
+        if wire.digest.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.digest: expected length <= 256, got {:?}",
+                wire.digest.chars().count()
+            )));
+        }
+        if wire.digest.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.digest: expected nonblank text, got {:?}",
+                wire.digest.chars().count()
+            )));
+        }
+        if wire.remote.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.remote: expected length <= 256, got {:?}",
+                wire.remote.chars().count()
+            )));
+        }
+        if wire.remote.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.remote: expected nonblank text, got {:?}",
+                wire.remote.chars().count()
+            )));
+        }
+        if wire.view.chars().count() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.view: expected length <= 256, got {:?}",
+                wire.view.chars().count()
+            )));
+        }
+        if wire.view.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.view: expected nonblank text, got {:?}",
+                wire.view.chars().count()
+            )));
+        }
+        for value in wire.item.as_slice() {
+            if value.chars().count() > 24 {
+                return Err(serde::de::Error::custom(format!(
+                    "ExtensionResource.item: expected length <= 24, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "ExtensionResource.item: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.filter.as_slice() {
+            if value.chars().count() > 64 {
+                return Err(serde::de::Error::custom(format!(
+                    "ExtensionResource.filter: expected length <= 64, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "ExtensionResource.filter: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        if !(1..=1000).contains(&wire.page) {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionResource.page: expected 1..=1000, got {:?}",
+                wire.page
+            )));
+        }
+        Ok(Self {
+            plugin: wire.plugin,
+            version: wire.version,
+            digest: wire.digest,
+            remote: wire.remote,
+            view: wire.view,
+            item: wire.item,
+            filter: wire.filter,
+            page: wire.page,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FileAsk {
     pub session: Id,
     pub path: FileName,
@@ -6365,6 +6538,14 @@ pub enum Request {
     Reasons(Reasons),
 }
 
+pub type ResourceFilter = String;
+
+pub type ResourceName = String;
+
+pub type ResourceNumber = String;
+
+pub type ResourcePage = u64;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Response {
@@ -7883,6 +8064,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub repository: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub extensions: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub worktree: Option<FileName>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub calls: Option<CallFlag>,
@@ -7951,6 +8134,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             changes: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             repository: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            extensions: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             worktree: Option<FileName>,
             #[serde(default, deserialize_with = "present")]
@@ -8214,6 +8399,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             folder: wire.folder,
             changes: wire.changes,
             repository: wire.repository,
+            extensions: wire.extensions,
             worktree: wire.worktree,
             calls: wire.calls,
             commands: wire.commands,

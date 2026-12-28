@@ -291,3 +291,52 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     assert_eq!((status, serde_json::from_str::<Value>(&body)?), (200, diff));
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["extension_view"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+    let path = "/v1/extensions";
+    let q = r#"{"session":"n-a"}"#;
+    let headers = person();
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    assert_eq!(
+        host.request(path, Some(q), &format!("Authorization: Bearer {token}\r\n"))
+            .await?
+            .0,
+        403
+    );
+    assert_eq!(
+        host.request(path, Some(r#"{"session":"n-a","root":"/"}"#), &headers)
+            .await?
+            .0,
+        422
+    );
+    let inventory = json!({"type":"inventory","extensions":[],"remotes":[]});
+    let (response, sent) = tokio::join!(host.request(path, Some(q), &headers), async {
+        let frame = read(&mut ws).await?;
+        let cmd = &frame["command"];
+        assert_eq!(cmd["adapter"], "workspace-extension");
+        assert_eq!(
+            cmd["payload"],
+            json!({"root":"/worktrees/n-a","operation":{"type":"inventory"}})
+        );
+        answer(&mut ws, &cmd["request_id"], true, inventory.clone()).await
+    });
+    sent?;
+    let (status, body) = response?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body)?, inventory);
+    host.stop().await
+}

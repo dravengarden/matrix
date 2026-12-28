@@ -136,6 +136,15 @@ model CommitRow { oid: UploadDigest; parents: GitParents; author: FilePath; date
 alias CommitRows = List<CommitRow, 64>;
 model ExplainAsk { session: Id; reuse?: Id; }
 model ExplainPoint { message?: Detail; reuse?: Id; }
+alias ResourceName = NonBlankText<256>;
+alias ResourceNumber = NonBlankText<24>;
+alias ResourceFilter = NonBlankText<64>;
+alias ResourcePage = Int<1,1000>;
+model ExtensionResource {
+  plugin: ResourceName; version: ResourceName; digest: ResourceName; remote: ResourceName; view: ResourceName;
+  item?: ResourceNumber; filter?: ResourceFilter; page: ResourcePage;
+}
+model ExtensionAsk { session: Id; resource?: ExtensionResource; }
 model LogAsk { session: Id; after?: UploadDigest; }
 model WorktreeHead { path: FileName; head: UploadDigest; branch?: FileName; }
 alias WorktreeHeads = List<WorktreeHead, 500>;
@@ -229,7 +238,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

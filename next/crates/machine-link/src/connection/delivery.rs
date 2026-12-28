@@ -654,7 +654,16 @@ impl<L: Ledger> Link<L> {
             i.send(machine_wire::MachineFrame::Command {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
-                    adapter: machine_wire::WorkspaceAdapter::Code,
+                    adapter: if matches!(
+                        &payload,
+                        machine_wire::AdapterPayload::View(machine_wire::CheckoutView::Extension(
+                            _
+                        ))
+                    ) {
+                        machine_wire::WorkspaceAdapter::Extension
+                    } else {
+                        machine_wire::WorkspaceAdapter::Code
+                    },
                     payload,
                 },
             })

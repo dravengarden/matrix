@@ -17,12 +17,14 @@ import {
   type T_FilePart,
   type T_Tree,
 } from "../crates/service/contract.generated.ts";
+import { extensionRead } from "./extensions.ts";
 import type { Found, Read, Service } from "./service.ts";
 
 /** What the service offers for one session. */
 export interface Offered {
   readonly tree: boolean;
   readonly changes: boolean;
+  readonly extensions?: boolean;
   readonly repository?: boolean;
   readonly worktree?: string;
 }
@@ -79,7 +81,7 @@ interface Picture {
 /** The addresses above, for a new session. Every other one stays refused. */
 export function checkoutRead(path: string): { session: string; what: string } | undefined {
   const found =
-    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository|commit|commit-diff)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
+    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
       path,
     );
   const session = found?.[1] ?? found?.[3];
@@ -105,6 +107,10 @@ export class Checkout {
     this.#service = service;
     this.#names = names;
     this.#offered = offered;
+  }
+
+  extensions(session: string): boolean {
+    return this.#offered(session).extensions === true;
   }
 
   repository(session: string): boolean {
@@ -159,6 +165,10 @@ export class Checkout {
     const { what, session } = question;
     const empty = EMPTY[what];
     try {
+      if (what === "extensions" || what === "extensions/resources") {
+        if (!this.extensions(session)) return refuse(409, "Extensions are unavailable here");
+        return await extensionRead(this.#service, question);
+      }
       if (what === "repository" || what === "commit" || what === "commit-diff") {
         if (this.repository(session)) return await this.#history(question);
         if (what !== "repository") return refuse(409, "History is unavailable here");

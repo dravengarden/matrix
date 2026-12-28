@@ -94,7 +94,7 @@ export class Actions {
   /** What of its checkout the service shows for this session. */
   checkout(session: string): Offered {
     const row = this.#rows.get(session);
-    return { ...(row?.worktree ? { worktree: row.worktree } : {}), ...(row?.repository ? { repository: true } : {}), tree: row?.tree === true, changes: row?.changes === true };
+    return { ...(row?.extensions ? { extensions: true } : {}), ...(row?.worktree ? { worktree: row.worktree } : {}), ...(row?.repository ? { repository: true } : {}), tree: row?.tree === true, changes: row?.changes === true };
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {
