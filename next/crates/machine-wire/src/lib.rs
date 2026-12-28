@@ -337,6 +337,8 @@ impl std::fmt::Debug for MachineFrame {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceAdapter {
+    #[serde(rename = "owner-terminal")]
+    Terminal,
     #[serde(rename = "workspace-extension")]
     Extension,
     Workspace,
@@ -371,6 +373,13 @@ pub enum CheckAction {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckoutView {
+    Terminal {
+        lease: String,
+        sequence: u64,
+        input: String,
+        end: bool,
+        expires: u64,
+    },
     Checks {
         root: String,
         session: String,

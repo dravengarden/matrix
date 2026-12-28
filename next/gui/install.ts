@@ -1106,6 +1106,12 @@ if (!migrating) {
     earlier.start();
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
     phoneEdit(() => enabled("queue_control"));
+    addEventListener("keydown", event => {
+      if (!event.isTrusted || event.repeat || !enabled("terminal") || !event.ctrlKey || !event.shiftKey || event.code !== "KeyY") return;
+      event.preventDefault();
+      const session = new URL(location.href).searchParams.get("session") ?? "";
+      window.open("/v1/terminal#" + encodeURIComponent(session), "_blank", "noopener,noreferrer");
+    });
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);

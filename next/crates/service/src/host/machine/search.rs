@@ -210,7 +210,7 @@ impl Machines {
         timeout(patience, work).await.unwrap_or(Err(Refusal::Slow))
     }
 
-    fn ask(
+    pub(in crate::host) fn ask(
         &self,
         machine: &str,
         session: String,

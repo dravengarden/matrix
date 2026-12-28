@@ -13,6 +13,7 @@ mod link;
 mod reviews;
 mod side;
 mod skills;
+mod terminal;
 mod translation;
 mod trash;
 pub use access::credential;
@@ -145,6 +146,13 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let api = http::router(service.clone())
+        .merge(terminal::routes(
+            cfg,
+            service.clone(),
+            peers.clone(),
+            auth.clone(),
+            stop.clone(),
+        ))
         .merge(browsers)
         .merge(extensions)
         .merge(service.upload_routes())

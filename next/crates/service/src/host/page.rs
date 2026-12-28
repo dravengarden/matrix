@@ -16,7 +16,7 @@ const HTML: &str = "text/html; charset=utf-8";
 /// Hashes of the inline scripts, in the form a policy names them. Data blocks
 /// count too: the page starts one of them as the script of a frame which
 /// inherits this policy. Comments are skipped, as a browser does.
-fn inline_scripts(html: &str) -> String {
+pub(super) fn inline_scripts(html: &str) -> String {
     // Lower case for ASCII only, so every position is the same in both texts.
     let lower = html.to_ascii_lowercase();
     let mut hashes = String::new();

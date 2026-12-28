@@ -55,6 +55,7 @@ pub(crate) struct Offers {
     pub changes: BTreeSet<String>,
     pub pulls: BTreeSet<String>,
     pub extensions: BTreeSet<String>,
+    pub terminal: BTreeSet<String>,
     pub project_checks: BTreeSet<String>,
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,

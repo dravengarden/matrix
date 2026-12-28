@@ -1,0 +1,83 @@
+<!doctype html>
+<html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Terminal · Matrix</title>
+<style>
+:root{color-scheme:light dark;font:16px system-ui}body{margin:auto;padding:1rem;max-width:62rem}
+h1{font-size:1.3rem}pre{background:#111921;color:#e6edf3;min-height:30vh;max-height:50dvh;overflow:auto;overflow-wrap:anywhere;white-space:pre-wrap;padding:.8rem;border-radius:.4rem}button,input{font:inherit;padding:.6rem;min-width:0}button{cursor:pointer}form,div{display:flex;gap:.4rem;margin-block:.5rem;align-items:center}input{flex:1}#line{font-family:monospace}p{line-height:1.5}a{color:inherit}
+</style>
+<h1>Terminal</h1>
+<p>Private shell in /work. No project files or network. Everything here is erased when the shell ends. Idle limit 60 seconds. <a href="/auth/sign-in" target="_blank" rel="noopener noreferrer">Confirm with Cardea</a> within five minutes of use.</p>
+<div><label for="session">Session</label><input id="session" autocomplete="off" maxlength="128" spellcheck="false"><button id="open">Open</button></div>
+<p role="status" id="status">Closed</p>
+<pre tabindex="0" aria-label="Output"></pre>
+<form autocomplete="off"><input id="line" aria-label="Command" autocapitalize="off" autocorrect="off" spellcheck="false" disabled><button disabled>Send</button></form>
+<div><button id="interrupt" disabled>Interrupt</button><button id="end" disabled>End</button></div>
+<script>
+"use strict";
+const find = selector => document.querySelector(selector);
+const output=find("pre"), line=find("#line"), session=find("#session"), statusText=find("#status"),
+  openButton=find("#open"), end=find("#end"), interrupt=find("#interrupt"), send=find("form button");
+session.value=location.hash.slice(1);
+let socket, timer, pending=false, ending=false;
+function finish(message){
+  clearTimeout(timer);
+  const old=socket;
+  socket=undefined;
+  old?.close();
+  output.textContent=line.value="";
+  session.disabled=openButton.disabled=false;
+  end.disabled=interrupt.disabled=line.disabled=send.disabled=true;
+  statusText.textContent=message;
+}
+function unknown(){finish("Connection closed. The last result is unknown. Nothing will be resent.")}
+function write(value){
+  if(!socket || socket.readyState!==1 || pending)return;
+  clearTimeout(timer);
+  pending=true;
+  socket.send(value);
+  timer=setTimeout(unknown,9000);
+}
+openButton.onclick=()=>{
+  if(socket || !/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/.test(session.value)){
+    statusText.textContent="Enter a session ID."; return;
+  }
+  pending=ending=false;
+  session.disabled=openButton.disabled=true;
+  statusText.textContent="Opening…";
+  const current=new WebSocket("wss://"+location.host+"/v1/terminal/"+encodeURIComponent(session.value));
+  socket=current;
+  timer=setTimeout(unknown,9000);
+  current.onopen=()=>{if(socket===current)write("open")};
+  current.onmessage=event=>{
+    if(socket!==current)return;
+    clearTimeout(timer);
+    pending=false;
+    if(event.data==="ended" && ending){finish("Ended");return;}
+    if(typeof event.data!=="string" || !event.data.startsWith(">")){unknown();return;}
+    if(ending){write("end");return;}
+    const text=event.data.slice(1).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,"").replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,"");
+    output.textContent=(output.textContent+text).slice(-65536);
+    if(text)output.scrollTop=output.scrollHeight;
+    statusText.textContent="Connected";
+    line.disabled=end.disabled=interrupt.disabled=send.disabled=false;
+    timer=setTimeout(()=>write("poll"),300);
+  };
+  current.onclose=()=>{if(socket===current){
+    if(current.readyState===3 && line.disabled && !ending)finish("Unavailable. Check the session and confirm with Cardea.");
+    else unknown();
+  }};
+};
+find("form").onsubmit=event=>{
+  event.preventDefault();
+  if(pending){statusText.textContent="Waiting for the last reply. Press Send again when connected.";return;}
+  if(new TextEncoder().encode(line.value).length>4095 || /[\x00-\x1f\x7f-\x9f]/.test(line.value)){
+    statusText.textContent="Use one line of up to 4095 bytes without control characters.";return;
+  }
+  write(">"+line.value);
+  line.value="";
+};
+interrupt.onclick=()=>{if(!pending)write("interrupt");else statusText.textContent="Waiting for the last reply. Press Interrupt again when connected."};
+end.onclick=()=>{ending=true;line.disabled=interrupt.disabled=send.disabled=end.disabled=true;statusText.textContent="Ending…";if(!pending)write("end")};
+addEventListener("pagehide",()=>finish("Closed"));
+</script>
+</html>

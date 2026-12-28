@@ -214,6 +214,9 @@ pub struct Config {
     /// Machines whose program also shows changes. It needs Git there.
     #[serde(default)]
     pub(super) change_view: BTreeSet<String>,
+    /// Machines with the isolated owner terminal installed.
+    #[serde(default)]
+    pub(super) terminal: BTreeSet<String>,
     /// Machines with the isolated check runner installed.
     #[serde(default)]
     pub(super) project_checks: BTreeSet<String>,
@@ -337,6 +340,7 @@ impl Config {
             selection: self.selection_review.clone(),
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
+            terminal: self.terminal.clone(),
             project_checks: self.project_checks.clone(),
             repository: self.repository_view.clone(),
             worktrees: self.worktree_view.clone(),
@@ -449,6 +453,7 @@ impl Config {
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
                 .chain(&cfg.change_view)
+                .chain(&cfg.terminal)
                 .chain(&cfg.project_checks)
                 .chain(&cfg.repository_view)
                 .chain(&cfg.extension_view)

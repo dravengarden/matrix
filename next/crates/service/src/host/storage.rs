@@ -572,6 +572,9 @@ fn choices(
     if cfg.send_first {
         list["send_first"] = json!(true);
     }
+    if !cfg.terminal.is_empty() {
+        list["terminal"] = json!(true);
+    }
     if !cfg.project_checks.is_empty() {
         list["project_checks"] = json!(true);
     }
