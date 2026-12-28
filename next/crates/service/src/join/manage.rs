@@ -49,6 +49,9 @@ pub(super) fn resting(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 }
 
 impl Joined {
+    pub(crate) fn owns_session(&self, who: Caller, session: &str) -> bool {
+        matches!(who, Caller::Person { subject } if self.check_person(&Principal::Person(subject.clone()), session).is_ok())
+    }
     pub(crate) fn with_offers(mut self, offers: Offers) -> Self {
         self.offers = offers;
         self

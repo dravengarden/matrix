@@ -3,6 +3,7 @@ mod access;
 mod calls;
 mod config;
 mod files;
+mod reviews;
 pub use access::credential;
 pub use config::Config;
 mod machine;
@@ -99,6 +100,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
         .merge(service.upload_routes())
+        .merge(reviews::routes(cfg, service.clone()))
         .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(files)
         .merge(account)

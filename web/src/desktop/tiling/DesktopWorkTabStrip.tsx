@@ -1,3 +1,4 @@
+import { reviewsAvailable } from "../../service/ReviewCalls";
 import { ServiceGate } from "../../service/ServiceGate";
 import { heldReason } from "../../service/serviceFunctions";
 import { knownPinnedDoc, useSessionPinnedDocs, useSessionPinnedDocLists } from "../../pinnedDocs/library";
@@ -11,7 +12,7 @@ import {
   FolderOutlined,
   GroupsOutlined,
 } from "@mui/icons-material";
-import { Box, Stack } from "@mui/material";
+import { Box, Button, Stack } from "@mui/material";
 import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ChromeAction,
@@ -62,7 +63,7 @@ function labelForTab(
     case "session":
       return sessions.get(surface.sessionId)?.title ?? "Session";
     case "review":
-      return "Code";
+      return surface.itemId === "reviews" ? "Review" : "Code";
     case "plan":
       return "Plan";
     case "tasks":
@@ -380,6 +381,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         sx={{ position: "sticky", left: 0, zIndex: 1, flexShrink: 0, bgcolor: tokens.surface.subtle }}>
         <PaneHeaderBadge pane={pane} />
         <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
+        {reviewsAvailable(root.id) && <Button size="small" aria-pressed={current?.id === "reviews"} onClick={() => stage.showTab(pane.id, { id: "reviews", surface: { kind: "review", itemId: "reviews", sessionId: root.id } })}>Review</Button>}
       </Stack>
       {!root.system && (
         <>

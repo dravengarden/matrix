@@ -1,3 +1,4 @@
+import { reviewsAvailable, ReviewCalls } from "../../service/ReviewCalls";
 import { AskedSessionNotice } from "../../askedSessionNotice";
 import { heldReason } from "../../service/serviceFunctions";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
@@ -239,6 +240,9 @@ function PaneBody({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
+  if (session && surface?.kind === "review" && surface.itemId === "reviews" && reviewsAvailable(session.id)) {
+    return <ReviewCalls key={session.id} session={session.id} />;
+  }
   if (session && heldReason("session.workTabs", session.id) && surface?.kind !== "session") {
     return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
   }

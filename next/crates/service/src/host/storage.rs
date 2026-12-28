@@ -282,6 +282,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if super::reviews::enabled(cfg) {
+        list["reviews"] = json!(true);
+    }
     if cfg.uploads {
         list["uploads"] = json!(true);
     }

@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash";
+type PageOffer = "rename" | "trash" | "reviews";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -68,6 +68,7 @@ export const SERVICE_RULES = {
   "session.subagents": session,
   "session.workTabs": session,
   "session.review": session,
+  "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
   "message.fork": session,
@@ -138,7 +139,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "rename" || rule.offer === "trash") {
+  if (rule.offer === "reviews" || rule.offer === "rename" || rule.offer === "trash") {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

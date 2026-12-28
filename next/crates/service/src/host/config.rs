@@ -17,6 +17,8 @@ pub struct Config {
     pub(super) uploads: bool,
     pub(super) push: Option<session_push::Config>,
     pub(super) agent_calls: Option<super::calls::Policy>,
+    #[serde(default)]
+    pub(super) reviews: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,

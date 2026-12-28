@@ -1,3 +1,4 @@
+import { reviewsAvailable } from "../service/ReviewCalls";
 import { JoinedAccess } from "../JoinedAccess";
 import { serviceMark } from "../service/serviceFunctions";
 import { useAppSessionsLoaded } from "./useAppChromeStore";
@@ -299,7 +300,7 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
             <HintTooltip title="Code">
               <IconButton
                 data-mobile-open-code="true"
-                {...serviceMark("session.review", active?.id)}
+                {...(reviewsAvailable(active?.id) ? {} : serviceMark("session.review", active?.id))}
                 onPointerDown={(event): void => {
                   if (event.pointerType === "touch") {
                     event.currentTarget.dataset.touchActivated = "true";

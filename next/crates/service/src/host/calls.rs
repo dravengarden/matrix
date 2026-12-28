@@ -16,7 +16,7 @@ use std::time::Duration;
 
 #[derive(Clone, Copy, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
-enum Mode {
+pub(super) enum Mode {
     List,
     Tasks,
     Reviews,
@@ -25,9 +25,9 @@ enum Mode {
 #[derive(Clone, Copy, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Policy {
-    mode: Mode,
+    pub(super) mode: Mode,
     #[serde(default)]
-    limits: Limits,
+    pub(super) limits: Limits,
 }
 
 pub(super) fn install(
@@ -117,7 +117,7 @@ fn help(code: &str) -> bool {
 fn valid<T: serde::de::DeserializeOwned>(v: &Value) -> bool {
     T::deserialize(v).is_ok()
 }
-fn check(
+pub(super) fn check(
     mode: Mode,
     name: &str,
     args: &Value,

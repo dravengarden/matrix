@@ -22,7 +22,8 @@ const NAMES = ["rename", "trash"] as const satisfies readonly (Change["kind"] & 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {
   return Object.fromEntries(
-    NAMES.map((name) => [name, record(offers) && offers[name] === true]),
+    [...NAMES.map((name) => [name, record(offers) && offers[name] === true]),
+    ...(record(offers) && offers["reviews"] === true ? [["reviews",true]] : [])],
   );
 }
 

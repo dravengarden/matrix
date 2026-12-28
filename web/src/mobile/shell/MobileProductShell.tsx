@@ -1,3 +1,4 @@
+import { reviewsAvailable, ReviewCalls } from "../../service/ReviewCalls";
 import { heldReason } from "../../service/serviceFunctions";
 import { presentUiResponse } from "@cowboy/app-shell";
 import { noteStallInteraction } from "../../stallContext";
@@ -169,7 +170,9 @@ export function MobileProductShell(
   const agentPageRef = useRef<HTMLDivElement>(null);
   const reviewPageRef = useRef<HTMLDivElement>(null);
   const workspace = useActiveWorkspaceBinding();
-  const joined = heldReason("session.review", useActiveSessionId()) !== undefined;
+  const selected = useActiveSessionId();
+  const reviews = reviewsAvailable(selected);
+  const joined = !reviews && heldReason("session.review", selected) !== undefined;
   const agentOnly = draft.active || joined;
   useReviewOpenRequest(joined ? undefined : workspace?.sessionId, () => openMobileProduct("review"));
   const draftActiveRef = useRef(agentOnly);
@@ -644,7 +647,7 @@ export function MobileProductShell(
               : "translate3d(100%, 0, 0)",
           }}
         >
-          {joined ? null : renderReviewPage ? renderReviewPage(product === "review", onReviewDrawerOpenChange) : (
+          {reviews && selected ? <ReviewCalls key={selected} session={selected} /> : joined ? null : renderReviewPage ? renderReviewPage(product === "review", onReviewDrawerOpenChange) : (
             <MobileReviewPage active={product === "review"} onDrawerOpenChange={onReviewDrawerOpenChange} />
           )}
         </Box>

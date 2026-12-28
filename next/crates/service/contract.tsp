@@ -103,6 +103,8 @@ enum CallState { open, finished, failed, stopped, unclear, needs_person }
 enum CallNotice { none, owed, queued, dropped }
 alias CallFlag = Bool;
 model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose; title: Detail; text: Body; commit?: Id; base?: Id; }
+model ReviewStart { session: Id; operation: Id; request: CallStart; }
+model ReviewRead { session: Id; before?: Count; result?: CallResult; }
 model CallContinue { call: Id; text: Body; }
 model CallGet { call: Id; }
 model CallList { after?: Count; }
