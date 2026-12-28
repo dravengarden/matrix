@@ -1,0 +1,144 @@
+--- a/src/acp.rs
++++ b/src/acp.rs
+@@ -3018,6 +3018,8 @@
+ /// outside [`ClientState`] prevents a later Prompt command from erasing the
+ /// progress that makes replaying the current prompt unsafe.
+ struct ActivePrompt {
++    // A targeted Stop belongs only to this prompt, including its retries.
++    stop: watch::Sender<u64>,
+     /// Assistant text captured for an internal prompt that requested a direct
+     /// completion result. Ordinary UI prompts leave it off.
+     capture: Mutex<Option<String>>,
+@@ -3035,8 +3037,17 @@
+ }
+ 
+ impl ActivePrompt {
++    fn claim_interrupt(&self) -> bool {
++        self.stop.send_if_modified(|value| {
++            if *value != 0 { return false; }
++            *value = 1;
++            true
++        })
++    }
++
+     fn new(capture_completion: bool, turn_id: Option<String>, compacting: bool) -> Self {
+         Self {
++            stop: watch::channel(0).0,
+             capture: Mutex::new(capture_completion.then(String::new)),
+             visible_update: AtomicBool::new(false),
+             pending_empty_stream_update: Mutex::new(None),
+@@ -3829,9 +3840,6 @@
+     let mut cancelled = *cancellation.borrow_and_update() != cancellation_generation;
+     let mut recycled = false;
+     let mut backoff: Option<String> = None;
+-    if cancelled {
+-        let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
+-    }
+     loop {
+         let wait = match cancel_deadline {
+             Some(deadline) => deadline.saturating_duration_since(Instant::now()),
+@@ -3846,8 +3854,8 @@
+                 if changed.is_ok()
+                     && *cancellation.borrow_and_update() != cancellation_generation
+                 {
++                    // The sender owns delivery. A wake only fences retries.
+                     cancelled = true;
+-                    let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
+                 }
+             }
+             () = tokio::time::sleep(wait) => {
+@@ -3884,7 +3892,9 @@
+                     };
+                     if stop.is_some() {
+                         cancelled = true;
+-                        let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
++                        if state.current_prompt().is_some_and(|p| p.claim_interrupt()) {
++                            let _ = cx.send_notification(CancelNotification::new(acp_id.clone()));
++                        }
+                         cancel_deadline = Some(Instant::now() + WATCHDOG_CANCEL_GRACE);
+                     }
+                 }
+@@ -4718,6 +4728,8 @@
+                     state.set_status(Status::Busy, None);
+                     let prompt_compacting = echo_prompt_blocks(&state, &sid, &raw_blocks, cmid.as_deref());
+                     let prompt = Arc::new(ActivePrompt::new(capture_completion, prompt_turn_id.clone(), prompt_compacting));
++                    let mut cancellation = prompt.stop.subscribe();
++                    let cancellation_generation = 0;
+                     *state.active_prompt.lock() = Some(Arc::clone(&prompt));
+                     let mut retries = 0;
+                     let mut cancelled_during_retry = false;
+@@ -4770,6 +4782,10 @@
+                             Some(gate) => gate,
+                             None => state.steering_gate.lock().await,
+                         };
++                        if *cancellation.borrow_and_update() != cancellation_generation {
++                            cancelled_during_retry = true;
++                            break Err(Error::internal_error().data("cancelled before retry"));
++                        }
+                         let (attempt_nonce, active_turn_nonce) = crate::acp_wrap_up::begin_attempt_for_diagnostics(&prompt.wrap_up, wrap_up_elig.0, wrap_up_elig.1);
+                         sink.set_active_turn_nonce(&sid, active_turn_nonce);
+                         let prompt_request = crate::acp_wrap_up::attach_prompt_meta(PromptRequest::new(acp.clone(), blocks.clone()), managed_meta.as_ref().ok().and_then(Option::as_ref), attempt_nonce.as_deref());
+@@ -4892,6 +4908,7 @@
+                     let outcome = if same_prompt
+                         && state.sink.delivery_target_is_current(&session_id, &target)
+                         && !state.sink.session_is_managed_read_only(&session_id)
++                        && expected_prompt.as_ref().is_some_and(|p| p.claim_interrupt())
+                     {
+                         if let Some(runtime) = v2_session {
+                             runtime.mark_cancel_requested();
+@@ -4914,9 +4931,6 @@
+                                 _ => "unknown",
+                             }
+                         } else {
+-                            state
+-                                .prompt_cancellation
+-                                .send_modify(|generation| *generation = generation.wrapping_add(1));
+                             if connection
+                                 .send_notification(CancelNotification::new(acp_id.clone()))
+                                 .is_ok()
+--- a/src/acp_background_tasks.rs
++++ b/src/acp_background_tasks.rs
+@@ -540,7 +540,9 @@
+     state
+         .prompt_cancellation
+         .send_modify(|generation| *generation = generation.wrapping_add(1));
+-    let _ = cx.send_notification(CancelNotification::new(id.clone()));
++    if state.current_prompt().is_none_or(|p| p.claim_interrupt()) {
++        let _ = cx.send_notification(CancelNotification::new(id.clone()));
++    }
+     // Stop means the whole session, including stoppable SDK child work.
+     for child in state.subagents.lock().cancellable() {
+         let _ = cx.send_notification(CancelNotification::new(SessionId::new(child.as_str())));
+--- a/src/acp_v2.rs
++++ b/src/acp_v2.rs
+@@ -1135,14 +1135,14 @@
+         cx: &ConnectionTo<Agent>,
+         id: &v1::SessionId,
+     ) -> Result<(), Error> {
+-        let (run_id, cancelled) = {
++        let (run_id, mut cancellation) = {
+             let pending = self.pending.lock();
+             let Some(context) = pending.as_ref() else {
+                 state.set_status(crate::agent_model::Status::Running, None);
+                 return Ok(());
+             };
+             *state.active_prompt.lock() = Some(Arc::clone(&context.prompt));
+-            (context.run_id.clone(), context.cancelled)
++            (context.run_id.clone(), context.prompt.stop.subscribe())
+         };
+         *state.last_progress.lock() = std::time::Instant::now();
+         state.set_status(crate::agent_model::Status::Busy, None);
+@@ -1150,12 +1150,8 @@
+         let state = Arc::clone(state);
+         let connection = cx.clone();
+         let id = id.clone();
+-        let mut cancellation = state.prompt_cancellation.subscribe();
+-        let generation = *cancellation.borrow_and_update();
++        let generation = 0;
+         cx.spawn(async move {
+-            if cancelled {
+-                background_tasks::cancel_session(&state, &connection, &id, Some(&runtime)).await;
+-            }
+             let result = super::await_prompt_with_idle_watchdog(
+                 runtime.wait_for_idle(&run_id),
+                 &connection,
