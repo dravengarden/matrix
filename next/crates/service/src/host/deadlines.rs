@@ -72,3 +72,34 @@ async fn shutdown_drops_a_page_that_stopped_reading() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test(start_paused = true)]
+async fn shutdown_waits_for_the_admitted_write_only() {
+    use std::sync::Arc;
+    use tokio::sync::Notify;
+
+    let (mut client, server) = tokio::io::duplex(128);
+    let (shutdown, closing) = watch::channel(false);
+    let entered = Arc::new(Notify::new());
+    let recorded = Arc::new(Notify::new());
+    let handler = {
+        let entered = entered.clone();
+        let recorded = recorded.clone();
+        move || async move {
+            entered.notify_one();
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            recorded.notify_one();
+            vec![1_u8; 4096]
+        }
+    };
+    let app = requests(Router::new().fallback(handler), false, |_| true);
+    let task = tokio::spawn(connection(server, app, closing));
+    client
+        .write_all(b"POST / HTTP/1.1\r\nHost: example.test\r\nContent-Length: 1\r\n\r\nx")
+        .await
+        .unwrap();
+    entered.notified().await;
+    shutdown.send_replace(true);
+    timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+    timeout(Duration::ZERO, recorded.notified()).await.unwrap();
+}
