@@ -196,3 +196,10 @@ test("Pi requires a named placement on the selected Machine", () => {
   expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two" }] })).toEqual([]);
   expect(placements({ projects, accounts: [{ provider, scope: "", machine: "two" }] })).toEqual([]);
 });
+
+test("the original fork picker compares the same public account id as the session", () => {
+  expect(agents({ ...offer, session_login:true })[0]).toMatchObject({
+    id:"service:codex:first", account_id:"bound-first", account_label:"first",
+  });
+  expect(agents(offer)[0]).toMatchObject({ account_id:"first" });
+});
