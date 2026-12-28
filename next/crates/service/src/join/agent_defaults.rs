@@ -19,7 +19,8 @@ fn supported(provider: &str) -> bool {
 }
 
 fn valid(s: &CallDefaults) -> bool {
-    (1..=3).contains(&s.concurrent)
+    super::route_review::valid(s)
+        && (1..=3).contains(&s.concurrent)
         && matches!(s.per_turn, 4 | 8 | 16 | 32 | 64 | 128)
         && s.targets.len() <= 2
         && s.targets.iter().all(|v| supported(v))
@@ -58,6 +59,7 @@ pub(crate) fn change(
     mut row: AgentPolicy,
     open: u32,
     offered: &[&str],
+    recent: bool,
 ) -> Result<Option<AgentPolicy>> {
     ensure!(supported(&row.provider), "invalid provider");
     let before = read(tx, owner, &row.provider)?;
@@ -73,6 +75,8 @@ pub(crate) fn change(
     // Unconfirmed edits may only turn calls off or reduce a limit. Match
     // the existing defaults document under the same CAS as the write.
     let default = CallDefaults {
+        codex_preset: None,
+        antigravity_preset: None,
         enabled: true,
         targets: offered.iter().map(|s| (*s).to_owned()).collect(),
         preferred: "auto".into(),
@@ -81,12 +85,15 @@ pub(crate) fn change(
     };
     let prior = before.settings.as_ref().unwrap_or(&default);
     let next = row.settings.as_ref().unwrap_or(&default);
-    if (next.enabled && !prior.enabled)
-        || next.preferred != prior.preferred
-        || next.targets != prior.targets
-        || next.concurrent > prior.concurrent
-        || next.per_turn > prior.per_turn
-        || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2)
+    if !recent
+        && ((next.enabled && !prior.enabled)
+            || next.codex_preset != prior.codex_preset
+            || next.antigravity_preset != prior.antigravity_preset
+            || next.preferred != prior.preferred
+            || next.targets != prior.targets
+            || next.concurrent > prior.concurrent
+            || next.per_turn > prior.per_turn
+            || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2))
     {
         return Ok(None);
     }
@@ -104,6 +111,8 @@ pub(crate) fn effective(
     let s = read(tx, owner, provider)?
         .settings
         .unwrap_or_else(|| CallDefaults {
+            codex_preset: None,
+            antigravity_preset: None,
             enabled: true,
             targets: vec!["codex".into(), "antigravity".into()],
             preferred: "auto".into(),
@@ -209,14 +218,16 @@ mod tests {
         };
         let mut row = read(&tx, "owner", "codex")?;
         row.settings = Some(CallDefaults {
+            codex_preset: None,
+            antigravity_preset: None,
             enabled: true,
             targets: vec!["antigravity".into()],
             preferred: "auto".into(),
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"])?.is_some());
-        assert!(change(&tx, "owner", row, 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"], false)?.is_some());
+        assert!(change(&tx, "owner", row, 2, &["antigravity"], false)?.is_none());
         assert_eq!(blocked()?, ["provider codex"]);
         for name in ["owner", "other"] {
             tx.execute(
@@ -253,11 +264,13 @@ mod tests {
         ask("antigravity")?;
         let mut reset = read(&tx, "owner", "codex")?;
         reset.settings.as_mut().unwrap().per_turn = 8;
-        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
         reset.settings = None;
-        assert!(change(&tx, "owner", reset, 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
         assert_eq!(blocked()?, ["owner"]);
         assert!(ask("codex").is_err());
+        assert!(change(&tx, "owner", reset, 2, &["antigravity"], true)?.is_some());
+        assert!(blocked()?.is_empty());
         Ok(())
     }
 }

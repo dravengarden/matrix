@@ -7,6 +7,20 @@ import { upgrades } from "./upgrades.ts";
 import type { Call } from "./service.ts";
 
 export async function operationalRead(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined): Promise<Response | undefined> {
+  // Missing is distinct from unreadable. The existing upgrade and diagnostics
+  // views have an explicit fallback for a service without that capability.
+  const missing = new Error("Absent endpoint");
+  return readReport(request, async (path, init) => {
+    const response = await call(path, init);
+    if (response.status === 404) throw missing;
+    return response;
+  }, list).catch(error => {
+    if (error === missing) return new Response("{}", { status: 404, statusText: "Not Found" });
+    throw error;
+  });
+}
+
+async function readReport(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined) {
   const url = new URL(request.url);
   const path = url.pathname;
   if (path === "/api/experiments" || path.startsWith("/api/experiments/")) {

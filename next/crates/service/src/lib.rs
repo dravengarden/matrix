@@ -379,6 +379,7 @@ impl Response {
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
                             login_scope: None,
                             update: None,
+                            agent: None,
                             parent: None,
                             call: None,
                             calls_open: None,

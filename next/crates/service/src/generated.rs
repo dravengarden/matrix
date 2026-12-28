@@ -152,6 +152,46 @@ impl TryFrom<String> for Again {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AgentRef {
+    pub id: Id,
+    pub revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for AgentRef {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            revision: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AgentRef.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "AgentRef.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            id: wire.id,
+            revision: wire.revision,
+        })
+    }
+}
+
 pub type AnswerInput = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -824,6 +864,12 @@ impl<'de> serde::Deserialize<'de> for CallResult {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallStart {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preset: Option<Id>,
     pub provider: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub account: Option<Id>,
@@ -842,6 +888,12 @@ impl<'de> serde::Deserialize<'de> for CallStart {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            risk: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            reason: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            preset: Option<Id>,
             provider: Id,
             #[serde(default, deserialize_with = "present")]
             account: Option<Id>,
@@ -856,6 +908,44 @@ impl<'de> serde::Deserialize<'de> for CallStart {
             base: Option<Id>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.risk.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallStart.risk: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.reason.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "CallStart.reason: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.preset.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CallStart.preset: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.provider.len() > 128
             || !wire.provider.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -943,6 +1033,9 @@ impl<'de> serde::Deserialize<'de> for CallStart {
             }
         }
         Ok(Self {
+            risk: wire.risk,
+            reason: wire.reason,
+            preset: wire.preset,
             provider: wire.provider,
             account: wire.account,
             project: wire.project,
@@ -2033,6 +2126,8 @@ pub type Count = u64;
 pub struct Create {
     pub tag: CreateTag,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<LinkedSources>,
     pub operation: Id,
     pub session: Id,
@@ -2054,6 +2149,8 @@ impl<'de> serde::Deserialize<'de> for Create {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: CreateTag,
+            #[serde(default, deserialize_with = "present")]
+            agent: Option<AgentRef>,
             #[serde(default, deserialize_with = "present")]
             sources: Option<LinkedSources>,
             operation: Id,
@@ -2191,6 +2288,7 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         Ok(Self {
             tag: wire.tag,
+            agent: wire.agent,
             sources: wire.sources,
             operation: wire.operation,
             session: wire.session,
@@ -10324,6 +10422,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdatePlan>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub login_scope: Option<Id>,
@@ -10410,6 +10510,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            agent: Option<AgentRef>,
             #[serde(default, deserialize_with = "present")]
             update: Option<UpdatePlan>,
             #[serde(default, deserialize_with = "present")]
@@ -10758,6 +10860,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            agent: wire.agent,
             update: wire.update,
             login_scope: wire.login_scope,
             handoff_version: wire.handoff_version,
