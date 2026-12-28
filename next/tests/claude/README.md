@@ -1,0 +1,65 @@
+# Offline cutover probes
+
+Use only disposable guests and synthetic profiles. The VM has no network
+card. Before running the probes the driver requires only loopback and no
+outside route. The local HTTPS endpoint uses a fresh guest certificate.
+It handles JSON and event streams, never forwards traffic and records only
+the selected response mode. Each POST counts before a reply, including a
+retry after a listener restart. The fixture does not contain a provider CLI.
+
+The only setting that opens the protected name is a thread-local boolean
+in the disposable Rust library test. It starts false, applies only to
+`claude-code`, and stays false on other threads. The intake probe runs the
+real session Pack with a synthetic catalog and no dispatch connection.
+The standard guest server is built separately before instrumentation.
+A parser check requires it to reject both a guest flag and the Claude kind.
+
+## Reproduce
+
+From a clean checkout in the pinned shell, use an empty private output
+directory. The real-program fixture commit pinned in `build.sh` must be
+available locally. Supply a private Nix file returning the same inputs as
+the split execution guest (`pkgs`, `candidate`, `acpWorker`, `workerd`,
+`pack`, `executor`, `packages.codex`). Use the accepted Machine copy,
+release worker, staged session Pack, matching immutable executor and signed
+package content. Supply no profile, credential or external URL.
+
+```sh
+bash next/tests/claude/build.sh "$out"
+bash next/tests/claude/run.sh repeat "$out" "$inputs"
+bash next/tests/claude/run.sh cut "$out" "$inputs"
+bash next/tests/claude/run.sh signals "$out" "$inputs"
+bash next/tests/claude/run.sh agent "$out" "$inputs"
+```
+
+Run each separately. The deliberate `repeat` break must fail with
+`duplicate invocation`. The other scenarios fail on any unmet assertion.
+Setup failures count as no evidence. The common checks run deliberately
+broken controls first and require the exact failure from each. The
+`cut` case uses two enrolled Machines in one guest, a release Codex worker
+and a fake ACP program. It repeats the same invocation with a new transport
+ID, cuts the code link before the answer reaches the service, then checks
+the remote file, the call count, the local directories and the visible hold.
+
+## Evidence required for each case
+
+| Case | Probe or remaining integration |
+|---|---|
+| T1 | `signals` checks account codes, unknown errors, plain updates and session refusal. Verify stored holds with the installed package. |
+| T2 | `signals` checks crash reports. Also require refused start, snapshot and a crash before the acknowledgement. |
+| T3 | Reconnect with a refusal pending and two queued items. Verify the hold precedes dispatch and preserves order. |
+| T4 | The authority tests both account orders and restart. The joined multi-account route must also show no fallback. |
+| T5 | The endpoint detects a duplicate across restarts. Sweep service, Machine, worker and line cuts with the installed provider. |
+| T6 | The authority exercises pacing, crash brake and zero automatic budget. Repeat with the approved policy loaded. |
+| T7 | Check signed freshness, vendor, address, placement and login generation. Exercise all missing or wrong bindings and portable login at Machine start. |
+| T8 | `repeat` and `cut` cover operation identity, foreign session, wrong epoch, interrupted command, visible hold and no local execution. |
+| T9 | Compare the launch to the frozen signed package, including environment, arguments and update settings. |
+| T10 | Check eight absent command tags. `agent` requires person creation to work and agent creation to leave no registration or attempt. |
+| T11 | Exercise the transfer with copied synthetic state, competing owners, the exclusive lock and adoption without another login. |
+| T12 | Exercise both return paths with a hold and the previous release on the transferred state. |
+| T13 | Omit each serialized account and session field independently. Check the strict state through the authority handover. |
+| T14 | Empty reply, 429 and 529 fixtures are available. Only the official CLI in the isolated guest can prove request counts. |
+
+A passing component probe covers only that component. The installed
+provider scenarios require a reviewed package and policy. Keep the release
+closed until the full guest matrix passes.
