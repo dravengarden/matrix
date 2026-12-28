@@ -10,7 +10,7 @@ import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
-import { Commands } from "./commands.ts";
+import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { explain } from "./explain.ts";
@@ -187,6 +187,7 @@ export class Matrix {
   readonly #list = new SessionList();
   #generation = 0;
   #revision = 0;
+  readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
   #send: Send | undefined;
@@ -328,6 +329,9 @@ export class Matrix {
           : summary.issue.reason,
       );
     }
+    if (summary.holds?.length || summary.again === "held")
+      reasons.add("Account on hold. Check the account before retrying.");
+    else if (summary.again === "offered") reasons.add("The agent stopped. Reload to resume.");
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
@@ -347,6 +351,7 @@ export class Matrix {
       cwd: summary.worktree ?? summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
+      ...this.#locations.get(summary.session),
       title,
       ...(call === undefined
         ? {}
@@ -366,6 +371,7 @@ export class Matrix {
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
+      ...(summary.again === "offered" && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
       ...(usage === undefined
         ? {}
@@ -477,6 +483,7 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
+    this.#locations.clear();
     this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
     this.#actions.reset(offered);
     this.#list.reset(offered);
@@ -657,6 +664,12 @@ export class Matrix {
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope" && result.envelope.kind === "update" &&
+        result.envelope.update["sessionUpdate"] === "available_commands_update") {
+      const position = this.#known(session).record?.summary.commands;
+      const update = completionUpdate(result.envelope.update, position === event.position);
+      return { ...result, envelope: { ...result.envelope, update } };
+    }
     if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
@@ -718,10 +731,19 @@ export class Matrix {
       details(this.#service, session),
       this.#history(session),
     ]);
-    if (place === undefined) return undefined;
+    if (place?.session !== session) return undefined;
     const { source, directory, machine, account } = place;
+    // The original info sheet merges the live row over the HTTP response.
+    // Keep its workspace fields in the same projection on both transports.
+    this.#locations.set(session, {
+      ...(machine === undefined ? {} : { machine_id: machine }),
+      ...(source === undefined ? {} : { workspace_source_path: source }),
+      ...(directory === undefined ? {} : { cwd: directory }),
+    });
+    const meta = this.#meta(history.summary);
+    this.#send?.({ type: "session_updated", session: meta });
     return {
-      ...this.#meta(history.summary),
+      ...meta,
       agent_id: agentId(history.summary.provider, account),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
@@ -959,6 +981,7 @@ export class Matrix {
         if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
         return;
       }
+      case "edit_draft":
       case "add_draft":
         // The page keeps a text of unknown delivery with its reason. It is no draft.
         if (this.#actions.drafts && message["kept_reason"] === undefined)
@@ -1056,7 +1079,19 @@ export class Matrix {
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
-    if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
+    const row = this.#actions.row(session);
+    if (!row) return new Response(LATER, { status: 409 });
+    if (method === "POST" && !confirm && (!req || !new URL(req.url).search)) {
+      if (row.trashed_ms !== undefined || row.holds?.length || row.again === "held" ||
+          row.again === "going" || row.start.tag === "unknown")
+        return new Response("Check the session and account before retrying.", { status: 409 });
+      if (row.start.tag === "refused" || row.again === "offered") {
+        const result = await this.manage(session, { kind: "resume" });
+        return result.state === "done" ? new Response(null, { status: 202 })
+          : new Response(result.reason, { status: result.state === "refused" ? 409 : 503 });
+      }
+    }
+    if (!this.#reload) return new Response(LATER, { status: 409 });
     const plan=this.#updates ? this.#actions.row(session)?.update : undefined;
     if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) return updateProvider(this.#service,session,req,plan);
     if (method==="GET" && plan) return Response.json({current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
@@ -1091,15 +1126,20 @@ export class Matrix {
         outcome: "rejected",
         message: reason,
       });
+    const editing = message["type"] === "edit_draft";
+    const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    if (editing && (!source || !array(message["content"])))
+      return reject("Check the draft and its attachments before editing.");
     const text = message["text"];
     const parts = await prepare(message["content"] ?? [], text).catch(() => undefined);
-    if (parts === undefined)
+    if (parts === undefined || (parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
     for (const part of parts)
       if (!(await this.#service.upload(session, part)))
         return reject("Attachment upload not confirmed. The draft was not saved.");
     const answer = await this.#service.command({
       tag: "save_draft",
+      ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
       operation,
       session,
       text,
@@ -1228,7 +1268,7 @@ export class Matrix {
     if (!sent() && pending() !== undefined && !hasParts)
       return reject("Missing attachments. Nothing sent.");
     const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
-    if (parts === undefined)
+    if (parts === undefined || (parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
     const refs = parts.map((p) => p.part);
     if (!sent()) {

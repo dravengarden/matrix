@@ -105,11 +105,13 @@ impl account_authority::Stream for Controls {
     }
 }
 
+pub(super) mod extensions;
 mod search;
 mod workspace;
 pub(super) use search::Refusal;
 
 struct Presence {
+    extensions: extensions::Inventory,
     version: Option<String>,
     maximum: Option<u32>,
     connected_since: u64,
@@ -152,6 +154,7 @@ impl Machines {
                         link: Link::new(id.clone(), adapter, keys.clone()),
                         routes,
                         presence: Mutex::new(Presence {
+                            extensions: Default::default(),
                             version: None,
                             maximum: None,
                             connected_since: 0,
@@ -317,6 +320,7 @@ impl Machines {
                 login.inventory(&hello.plugins);
                 login.recipient(hello.encryption_public_key.as_deref());
             }
+            state.extensions = extensions::Inventory::from_hello(&hello);
             state.preparing.clear();
             state.searches.disconnected();
             state.version = Some(hello.host_build).filter(|v| {
@@ -358,6 +362,7 @@ impl Machines {
                                 if floor {for route in &peer.routes {route.wake();}return Ok(())}
                                 let decoded=machine_wire::decode(&text);
                                 if let Ok(MachineFrame::Event{event})=&decoded {
+                                    if state.extensions.receive(event) {return Ok(())}
                                     if state.searches.answered(event) || state.views.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();

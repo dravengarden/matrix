@@ -5,9 +5,9 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | File | Why it differs |
 | --- | --- |
 | `Markdown.tsx` | Keep the last readable conversation while Markdown loads. |
-| `auth/ExternalSignInButton.tsx` | Wait for the service worker before handing sign-in to Cardea. |
+| `auth/ExternalSignInButton.tsx` | Wait for the worker and show a failed Cardea handoff. |
 | `auth/ProductAuthGate.tsx` | Retry status probes after reconnect and reject stale authorization. |
-| `auth/ProductLoginPage.tsx` | Explain the last unsuccessful Cardea sign-in once. |
+| `auth/ProductSessionCapacityPanel.tsx` | Show signed-in browsers and lead to Cardea for verification. |
 | `auth/ProductRecentAuthSheet.tsx` | Use the issuer for renewed sign-in. |
 | `auth/authTypes.ts` | Accept the service sign-in route and avoid inventing account metadata. |
 | `auth/nativeOidcFlow.ts` | Keep the service sign-in in its current browser. |

@@ -196,3 +196,27 @@ test("Pi requires a named placement on the selected Machine", () => {
   expect(placements({ projects, accounts: [{ provider, scope: "paid", machine: "two" }] })).toEqual([]);
   expect(placements({ projects, accounts: [{ provider, scope: "", machine: "two" }] })).toEqual([]);
 });
+
+test("the original fork picker compares the same public account id as the session", () => {
+  expect(agents({ ...offer, session_login:true })[0]).toMatchObject({
+    id:"service:codex:first", account_id:"bound-first", account_label:"first",
+  });
+  expect(agents(offer)[0]).toMatchObject({ account_id:"first" });
+});
+
+import { duplicateOptions } from "./placements.ts";
+
+test("a copy previews only the chosen account's supported settings", () => {
+  const raw = { ...offer, session_options:true, fork_target:true, accounts: [
+    { ...accounts[0], models:[{value:"small",name:"Small",efforts:[{value:"low",name:"Low"}],default:"low"}] },
+  ] };
+  const source = { provider:"codex", project:"alpha", options:[{ id:"model", currentValue:"small" }] };
+  const request = { provider:"codex", provider_account_id:"first", machine_id:"one" };
+  expect(duplicateOptions(raw, request, source)).toMatchObject({options:[
+    {id:"model", currentValue:"small"}, {id:"effort", currentValue:"low"},
+  ]});
+  for (const change of [{ machine_id:"two" }, { runtime_machine_id:"two" }, { provider_account_id:"missing" },
+    { preset:"unknown" }, { cwd:"beta" }])
+    expect(duplicateOptions(raw, { ...request, ...change }, source)).toBeUndefined();
+  expect(duplicateOptions({ ...raw, fork_target:false }, request, source)).toBeUndefined();
+});

@@ -1,6 +1,10 @@
+import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
+import { projectChecks } from "./checks.ts";
+import { ExtensionManagement } from "./extensionManagement.ts";
+const extensionManager = new ExtensionManagement();
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -36,7 +40,7 @@ import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
@@ -57,6 +61,15 @@ const Native = globalThis.WebSocket;
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
+if (!migrating) watchMute((id, muted) => {
+  const line = active;
+  const matrix = line?.connected();
+  if (!matrix || !record(choice) || choice["mute"] !== true) return;
+  if (!matrix.reviewSessions().some(row => row.session === id)) return;
+  void matrix.manage(id, { kind: "mute", muted }).then(result => {
+    if (line === active && result.state !== "done") line?.tell(result.reason ?? LATER);
+  }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
+});
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
 const library = new Library(call);
@@ -113,6 +126,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -255,11 +269,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (record(choice) && choice["settings_extension_management"] === true) {
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    if (reply !== undefined) return reply;
+  }
   if (req.method === "GET")
     switch (path) {
       case "/api/pinned-docs":
         if (choice === undefined) await readChoice(req.signal).catch(() => false);
-        return record(choice) && choice["documents"] === true ? documents(call, req) : Response.json({docs:[]});
+        return record(choice) && choice["documents"] === true ? documents(call, req, active?.connected()?.replies) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -514,6 +532,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (stopPath(path)) return record(choice) && choice["call_stop"] === true
         ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
+      if (read?.what === "checks") {
+        if (choice === undefined) await readChoice(req.signal);
+        return projectChecks(req, read.session, choice, call);
+      }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
@@ -537,6 +559,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "duplicate" && parts[5] === "options") {
+        const source = matrix.reviewSessions().find(row => row.session === session);
+        const options = source && duplicateOptions(choice, await req.json().catch(() => undefined), source);
+        return options ? Response.json(options) : no("Check the target agent and project.", 409);
+      }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
@@ -696,6 +723,7 @@ class Line extends EventTarget {
       this.onopen?.(new Event("open"));
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
+    if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }

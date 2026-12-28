@@ -7,6 +7,7 @@ mod connection;
 pub mod execution;
 pub mod extensions;
 mod plugin;
+pub mod removal;
 mod runtime;
 mod usage;
 pub use codec::*;
@@ -75,6 +76,10 @@ pub enum MachineCommand {
         pending: Box<execution::ColocatedPendingV1>,
         expected_cwd: String,
         allow_in_place: bool,
+    },
+    UninstallPluginStep {
+        request_id: String,
+        step: Box<removal::UninstallStep>,
     },
     InstallPluginStep {
         request_id: String,
@@ -195,6 +200,10 @@ pub enum MachineEvent {
     BackgroundCommandCapability {
         capability: BackgroundCapability,
         observed_at_ms: i64,
+    },
+    PluginUninstallStep {
+        request_id: String,
+        observation: Box<removal::StepObservation>,
     },
     PluginInstallationStep {
         request_id: String,
@@ -320,10 +329,31 @@ pub enum AdapterPayload {
     View(CheckoutView),
 }
 
-/// What the program of a file search shows besides names. It writes nothing.
+/// Only a declared id can be started. A renewal cannot create a run.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CheckAction {
+    List,
+    Start {
+        check: String,
+        operation: String,
+        epoch: String,
+    },
+    Renew {
+        operation: String,
+        ticket: String,
+    },
+}
+
+/// Operations on a prepared checkout. Only a check start runs project code.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckoutView {
+    Checks {
+        root: String,
+        session: String,
+        action: CheckAction,
+    },
     Tree {
         root: String,
         path: String,

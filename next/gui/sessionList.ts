@@ -40,7 +40,7 @@ export class SessionList {
       typeof key === "string" && key.startsWith("n-") && known(key);
     if (sync || type === "rename_session") {
       const input = sync ? args : message;
-      if (!this.#rename || !record(input) || !valid(input["session_id"]) ||
+      if (!this.#rename || !record(input) || typeof input["session_id"] !== "string" || !input["session_id"].startsWith("n-") ||
           typeof input["title"] !== "string" || (sync && (name !== "rename" || typeof id !== "string" || !id)))
         return refuse();
       const result = await apply(input["session_id"], { kind: "rename", title: input["title"] },

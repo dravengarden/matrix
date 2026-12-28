@@ -1,7 +1,10 @@
 import { array, record } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
-interface Tab { path: string; pinned: boolean }
+interface Tab {
+  path: string;
+  pinned: boolean;
+}
 interface Value {
   mode: string;
   tabs: Tab[];
@@ -26,29 +29,44 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
   const context = args["context"];
   switch (name) {
     case "open": {
-      if (typeof path !== "string" || !path ||
-          (line != null && (args["reveal"] !== true || typeof line !== "number" ||
-            !Number.isInteger(line) || line < 1 || line > 4294967295))) return false;
-      if (!tabs.some(t => t.path === path)) tabs.push({path,pinned:false});
-      if (tabs.length > 12) tabs.splice(Math.max(0,tabs.findIndex(t => !t.pinned)),1);
+      if (
+        typeof path !== "string" ||
+        !path ||
+        (line != null &&
+          (args["reveal"] !== true ||
+            typeof line !== "number" ||
+            !Number.isInteger(line) ||
+            line < 1 ||
+            line > 4294967295))
+      )
+        return false;
+      if (!tabs.some((t) => t.path === path)) tabs.push({ path, pinned: false });
+      if (tabs.length > 12)
+        tabs.splice(
+          Math.max(
+            0,
+            tabs.findIndex((t) => !t.pinned),
+          ),
+          1,
+        );
       value.mode = "files";
       value.active = path;
       value.open_revision = (value.open_revision ?? 0) + 1;
       if (args["reveal"] === true) {
         value.remote_selected = false;
         value.reveal_revision = (value.reveal_revision ?? 0) + 1;
-        value.reveal = {path,revision:value.reveal_revision,...(line == null ? {} : {line})};
+        value.reveal = { path, revision: value.reveal_revision, ...(line == null ? {} : { line }) };
       }
       return true;
     }
     case "activate":
       if (path !== null && typeof path !== "string") return false;
-      if (path && tabs.some(t => t.path === path)) value.active = path;
+      if (path && tabs.some((t) => t.path === path)) value.active = path;
       else delete value.active;
       return true;
     case "close": {
       if (typeof path !== "string") return false;
-      value.tabs = tabs.filter(t => t.path !== path);
+      value.tabs = tabs.filter((t) => t.path !== path);
       const last = value.tabs.at(-1);
       if (value.active === path) {
         if (last) value.active = last.path;
@@ -59,14 +77,16 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
     case "setPinned": {
       const pinned = args["pinned"];
       if (typeof path !== "string" || typeof pinned !== "boolean") return false;
-      value.tabs = tabs.map(t => t.path === path ? {path,pinned} : t);
+      value.tabs = tabs.map((t) => (t.path === path ? { path, pinned } : t));
       return true;
     }
     case "reorder": {
       const paths = args["paths"];
-      if (!array(paths) || !paths.every(p => typeof p === "string")) return false;
-      const positions = new Map(paths.map((p,i) => [p,i]));
-      tabs.sort((a,b) => (positions.get(a.path) ?? Infinity) - (positions.get(b.path) ?? Infinity));
+      if (!array(paths) || !paths.every((p) => typeof p === "string")) return false;
+      const positions = new Map(paths.map((p, i) => [p, i]));
+      tabs.sort(
+        (a, b) => (positions.get(a.path) ?? Infinity) - (positions.get(b.path) ?? Infinity),
+      );
       return true;
     }
     case "setMode":
@@ -74,14 +94,23 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
       value.mode = args["mode"];
       return true;
     case "setPosition":
-      if (typeof path !== "string" || typeof line !== "number" || !Number.isFinite(line) ||
-          (revision !== null && typeof revision !== "string")) return false;
-      value.positions = {...value.positions,[path]:{line:Math.max(1,Math.trunc(line)),...(revision === null ? {} : {revision})}};
+      if (
+        typeof path !== "string" ||
+        typeof line !== "number" ||
+        !Number.isFinite(line) ||
+        (revision !== null && typeof revision !== "string")
+      )
+        return false;
+      value.positions = {
+        ...value.positions,
+        [path]: { line: Math.max(1, Math.trunc(line)), ...(revision === null ? {} : { revision }) },
+      };
       return true;
     case "markReviewed": {
       const key = args["key"];
-      if (typeof key !== "string" || (revision !== null && typeof revision !== "string")) return false;
-      const progress = {...value.progress};
+      if (typeof key !== "string" || (revision !== null && typeof revision !== "string"))
+        return false;
+      const progress = { ...value.progress };
       if (revision === null) delete progress[key];
       else progress[key] = revision;
       value.progress = progress;
@@ -94,7 +123,8 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
       return true;
     case "setDirectory":
       if (args["inherit"] === true) delete value.directory;
-      else if (args["directory"] === null || typeof args["directory"] === "string") value.directory = args["directory"];
+      else if (args["directory"] === null || typeof args["directory"] === "string")
+        value.directory = args["directory"];
       else return false;
       return true;
     case "bind":
@@ -115,42 +145,67 @@ function mutate(value: Value, name: unknown, args: Json): boolean {
       if (typeof args["selected"] !== "boolean") return false;
       value.remote_selected = args["selected"];
       return true;
-    default: return false;
+    default:
+      return false;
   }
 }
 
 // Page-local navigation only. A directory or remote selection grants no
 // authority. All reads still resolve the named session on the service.
 export class ReviewState {
-  readonly #rows = new Map<string,{value:Value; version:number; seen:Set<string>}>();
+  readonly #rows = new Map<string, { value: Value; version: number; seen: Set<string> }>();
   seed(session: string, files: boolean): Json {
     const state = "mobile-review:" + session;
-    const row = this.#rows.get(state) ?? {value:{mode:files?"files":"git",tabs:[],positions:{},progress:{},remote_selected:false},version:1,seen:new Set<string>()};
-    this.#rows.set(state,row);
-    return {type:"sync_patch",state,version:row.version,value:row.value,confirmed:[],resync:true};
+    const row = this.#rows.get(state) ?? {
+      value: {
+        mode: files ? "files" : "git",
+        tabs: [],
+        positions: {},
+        progress: {},
+        remote_selected: false,
+      },
+      version: 1,
+      seen: new Set<string>(),
+    };
+    this.#rows.set(state, row);
+    return {
+      type: "sync_patch",
+      state,
+      version: row.version,
+      value: row.value,
+      confirmed: [],
+      resync: true,
+    };
   }
   reveal(session: string, path: string, line?: number): Json | undefined {
     const state = "mobile-review:" + session;
     const row = this.#rows.get(state);
     if (!row) return;
-    const next = {...row.value,tabs:[...row.value.tabs],directory:null};
-    if (!mutate(next,"open",{path,line,reveal:true})) return;
+    const next = { ...row.value, tabs: [...row.value.tabs], directory: null };
+    if (!mutate(next, "open", { path, line, reveal: true })) return;
     row.value = next;
-    return {type:"sync_patch",state,version:++row.version,value:next,confirmed:[]};
+    return { type: "sync_patch", state, version: ++row.version, value: next, confirmed: [] };
   }
   apply(message: Json): Json | undefined {
-    const {state,id,name,args} = message;
-    if (message["type"] !== "sync" || typeof state !== "string" || typeof id !== "string" || !id || !record(args)) return;
+    const { state, id, name, args } = message;
+    if (
+      message["type"] !== "sync" ||
+      typeof state !== "string" ||
+      typeof id !== "string" ||
+      !id ||
+      !record(args)
+    )
+      return;
     const row = this.#rows.get(state);
     if (!row) return;
     if (!row.seen.has(id)) {
-      const next = {...row.value,tabs:[...row.value.tabs]};
-      if (!mutate(next,name,args)) return;
+      const next = { ...row.value, tabs: [...row.value.tabs] };
+      if (!mutate(next, name, args)) return;
       row.value = next;
       row.version++;
       row.seen.add(id);
       if (row.seen.size > 1024) row.seen.delete(row.seen.values().next().value ?? "");
     }
-    return {type:"sync_patch",state,version:row.version,value:row.value,confirmed:[id]};
+    return { type: "sync_patch", state, version: row.version, value: row.value, confirmed: [id] };
   }
 }

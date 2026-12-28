@@ -5,7 +5,7 @@ import { stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
 // family's policy. Only two exact conversation reads, the file names, the
-// reads of a checkout and those of calls have a translation.
+// checkout reads, project check starts and call reads have translations.
 import { linkedIds } from "./linked.ts";
 import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
@@ -137,6 +137,7 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
     if (task) return req.method === task && !url.search ? "new" : "refused";
     const child = childPath(path);
     if (child !== undefined) return child === req.method ? "new" : "refused";
+    if (req.method === "POST" && checkoutRead(path)?.what === "checks" && !url.search) return "new";
     if (checkoutRead(path) !== undefined || callRead(path) !== undefined)
       return req.method === "GET" ? "new" : "refused";
     const kind = classify(path);
@@ -163,6 +164,8 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
       return req.method === "GET" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/duplicate\/options$/.test(path))
+      return req.method === "POST" && !url.search ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")

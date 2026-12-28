@@ -13,9 +13,9 @@ use std::collections::BTreeMap;
 
 type Routes = BTreeMap<String, Route>;
 
-fn read(
+fn read<T: serde::Serialize + Send + 'static>(
     path: &str,
-    snapshot: impl Fn() -> Result<SettingsSnapshot> + Send + Sync + 'static,
+    snapshot: impl Fn() -> Result<T> + Send + Sync + 'static,
 ) -> Router {
     let snapshot = Arc::new(snapshot);
     Router::new().route(
@@ -37,6 +37,7 @@ fn read(
 pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
     let mut api = Router::new();
     if cfg.settings_usage {
+        let db = db.clone();
         let accounts = all.clone();
         api = api.merge(read("/v1/settings/usage", move || {
             let mut usage = Vec::new();
@@ -132,6 +133,27 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
         }));
     }
     if cfg.settings_about {
+        let ledger = cfg.ledger.clone();
+        api = api.merge(read("/v1/settings/metrics", move || {
+            let bytes = std::fs::metadata(&ledger)?.len();
+            let status = std::fs::read_to_string("/proc/self/status")?;
+            let kib: u64 = status
+                .lines()
+                .find_map(|line| line.strip_prefix("VmRSS:"))
+                .and_then(|line| line.split_whitespace().next())
+                .context("resident size unavailable")?
+                .parse()?;
+            db.read_with(|tx| {
+                let count = |sql| tx.query_row(sql, [], |row| row.get::<_, u64>(0));
+                Ok(serde_json::json!({
+                    "db_bytes": bytes,
+                    "events_rows": count("SELECT count(*) FROM service_frames")?,
+                    "sessions_live": count("SELECT count(*) FROM service_sessions LEFT JOIN service_trash USING(session) WHERE service_trash.session IS NULL")?,
+                    "sessions_deleted": count("SELECT count(*) FROM service_trash")?,
+                    "daemon_rss_bytes": kib.checked_mul(1024).context("invalid resident size")?,
+                }))
+            })
+        }));
         api = api.merge(read("/v1/settings/about", || {
             Ok(SettingsSnapshot {
                 about: Some(env!("CARGO_PKG_VERSION").into()),
