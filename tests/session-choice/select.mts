@@ -1293,6 +1293,29 @@ const cases: Readonly<
     }
     if (results) await page.screenshot({ path: join(results, phone ? "work-phone.png" : "work-desktop.png") });
   },
+  async renewal(context, url, phone) {
+    start(["settings", "session_tools"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=agent]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="4"]').click();
+      await page.getByText("Agent tools and context rollover", { exact: true }).click();
+    }
+    const panel = page.locator("[data-context-rollover-preferences]").filter({ visible: true }).first();
+    const toggle = panel.locator('input[type="checkbox"]').first();
+    await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({state:"attached"});
+    assert(!/Could not load prompt-cache/.test(await panel.innerText()));
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.click();
+    await panel.getByText("This service does not renew prompt caches.").waitFor();
+    assert.equal(await toggle.isChecked(), false);
+  },
   async settings(context, url, phone) {
     start(["settings"]);
     const page = context.pages()[0] ?? (await context.newPage());

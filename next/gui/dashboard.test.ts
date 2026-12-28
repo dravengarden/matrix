@@ -221,3 +221,43 @@ test("layout edits stay with this dataset and leave skill preferences untouched"
   );
   expect(await read?.json()).toMatchObject({ preferences: saved });
 });
+
+test("Agents reads renewal as off with no eligible providers and cannot enable it", async () => {
+  const read = "/api/preferences/context_rollover";
+  const call = async (path: string): Promise<Response> => {
+    throw Error("Unexpected service request " + path);
+  };
+  const request = (path: string, init?: RequestInit, enabled = true) =>
+    dashboard(
+      new Request("https://example.test" + path, init),
+      path,
+      { settings_agents: enabled },
+      dataset,
+      call,
+    );
+  expect(await request(read, undefined, false)).toBeUndefined();
+  const snapshot = {
+    dataset,
+    preferences: {
+      scope: "context_rollover",
+      revision: 0,
+      values: { enabled: false, min_context_tokens: 80_000, idle_minutes: {} },
+    },
+    providers: [],
+  };
+  expect(await (await request(read))?.json()).toEqual(snapshot);
+  const write = (id: string, scope = "context_rollover") =>
+    request("/api/preferences", {
+      method: "PUT",
+      headers: { "x-cowboy-dataset": id },
+      body: JSON.stringify({ scope, operation: "enable", expected_revision: 0, changes: { enabled: true } }),
+    });
+  expect(await write(dataset.dataset_id, "skills")).toBeUndefined();
+  expect(await (await write("stale"))?.json()).toEqual({ error: { code: "dataset_changed" } });
+  const refused = await write(dataset.dataset_id);
+  expect(refused?.status).toBe(409);
+  expect(await refused?.json()).toEqual({
+    error: { code: "This service does not renew prompt caches" },
+  });
+  expect(await (await request(read))?.json()).toEqual(snapshot);
+});
