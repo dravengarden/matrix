@@ -66,6 +66,8 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** Which move to the Trash it was. No number comes twice. */
 const moves = new Map<string, number>();
+// A parent relation alone never places a session in another move's confirmation.
+const trashRoots = new Map<number, number>();
 const move = (id: string, at = Date.now()): number => {
   moveCount += 1;
   moves.set(id, moveCount);
@@ -157,6 +159,7 @@ function summary(id: string): Json {
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id) } : {}),
+    ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
@@ -989,8 +992,7 @@ const cases: Readonly<
       await page.getByRole("button", { name: "Open sessions", exact: true }).click();
       await page.getByText("Title n-second", { exact: true }).filter({ visible: true }).first().click();
     } else {
-      const mac = await page.evaluate(() => /mac/i.test(navigator.platform) || /Macintosh/i.test(navigator.userAgent));
-      await page.keyboard.press(mac ? "Meta+Shift+p" : "Control+Shift+p");
+      await shortcut(page, "Shift+p");
       const search = page.locator('input[aria-label="Search"]:visible');
       await search.fill("Title n-second");
       await search.press("Enter");
@@ -2685,23 +2687,26 @@ const cases: Readonly<
       for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
     };
     const at = Date.now() - 86_400_000;
-    for (const id of ["n-first", "n-second"]) {
-      move(id, at);
-      tell(id);
-    }
+    const root = move("n-first", at);
+    trashRoots.set(move("n-second", at), root);
+    tell("n-first");
+    tell("n-second");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await openTrash(page, phone);
     const row = page.locator('[data-desktop-item="trash:session:n-first"]').filter({ visible: true });
     const button = (name: RegExp) => page.getByRole("dialog").getByRole("button", { name }).filter({ visible: true });
     const changed = page.getByText(/^The list changed since this question was opened\. Nothing was deleted\./);
     commands = [];
-    // The session it started was restored and moved again. The words stay the same.
+    // An independent second move leaves the original group. The single-item
+    // count changes, while Empty Trash still shows the same total.
     const again = async (press: () => Promise<void>) => {
       const words = await page.getByRole("dialog").innerText();
       move("n-second", at);
       tell("n-second");
       await pause(1500);
-      assert.equal(await page.getByRole("dialog").innerText(), words);
+      const now = await page.getByRole("dialog").innerText();
+      if (words.includes("1 sub-session")) assert.match(now, /Delete “Title n-first” permanently\?/);
+      else assert.equal(now, words);
       await press();
       await changed.first().waitFor();
       assert.deepEqual(erases(), []);
@@ -2709,14 +2714,14 @@ const cases: Readonly<
     };
     await row.click();
     await button(/^Delete permanently…/).click();
-    await page.getByText(/permanently\?$/).waitFor();
+    await page.getByText(/and its 1 sub-session permanently\?$/).waitFor();
     await again(() => button(/^Delete permanently/).click());
     await button(/^Back/).click();
     await button(/^Close/).click();
     await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
     await button(/^Empty Trash/).click();
     await page.getByText(/^2 sessions, 0 drafts/).waitFor();
-    await again(() => (phone ? button(/^Delete permanently/).click() : page.keyboard.press("ControlOrMeta+Enter")));
+    await again(() => (phone ? button(/^Delete permanently/).click() : shortcut(page, "Enter")));
     // A new question is about the new list.
     await button(/^Back/).click();
     await button(/^Empty Trash/).click();
@@ -3245,6 +3250,11 @@ async function openTrash(page: Page, phone: boolean): Promise<void> {
 }
 const rowOf = (page: Page, id: string) =>
   page.locator(`[data-desktop-item="${id}"]`).filter({ visible: true }).first();
+async function shortcut(page: Page, keys: string): Promise<void> {
+  // WebKit can advertise a Mac even when the test runner runs on Linux.
+  const mac = await page.evaluate(() => /mac/i.test(navigator.platform) || /Macintosh/i.test(navigator.userAgent));
+  await page.keyboard.press((mac ? "Meta+" : "Control+") + keys);
+}
 async function fileInFirstFolder(page: Page): Promise<void> {
   // Let Create restore sidebar focus on the next frame before choosing the source.
   await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
@@ -3374,6 +3384,7 @@ function start(offered: readonly string[]): void {
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
   called.clear();
+  trashRoots.clear();
   if (offers.has("calls"))
     for (const [id, state] of [["n-open", "open"], ["n-done", "finished"]] as const) {
       sessions.set(id, []);
