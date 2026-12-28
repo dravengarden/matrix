@@ -135,7 +135,7 @@ let beats: ReturnType<typeof setInterval> | undefined;
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
-const at = Date.now() - 60_000;
+let at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
 
 function summary(id: string): Json {
@@ -2124,6 +2124,11 @@ const cases: Readonly<
     assert.equal(await createWithMode(), false);
     assert(!commands.some(row => row["tag"] === "create"));
     page = await opened(context, url, phone, ["mode"]);
+    const available = await page.evaluate(async () => (await (await fetch("/api/agents")).json()).agents[0].access_modes);
+    assert.deepEqual(available.filter((option: Json) => option["default"]), [
+      { value: "agent-full-access", name: "Full access", default: true },
+    ]);
+    assert(available.some((option: Json) => option["value"] === "read-only" && option["name"] === "Read-only"));
     commands = [];
     assert.equal(await createWithMode(), true);
     const create = commands.find((row) => row["tag"] === "create");
@@ -2134,9 +2139,9 @@ const cases: Readonly<
     await settings(page, phone);
     const dialog = page.getByRole("dialog");
     const field = dialog.getByRole("combobox", { name: "Mode" });
+    const current = await page.evaluate(async id => (await (await fetch("/api/sessions/" + id + "/bootstrap")).json()).messages, create["session"]);
+    assert(current.some((m: Json) => m["type"] === "session_updated" && record(m["session"]) && m["session"]["next_mode_now"] === "agent-full-access"));
     if (phone) {
-      const current = await page.evaluate(async id => (await (await fetch("/api/sessions/" + id + "/bootstrap")).json()).messages, create["session"]);
-      assert(current.some((m: Json) => m["type"] === "session_updated" && record(m["session"]) && m["session"]["next_mode_now"] === "agent-full-access"));
       assert.equal(await field.textContent(), "Read-only");
       await field.click();
       await page.getByRole("option", { name: "Auto review" }).click();
@@ -2233,8 +2238,16 @@ const cases: Readonly<
       await page.keyboard.press("n");
     }
     await until("muted", () => muted.has("n-second"));
+    // A fresh device cannot use the first device's preference. Wait for
+    // its live list before invoking the inverse command.
+    await page.addInitScript(() => {
+      localStorage.removeItem("matrix:system-notifications");
+      localStorage.removeItem("cowboy:system-notifications");
+    });
     await page.reload();
     await editorOf(page, phone).waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready" &&
+      localStorage.getItem("matrix:system-notifications")?.includes('"n-second"'));
     await (await item(/^Unmute notifications/)).click();
     await until("unmuted", () => !muted.has("n-second"));
     // The reload can cut the first answer, which is then asked for again.
@@ -2480,7 +2493,7 @@ const cases: Readonly<
     if (phone) return;
     const row = rowOf(page, "n-second");
     await row.focus();
-    await page.keyboard.press("r");
+    await row.press("r");
     await renamed(page, "From the menu", "From a key");
     await row.click();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
@@ -3627,6 +3640,7 @@ async function renamed(page: Page, before: string, after: string): Promise<void>
   await field.fill(after);
   await field.press("Enter");
   await until("rename", () => commands.slice(count).some((row) => row["tag"] === "rename" && row["title"] === after));
+  await field.waitFor({ state: "detached" });
   await page.getByText(after).filter({ visible: true }).first().waitFor();
   assert.equal(commands.filter((row) => row["title"] === after).length, 1);
 }
@@ -3682,6 +3696,9 @@ async function opened(
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  // A completed call gets a named chip for ten minutes. A long suite
+  // must start this fixture clock per case, not at process launch.
+  at = Date.now() - 60_000;
   rate = undefined;
   cutAt = undefined;
   gap = undefined;

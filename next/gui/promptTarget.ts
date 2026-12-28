@@ -39,6 +39,13 @@ export class PromptTarget {
         history.replaceState(history.state, "", url);
       }
     }
+    // Reload may cancel the frame between painting a new fork and
+    // remembering its identity. Save only the fully selected reader.
+    window.addEventListener("pagehide", () => {
+      if (this.#opening !== undefined) return;
+      const shown = screen();
+      if (shown && this.#listed.has(shown)) remember(shown);
+    });
     watchOutbox();
     watchPrompt(() => this.#ready(), () => this.#schedule(), () => {
       // A person choosing a row supersedes the initial navigation.
