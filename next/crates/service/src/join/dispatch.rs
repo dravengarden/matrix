@@ -291,6 +291,15 @@ impl Joined {
                     };
                     ensure!(source["id"] == name, "unbound prompt");
                     by = self.prompt_by(session, reg, &original, source, intake)?;
+                    // Also covers a queue inherited from an earlier service.
+                    // Only the creation command may await its first worker.
+                    if self.paid_api(reg) {
+                        ensure!(
+                            by == account_authority::By::Person
+                                && (original == turn.input_id || original == command(&reg.creation)),
+                            "not accepted: a queue cannot start a paid API prompt"
+                        );
+                    }
                     let action =
                         self.prompt_action(session, &original, string(source, "text")?, intake)?;
                     item = Some(original);

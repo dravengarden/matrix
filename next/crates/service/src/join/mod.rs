@@ -818,7 +818,7 @@ impl Joined {
         };
         if !self.repeated(session, &intake)? {
             ensure!(!self.review_exists(session, op)?, "operation conflict");
-            if reg.provider == "matrix-pi-openai"
+            if self.paid_api(reg)
                 && matches!(
                     request,
                     Request::Create(_) | Request::Prompt(_) | Request::Resume(_)

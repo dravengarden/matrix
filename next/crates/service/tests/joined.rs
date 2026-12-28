@@ -175,6 +175,7 @@ async fn person_provider_first_prompt() -> Result<()> {
     use service::join::ProviderKind;
     for (provider, kind) in [
         ("grok", ProviderKind::Grok),
+        ("matrix-pi-openai", ProviderKind::PiOpenAi),
         ("codex-deepseek", ProviderKind::DeepSeek),
         ("deepseek-harness", ProviderKind::DeepSeek),
     ] {
@@ -201,6 +202,16 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
         s
     };
     let create = json!({"tag":"create","provider":provider,"session":"n-a","operation":"one","first":"first text"});
+    if matches!(
+        kind,
+        service::join::ProviderKind::DeepSeek | service::join::ProviderKind::PiOpenAi
+    ) {
+        let held = service
+            .clone()
+            .with_admission(|_| service::join::StartGate::AccountHold);
+        assert_eq!(post(&held, create.clone()).await?.0, 409);
+        assert!(db.item("session:n-a", "command:one")?.is_none());
+    }
     call(&service, create.clone()).await?;
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
 
@@ -246,7 +257,19 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     service.step("n-a", 1).await?;
     // A later committed turn cannot hide the previous turn's unsent effect.
     let second = json!({"tag":"prompt","session":"n-a","operation":"two","text":"queued"});
-    call(&service, second.clone()).await?;
+    let paid = matches!(
+        kind,
+        service::join::ProviderKind::DeepSeek | service::join::ProviderKind::PiOpenAi
+    );
+    if paid {
+        assert_eq!(
+            post(&service, second.clone()).await?.0,
+            409,
+            "{provider} queued a paid prompt"
+        );
+    } else {
+        call(&service, second.clone()).await?;
+    }
 
     let prompt = send().await?;
     feed(started(1, &prompt.attempt_id));
@@ -258,7 +281,15 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     assert!(service.reserve("n-a")?.is_none());
     let page = history(&service).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "running");
-    assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    if paid {
+        assert_eq!(post(&service, second.clone()).await?.0, 409);
+        assert_eq!(
+            history(&service).await?["items"].as_array().unwrap().len(),
+            1
+        );
+    } else {
+        assert_eq!(page["items"][1]["state"]["reason"]["tag"], "queued");
+    }
     feed(event(
         2,
         json!({"event":"permission_request","request_id":"request","tool_call":{"title":"Continue?"},"options":[{"optionId":"yes"},{"optionId":"no"}]}),
@@ -305,6 +336,13 @@ async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Re
     assert!(restored.recover(7).await?.is_empty());
     assert!(restored.recover(8).await?.is_empty());
     call(&restored, create).await?;
+    if paid {
+        assert!(restored.reserve("n-a")?.is_none());
+        let page = history(&restored).await?;
+        assert_eq!(page["items"][0]["state"]["tag"], "ended");
+        assert_eq!(page["items"].as_array().unwrap().len(), 1);
+        return Ok(());
+    }
     call(&restored, second).await?;
     let page = history(&restored).await?;
     assert_eq!(page["items"][0]["state"]["tag"], "ended");

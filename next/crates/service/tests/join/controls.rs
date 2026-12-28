@@ -210,6 +210,9 @@ async fn cd_person_only_claude() -> Result<()> {
         ("claude-code", ProviderKind::Claude),
         ("matrix-pi-anthropic", ProviderKind::PiAnthropic),
         ("matrix-pi-openai", ProviderKind::PiOpenAi),
+        ("codex-deepseek", ProviderKind::DeepSeek),
+        ("deepseek-harness", ProviderKind::DeepSeek),
+        ("grok", ProviderKind::Grok),
         ("fixture", ProviderKind::Claude),
         ("matrix-pi.anthropic", ProviderKind::Codex),
     ] {
@@ -272,11 +275,13 @@ async fn cd_person_only_claude() -> Result<()> {
         assert!(s.reserve("n-child")?.is_none());
         if source.is_ok() {
             assert!(s.reserve("n-source")?.is_some());
-            call(
-                &s,
-                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"}),
-            )
-            .await?;
+            let second =
+                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"});
+            if matches!(kind, ProviderKind::PiOpenAi | ProviderKind::DeepSeek) {
+                assert_eq!(post(&s, second).await?.0, 409);
+            } else {
+                call(&s, second).await?;
+            }
             // Only the timeout attached to an existing effect is allowed.
             assert!(matches!(
                 db.next("session:n-source", 30000)?,
