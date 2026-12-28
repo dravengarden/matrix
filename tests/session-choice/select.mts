@@ -98,8 +98,9 @@ let rate: number | undefined;
 let free = 0;
 /** The connection is cut when the page asks for one of these files. */
 let cutAt: { readonly file: RegExp; times: number; readonly after: number } | undefined;
-/** These files get no answer, or an error, for a number of times. */
-let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" } | undefined;
+/** These files get no answer, or an error, for a number of times. Later: one
+ *  answer that no browser keeps comes first. */
+let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" | "later" } | undefined;
 let unreachable = false;
 /** The line is cut, and what is asked over it never gets an answer. */
 let hanging = false;
@@ -650,6 +651,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     gap.times--;
+    if (gap.how === "later") {
+      gap = { ...gap, how: "silent" };
+      return void reply.writeHead(200, { "content-type": types[extname(file)], "cache-control": "no-store" }).end(bytes);
+    }
     if (gap.how === "refused") reply.writeHead(503).end();
     return;
   }
@@ -788,6 +793,10 @@ function policy(html: string): string {
   );
 }
 /** What a phone does when a person comes back to the app. */
+/** The list has the session, also behind a closed drawer. An open one keeps its
+ *  rows: a session created elsewhere is shown after it was closed. */
+const listed = (page: Page, id: string, timeout = 30_000): Promise<void> =>
+  page.getByText(`Title ${id}`).first().waitFor({ state: "attached", timeout });
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
@@ -1419,6 +1428,7 @@ const cases: Readonly<
     const read = lists();
     await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
     await until("the list is read", () => lists() > read);
+    await listed(page, "n-meanwhile");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(watches(), before, "the living stream is kept");
@@ -1434,7 +1444,8 @@ const cases: Readonly<
     await send(page, phone, 5000);
     await until("prompt", () => prompts().length === 1);
     hanging = true;
-    for (const reply of pages) reply.destroy();
+    // Whole connections: WebKit does not tell a page that one stream was reset.
+    for (const line of lines) line.destroy();
     lost = false;
     await type(page, phone, "half a thought");
     // The conversation and the typed text stay, for as long as the line is away.
@@ -1450,6 +1461,7 @@ const cases: Readonly<
     if (results !== undefined)
       await page.screenshot({ path: join(results, `cut-${phone ? "phone" : "desktop"}.png`) });
     hanging = false;
+    sessions.set("n-meanwhile", []);
     const asked = requests.length;
     const start = Date.now();
     await comesBack(page);
@@ -1457,11 +1469,26 @@ const cases: Readonly<
     const took = Date.now() - start;
     await stays();
     assert(took < 4000, `connected after ${String(took)} ms`);
-    sessions.set("n-meanwhile", []);
-    await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+    await listed(page, "n-meanwhile");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(prompts().length, 1, "sent twice");
+  },
+  // The phone has cut the stream of the living line without a word. After a
+  // return the page notices the missing beats and opens a new one.
+  async deadWatch(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await until("the watch", () => pages.size > 0);
+    const dead = [...pages];
+    pages.clear();
+    await pause(4000);
+    const asked = requests.length;
+    await comesBack(page);
+    await until("a new line", () => pages.size > 0 && requests.slice(asked).includes("/v1/watch"), 20_000);
+    sessions.set("n-meanwhile", []);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-meanwhile" }) + "\n");
+    await listed(page, "n-meanwhile");
+    for (const reply of dead) reply.destroy();
   },
   // Started without a network, as after iOS ended the app: the conversation and
   // the typed text are there, and the line opens by itself.
@@ -1482,10 +1509,10 @@ const cases: Readonly<
     unreachable = false;
     sessions.set("n-meanwhile", []);
     await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
-    if (phone) await until("the list is read", () => commands.some((row) => row["tag"] === "list"));
-    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     // WebKit can keep a cut line for a while before it opens a new one.
-    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await listed(page, "n-meanwhile", 60_000);
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
@@ -1496,14 +1523,16 @@ const cases: Readonly<
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
-    await page.evaluate(() => {
+    // In the next document, before anything runs there. The open page still knows
+    // that it is signed in, and may write that down again after its next answer.
+    await page.addInitScript(() => {
       const key = "cowboy:auth-status-cache";
       const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-      localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
+      if (kept !== null) localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
     });
     unreachable = true;
     for (const line of lines) line.destroy();
-    await page.reload();
+    await page.reload({ waitUntil: "commit" });
     await page.getByText(/Can't reach Matrix/).filter({ visible: true }).first().waitFor();
     assert.equal(await page.getByText(/^(History of|Title) /).filter({ visible: true }).count(), 0);
   },
@@ -1555,6 +1584,88 @@ const cases: Readonly<
   thinPart: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 1, after: 2500 }),
   thinAway: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 3, after: 0 }),
   thinStart: (...it) => install(...it, { file: /^\/assets\/(main|adapter)-/, times: 2, after: 0 }, true),
+  // The line goes for good while the app loads. The page says so and offers a
+  // button, and the button opens the app once the line is back.
+  async thinGone(context, url, phone) {
+    start([]);
+    rate = 150_000;
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url, { waitUntil: "commit" });
+    await until("the large files", () => requests.some((path) => /^\/assets\/app-.*js$/.test(path)), 60_000);
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    const button = page.getByRole("button", { name: /^(Open again|Retry|Reload)/ }).filter({ visible: true }).first();
+    await button.waitFor({ timeout: 60_000 });
+    if (results !== undefined) await page.screenshot({ path: join(results, `gone-${phone ? "phone" : "desktop"}.png`) });
+    assert(await button.isEnabled());
+    unreachable = false;
+    // A person presses again when the page offers it again.
+    for (const end = Date.now() + 120_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(500)) {
+      assert(Date.now() < end, "it never opened");
+      if (await button.isVisible().catch(() => false)) await button.click({ timeout: 2000 }).catch(() => undefined);
+    }
+  },
+  // Started without a network before the app was stored: the worker is there, the
+  // page is not. An installed app has no other button than the one it shows.
+  async bareStart(context, url, phone) {
+    const page = await opened(context, url, phone);
+    for (const press of [true, false]) {
+      await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+      await page.evaluate(async () => {
+        for (const name of await caches.keys()) await (await caches.open(name)).delete("/");
+      });
+      unreachable = true;
+      for (const line of lines) line.destroy();
+      await page.reload({ waitUntil: "commit" });
+      const button = page.getByRole("button", { name: "Try again" });
+      await button.waitFor();
+      if (results !== undefined) await page.screenshot({ path: join(results, `bare-${phone ? "phone" : "desktop"}.png`) });
+      unreachable = false;
+      if (press) await button.click();
+      await editorOf(page, phone).waitFor();
+    }
+  },
+  // A view that opens later asks for a file the service refuses for a while. It
+  // comes by itself, without a red page and without a reload.
+  async viewRefused(context, url, phone) {
+    if (!phone) return;
+    start([]);
+    gap = { file: /\/ReviewApp-.*js$/, times: 7, how: "refused" };
+    const page = context.pages()[0] ?? (await context.newPage());
+    let loads = 0;
+    page.on("domcontentloaded", () => loads++);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    const waiting = page.locator("[data-mobile-review-loading]");
+    await waiting.waitFor({ state: "attached" });
+    for (const end = Date.now() + 90_000; await waiting.count() > 0; await pause(200)) {
+      assert.equal(await page.getByText("Something went wrong").count(), 0, "a red page");
+      assert(Date.now() < end, "the view never came");
+    }
+    assert.equal(gap.times, 0, "the file was refused");
+    assert.equal(await page.getByText("Something went wrong").count(), 0, "a red page");
+    assert.equal(loads, 1, "no reload");
+  },
+  // The stylesheet of the reading font never comes. What is drawn meanwhile
+  // still has its look: WebKit holds new rules back for a pending sheet.
+  async textFont(context, url, phone) {
+    start([]);
+    sessions.set("n-second", [spoken]);
+    gap = { file: /\/wght-.*css$/, times: 1000, how: "later" };
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    const pending = () => page.evaluate(() =>
+      [...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet][href*='/wght-']")].some((link) => link.sheet === null));
+    await until("a pending stylesheet", () => pending().catch(() => false), 60_000);
+    const radius = await page.evaluate(async () => {
+      document.head.append(Object.assign(document.createElement("style"), { textContent: ".late-rule { border-radius: 19px }" }));
+      const box = document.body.appendChild(Object.assign(document.createElement("i"), { className: "late-rule" }));
+      await new Promise((done) => setTimeout(done, 500));
+      return getComputedStyle(box).borderTopLeftRadius;
+    });
+    assert.equal(radius, "19px");
+    await readingDelay(page, 60_000);
+    assert(await pending(), "the stylesheet came");
+  },
   // The files that draw Markdown are late. The conversation keeps its bubbles,
   // wraps and has the reading font from its first moment, and the files are
   // asked for again without a reload.
@@ -2482,7 +2593,12 @@ const cases: Readonly<
     await type(page, phone, "answer lost");
     await send(page, phone, 5000);
     await until("prompt", () => prompts().length === 1);
-    await type(page, phone, "still typing");
+    // The editor is drawn anew right after a prompt was sent, and one insertion
+    // at that moment goes nowhere. Only text that was there can get lost.
+    for (const end = Date.now() + 12_000; (await read(page, phone)) !== "still typing"; await pause(300)) {
+      assert(Date.now() < end, "nothing can be typed");
+      if ((await read(page, phone)) === "") await type(page, phone, "still typing");
+    }
     let loads = 0;
     page.on("domcontentloaded", () => loads++);
     renew();
@@ -2497,6 +2613,13 @@ const cases: Readonly<
     assert.equal(loads, 1, "one reload");
     assert.equal(await read(page, phone), "still typing");
     assert.deepEqual(prompts().map((row) => row["text"]), ["answer lost"]);
+    // The first start of the new release without a network has the text as well.
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    await until("the typed text", async () => (await read(page, phone)) === "still typing");
+    unreachable = false;
   },
   // The stored old page asks for a part that is gone, and recovers by itself.
   async updateMissing(context, url, phone) {
@@ -2991,6 +3114,11 @@ const counted = (line: { destroy(): unknown; on(event: string, done: () => void)
   line.on("close", () => lines.delete(line));
   line.on("error", () => undefined);
 };
+/** Without a network there is no handshake either. */
+const reachable = (line: { destroy(): unknown }): void => {
+  if (unreachable) line.destroy();
+};
+server.on("connection", reachable);
 server.on("secureConnection", counted);
 server.on("sessionError", () => undefined);
 await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
@@ -2999,9 +3127,11 @@ assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
 const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
   if (cuts(path)) return;
+  if (gap?.how === "refused" && gap.times > 0 && gap.file.test(path)) return void reply.writeHead(503).end();
   if (rate !== undefined) return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
   reply.writeHead(200, headers).end(bytes);
 }) : undefined;
+edge?.on("connection", reachable);
 edge?.on("secureConnection", counted);
 const chosen = process.argv.slice(2);
 let failed = 0;
@@ -3022,6 +3152,8 @@ try {
             ignoreHTTPSErrors: true,
             isMobile: phone,
             hasTouch: phone,
+            // A worker would answer the second request from what it stored.
+            serviceWorkers: name === "textFont" ? "block" : "allow",
             viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
           });
           context.setDefaultTimeout(30_000);
