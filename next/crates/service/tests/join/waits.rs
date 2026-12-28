@@ -241,6 +241,8 @@ mod clearing;
 mod commands;
 #[path = "drafting.rs"]
 mod drafting;
+#[path = "folders.rs"]
+mod folders;
 #[path = "hibernate.rs"]
 mod hibernate;
 #[path = "idle_recovery.rs"]

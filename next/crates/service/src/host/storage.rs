@@ -393,6 +393,9 @@ fn choices(
     if cfg.mute {
         list["mute"] = json!(true);
     }
+    if cfg.folders {
+        list["folders"] = json!(true);
+    }
     if cfg.rename {
         list["rename"] = json!(true);
     }

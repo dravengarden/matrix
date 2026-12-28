@@ -349,3 +349,56 @@ test("an access mode goes only to an account that offers it", async () => {
     else expect(sent).toHaveLength(0);
   }
 });
+
+test("a new session goes into its folder once, even when the page closed in between", async () => {
+  const store = new Map<string, string>();
+  const asked: unknown[] = [];
+  const told: string[] = [];
+  let offered = true;
+  let away = true;
+  const make = () =>
+    new Creation({
+      read: (k) => store.get(k) ?? null,
+      write: (k, v) => {
+        store.set(k, v);
+      },
+      alone: true,
+      unfiled: () => told.push("unfiled"),
+      side: () => "new",
+      old: async () => {
+        throw new Error("wrong server");
+      },
+      call: async (path, init) => {
+        if (path === "/v1/projects")
+          return Response.json({
+            folders: offered,
+            projects: [{ name: "demo", machine: "m" }],
+            accounts: [{ scope: "a", provider: "codex", machine: "m" }],
+          });
+        const q: unknown = JSON.parse(typeof init.body === "string" ? init.body : "");
+        if (!record(q)) throw new Error("bad call");
+        asked.push(path === "/v1/folders" ? q : q["tag"]);
+        if (path === "/v1/folders") {
+          if (away) throw new Error("lost");
+          return Response.json({ revision: 1, folders: [], places: [], sessions: [], rows: [] });
+        }
+        expect(JSON.stringify(q)).not.toContain("folder");
+        return Response.json({ tag: "accepted", session: q["session"], operation: q["operation"] });
+      },
+    });
+  const body = JSON.stringify({ ...JSON.parse(payload), folder_id: "f1" });
+  expect((await make().handle(post(body))).status).toBe(200);
+  // Asked twice under one ID, then said, and the creation itself is not repeated.
+  expect(asked[0]).toBe("create");
+  expect(asked[1]).toMatchObject({ operation: "f-operation", change: { tag: "file", folder: "f1" } });
+  expect(asked[2]).toEqual(asked[1]);
+  expect(told).toEqual(["unfiled"]);
+  expect((await make().handle(post(body))).status).toBe(200);
+  expect(asked).toHaveLength(3);
+  store.clear();
+  offered = false;
+  away = false;
+  const refused = await make().handle(post(body));
+  expect(await refused.text()).toContain("Folders are unavailable");
+  expect(asked).toHaveLength(3);
+});

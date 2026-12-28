@@ -10,6 +10,7 @@ pub(crate) struct Offers {
     pub info: bool,
     pub hibernate: bool,
     pub mute: bool,
+    pub folders: bool,
     pub rename: bool,
     pub trash: bool,
     /// Send one queued prompt now, pause and clear the queue.
@@ -83,7 +84,7 @@ pub(super) fn leaving(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 }
 
 /// Joiners inside a word or an emoji stay allowed.
-fn readable(title: &str) -> bool {
+pub(super) fn readable(title: &str) -> bool {
     let hidden = |c| matches!(c, '\u{200b}'..='\u{200f}' | '\u{2060}'..='\u{2064}' | '\u{feff}');
     !title.contains(|c| matches!(c, '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
         && !title.chars().all(|c| hidden(c) || c.is_whitespace())

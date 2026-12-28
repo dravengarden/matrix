@@ -1,6 +1,8 @@
 import { SidebarPinnedDocActions } from "../pinnedDocs/SidebarPinnedDocActions";
 import type React from "react";
 import { DeleteFolderToTrashShell } from "../DeleteFolderToTrash";
+import { RemoveFolderShell } from "../RemoveFolder";
+import { newServiceOnly } from "../service/serviceFunctions";
 import { DirectorySessionsSheet } from "../DirectorySessionsSheet";
 import type { DraftMetadata } from "../documents/model";
 import { FolderDefaultsSheet } from "../FolderDefaultsSheet";
@@ -204,7 +206,10 @@ function SessionTrashAndProjectSheets(props: SessionListOverlaysProps): React.JS
           onClose={(): void => setProjectPicker(null)}
         />
       )}
-      {deleteFolder && deleteFolderPlan && (
+      {deleteFolder && newServiceOnly() && (
+        <RemoveFolderShell folder={deleteFolder} onClose={(): void => setDeleteFolder(null)} />
+      )}
+      {deleteFolder && deleteFolderPlan && !newServiceOnly() && (
         <DeleteFolderToTrashShell
           folder={deleteFolder}
           plan={deleteFolderPlan}

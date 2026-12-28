@@ -7,11 +7,14 @@ import {
   decodeTranscript,
   decodeFiles,
   decodeFilesAsk,
+  decodeFolders,
   decodeRequest,
   decodeResponse,
   fromService,
   record,
   Refusal,
+  type T_FolderAsk,
+  type T_Folders,
   type T_Response,
   type T_Summary,
 } from "../crates/service/contract.generated.ts";
@@ -28,6 +31,11 @@ export type Answer =
 export type Read<T> =
   | { readonly tag: "ok"; readonly value: T }
   | { readonly tag: "refused"; readonly status: number; readonly reason: string };
+export type Arranged =
+  | { readonly tag: "ok"; readonly folders: T_Folders }
+  | { readonly tag: "refused"; readonly reason: string }
+  | { readonly tag: "unknown" };
+
 export interface Found {
   readonly files: readonly string[];
   readonly notice?: string;
@@ -136,6 +144,30 @@ export class Service {
       /* The answer was lost or is none. */
     }
     return { tag: "refused", status: 503, reason: "The Machine did not answer" };
+  }
+  async #folders(init: RequestInit): Promise<Arranged> {
+    try {
+      const reply = await this.#call("/v1/folders", init);
+      if (reply.status === 401)
+        return { tag: "refused", reason: "Sign in again. Nothing was changed." };
+      const raw = strictJson(await reply.text(), 8_388_608, 8);
+      const folders = reply.ok ? fromService(() => decodeFolders(raw)) : undefined;
+      if (folders !== undefined && !(folders instanceof Refusal)) return { tag: "ok", folders };
+      if (reply.status === 409 && record(raw) && typeof raw["reason"] === "string")
+        return { tag: "refused", reason: `Not changed: ${raw["reason"]}` };
+    } catch {
+      /* The answer was lost or is none. */
+    }
+    return { tag: "unknown" };
+  }
+  /** Folders and orders of the list, or undefined without a clear answer. */
+  async folders(): Promise<T_Folders | undefined> {
+    const { method: _, body: __, ...init } = post({});
+    const answer = await this.#folders(init);
+    return answer.tag === "ok" ? answer.folders : undefined;
+  }
+  arrange(ask: T_FolderAsk): Promise<Arranged> {
+    return this.#folders(post(ask));
   }
 
   /** Newest frames without a range, older ones before a position, new ones after it. */

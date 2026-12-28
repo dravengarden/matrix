@@ -33,11 +33,12 @@ export interface Changed {
 const NAMES = ["info", "mute", "hibernate", "rename", "trash", "queue_control", "send_first", "drafts", "context"] as const;
 
 /** Published for the page before the first list. An older service names nothing. */
-export function offered(offers: unknown): Json {
+export function offered(offers: unknown, alone = true): Json {
   const on = (name: string): boolean => record(offers) && offers[name] === true;
   return {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
     ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
+    folders: alone && on("folders"),
     createOptions: on("session_options"),
   };
 }

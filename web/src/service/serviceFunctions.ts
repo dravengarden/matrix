@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -93,7 +93,8 @@ export const SERVICE_RULES = {
   // One row of the session list
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
-  "session.move": session,
+  "session.move": { scope: "session", offer: "folders" },
+  "session.detach": session,
   "session.mute": { scope: "session", offer: "mute" },
   "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
@@ -102,7 +103,8 @@ export const SERVICE_RULES = {
   "create.options": { scope: "page", offer: "createOptions" },
   "create.context": page,
   // The rest of the page
-  "page.folders": page,
+  "page.folders": { scope: "page", offer: "folders" },
+  "folder.defaults": page,
   "page.trash": { scope: "page", offer: "trash" },
   "page.emptyTrash": page,
   "page.browsers": page,
@@ -143,7 +145,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -351,16 +353,21 @@ export function heldView(view: string): string | undefined {
 
 /** Row commands of the session list, which keys and events also reach. */
 const ROWS: Readonly<Record<string, readonly [ServiceFunction | undefined, ServiceFunction]>> = {
-  // command: [on a session, on a folder, draft or other row]
+  // command: [on a session, on a folder]
   move: ["session.move", "page.folders"],
   newFolder: ["page.folders", "page.folders"],
   rename: ["session.rename", "page.folders"],
   trash: ["session.trash", "page.folders"],
-  preferences: [undefined, "page.folders"],
-  replaceOrFork: ["session.fork", "page.folders"],
+  preferences: [undefined, "folder.defaults"],
+  replaceOrFork: ["session.fork", "folder.defaults"],
 };
-export function heldRow(command: string, id: string | undefined): string | undefined {
+export function heldRow(
+  command: string,
+  id: string | undefined,
+  draft = false,
+): string | undefined {
   const fns = Object.hasOwn(ROWS, command) ? ROWS[command] : undefined;
+  if (fns && draft && command !== "newFolder") return heldReason("page.drafts");
   const fn = fns?.[id === undefined ? 1 : 0];
   return fn && heldReason(fn, id);
 }

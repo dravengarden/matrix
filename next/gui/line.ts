@@ -8,6 +8,7 @@ import { array } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
+import { arranges, Folders } from "./folders.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
 import type {
@@ -133,6 +134,7 @@ export class Matrix {
   #wanted: object | undefined;
   readonly #actions: Actions;
   readonly checkout: Checkout;
+  readonly #folders: Folders;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -154,6 +156,7 @@ export class Matrix {
       (session) => this.#actions.checkout(session),
       (session, query) => this.files(session, query),
     );
+    this.#folders = new Folders(service, (message) => this.#send?.(message));
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)
@@ -405,14 +408,11 @@ export class Matrix {
     if (generation !== this.#generation) return;
     this.#actions.reset(offered);
     this.#places = places(offered);
+    const arranged = await this.#folders.open(offered);
+    if (generation !== this.#generation) return;
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-    for (const [state, value] of [
-      ["title", {}],
-      ["order", []],
-      ["workspace-order", []],
-      ["folders", { folders: [], placement: {} }],
-    ] as const)
-      send({ type: "sync_patch", state, version: 1, value, confirmed: [], resync: true });
+    send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
+    for (const patch of arranged) send(patch);
     this.#send = send;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
@@ -438,7 +438,7 @@ export class Matrix {
       if (signal.aborted) return;
       if (initial && notice !== null) throw new Error("Missing watch greeting.");
       if (!initial && notice === null) {
-        const rows = await this.#listing();
+        const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
         if (signal.aborted) return;
         this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
         for (const row of rows) {
@@ -709,6 +709,7 @@ export class Matrix {
       this.#send?.(message);
       return;
     }
+    if (arranges(message)) return this.#folders.receive(message);
     if (typeof session !== "string" || !newSession(session)) return;
     try {
       await this.#receive(session, message);

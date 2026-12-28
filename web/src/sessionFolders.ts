@@ -288,25 +288,27 @@ export const sessionFolderMutators = {
     }
     return { folders: value.folders, placement };
   },
+  /** `top`: the contents go to the top level, not to the parent. */
   remove: (
     value: SessionFoldersValue,
-    a: { id: string },
+    a: { id: string; top?: boolean },
   ): SessionFoldersValue => {
     const removed = sessionFolderById(value, a.id);
     if (!removed) return value;
-    let next = nextPosition(value, removed.parent);
+    const parent = a.top ? null : removed.parent;
+    let next = nextPosition(value, parent);
     const folders = value.folders.filter((folder) => folder.id !== a.id).map((
       folder,
     ) =>
       folder.parent === a.id
-        ? { ...folder, parent: removed.parent, position: next++ }
+        ? { ...folder, parent, position: next++ }
         : folder
     );
     const placement: Record<string, string> = {};
     for (const [session, folder] of Object.entries(value.placement)) {
       placement[session] = folder !== a.id
         ? folder
-        : removed.parent ?? TOP_LEVEL_PLACEMENT;
+        : parent ?? TOP_LEVEL_PLACEMENT;
     }
     return { folders: [...folders].sort(byPosition), placement };
   },

@@ -12,6 +12,7 @@ import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, Questions } from "./answers.mts";
+import { Arrangement } from "./folders.mts";
 
 type Json = Readonly<Record<string, unknown>>;
 const record = (value: unknown): value is Json =>
@@ -46,7 +47,8 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate", "mute"];
+const wide = ["info", "hibernate", "mute", "folders"];
+let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
@@ -313,6 +315,24 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ tag: "stored", operation: asked["operation"] });
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128)));
+  if (path === "/v1/folders") {
+    if (body === "") return json(arranged.read());
+    const { operation, change } = asked;
+    assert(record(change));
+    if (arranged.refuse) {
+      arranged.refuse = false;
+      return json({ reason: "this folder no longer exists" }, 409);
+    }
+    const next = arranged.change(operation, change);
+    if (arranged.lose) {
+      arranged.lose = false;
+      reply.destroy();
+      return;
+    }
+    // The other pages read again, as after a change of a session.
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+    return json(next);
+  }
   if (path === "/v1/files") {
     searches.push(asked);
     if (machine === "away") return json({ reason: "The Machine is away" }, 503);
@@ -651,6 +671,88 @@ const cases: Readonly<
     // The reload can cut the first answer, which is then asked for again.
     const told = new Map(commands.filter((one) => one["tag"] === "mute").map((one) => [one["operation"], one["muted"]]));
     assert.deepEqual([...told.values()], [true, false]);
+  },
+  // Folders are made, filled and removed on one device and show on the others.
+  async folders(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const item = async (name: RegExp) => (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
+    assert.equal(await (await item(/^Move to folder/)).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["folders"]);
+    const folder = (name: string) =>
+      page.locator("[data-desktop-item^='folder:']").filter({ hasText: name }).filter({ visible: true }).first();
+    const drawer = async (): Promise<void> => {
+      const button = page.getByRole("button", { name: /^Open sessions$/ });
+      if (phone && (await button.isVisible())) await button.click();
+    };
+    const make = async (name: string): Promise<void> => {
+      const form = await creation(page, phone);
+      await form.getByRole("tab", { name: "Folder" }).click();
+      await form.getByRole("textbox", { name: "Folder name" }).fill(name);
+      await form.getByRole("button", { name: /^Create folder/ }).click();
+      await until("folder " + name, () => arranged.folders.some((it) => it.name === name));
+    };
+    // The answer is lost once: the page asks again and makes no second folder.
+    arranged.lose = true;
+    await make("Work");
+    await until("quiet", () => arranged.seen.size === 1);
+    const work = arranged.folders[0]?.id;
+    assert.equal(arranged.folders.length, 1);
+    await drawer();
+    await folder("Work").waitFor();
+    if (phone) {
+      await (await item(/^Move to folder/)).click();
+      await page.locator(`[data-folder-pick="${String(work)}"]`).click();
+    } else {
+      await (await item(/^Move to folder/)).click();
+      const label = folder("Work").locator("[data-move-pick-label]");
+      await page.keyboard.press(String(await label.getAttribute("data-move-pick-label")));
+    }
+    await until("filed", () => arranged.places.get("n-second") === work);
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await drawer();
+    await folder("Work").waitFor();
+    // Another device renames it. This page shows that without a reload.
+    arranged.change("other", { tag: "rename", id: work, name: "Renamed" });
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+    await folder("Renamed").waitFor();
+    const menu = async (name: string) => {
+      await drawer();
+      if (phone) await page.getByRole("button", { name: "folder actions " + name, exact: true }).click();
+      else {
+        await folder(name).focus();
+        await page.keyboard.press("s");
+      }
+    };
+    // A new session goes straight into it.
+    await menu("Renamed");
+    await page.getByText("New session here").click();
+    const form = page.getByRole("dialog", { name: "Create" });
+    await until("choices", () => form.getByRole("button", { name: START }).isEnabled());
+    await form.getByText("Renamed").filter({ visible: true }).first().waitFor();
+    commands = [];
+    await form.getByRole("button", { name: START }).click();
+    await until("filed at once", () => arranged.places.size === 2);
+    const made = String(commands.find((one) => one["tag"] === "create")?.["session"]);
+    assert.equal(arranged.places.get(made), work);
+    await page.getByText(history(made)).filter({ visible: true }).first().waitFor();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).waitFor();
+    // Refused: the page takes its own display back.
+    await menu("Renamed");
+    arranged.refuse = true;
+    await page.getByText("Delete folder", { exact: true }).click();
+    await page.getByRole("button", { name: /^Delete folder/ }).click();
+    await page.getByText("this folder no longer exists").first().waitFor();
+    await drawer();
+    await folder("Renamed").waitFor();
+    await menu("Renamed");
+    await page.getByText("Delete folder", { exact: true }).click();
+    await page.getByRole("button", { name: /^Delete folder/ }).click();
+    await until("removed", () => arranged.folders.length === 0);
+    await folder("Renamed").waitFor({ state: "detached" });
+    assert.deepEqual([...arranged.places.values()], [undefined, undefined]);
+    await drawer();
+    await page.getByText("Title n-second").filter({ visible: true }).first().waitFor();
   },
   // The browser's own push service is replaced, the panel and its writes are real.
   async notices(context, url, phone) {
@@ -1265,6 +1367,7 @@ async function opened(
   asleep.clear();
   pushRefuses = false;
   muted.clear();
+  arranged = new Arrangement();
   named.clear();
   searches = [];
   looks = [];

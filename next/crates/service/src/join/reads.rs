@@ -223,7 +223,8 @@ impl Joined {
             let session = tokio::select! {
                 biased;
                 _ = ticks.tick() => None,
-                change = rx.recv() => Some(change.ok()?),
+                // Without a name something beside the sessions changed.
+                change = rx.recv() => Some(change.ok()?).filter(|s| !s.is_empty()),
             };
             let line = serde_json::to_string(&Notice { session }).map(|s| s + "\n");
             Some((line, (rx, ticks)))

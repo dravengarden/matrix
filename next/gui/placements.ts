@@ -286,7 +286,7 @@ export function wanted(body: Json): Json {
   const agent = chosen(body["agent_id"]);
   if (agent === undefined || body["agent_revision"] !== REVISION) return body;
   const changed = record(body["overrides"]) ? body["overrides"] : {};
-  const { mode, initial_prompt, context_sources } = body;
+  const { mode, initial_prompt, context_sources, folder_id } = body;
   return {
     provider: agent.provider,
     provider_account_id: agent.account,
@@ -297,6 +297,7 @@ export function wanted(body: Json): Json {
         mode,
         initial_prompt,
         context_sources,
+        folder_id,
         model: changed["model"],
         effort: changed["effort"],
       }).filter(([, value]) => value !== undefined),

@@ -171,6 +171,13 @@ describe("in the page of the new service", () => {
     for (const id of ["composer.savePending", "prompt.focusDrafts"])
       expect(commandHeld(id, "n-1")).toBeUndefined();
     expect(heldReason("page.drafts")).toBe(SERVICE_LATER);
+    offer({ folders: true });
+    for (const command of ["move", "newFolder"]) expect(heldRow(command, "n-1")).toBeUndefined();
+    for (const command of ["move", "rename", "trash"])
+      expect(heldRow(command, undefined)).toBeUndefined();
+    expect(heldRow("move", undefined, true)).toBe(SERVICE_LATER);
+    expect(heldRow("preferences", undefined)).toBe(SERVICE_LATER);
+    expect(heldReason("session.detach", "n-1")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

@@ -135,6 +135,38 @@ alias ChangeEntries = List<Change, 500>;
 model Changes { entries: ChangeEntries; truncated: CallFlag; hidden: Count; base: CallFlag; revision: Id; }
 model DiffAsk { session: Id; path: FileName; old?: FileName; base: CallFlag; context: Count; whitespace: CallFlag; }
 model FileDiff { text: FileText; limited: CallFlag; mark: Id; }
+// Folders of the session list. One person has one arrangement on all devices.
+alias FolderName = NonBlankText<320>;
+alias FolderProject = NonBlankText<255>;
+model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+alias FolderList = List<Folder, 256>;
+alias FolderIds = List<Id, 256>;
+model FolderPlace { session: Id; folder?: Id; }
+alias FolderPlaces = List<FolderPlace, 4096>;
+alias RowKey = NonBlankText<512>;
+alias RowKeys = List<RowKey, 4096>;
+alias PlacedSessions = List<Id, 4096>;
+model Folders { revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+alias FolderCreateTag = "create";
+model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+alias FolderRenameTag = "rename";
+model FolderRename { tag: FolderRenameTag; id: Id; name: FolderName; }
+alias FolderMoveTag = "move";
+model FolderMove { tag: FolderMoveTag; id: Id; parent?: Id; }
+alias FolderSortTag = "sort";
+model FolderSort { tag: FolderSortTag; parent?: Id; order: FolderIds; }
+alias FolderBindTag = "bind";
+model FolderBind { tag: FolderBindTag; id: Id; project?: FolderProject; }
+alias FolderFileTag = "file";
+model FolderFile { tag: FolderFileTag; sessions: PlacedSessions; folder?: Id; }
+alias FolderRemoveTag = "remove";
+model FolderRemove { tag: FolderRemoveTag; id: Id; }
+alias SortSessionsTag = "sort_sessions";
+model SortSessions { tag: SortSessionsTag; order: RowKeys; }
+alias SortRowsTag = "sort_rows";
+model SortRows { tag: SortRowsTag; order: RowKeys; }
+union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+model FolderAsk { operation: Id; change: FolderChange; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
