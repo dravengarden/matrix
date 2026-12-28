@@ -10,7 +10,7 @@ import type { Call } from "./service.ts";
 
 type Assignments = (session: string, worker: string) => ReadonlySet<number> | undefined;
 
-export function activity(call: Call, assignments?: Assignments) {
+export function activity(call: Call, available: (session: string) => boolean = () => false, assignments?: Assignments) {
   async function post(
     path: string,
     body: unknown,
@@ -26,6 +26,7 @@ export function activity(call: Call, assignments?: Assignments) {
   }
   return {
     async list(session: string, signal: AbortSignal): Promise<T_WorkList> {
+      if (!available(session)) throw new Error("No live worker");
       const response = await post(
         "/v1/activity",
         decodeWorkRead({ session }),

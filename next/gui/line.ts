@@ -520,7 +520,7 @@ export class Matrix {
     this.#leases = record(offered) && offered["queue_lease"] === true ? new QueueLeases(this.#service) : undefined;
     this.#steerSource = record(offered) && offered["steer_source"] === true;
     this.#locations.clear();
-    this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
+    this.#service.questions.reset(record(offered) && offered["side_questions"] === true, (id) => this.isCodex(id));
     this.#actions.reset(offered);
     this.#list.reset(offered);
     this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
@@ -567,6 +567,13 @@ export class Matrix {
     return (name === "worktrees" && !!row.worktree) ||
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
+  }
+  isCodex(session: string): boolean {
+    return this.#actions.row(session)?.provider === "codex";
+  }
+  hasWorker(session: string): boolean {
+    const row = this.#actions.row(session);
+    return row?.start.tag === "ready" && row.worker?.state === "available";
   }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;

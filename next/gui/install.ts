@@ -539,7 +539,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return stopCall(call, path, req.signal);
       }
       const called = callRead(path);
-      if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
+      if (req.method === "GET" && (called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
@@ -548,7 +548,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
         if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
-        const report = await tasks(req, call, matrix.children);
+        const report = await tasks(req, call, matrix.children, (id) => matrix.hasWorker(id));
         if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
           matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
         return report;

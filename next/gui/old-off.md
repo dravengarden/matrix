@@ -52,8 +52,8 @@ the old worker is closed. Chromium stops a busy old worker at the next
 navigation and can lose that navigation, which then stays open for good. A new
 page therefore has to work with the previous worker.
 
-The page asks `/version` only for a diagnostic record. The service does not
-serve it, and no function depends on it.
+The page asks `/version` only for a diagnostic record. When About is enabled,
+signed-in people get the same service version there.
 
 ## Optional notifications
 

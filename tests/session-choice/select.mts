@@ -2945,6 +2945,8 @@ async function opened(
   await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
   await editorOf(page, phone).waitFor();
   await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+  // Restored history can paint before sign-in, while row shortcuts are still inactive.
+  await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
   // The saved list is written after the live one. Later loads start from it.
   await until("saved list", async () => await saved(page));
   return page;
