@@ -34,10 +34,14 @@ export interface TranslationResponse {
 export async function translateDocBlocks(
   blocks: readonly TranslationBlock[],
   target_lang = "zh-CN",
+  retry?: string,
 ): Promise<TranslationResponse> {
   const response = await apiFetch("/api/doc-translation/blocks", {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: {
+      "Content-Type": "application/json",
+      ...(retry ? { "X-Matrix-Translation-Retry": retry } : {}),
+    },
     body: JSON.stringify({ target_lang, blocks }),
   });
   if (!response.ok) throw new Error(`Translation unavailable (HTTP ${response.status})`);

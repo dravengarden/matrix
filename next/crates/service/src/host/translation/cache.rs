@@ -8,6 +8,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
       owner TEXT PRIMARY KEY,revision INTEGER NOT NULL,prefs BLOB NOT NULL) STRICT;
       CREATE TABLE IF NOT EXISTS reader_receipts(
       owner TEXT NOT NULL,operation TEXT NOT NULL,digest TEXT NOT NULL,PRIMARY KEY(owner,operation)) STRICT;
+      CREATE TABLE IF NOT EXISTS reader_retries(
+      owner TEXT NOT NULL,operation TEXT NOT NULL,PRIMARY KEY(owner,operation)) STRICT;
       CREATE TABLE IF NOT EXISTS reader_cache(
       owner TEXT NOT NULL,key TEXT NOT NULL,route TEXT NOT NULL,text TEXT,PRIMARY KEY(owner,key)) STRICT;
       CREATE TABLE IF NOT EXISTS reader_usage(
@@ -181,26 +183,41 @@ pub(super) fn reserve(
     owner: &str,
     v: &ReaderView,
     blocks: &[BlockInput],
-) -> Result<()> {
+    retry: Option<&str>,
+) -> Result<bool> {
+    if let Some(operation) = retry {
+        ensure!(crate::id("retry", operation).is_ok(), "invalid operation");
+        if tx.execute(
+            "INSERT INTO reader_retries VALUES(?,?) ON CONFLICT DO NOTHING",
+            (owner, operation),
+        )? == 0
+        {
+            return Ok(false);
+        }
+    }
+    let mut seen = std::collections::BTreeSet::new();
+    for b in blocks {
+        if seen.insert(&b.block_hash) {
+            let added = tx.execute(
+                "INSERT INTO reader_cache VALUES(?,?,?,NULL) ON CONFLICT DO NOTHING",
+                (owner, key(v, &b.block_hash), &v.route_hash),
+            )?;
+            ensure!(
+                added == 1 || (retry.is_some() && lookup(tx, owner, v, b)? == Some(None)),
+                "already dispatched"
+            );
+        }
+    }
     let n: u64 = tx.query_row(
         "SELECT count(*) FROM reader_cache WHERE owner=?",
         [owner],
         |r| r.get(0),
     )?;
     ensure!(
-        n + blocks.len() as u64 <= 500000 && v.total_bytes + 524288 <= 268435456,
+        n <= 500000 && v.total_bytes + 524288 <= 268435456,
         "cache full"
     );
-    let mut seen = std::collections::BTreeSet::new();
-    for b in blocks {
-        if seen.insert(&b.block_hash) {
-            tx.execute(
-                "INSERT INTO reader_cache VALUES(?,?,?,NULL)",
-                (owner, key(v, &b.block_hash), &v.route_hash),
-            )?;
-        }
-    }
-    Ok(())
+    Ok(true)
 }
 pub(super) fn finish(
     tx: &Transaction<'_>,
@@ -217,12 +234,8 @@ pub(super) fn finish(
                 "UPDATE reader_cache SET text=? WHERE owner=? AND key=? AND text IS NULL",
                 (&row.translated_md, owner, k),
             )?;
-        } else {
-            tx.execute(
-                "DELETE FROM reader_cache WHERE owner=? AND key=? AND text IS NULL",
-                (owner, k),
-            )?;
         }
+        // Unverified answers remain held too. Reopening a document is not a retry.
     }
     tx.execute("INSERT INTO reader_usage VALUES(?,?,?) ON CONFLICT(owner,day) DO UPDATE SET tokens=tokens+excluded.tokens",(owner,started,tokens))?;
     Ok(())

@@ -681,6 +681,8 @@ impl<'de> serde::Deserialize<'de> for DocumentReply {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Documents {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<Id>,
     pub target_lang: Id,
     pub blocks: SourceBlocks,
 }
@@ -689,10 +691,27 @@ impl<'de> serde::Deserialize<'de> for Documents {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            retry: Option<Id>,
             target_lang: Id,
             blocks: SourceBlocks,
         }
         let wire: Wire = object(d)?;
+        for value in wire.retry.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Documents.retry: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.target_lang.len() > 128
             || !wire.target_lang.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -713,6 +732,7 @@ impl<'de> serde::Deserialize<'de> for Documents {
             )));
         }
         Ok(Self {
+            retry: wire.retry,
             target_lang: wire.target_lang,
             blocks: wire.blocks,
         })

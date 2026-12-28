@@ -157,6 +157,9 @@ impl Local {
     }
 
     async fn blocks(self, owner: String, q: Documents, lookup: bool) -> Answer<DocumentReply> {
+        if lookup && q.retry.is_some() {
+            return Err(Code::UNPROCESSABLE_ENTITY);
+        }
         let mut ids = std::collections::BTreeSet::new();
         if q.blocks.len() > if lookup { 512 } else { 64 }
             || q.blocks
@@ -193,8 +196,8 @@ impl Local {
         }
         let mut pending = Vec::new();
         let mut bytes = 0;
-        let uncertain = self
-            .db
+        let mut uncertain = false;
+        self.db
             .read_with(|tx| {
                 for b in &q.blocks {
                     match cache::lookup(tx, &owner, &v, b)? {
@@ -203,21 +206,35 @@ impl Local {
                             ensure!(bytes <= 4 * 1024 * 1024, "reply limit");
                             out.results.push(item(b, text, None));
                         }
-                        Some(None) if !lookup => return Ok(true),
+                        Some(None) if q.retry.is_none() => {
+                            uncertain = true;
+                            if !lookup {
+                                out.results.push(BlockResult {
+                                    id: b.id.clone(),
+                                    block_hash: b.block_hash.clone(),
+                                    status: "failed".into(),
+                                    translated_md: None,
+                                    unverified_reason: Some(
+                                        "Previous translation unconfirmed. Retry to send again."
+                                            .into(),
+                                    ),
+                                });
+                            }
+                        }
                         _ => pending.push(b.clone()),
                     }
                 }
-                Ok(false)
+                Ok(())
             })
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
         if lookup || pending.is_empty() && !uncertain {
             return answer(Code::OK, out);
         }
-        if uncertain {
+        if pending.is_empty() {
             return degraded(
                 out,
                 "unknown",
-                "Translation outcome unknown. The request was not repeated.",
+                "Translation outcome unknown. Retry to send again.",
             );
         }
         if v.daily_tokens_used >= v.daily_token_budget {
@@ -228,14 +245,22 @@ impl Local {
             );
         }
         let started = day();
-        self.db
-            .write_with(|tx| cache::reserve(tx, &owner, &v, &pending))
+        let reserved = self
+            .db
+            .write_with(|tx| cache::reserve(tx, &owner, &v, &pending, q.retry.as_deref()))
             .map_err(|_| Code::SERVICE_UNAVAILABLE)?;
+        if !reserved {
+            return degraded(
+                out,
+                "unknown",
+                "This retry was already submitted. Retry again to make a new attempt.",
+            );
+        }
         let Ok((texts, tokens)) = translate(&self.settings, &v.values, &pending).await else {
             return degraded(
                 out,
                 "unknown",
-                "No confirmed translation. The request will not be repeated.",
+                "No confirmed translation. Retry to send again.",
             );
         };
         let mut completed = Vec::new();
@@ -290,25 +315,11 @@ async fn translate(
         "reasoning_effort":r.reasoning_effort,
         "messages":[{"role":"system","content":prompt::TRANSLATION_SYSTEM_PROMPT},
         {"role":"user","content":prompt::format_batch_prompt(&r.target_lang,blocks)}]});
-    let client = reqwest::Client::builder()
-        .no_proxy()
-        .unix_socket(cfg.socket.clone())
-        .timeout(Duration::from_secs(45))
-        .redirect(reqwest::redirect::Policy::none())
-        .retry(reqwest::retry::never())
-        .build()?;
-    let mut reply = client
-        .post("http://localhost/v1/chat/completions")
-        .header("content-type", "application/json")
-        .body(body.to_string())
-        .send()
-        .await?;
-    ensure!(reply.status().is_success(), "translation unavailable");
-    let mut bytes = Vec::new();
-    while let Some(chunk) = reply.chunk().await? {
-        ensure!(bytes.len() + chunk.len() <= 512 * 1024, "reply limit");
-        bytes.extend_from_slice(&chunk);
-    }
+    let bytes = tokio::time::timeout(
+        Duration::from_secs(45),
+        request(&cfg.socket, body.to_string()),
+    )
+    .await??;
     let data: Value = serde_json::from_slice(&bytes)?;
     let raw = data["choices"][0]["message"]["content"]
         .as_str()
@@ -338,12 +349,194 @@ async fn translate(
     Ok((map, tokens))
 }
 
+// Use the checked connection itself. A path check followed by an independent
+// HTTP client connection would race replacement of the listener.
+async fn request(socket: &std::path::Path, body: String) -> Result<axum::body::Bytes> {
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+    let uid = std::fs::metadata("/proc/self")?.uid();
+    let dir = socket
+        .parent()
+        .context("missing directory")?
+        .symlink_metadata()?;
+    let meta = socket.symlink_metadata()?;
+    ensure!(
+        dir.is_dir()
+            && dir.uid() == uid
+            && dir.mode() & 0o022 == 0
+            && meta.file_type().is_socket()
+            && meta.uid() == uid
+            && meta.mode() & 0o077 == 0,
+        "private translator required"
+    );
+    let stream = tokio::net::UnixStream::connect(socket).await?;
+    ensure!(stream.peer_cred()?.uid() == uid, "wrong translator owner");
+    let io = hyper_util::rt::TokioIo::new(stream);
+    let (mut sender, connection) = hyper::client::conn::http1::handshake(io).await?;
+    let req = hyper::Request::post("/v1/chat/completions")
+        .header("host", "localhost")
+        .header("connection", "close")
+        .header("content-type", "application/json")
+        .body(axum::body::Body::from(body))?;
+    // Drive the connection only while this request is alive.
+    let exchange = async {
+        let reply = sender.send_request(req).await?;
+        ensure!(reply.status().is_success(), "translation unavailable");
+        Ok(axum::body::to_bytes(axum::body::Body::new(reply.into_body()), 512 * 1024).await?)
+    };
+    tokio::pin!(exchange);
+    tokio::select! {
+        result=&mut exchange=>result,
+        done=connection=>{ done?; exchange.await }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn retry_needs_a_new_person_action_and_never_stalls_other_blocks() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (_root, local) = setup()?;
+        local.db.write_with(|tx| {
+            let mut v = cache::view(tx, &local.settings, "owner")?;
+            v.values.enabled = true;
+            tx.execute(
+                "INSERT INTO reader_settings VALUES(?,1,?)",
+                (&v.dataset, serde_json::to_vec(&v.values)?),
+            )?;
+            Ok(())
+        })?;
+        let request = |blocks, retry: Option<&str>| -> Documents {
+            let mut q = json!({"target_lang":"zh-CN","blocks":blocks});
+            if let Some(id) = retry {
+                q["retry"] = json!(id);
+            }
+            serde_json::from_value(q).unwrap()
+        };
+        let call = |blocks: Vec<BlockInput>, retry| {
+            local
+                .clone()
+                .blocks("owner".into(), request(blocks, retry), false)
+        };
+        let listener = tokio::net::UnixListener::bind(&local.settings.socket)?;
+        std::fs::set_permissions(
+            &local.settings.socket,
+            std::fs::Permissions::from_mode(0o600),
+        )?;
+        let listener = &listener;
+        let serve = |expected: &'static str, ok: bool| async move {
+            let (mut stream, _) =
+                tokio::time::timeout(Duration::from_secs(2), listener.accept()).await??;
+            let mut buf = [0; 8192];
+            let mut n = 0;
+            loop {
+                let read = stream.read(&mut buf[n..]).await?;
+                ensure!(read > 0, "missing request");
+                n += read;
+                if let Some(i) = buf[..n].windows(4).position(|w| w == b"\r\n\r\n")
+                    && let Ok(body) = serde_json::from_slice::<Value>(&buf[i + 4..n])
+                {
+                    let prompt = body["messages"][1]["content"].as_str().unwrap();
+                    assert!(prompt.contains(expected));
+                    if expected == "b2" {
+                        assert!(!prompt.contains("example"));
+                    }
+                    break;
+                }
+            }
+            if ok {
+                let content = json!({"translations":[{"id":expected,"translated_md":if expected=="b2" {"第二"} else {"示例 MUST `example`"}}]});
+                let body=json!({"usage":{"total_tokens":2},"choices":[{"message":{"content":content.to_string()}}]}).to_string();
+                stream
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                            body.len(),
+                            body
+                        )
+                        .as_bytes(),
+                    )
+                    .await?;
+            }
+            Ok::<_, anyhow::Error>(())
+        };
+        let (first, served) = tokio::join!(call(vec![block()], None), serve("b1", false));
+        served?;
+        assert_eq!(
+            first.unwrap().2.0.degraded_reason.as_deref(),
+            Some("unknown")
+        );
+        let other = BlockInput {
+            id: "b2".into(),
+            en_markdown: "Another".into(),
+            block_hash: digest("Another"),
+        };
+        let (mixed, served) = tokio::join!(call(vec![block(), other], None), serve("b2", true));
+        served?;
+        assert!(
+            mixed
+                .unwrap()
+                .2
+                .0
+                .results
+                .iter()
+                .any(|r| r.id == "b2" && r.status == "verified")
+        );
+        let (retry, served) =
+            tokio::join!(call(vec![block()], Some("retry-1")), serve("b1", false));
+        served?;
+        assert_eq!(
+            retry.unwrap().2.0.degraded_reason.as_deref(),
+            Some("unknown")
+        );
+        for op in [None, Some("retry-1")] {
+            let response = tokio::time::timeout(Duration::from_secs(1), call(vec![block()], op))
+                .await?
+                .unwrap()
+                .2
+                .0;
+            assert_eq!(response.degraded_reason.as_deref(), Some("unknown"));
+        }
+        assert!(
+            tokio::time::timeout(Duration::from_millis(20), listener.accept())
+                .await
+                .is_err()
+        );
+        let (second, served) =
+            tokio::join!(call(vec![block()], Some("retry-2")), serve("b1", true));
+        served?;
+        assert_eq!(second.unwrap().2.0.results[0].status, "verified");
+        assert_eq!(
+            call(vec![block()], None).await.unwrap().2.0.results[0].status,
+            "verified"
+        );
+        Ok(())
+    }
+    #[tokio::test]
+    async fn public_translation_socket_gets_no_connection() -> Result<()> {
+        use std::os::unix::fs::PermissionsExt;
+        let (_root, local) = setup()?;
+        let listener = tokio::net::UnixListener::bind(&local.settings.socket)?;
+        std::fs::set_permissions(
+            &local.settings.socket,
+            std::fs::Permissions::from_mode(0o666),
+        )?;
+        let v = local
+            .db
+            .read_with(|tx| cache::view(tx, &local.settings, "owner"))?;
+        let blocks = [block()];
+        tokio::select! {
+            r=translate(&local.settings,&v.values,&blocks)=>assert!(r.is_err()),
+            _=listener.accept()=>panic!("connected to public socket"),
+        }
+        Ok(())
+    }
     use super::*;
 
     fn setup() -> Result<(tempfile::TempDir, Local)> {
         let root = tempfile::tempdir()?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(root.path(), std::fs::Permissions::from_mode(0o700))?;
         let db = Journal::create(&root.path().join("data"), &root.path().join("witness"))?;
         db.write_with(cache::install)?;
         let settings = Settings {
@@ -373,6 +566,7 @@ mod tests {
     async fn uncertain_dispatch_is_not_repeated_or_cleared() -> Result<()> {
         let (_root, local) = setup()?;
         let request = Documents {
+            retry: None,
             target_lang: "zh-CN".into(),
             blocks: vec![block()],
         };
@@ -491,6 +685,11 @@ mod tests {
             Ok(())
         })?;
         let listener = tokio::net::UnixListener::bind(&local.settings.socket)?;
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            &local.settings.socket,
+            std::fs::Permissions::from_mode(0o600),
+        )?;
         let server = tokio::spawn(async move {
             let (mut stream, _) = listener.accept().await?;
             let mut data = [0; 8192];
@@ -528,6 +727,7 @@ mod tests {
             local.clone().blocks(
                 "owner".into(),
                 Documents {
+                    retry: None,
                     target_lang: "zh-CN".into(),
                     blocks: vec![block()],
                 },
@@ -574,7 +774,7 @@ mod tests {
         ));
         local.db.write_with(|tx| {
             let mut v = cache::view(tx, &local.settings, "a")?;
-            cache::reserve(tx, "a", &v, std::slice::from_ref(&b))?;
+            cache::reserve(tx, "a", &v, std::slice::from_ref(&b), None)?;
             let result = item(&b, "示例 MUST `example`".into(), None);
             cache::finish(tx, "a", &v, &[result], day(), 12)?;
             assert!(cache::lookup(tx, "a", &v, &b)?.flatten().is_some());

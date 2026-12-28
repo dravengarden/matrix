@@ -11,7 +11,7 @@ workspace = true
 reqwest = { version = "0.12", default-features = false }
 session-push = { path = "../push", optional = true }
 provider-plugins = { path = "../provider-plugins", optional = true }
-hyper = { version = "1", features = ["server","http1"], optional = true }
+hyper = { version = "1", features = ["server","client","http1"], optional = true }
 hyper-util = { version = "0.1", features = ["tokio","service"], optional = true }
 tokio-tungstenite = { version = "0.29", optional = true }
 signin = { path = "../signin", optional = true }
