@@ -431,6 +431,56 @@ test("edit_draft stores the visible revision only after every attachment has a r
     content: [{ name: "one.txt", type: "file" }] });
 });
 
+test("a session in Trash refuses every new text with one clear sentence and keeps it on the page", async () => {
+  const rule = "not accepted: this session is in Trash, restore it first";
+  const said = "This session is in Trash. Restore it to continue.";
+  const messages: Json[] = [];
+  let row: Json = { ...summary, drafts: 1 };
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/") || path.startsWith("/v1/drafts/")) return new Response(rule, { status: 409 });
+    const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
+    if (!record(body)) throw new Error("fixture");
+    switch (body["tag"]) {
+      case "list": return Response.json({ tag: "listing", sessions: [row] });
+      case "history": return Response.json({ tag: "record", summary: { ...row, session: body["session"] }, items: [] });
+      case "lookup": return new Response(null, { status: 503 });
+      case "drafts": return Response.json({ tag: "drafts", session: body["session"], items: ["d", "e"].map((id) => ({ id, revision: 1, text: id })) });
+      case "prompt":
+      case "save_draft": return Response.json({ tag: "error", field: "operation", rule, value: "" }, { status: 422 });
+      default: return Response.json({ events: [], first: 0, last: 0 });
+    }
+  }));
+  await line.connect((message) => { messages.push(message); },
+    { drafts: true, uploads: true, draft_order: true, move_draft: true, schedule_draft: true });
+  await line.changed(session);
+  const picture = [{ type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } }];
+  // Moved on another device: this page has not heard of it yet.
+  for (const message of [
+    { type: "add_draft", text: "kept" },
+    { type: "edit_draft", id: "d", text: "kept", content: [] },
+    { type: "submit", text: "kept" },
+    { type: "schedule_draft", text: "kept", fire_at_ms: 5 },
+  ]) {
+    const cmid = "c-" + message.type;
+    messages.length = 0;
+    await line.receive({ ...message, cmid, session_id: session });
+    expect(messages).toContainEqual({ type: "command_result", session_id: session, cmid, outcome: "rejected", message: said });
+  }
+  messages.length = 0;
+  await line.receive({ type: "reorder_drafts", session_id: session, order: ["e", "d"] });
+  expect(messages).toContainEqual({ type: "error", session_id: session, message: said });
+  await line.receive({ type: "move_draft", session_id: session, id: "d", to_session: "n-other" });
+  expect(messages.at(-1)?.["message"]).toBe("One of these sessions is in Trash. Restore it to move the draft.");
+  // It heard of it, and the attachment is refused first.
+  row = { ...row, trashed_ms: 5 };
+  await line.changed(session);
+  for (const type of ["add_draft", "submit"]) {
+    messages.length = 0;
+    await line.receive({ type, cmid: "c-file", session_id: session, text: "kept", content: picture });
+    expect(messages).toContainEqual({ type: "command_result", session_id: session, cmid: "c-file", outcome: "rejected", message: said });
+  }
+});
+
 test("missing offers and malformed pause frames never promote or release waiting prompts", async () => {
   for (const offers of [{}, { queue_control: true }]) {
     const { line, sent, ready } = open(three, { prompts: ["a"] }, accept, offers);

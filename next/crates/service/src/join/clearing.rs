@@ -100,6 +100,7 @@ impl Joined {
     ) -> Result<Response> {
         let s = &q.session;
         self.check_person(caller, s)?;
+        self.still_open(s, &q.operation)?;
         ensure!(
             self.can_clear(&self.registration(s)?),
             "not accepted: clearing the conversation is not available"
@@ -107,10 +108,6 @@ impl Joined {
         let prior = self.db.read(&key(s), None)?.context("unknown session")?;
         let state: Value = serde_json::from_str(&prior.proposal.state)?;
         self.store_once(caller, ("clear_conversation", &q.operation, s), q, |tx| {
-            ensure!(
-                manage::trashed(tx, s)?.is_none(),
-                "not accepted: this session is in Trash, restore it first"
-            );
             let epoch: Option<u64> = tx
                 .query_row(
                     "SELECT epoch FROM service_runs r WHERE session=?1

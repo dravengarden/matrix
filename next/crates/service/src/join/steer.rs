@@ -188,6 +188,7 @@ impl Joined {
             (&person,&q.prompt,&q.text,q.target.as_ref().map(|t| &t.worker_epoch),q.target.as_ref().map(|t| &t.turn_id),s,&q.operation,q.checkpoint==Some(true)),|r|r.get::<_,bool>(0)).optional()?))?{
             ensure!(same && self.db.read_with(|tx|steer_source::matches(tx,q))?,"operation conflict");return Ok(receipt)
         }
+        self.db.read_with(|tx| shelved::open(tx, s))?;
         let reg = self.registration(s)?;
         self.check_text(&reg, &q.text)?;
         ensure!(
@@ -216,6 +217,7 @@ impl Joined {
             payload: input,
         });
         let save = |tx: &Transaction<'_>| {
+            shelved::open(tx, s)?;
             steer_source::take(tx, q)?;
             let (prompt, turn, epoch, worker) =
                 target(tx, s)?.context("not accepted: the turn changed")?;

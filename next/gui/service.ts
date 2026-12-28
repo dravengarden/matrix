@@ -53,6 +53,11 @@ export interface Found {
   readonly notice?: string;
 }
 
+const IN_TRASH = "not accepted: this session is in Trash, restore it first";
+/** What the old service says when a session in the Trash is written to. */
+export const TRASHED = "This session is in Trash. Restore it to continue.";
+const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reason);
+
 /** The newer fields of a row this page can read. The service leaves out the others. */
 const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision";
 const post = (body: unknown, patience: number | AbortSignal = 15000): RequestInit => ({
@@ -151,19 +156,20 @@ export class Service {
     const q = decodeTimeDraft(raw);
     if (q instanceof Refusal) return { tag: "refused", reason: "Invalid draft or time." };
     const response = await this.#call("/v1/drafts/time", post(q));
-    if (response.status === 409) return { tag: "refused", reason: "Cannot schedule this draft. Check the session and the draft." };
+    if (response.status === 409)
+      return { tag: "refused", reason: (await response.text()) === IN_TRASH ? TRASHED : "Cannot schedule this draft. Check the session and the draft." };
     if (!response.ok) return { tag: "unknown" };
     const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation
       ? { tag: "ok", response: receipt } : { tag: "unknown" };
   }
 
-  async reorderDrafts(raw: unknown): Promise<"saved" | "changed" | "unknown"> {
+  async reorderDrafts(raw: unknown): Promise<"saved" | "changed" | "trashed" | "unknown"> {
     const q = decodeDraftOrder(raw);
     if (q instanceof Refusal) return "changed";
     try {
       const reply = await this.#call("/v1/drafts/order", post(q));
-      if (reply.status === 409) return "changed";
+      if (reply.status === 409) return (await reply.text()) === IN_TRASH ? "trashed" : "changed";
       if (!reply.ok) return "unknown";
       const receipt = decodeDraftOrder(strictJson(await reply.text(), 16384, 8));
       return !(receipt instanceof Refusal) && receipt.session === q.session &&
@@ -174,10 +180,11 @@ export class Service {
     }
   }
 
-  async moveDraft(raw: unknown): Promise<boolean> {
+  async moveDraft(raw: unknown): Promise<boolean | "trashed"> {
     const q = decodeMoveDraft(raw);
     if (q instanceof Refusal) return false;
     const response = await this.#call("/v1/drafts/move", post(q));
+    if (response.status === 409 && (await response.text()) === IN_TRASH) return "trashed";
     if (!response.ok) return false;
     const receipt = decodeMoveDraft(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session &&
@@ -211,7 +218,7 @@ export class Service {
           answer.tag === "not_accepted" &&
           (reply.ok || reply.status === 409 || reply.status === 422)
         )
-          return { tag: "refused", reason: answer.reason };
+          return { tag: "refused", reason: clear(answer.reason) };
         return { tag: "unknown" };
       }
       if (body.tag !== "error")
@@ -235,7 +242,7 @@ export class Service {
       }
       return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
         body.rule.startsWith("not accepted: ")
-        ? { tag: "refused", reason: body.rule }
+        ? { tag: "refused", reason: clear(body.rule) }
         : { tag: "unknown" };
     } catch {
       return { tag: "unknown" };

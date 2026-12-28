@@ -168,6 +168,8 @@ impl Joined {
     pub(super) fn store_option(&self, caller: &Principal, q: &SetOption) -> Result<Response> {
         let s = &q.session;
         let reg = self.registration(s)?;
+        self.check_person(caller, s)?;
+        self.still_open(s, &q.operation)?;
         let name = self.option_name(caller, &reg, &q.option)?;
         ensure!(valid(&q.value), "not accepted: invalid option value");
         self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {

@@ -40,6 +40,7 @@ impl Joined {
             "unavailable"
         );
         let current = |tx: &Transaction<'_>| {
+            shelved::open(tx, s)?;
             ensure!(!manage::resting(tx, s)?, "unavailable");
             read(tx, s)
         };
@@ -72,12 +73,12 @@ impl Joined {
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<PolicyRequest>| async move {
                     if !matches!(who, Caller::Person { .. }) {
-                        return Err(StatusCode::FORBIDDEN);
+                        return Err(StatusCode::FORBIDDEN.into());
                     }
                     tokio::task::spawn_blocking(move || service.preference(who, q))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)
+                        .map_err(|e| shelved::said(StatusCode::SERVICE_UNAVAILABLE, &e))
                 },
             ),
         )
