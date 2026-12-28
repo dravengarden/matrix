@@ -88,6 +88,7 @@ impl Joined {
                 ensure!(old[..] == digest[..], "operation conflict");
                 return Ok(());
             }
+            shelved::open(tx, s)?;
             ensure!(!manage::resting(tx, s)?, "unavailable");
             if let (Some(body), Some(plan)) = (&more, &q.schedule) {
                 let revision = if let Some(mark) = &q.draft {
@@ -145,7 +146,7 @@ impl Joined {
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)
-                        .map_err(|_| StatusCode::CONFLICT)
+                        .map_err(shelved::conflict)
                 },
             ),
         )

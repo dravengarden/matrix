@@ -30,6 +30,8 @@ impl Joined {
                 ensure!(bytes == encoded, "operation conflict");
                 return Ok(());
             }
+            shelved::open(tx,from)?;
+            shelved::open(tx,to)?;
             ensure!(!manage::resting(tx,from)? && !manage::resting(tx,to)?, "unavailable");
             let id = &q.draft.id;
             let bytes: Vec<u8> = tx.query_row(
@@ -84,7 +86,7 @@ impl Joined {
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)
-                        .map_err(|_| StatusCode::CONFLICT)
+                        .map_err(shelved::conflict)
                 },
             ),
         )

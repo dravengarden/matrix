@@ -170,6 +170,7 @@ async fn shelf() -> Result<Lab> {
     l.host.child.kill().await?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
     cfg["folders"] = json!(true);
+    cfg["rename"] = json!(true);
     fs::write(&l.cfg, cfg.to_string())?;
     let alive = vec![worker(&l.start, 4)];
     again(&mut l, alive).await?;
@@ -384,11 +385,46 @@ async fn what_came_after_the_question_stays() -> Result<()> {
     history(&l.host, "n-a").await?;
     tokio::time::sleep(Duration::from_secs(5)).await;
     assert_eq!(version(&l.host, "n-a").await?, at);
+    // No device adds a text there, also one that was offline until now.
+    let restore = "this session is in Trash, restore it first";
     let late = json!({"tag":"save_draft","session":"n-a","operation":"late","text":"keep me"});
-    api(&l.host, &late).await?;
+    refused(&l.host, &late, restore).await?;
+    refused(&l.host, &more("late"), restore).await?;
+    let late = json!({"operation":"late","session":"n-a","text":"keep me",
+        "schedule":{"fire_at_ms":9_000_000_000_000_u64,"delivery":"back"}});
+    let (status, body) = l
+        .host
+        .request("/v1/drafts/time", Some(&late.to_string()), &person())
+        .await?;
+    ensure!(
+        status == 404 || (status == 409 && body.contains(restore)),
+        "{status} {body}"
+    );
+    assert!(!mentions(l.root(), "keep me")?);
+    assert_eq!(version(&l.host, "n-a").await?, at);
+    // A restart takes nothing from its waiting time. A new name begins it again.
+    let waited = |page: &Value| page["summary"]["trash_waited_ms"].as_u64();
+    let days = 5 * 86_400_000;
+    l.host.child.kill().await?;
+    rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?.execute(
+        "UPDATE service_trash_moves SET waited=? WHERE session='n-a'",
+        [days],
+    )?;
+    again(&mut l, vec![]).await?;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    let ask = json!({"tag":"history","session":"n-a"});
+    assert!(waited(&api_reading(&l.host, &ask, "trash_kept").await?) >= Some(days));
+    let at = version(&l.host, "n-a").await?;
+    api(
+        &l.host,
+        &json!({"tag":"rename","session":"n-a","operation":"late","title":"Named"}),
+    )
+    .await?;
+    assert_eq!(
+        waited(&api_reading(&l.host, &ask, "trash_kept").await?),
+        Some(0)
+    );
     kept(&l.host, "n-a", &at, "changed since").await?;
-    assert_eq!(history(&l.host, "n-a").await?["summary"]["drafts"], 1);
-    assert!(mentions(l.root(), "keep me")?);
     let now = version(&l.host, "n-a").await?;
     assert_eq!(now["version"], at["version"]);
     let answer = erase(&l.host, "n-a", &now).await?;

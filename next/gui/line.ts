@@ -36,7 +36,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service, type Found } from "./service.ts";
+import { CallChildren, newSession, Service, TRASHED, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -1211,6 +1211,7 @@ export class Matrix {
             ? await this.#service.reorderDrafts({session, expected, order: order.slice(fixed.length)})
             : "changed";
           if (result === "changed") this.#error(session, "Check the current draft order. Nothing was changed.");
+          if (result === "trashed") this.#error(session, TRASHED);
           if (result === "unknown") this.#error(session, "Draft order unconfirmed. Check the list before moving again.");
           this.#send?.(await this.#queue(await this.#history(session), []));
         });
@@ -1226,7 +1227,8 @@ export class Matrix {
           session, to_session: to, draft, operation: "c-" + crypto.randomUUID(),
         }).catch(() => false);
         await Promise.all([this.changed(session), this.changed(to)]);
-        if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
+        if (moved === "trashed") this.#error(session, "One of these sessions is in Trash. Restore it to move the draft.");
+        else if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
         return;
       }
       case "edit_draft":
@@ -1409,7 +1411,7 @@ export class Matrix {
       return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
     for (const part of parts)
       if (!(await this.#service.upload(session, part)))
-        return reject("Attachment upload not confirmed. The draft was not saved.");
+        return reject(this.#lies(session) ?? "Attachment upload not confirmed. The draft was not saved.");
     const answer = await this.#service.command({
       tag: "save_draft",
       ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
@@ -1419,7 +1421,11 @@ export class Matrix {
       ...(parts.length > 0 ? { content: parts.map((p) => p.part) } : {}),
     });
     if (answer.tag === "signed_out") return reject("Sign in again. The draft was not saved.");
-    if (answer.tag === "refused") return reject(answer.reason.replace(/^not accepted: /, ""));
+    if (answer.tag === "refused") {
+      // The page itself shows the reason only in the list of drafts.
+      if (answer.reason === TRASHED) this.#error(session, "This session is in Trash. Restore it to continue. The text stays on this device.");
+      return reject(answer.reason.replace(/^not accepted: /, ""));
+    }
     if (
       answer.tag !== "ok" ||
       answer.response.tag !== "stored" ||
@@ -1486,7 +1492,7 @@ export class Matrix {
     const text = message["text"];
     const parts = cancel ? [] : await prepare(message["content"] ?? [], text);
     for (const part of parts)
-      if (!(await this.#service.upload(session, part))) return this.#error(session, "Upload unconfirmed.");
+      if (!(await this.#service.upload(session, part))) return this.#error(session, this.#lies(session) ?? "Upload unconfirmed.");
     const answer = await this.#service.timeDraft({
       operation,
       session,
@@ -1572,7 +1578,7 @@ export class Matrix {
       for (const part of parts)
         if (!(await this.#service.upload(session, part))) {
           if (sent()) break;
-          return reject(
+          return reject(this.#lies(session) ??
             "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
           );
         }
@@ -1682,6 +1688,9 @@ export class Matrix {
     await this.changed(session);
   }
 
+  #lies(session: string): string | undefined {
+    return this.#actions.row(session)?.trashed_ms === undefined ? undefined : TRASHED;
+  }
   #error(session: string, message: string): void {
     this.#send?.({ type: "error", session_id: session, message });
   }

@@ -74,6 +74,10 @@ impl Joined {
 }
 
 impl Scope {
+    /// Nothing is added to a session in the Trash.
+    pub(super) fn open(&self, tx: &Transaction<'_>) -> Result<()> {
+        shelved::open(tx, &self.session)
+    }
     pub(super) fn bind(&self, tx: &Transaction<'_>, digest: &str, bytes: u64) -> Result<()> {
         tx.execute(
             "INSERT OR IGNORE INTO service_link_uploads VALUES(?,?,?,?)",

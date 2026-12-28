@@ -2,7 +2,10 @@ use super::{Config, machine::Machines};
 use crate::{
     generated::{SideAsk, SideRead},
     http::Caller,
-    join::Joined,
+    join::{
+        Joined,
+        shelved::{Refused, conflict},
+    },
 };
 use axum::{Extension, Json, Router, http::StatusCode as Code, routing::post};
 use machine_wire::WorkerSnapshot;
@@ -55,13 +58,13 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                             .activity_worker(&q.session)
                             .map_err(|_| Code::CONFLICT)?;
                         if !supports(&w) || w.worker_epoch != q.worker {
-                            return Err(Code::CONFLICT);
+                            return Err(Refused::from(Code::CONFLICT));
                         }
-                        lane.ask_side(&q, link).await.map_err(|_| Code::CONFLICT)?;
+                        lane.ask_side(&q, link).await.map_err(conflict)?;
                         Ok(Code::ACCEPTED)
                     })
                     .await
-                    .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
+                    .unwrap_or_else(|_| Err(Code::INTERNAL_SERVER_ERROR.into()))
                 },
             ),
         )

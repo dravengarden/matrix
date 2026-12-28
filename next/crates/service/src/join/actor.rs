@@ -331,6 +331,9 @@ impl Ledger for Host {
             summary::record(tx, session, self.now, self.intake.as_ref())?;
             if self.intake.is_some() {
                 manage::wanted(tx, session)?;
+                if !self.intake.as_ref().is_some_and(|i| i.create) {
+                    shelved::open(tx, session)?;
+                }
             }
             if let Some(i) = &self.intake
                 && let Some(record) = &i.call

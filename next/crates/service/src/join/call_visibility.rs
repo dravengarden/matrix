@@ -39,6 +39,7 @@ impl Joined {
                 ensure!(input==request,"operation conflict");
                 return Ok(serde_json::from_str(&result)?);
             }
+            shelved::open(tx,&q.session)?;
             let mut eligible=tx.prepare("SELECT 1 FROM agent_calls WHERE caller=? AND call=? AND state IN ('finished','failed','stopped')")?;
             let mut call_ids=Vec::new();
             for id in q.call_ids {
@@ -84,10 +85,10 @@ impl Joined {
 }
 async fn run(
     f: impl FnOnce() -> Result<VisibilityResult> + Send + 'static,
-) -> Result<Json<VisibilityResult>, Code> {
+) -> Result<Json<VisibilityResult>, shelved::Refused> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map(Json)
-        .map_err(|_| Code::CONFLICT)
+        .map_err(shelved::conflict)
 }

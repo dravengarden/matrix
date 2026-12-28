@@ -124,6 +124,7 @@ impl Joined {
             self.find_registration(&q.session)?.is_none(),
             "session already exists"
         );
+        self.db.read_with(|tx| shelved::open(tx, &q.source))?;
         let target = q.target.as_ref();
         ensure!(
             target.is_none() || self.offers.fork_target,
@@ -277,10 +278,7 @@ impl Joined {
             source.scope == reg.scope && source.project().is_some() && self.execution.is_none(),
             "not accepted: only a session with its own worktree can be forked"
         );
-        ensure!(
-            manage::trashed(tx, s)?.is_none(),
-            "not accepted: this session is in Trash, restore it first"
-        );
+        shelved::open(tx, s)?;
         let special: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE child=?1) OR EXISTS(SELECT 1 FROM service_colocated WHERE session=?1)",
             [s],

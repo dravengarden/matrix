@@ -61,6 +61,7 @@ impl Joined {
         );
         self.db.write_with(|tx| {
             let s = &p.session;
+            shelved::open(tx, s)?;
             ensure!(!manage::resting(tx, s)?, "session unavailable");
             let text = snapshot(tx, s, p.first, p.last)?;
             let prior = tx
@@ -186,10 +187,10 @@ impl Joined {
 }
 async fn run<T: Send + 'static>(
     f: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<Json<T>, Code> {
+) -> Result<Json<T>, shelved::Refused> {
     tokio::task::spawn_blocking(f)
         .await
         .map_err(|_| Code::INTERNAL_SERVER_ERROR)?
         .map(Json)
-        .map_err(|_| Code::CONFLICT)
+        .map_err(shelved::conflict)
 }

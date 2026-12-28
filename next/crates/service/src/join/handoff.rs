@@ -208,6 +208,7 @@ impl Joined {
             self.handoff_member(s, t, q.machine.as_deref())?;
         }
         self.db.write_with(|tx|{
+            shelved::open(tx,s)?;
             ensure!(linked::available(tx,owner,s)?,"session unavailable");
             let mut v=read(tx,s)?;
             remember(tx,s,&v)?;
@@ -341,13 +342,13 @@ impl Joined {
                     let service = root.clone();
                     async move {
                         let Caller::Person { subject } = w else {
-                            return Err(StatusCode::FORBIDDEN);
+                            return Err(shelved::Refused::from(StatusCode::FORBIDDEN));
                         };
                         let owner = Principal::Person(subject);
                         let mut v = service
                             .handoff(owner.clone(), q)
                             .await
-                            .map_err(|_| StatusCode::CONFLICT)?;
+                            .map_err(shelved::conflict)?;
                         v.available = service
                             .db
                             .read_with(|tx| {
