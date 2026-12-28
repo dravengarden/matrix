@@ -311,8 +311,7 @@ effective environment in a disposable worker before increasing capacity.
 `matrix-next-files` in the pinned Machine unit closure. The resident starts it
 with a private socket at its next start. It finds file names in a session's
 checkout. The same program lists directories, reads files and shows changes of a
-checkout for the `file_view` and `change_view` lists. Changes need `git` in the
-path of the Machine. Name this Machine in `file_search`, `file_view` and
+checkout for the `file_view` and `change_view` lists. The unit supplies filtered Git alongside the reader. Name this Machine in `file_search`, `file_view` and
 `change_view` of the service only after that. An earlier program refuses what
 it does not know. Pin a Machine built with the file socket first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
@@ -375,12 +374,16 @@ A folder revision change ends outstanding authorizations. The launcher supplies 
 session worker's cgroup. The reader accepts check messages only from its parent
 resident. The service admits only the signed-in owner of an active session.
 
-A check receives its writable checkout at `/work`, read-only system tools and
+A check receives a disposable copy-on-write checkout at `/work`, read-only system tools and
 store, private temporary files, a clean environment and no external network.
 Each check runs under `matrixchecks.slice`, with 128 tasks, 1 GiB of memory,
 two CPUs, up to 30 minutes and 8 MiB of output per stream. At most four checks
 run per Machine and one per session. A worker exit closes the authorization
 pipe. Lost service renewals expire within four seconds of the last renewal.
-A check can change project files before it fails or stops. Inspect those files
-before requesting a new run. Receipts and diagnostics live in the reader
+The checkout is the lower layer of a private tmpfs overlay. Existing Git
+directories and pointer files, including those in submodules, are mounted
+read-only by default. A declaration with `"gitWrite": true` may write Git
+metadata within the disposable overlay. Paths outside the checkout remain
+inaccessible, including external Git directories named by linked worktrees.
+All writes, including new repositories and build output, disappear on exit. Receipts and diagnostics live in the reader
 process. A restart invalidates old requests and never replays them.
