@@ -237,6 +237,8 @@ async fn terminal_before_hibernation_snapshot() -> Result<()> {
 
 #[path = "commands.rs"]
 mod commands;
+#[path = "drafting.rs"]
+mod drafting;
 #[path = "idle_recovery.rs"]
 mod idle_recovery;
 #[path = "pausing.rs"]

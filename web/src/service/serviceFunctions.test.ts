@@ -111,6 +111,12 @@ describe("in the page of the new service", () => {
     offer({ send_first: true });
     expect(heldDelivery("front", "n-1")).toBeUndefined();
     expect(heldReason("queue.toDraft", "n-1")).toBe(SERVICE_LATER);
+    offer({ drafts: true });
+    expect(heldReason("queue.toDraft", "n-1")).toBeUndefined();
+    expect(heldDelivery("save_draft", "n-1")).toBeUndefined();
+    for (const id of ["composer.savePending", "prompt.focusDrafts"])
+      expect(commandHeld(id, "n-1")).toBeUndefined();
+    expect(heldReason("page.drafts")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

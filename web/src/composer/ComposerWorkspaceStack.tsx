@@ -338,7 +338,7 @@ function ComposerMobilePending(props: ComposerLeadingSlotsProps): React.JSX.Elem
             />
           )}
           {/* Drafts: legacy parked messages; available for recovery. */}
-          {!joinedSession(sessionId) && draftList.length > 0 && (
+          {draftList.length > 0 && (
             <PendingPanel
               desktop={false}
               keyboardOpen={mobileKeyboardPresentationOpen}

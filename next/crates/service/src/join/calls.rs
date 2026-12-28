@@ -444,6 +444,7 @@ pub async fn invoke(
                 text: q.text.clone(),
                 after_stop: None,
                 front: None,
+                draft: None,
             });
             (req, Some(row.account), None, row.purpose, q.text, None)
         }

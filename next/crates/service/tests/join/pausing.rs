@@ -2,7 +2,7 @@ use super::*;
 use idle_recovery::*;
 use trash::{again, older, refused, soon};
 
-fn pause(operation: &str, paused: bool) -> Value {
+pub(super) fn pause(operation: &str, paused: bool) -> Value {
     json!({"tag":"pause","session":"n-a","operation":operation,"paused":paused})
 }
 fn now(operation: &str, prompt: &str) -> Value {
@@ -12,14 +12,14 @@ fn clear(operation: &str, expected: &[&str]) -> Value {
     json!({"tag":"clear","session":"n-a","operation":operation,"expected":expected})
 }
 /// The worker at this position outlives a kill of the service.
-async fn kill_host(l: &mut Lab, now: bool, seq: u64) -> Result<()> {
+pub(super) async fn kill_host(l: &mut Lab, now: bool, seq: u64) -> Result<()> {
     let alive = vec![worker(&l.start, seq)];
     again(l, now, alive).await
 }
 async fn told(ws: &mut Socket, epoch: &str, seq: u64, body: Value) -> Result<()> {
     send(ws, json!({"type":"worker_event","session_id":"n-a","worker_epoch":epoch,"runtime_seq":seq,"event":body})).await
 }
-async fn begins(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<()> {
+pub(super) async fn begins(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<()> {
     let id = &prompt["command_id"];
     told(
         ws,
@@ -29,7 +29,7 @@ async fn begins(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Resul
     )
     .await
 }
-async fn ends(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<()> {
+pub(super) async fn ends(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<()> {
     let id = &prompt["command_id"];
     told(
         ws,
@@ -39,12 +39,12 @@ async fn ends(ws: &mut Socket, epoch: &str, seq: u64, prompt: &Value) -> Result<
     )
     .await
 }
-async fn sent(ws: &mut Socket, text: &str) -> Result<Value> {
+pub(super) async fn sent(ws: &mut Socket, text: &str) -> Result<Value> {
     let prompt = workers::next(ws, "prompt").await?;
     assert_eq!(prompt["content"][0]["text"], text);
     Ok(prompt)
 }
-async fn state(l: &Lab, prompt: &str) -> Result<Value> {
+pub(super) async fn state(l: &Lab, prompt: &str) -> Result<Value> {
     let page = history(&l.host, "n-a").await?;
     let items = page["items"].as_array().context("items")?;
     Ok(items
@@ -53,7 +53,7 @@ async fn state(l: &Lab, prompt: &str) -> Result<Value> {
         .with_context(|| page.to_string())?["state"]
         .clone())
 }
-async fn running(l: &Lab, prompt: &str) -> Result<()> {
+pub(super) async fn running(l: &Lab, prompt: &str) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         while state(l, prompt).await?["tag"] != "running" {
             tokio::time::sleep(Duration::from_millis(20)).await;
@@ -62,7 +62,7 @@ async fn running(l: &Lab, prompt: &str) -> Result<()> {
     })
     .await?
 }
-async fn queue(l: &Lab) -> Result<Value> {
+pub(super) async fn queue(l: &Lab) -> Result<Value> {
     Ok(history(&l.host, "n-a").await?["queue"]["prompts"].clone())
 }
 async fn paused(l: &Lab) -> Result<bool> {

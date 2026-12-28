@@ -82,6 +82,27 @@ pub(super) fn save(
 }
 
 impl Joined {
+    /// The prompt as it would be sent now.
+    pub(super) fn prompt_body(
+        &self,
+        session: &str,
+        id: &str,
+        data: &Value,
+    ) -> Result<Option<uploads::More>> {
+        let Some(text) = data["first"]["text"]
+            .as_str()
+            .or_else(|| data["prompt"]["text"].as_str())
+        else {
+            return Ok(None);
+        };
+        let more = self.more(session, id, text)?;
+        let text = self.effective_text(session, id, more.as_ref().map_or(text, |m| &m.text))?;
+        Ok(Some(uploads::More {
+            text,
+            content: more.and_then(|m| m.content),
+        }))
+    }
+
     pub(super) fn effective_text(&self, session: &str, id: &str, original: &str) -> Result<String> {
         let decision: Option<String> = self.db.read_with(|tx| {
             Ok(tx

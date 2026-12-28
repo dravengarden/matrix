@@ -1,3 +1,4 @@
+import { JoinedDrafts } from "../../JoinedDrafts";
 import { JoinedQueue } from "../../JoinedQueue";
 import { joinedSession } from "../../joinedSession";
 import { Box } from "@mui/material";
@@ -614,7 +615,8 @@ function PendingListDialogs({ props, ctrl }: { props: PendingListProps; ctrl: Co
 
 export function PromptPendingList(props: PendingListProps) {
   if (joinedSession(props.sessionId)) {
-    return props.open && props.kind === "queued" ? <JoinedQueue session={props.sessionId} items={props.items} /> : null;
+    if (props.kind === "draft") return <JoinedDrafts session={props.sessionId} items={props.items} open={props.open} />;
+    return props.open ? <JoinedQueue session={props.sessionId} items={props.items} /> : null;
   }
   return <EditablePromptPendingList {...props} />;
 }

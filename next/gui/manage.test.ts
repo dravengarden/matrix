@@ -47,6 +47,7 @@ test("an older service offers nothing", () => {
     trash: false,
     queue_control: false,
     send_first: false,
+    drafts: false,
   });
   expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });

@@ -1,3 +1,4 @@
+import { JoinedDrafts } from "./JoinedDrafts";
 import { JoinedQueue } from "./JoinedQueue";
 import { joinedSession } from "./joinedSession";
 import { Box } from "@mui/material";
@@ -31,7 +32,9 @@ export {
 // Drafts sit BELOW the queue and above the composer (see the Composer render).
 export function PendingPanel(props: PendingPanelProps): React.JSX.Element | null {
   if (joinedSession(props.sessionId)) {
-    return props.kind === "queued" ? <JoinedQueue session={props.sessionId} items={props.items} /> : null;
+    return props.kind === "queued"
+      ? <JoinedQueue session={props.sessionId} items={props.items} />
+      : <JoinedDrafts session={props.sessionId} items={props.items} />;
   }
   return <EditablePendingPanel {...props} />;
 }

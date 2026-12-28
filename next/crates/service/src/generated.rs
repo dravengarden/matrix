@@ -1457,6 +1457,285 @@ impl TryFrom<String> for DismissTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Draft {
+    pub id: Id,
+    pub revision: Count,
+    pub text: PromptText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Attachments>,
+}
+impl<'de> serde::Deserialize<'de> for Draft {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            revision: Count,
+            text: PromptText,
+            #[serde(default, deserialize_with = "present")]
+            content: Option<Attachments>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Draft.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "Draft.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        if wire.text.chars().count() > 262144 {
+            return Err(serde::de::Error::custom(format!(
+                "Draft.text: expected length <= 262144, got {:?}",
+                wire.text.chars().count()
+            )));
+        }
+        for value in wire.content.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "Draft.content: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
+        }
+        Ok(Self {
+            id: wire.id,
+            revision: wire.revision,
+            text: wire.text,
+            content: wire.content,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DraftMark {
+    pub id: Id,
+    pub revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for DraftMark {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            revision: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "DraftMark.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "DraftMark.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            id: wire.id,
+            revision: wire.revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DraftPage {
+    pub tag: DraftsTag,
+    pub session: Id,
+    pub items: DraftRows,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub next: Option<PageCursor>,
+}
+impl<'de> serde::Deserialize<'de> for DraftPage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: DraftsTag,
+            session: Id,
+            items: DraftRows,
+            #[serde(default, deserialize_with = "present")]
+            next: Option<PageCursor>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "DraftPage.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.items.len() > 32 {
+            return Err(serde::de::Error::custom(format!(
+                "DraftPage.items: expected length <= 32, got {:?}",
+                wire.items.len()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            items: wire.items,
+            next: wire.next,
+        })
+    }
+}
+
+pub type DraftRows = Vec<Draft>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Drafts {
+    pub tag: DraftsTag,
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<PageCursor>,
+}
+impl<'de> serde::Deserialize<'de> for Drafts {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: DraftsTag,
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            after: Option<PageCursor>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Drafts.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            after: wire.after,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum DraftsTag {
+    #[serde(rename = "drafts")]
+    Drafts,
+}
+impl TryFrom<String> for DraftsTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "drafts" => Ok(Self::Drafts),
+            _ => Err(format!("expected DraftsTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DropDraft {
+    pub tag: DropDraftTag,
+    pub operation: Id,
+    pub session: Id,
+    pub draft: DraftMark,
+}
+impl<'de> serde::Deserialize<'de> for DropDraft {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: DropDraftTag,
+            operation: Id,
+            session: Id,
+            draft: DraftMark,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "DropDraft.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "DropDraft.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            draft: wire.draft,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum DropDraftTag {
+    #[serde(rename = "drop_draft")]
+    DropDraft,
+}
+impl TryFrom<String> for DropDraftTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "drop_draft" => Ok(Self::DropDraft),
+            _ => Err(format!("expected DropDraftTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct EndAnyway {
     pub tag: EndAnywayTag,
     pub operation: Id,
@@ -1685,6 +1964,8 @@ pub struct Entry {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub content: Option<Attachments>,
     pub state: Visible,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub moved: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Entry {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -1700,6 +1981,8 @@ impl<'de> serde::Deserialize<'de> for Entry {
             #[serde(default, deserialize_with = "present")]
             content: Option<Attachments>,
             state: Visible,
+            #[serde(default, deserialize_with = "present")]
+            moved: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -1738,6 +2021,7 @@ impl<'de> serde::Deserialize<'de> for Entry {
                 )));
             }
         }
+
         Ok(Self {
             origin: wire.origin,
             steers: wire.steers,
@@ -1745,6 +2029,7 @@ impl<'de> serde::Deserialize<'de> for Entry {
             text: wire.text,
             content: wire.content,
             state: wire.state,
+            moved: wire.moved,
         })
     }
 }
@@ -2585,6 +2870,8 @@ pub struct Prompt {
     pub after_stop: Option<QueueChoice>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub front: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftMark>,
 }
 impl<'de> serde::Deserialize<'de> for Prompt {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2601,6 +2888,8 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             after_stop: Option<QueueChoice>,
             #[serde(default, deserialize_with = "present")]
             front: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            draft: Option<DraftMark>,
         }
         let wire: Wire = object(d)?;
 
@@ -2653,6 +2942,7 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             content: wire.content,
             after_stop: wire.after_stop,
             front: wire.front,
+            draft: wire.draft,
         })
     }
 }
@@ -3517,6 +3807,9 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
+    SaveDraft(SaveDraft),
+    DropDraft(DropDraft),
+    Drafts(Drafts),
     SendNow(SendNow),
     Clear(Clear),
     Pause(Pause),
@@ -3547,6 +3840,7 @@ pub enum Request {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Response {
+    DraftPage(DraftPage),
     Stored(Stored),
     ReplyPage(ReplyPage),
     Accepted(Accepted),
@@ -3726,6 +4020,100 @@ impl TryFrom<String> for RunningTag {
         match value.as_str() {
             "running" => Ok(Self::Running),
             _ => Err(format!("expected RunningTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SaveDraft {
+    pub tag: SaveDraftTag,
+    pub operation: Id,
+    pub session: Id,
+    pub text: PromptText,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content: Option<Attachments>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub draft: Option<DraftMark>,
+}
+impl<'de> serde::Deserialize<'de> for SaveDraft {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: SaveDraftTag,
+            operation: Id,
+            session: Id,
+            text: PromptText,
+            #[serde(default, deserialize_with = "present")]
+            content: Option<Attachments>,
+            #[serde(default, deserialize_with = "present")]
+            draft: Option<DraftMark>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SaveDraft.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SaveDraft.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.text.chars().count() > 262144 {
+            return Err(serde::de::Error::custom(format!(
+                "SaveDraft.text: expected length <= 262144, got {:?}",
+                wire.text.chars().count()
+            )));
+        }
+        for value in wire.content.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "SaveDraft.content: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            session: wire.session,
+            text: wire.text,
+            content: wire.content,
+            draft: wire.draft,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum SaveDraftTag {
+    #[serde(rename = "save_draft")]
+    SaveDraft,
+}
+impl TryFrom<String> for SaveDraftTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "save_draft" => Ok(Self::SaveDraft),
+            _ => Err(format!("expected SaveDraftTag, got {:?}", value)),
         }
     }
 }
@@ -4423,6 +4811,8 @@ pub struct Summary {
     pub commands: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub paused: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub drafts: Option<Count>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -4468,6 +4858,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             commands: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             paused: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            drafts: Option<Count>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -4557,6 +4949,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             }
         }
 
+        for value in wire.drafts.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.drafts: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.title.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Summary.title: expected length <= 512, got {:?}",
@@ -4654,6 +5054,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             files: wire.files,
             commands: wire.commands,
             paused: wire.paused,
+            drafts: wire.drafts,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,
@@ -5198,6 +5599,8 @@ pub struct Withdraw {
     pub operation: Id,
     pub session: Id,
     pub prompt: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub to_draft: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Withdraw {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -5208,6 +5611,8 @@ impl<'de> serde::Deserialize<'de> for Withdraw {
             operation: Id,
             session: Id,
             prompt: Id,
+            #[serde(default, deserialize_with = "present")]
+            to_draft: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -5255,6 +5660,7 @@ impl<'de> serde::Deserialize<'de> for Withdraw {
             operation: wire.operation,
             session: wire.session,
             prompt: wire.prompt,
+            to_draft: wire.to_draft,
         })
     }
 }

@@ -27,9 +27,9 @@ alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; }
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; draft?: DraftMark; }
 alias WithdrawTag = "withdraw";
-model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; }
+model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; to_draft?: CallFlag; }
 alias ReplaceTag = "replace";
 model Replace { tag: ReplaceTag; operation: Id; session: Id; prompt: Id; text: Body; }
 alias ReorderTag = "reorder";
@@ -40,6 +40,17 @@ alias ClearTag = "clear";
 model Clear { tag: ClearTag; operation: Id; session: Id; expected: StoppedQueue; }
 alias PauseTag = "pause";
 model Pause { tag: PauseTag; operation: Id; session: Id; paused: CallFlag; }
+alias SaveDraftTag = "save_draft";
+// One state of one draft. Another device cannot replace or send it unseen.
+model DraftMark { id: Id; revision: Count; }
+model SaveDraft { tag: SaveDraftTag; operation: Id; session: Id; text: PromptText; content?: Attachments; draft?: DraftMark; }
+alias DropDraftTag = "drop_draft";
+model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
+alias DraftsTag = "drafts";
+model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; }
+model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; }
+alias DraftRows = List<Draft, 32>;
+model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
@@ -69,7 +80,7 @@ model Trash { tag: TrashTag; operation: Id; session: Id; }
 alias RestoreTag = "restore";
 model Restore { tag: RestoreTag; operation: Id; session: Id; }
 model Rename { tag: RenameTag; operation: Id; session: Id; title: Title; }
-union Request { SendNow, Clear, Pause, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+union Request { SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -128,7 +139,7 @@ model SteerTarget { prompt: Id; }
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; commands?: Count; paused?: CallFlag; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; commands?: Count; paused?: CallFlag; drafts?: Count; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
@@ -152,7 +163,7 @@ model Sending { tag: SendingTag; attempt_id: Id; }
 model Running { tag: RunningTag; approval?: Approval; }
 model Ended { tag: EndedTag; reason: HeldReason; }
 union Visible { Held, Waiting, Delivered, Kept, Sending, Running, Ended, Unknown }
-model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; }
+model Entry { origin?: CallOrigin; steers?: Steers; prompt: Id; text: PromptText; content?: Attachments; state: Visible; moved?: CallFlag; }
 alias Entries = List<Entry, 32>;
 
 alias AcceptedTag = "accepted";
@@ -167,5 +178,5 @@ alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
 alias StoredTag = "stored";
 model Stored { tag: StoredTag; session: Id; operation: Id; }
-union Response { Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
+union Response { DraftPage, Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }

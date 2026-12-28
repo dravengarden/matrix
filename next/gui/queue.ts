@@ -1,7 +1,7 @@
 // Changes to waiting prompts. One command per change, never repeated: after an
 // unclear answer only its receipt is looked up. The service replaces a text and
 // starts a prompt in one order, so exactly one text is ever sent.
-import type { T_RecordPage } from "../crates/service/contract.generated.ts";
+import type { T_Draft, T_DraftMark, T_RecordPage } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -18,7 +18,20 @@ export type Edit =
   | { readonly kind: "send_now"; readonly prompt: string }
   | { readonly kind: "clear"; readonly expected: readonly string[] }
   | { readonly kind: "pause"; readonly paused: boolean }
+  /** The prompt leaves the queue and is a draft in one step. */
+  | { readonly kind: "to_draft"; readonly prompt: string }
+  | DraftEdit
   | { readonly kind: "check"; readonly operation: string };
+/** Names the draft as this page shows it. Attachments always stay with it. */
+export type DraftEdit =
+  | { readonly kind: "save_draft"; readonly draft: T_DraftMark; readonly text: string }
+  | { readonly kind: "drop_draft"; readonly draft: T_DraftMark }
+  | {
+      readonly kind: "send_draft";
+      readonly draft: T_DraftMark;
+      readonly text: string;
+      readonly front?: true;
+    };
 export interface Edited {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
@@ -57,7 +70,7 @@ export function inOrder<T extends { readonly prompt: string }>(
 }
 
 /** The waiting prompts a change counts on. */
-function named(edit: Exclude<Edit, { kind: "check" }>): readonly string[] {
+function named(edit: Exclude<Edit, DraftEdit | { kind: "check" }>): readonly string[] {
   switch (edit.kind) {
     case "pause":
       return [];
@@ -68,35 +81,68 @@ function named(edit: Exclude<Edit, { kind: "check" }>): readonly string[] {
     case "withdraw":
     case "replace":
     case "send_now":
+    case "to_draft":
       return [edit.prompt];
   }
 }
+
+function request(edit: Exclude<Edit, { kind: "check" }>, drafts: readonly T_Draft[]): Json {
+  const { kind, ...rest } = edit;
+  switch (edit.kind) {
+    case "to_draft":
+      return { tag: "withdraw", prompt: edit.prompt, to_draft: true };
+    case "save_draft":
+    case "send_draft": {
+      const { content } = drafts.find((row) => row.id === edit.draft.id) ?? {};
+      return {
+        ...rest,
+        tag: kind === "save_draft" ? kind : "prompt",
+        ...(content === undefined ? {} : { content }),
+      };
+    }
+    case "drop_draft":
+    case "pause":
+    case "clear":
+    case "reorder":
+    case "withdraw":
+    case "replace":
+    case "send_now":
+      return { tag: kind, ...rest };
+  }
+}
+const STORED: readonly string[] = ["pause", "save_draft", "drop_draft"];
+const isDraft = (edit: Edit): edit is DraftEdit => "draft" in edit;
 
 export async function editQueue(
   service: Service,
   session: string,
   record: T_RecordPage | undefined,
   edit: Edit,
+  drafts: readonly T_Draft[] = [],
 ): Promise<Edited> {
   if (edit.kind === "check") return check(service, session, edit.operation);
-  const waiting: readonly string[] | undefined = record?.queue?.prompts;
-  if (waiting === undefined) return refused(LATER);
-  const prompts = named(edit);
-  if (prompts.some((prompt) => !waiting.includes(prompt)))
-    return refused("This message is already on its way. Nothing was changed.");
+  if (isDraft(edit)) {
+    if (!drafts.some(({ id, revision }) => id === edit.draft.id && revision === edit.draft.revision))
+      return refused("This draft was changed, sent or deleted on another device.");
+  } else {
+    const waiting: readonly string[] | undefined = record?.queue?.prompts;
+    if (waiting === undefined) return refused(LATER);
+    const prompts = named(edit);
+    if (prompts.some((prompt) => !waiting.includes(prompt)))
+      return refused("This message is already on its way. Nothing was changed.");
+  }
   if (edit.kind === "replace") {
     if (edit.text.trim() === "") return refused("Write a text or withdraw the message.");
     if (Array.from(edit.text).length > 8192)
       return refused("Shorten the text to 8192 characters or fewer. Nothing was changed.");
   }
   const operation = "c-" + crypto.randomUUID();
-  const { kind, ...rest } = edit;
-  const answer = await service.command({ tag: kind, operation, session, ...rest });
+  const answer = await service.command({ operation, session, ...request(edit, drafts) });
   if (answer.tag === "refused") return refused(plain(answer.reason));
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
   return answer.tag === "ok" &&
-    answer.response.tag === (kind === "pause" ? "stored" : "accepted") &&
+    answer.response.tag === (STORED.includes(edit.kind) ? "stored" : "accepted") &&
     answer.response.operation === operation &&
     answer.response.session === session
     ? { state: "done" }
@@ -117,6 +163,8 @@ async function check(service: Service, session: string, operation: string): Prom
 function plain(reason: string): string {
   if (reason.includes("already dispatched"))
     return "This message is already on its way. Nothing was changed.";
+  if (reason.includes("on another device"))
+    return "This draft was changed, sent or deleted on another device. Nothing was changed.";
   return reason.includes("queue changed")
     ? "The queue has changed meanwhile. Nothing was changed."
     : reason;

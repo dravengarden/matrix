@@ -192,6 +192,14 @@ The optional top-level `send_first` flag defaults to false. A person's
 `prompt` with `front` true then goes before the waiting ones. It cuts no turn
 and passes no pause.
 
+The optional top-level `drafts` flag defaults to false. A person can then keep
+up to 100 texts with a session: `save_draft` stores a new one, or replaces the
+one named with its revision. `drop_draft` deletes one. A `withdraw` with
+`to_draft` moves a waiting prompt to the drafts, and a `prompt` that names a
+draft takes it away, each in the write of its own receipt. A revision another
+device already changed is refused. `drafts` lists them, for persons only. An
+earlier release leaves the table alone and shows a moved prompt as kept.
+
 ## Access modes
 
 The optional top-level `access_modes` flag defaults to false. When enabled,

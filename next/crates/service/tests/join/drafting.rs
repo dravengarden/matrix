@@ -1,0 +1,242 @@
+use super::*;
+use idle_recovery::*;
+use pausing::{begins, ends, kill_host, pause, queue, running, sent, state};
+use trash::{again, older, refused, soon};
+
+fn save(operation: &str, text: &str) -> Value {
+    json!({"tag":"save_draft","session":"n-a","operation":operation,"text":text})
+}
+fn mark(id: &str, revision: u64) -> Value {
+    json!({"id":id,"revision":revision})
+}
+fn with(mut request: Value, field: &str, value: Value) -> Value {
+    request[field] = value;
+    request
+}
+fn drop_draft(operation: &str, draft: Value) -> Value {
+    json!({"tag":"drop_draft","session":"n-a","operation":operation,"draft":draft})
+}
+fn to_draft(operation: &str, prompt: &str) -> Value {
+    json!({"tag":"withdraw","session":"n-a","operation":operation,"prompt":prompt,"to_draft":true})
+}
+async fn drafts(l: &Lab) -> Result<Value> {
+    let page = api(&l.host, &json!({"tag":"drafts","session":"n-a"})).await?;
+    ensure!(page["tag"] == "drafts" && page.get("next").is_none());
+    Ok(page["items"].clone())
+}
+
+/// Kept, changed, sent and deleted, each exactly once and across a kill.
+async fn keeps(kill: usize) -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &save("one", "a thought")).await?;
+    kill_host(&mut l, kill == 0, 3).await?;
+    api(&l.host, &save("one", "a thought")).await?;
+    refused(&l.host, &save("one", "another"), "operation conflict").await?;
+    let edit = with(save("edit", "a better thought"), "draft", mark("one", 1));
+    api(&l.host, &edit).await?;
+    kill_host(&mut l, kill == 1, 3).await?;
+    api(&l.host, &edit).await?;
+    // Another device still shows the first text.
+    let late = with(save("late", "old"), "draft", mark("one", 1));
+    refused(&l.host, &late, "another device").await?;
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"one","revision":2,"text":"a better thought"}])
+    );
+
+    let old = with(more("old"), "draft", mark("one", 1));
+    refused(&l.host, &old, "another device").await?;
+    let go = with(more("go"), "draft", mark("one", 2));
+    api(&l.host, &go).await?;
+    kill_host(&mut l, kill == 2, 3).await?;
+    api(&l.host, &go).await?;
+    let twice = with(more("twice"), "draft", mark("one", 2));
+    refused(&l.host, &twice, "another device").await?;
+    assert_eq!(drafts(&l).await?, json!([]));
+    assert_eq!(queue(&l).await?, json!(["go"]));
+
+    api(&l.host, &save("two", "never mind")).await?;
+    api(&l.host, &drop_draft("bin", mark("two", 1))).await?;
+    kill_host(&mut l, kill == 3, 3).await?;
+    api(&l.host, &drop_draft("bin", mark("two", 1))).await?;
+    let back = with(save("back", "x"), "draft", mark("two", 1));
+    refused(&l.host, &back, "another device").await?;
+    assert_eq!(drafts(&l).await?, json!([]));
+
+    finish(&mut l).await?;
+    let prompt = sent(&mut l.ws, "go").await?;
+    begins(&mut l.ws, "w", 5, &prompt).await?;
+    ends(&mut l.ws, "w", 6, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    assert_eq!(older(l.root())?, "");
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn drafting_keeps_every_text() -> Result<()> {
+    keeps(usize::MAX).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn drafting_survives_a_kill_at_each_step() -> Result<()> {
+    for kill in 0..4 {
+        keeps(kill).await.context(format!("kill {kill}"))?;
+    }
+    Ok(())
+}
+
+/// The text as it was last changed leaves the queue and is a draft at once.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn drafting_takes_a_queued_prompt() -> Result<()> {
+    for kill in [false, true] {
+        let mut l = lab_with(600_000, false, true).await?;
+        let long = "x".repeat(9000);
+        api(&l.host, &with(more("second"), "text", json!(long))).await?;
+        api(&l.host, &more("third")).await?;
+        api(&l.host, &json!({"tag":"replace","session":"n-a","operation":"r","prompt":"third","text":"new third"})).await?;
+        api(&l.host, &to_draft("a", "second")).await?;
+        api(&l.host, &to_draft("b", "third")).await?;
+        kill_host(&mut l, kill, 3).await?;
+        api(&l.host, &to_draft("b", "third")).await?;
+        refused(&l.host, &to_draft("c", "third"), "no longer queued").await?;
+        assert_eq!(queue(&l).await?, json!([]));
+        assert_eq!(
+            drafts(&l).await?,
+            json!([{"id":"second","revision":1,"text":long},{"id":"third","revision":1,"text":"new third"}])
+        );
+        let page = history(&l.host, "n-a").await?;
+        let row = &page["items"][2];
+        assert_eq!(
+            (&row["prompt"], &row["moved"]),
+            (&json!("third"), &json!(true))
+        );
+        assert_eq!(row["state"]["reason"], "Moved to drafts by a person.");
+        // An ordinary removal is no draft, and its receipt says so.
+        api(&l.host, &more("fourth")).await?;
+        api(
+            &l.host,
+            &with(to_draft("d", "fourth"), "to_draft", json!(false)),
+        )
+        .await?;
+        refused(&l.host, &to_draft("d", "fourth"), "operation conflict").await?;
+        assert_eq!(
+            state(&l, "fourth").await?["reason"],
+            "Removed from the queue by a person."
+        );
+        finish(&mut l).await?;
+        quiet(&mut l.ws).await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+/// A draft starts a resting worker like any prompt, and a pause holds it.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn drafting_sends_to_a_resting_session() -> Result<()> {
+    let mut l = lab_with(100, false, true).await?;
+    finish(&mut l).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    api(&l.host, &save("one", "later")).await?;
+    quiet(&mut l.ws).await?;
+    let go = with(more("go"), "draft", mark("one", 1));
+    soon(&l.host, &go).await?;
+    let start = workers::next(&mut l.ws, "ensure_session").await?;
+    let mut started = worker(&start, 0);
+    started["worker_epoch"] = json!("w2");
+    started["generation"] = start["session"]["generation"].clone();
+    again(&mut l, true, vec![started]).await?;
+    let prompt = workers::ready(&mut l.ws, &start, "w2").await?;
+    assert_eq!(prompt["content"][0]["text"], "go");
+    api(&l.host, &go).await?;
+    assert_eq!(drafts(&l).await?, json!([]));
+    begins(&mut l.ws, "w2", 2, &prompt).await?;
+    running(&l, "go").await?;
+    api(&l.host, &pause("hold", true)).await?;
+    api(&l.host, &save("two", "x")).await?;
+    api(
+        &l.host,
+        &with(
+            with(more("wait"), "draft", mark("two", 1)),
+            "front",
+            json!(true),
+        ),
+    )
+    .await?;
+    ends(&mut l.ws, "w2", 3, &prompt).await?;
+    quiet(&mut l.ws).await?;
+    assert_eq!(queue(&l).await?, json!(["wait"]));
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn drafting_belongs_to_a_person_and_an_offer() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &save("one", "private")).await?;
+    let requests = [
+        save("a", "x"),
+        drop_draft("b", mark("one", 1)),
+        to_draft("c", "second"),
+        with(more("d"), "draft", mark("one", 1)),
+        json!({"tag":"drafts","session":"n-a"}),
+    ];
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    for request in &requests {
+        let (status, body) = l
+            .host
+            .request(
+                service::PATH,
+                Some(&request.to_string()),
+                &format!("Authorization: Bearer {token}\r\n"),
+            )
+            .await?;
+        ensure!(
+            status != 200 && !body.contains("private"),
+            "{request} {body}"
+        );
+    }
+    let mut settings: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    settings["drafts"] = json!(false);
+    fs::write(&l.cfg, settings.to_string())?;
+    kill_host(&mut l, true, 3).await?;
+    for request in &requests[..4] {
+        refused(&l.host, request, "not available").await?;
+    }
+    assert!(api(&l.host, &requests[4]).await.is_err());
+    // Switched on again, the text is still there.
+    settings["drafts"] = json!(true);
+    fs::write(&l.cfg, settings.to_string())?;
+    kill_host(&mut l, true, 3).await?;
+    assert_eq!(drafts(&l).await?[0]["text"], "private");
+    for n in 1..100 {
+        api(&l.host, &save(&format!("n{n}"), &"y".repeat(2000))).await?;
+    }
+    refused(&l.host, &save("over", "z"), "100 drafts").await?;
+    refused(&l.host, &to_draft("e", "second"), "100 drafts").await?;
+    assert_eq!(queue(&l).await?, json!(["second"]));
+    let (mut seen, mut after) = (0, Value::Null);
+    loop {
+        let mut ask = json!({"tag":"drafts","session":"n-a"});
+        if !after.is_null() {
+            ask["after"] = after;
+        }
+        let page = api(&l.host, &ask).await?;
+        seen += page["items"].as_array().context("items")?.len();
+        after = page["next"].clone();
+        if after.is_null() {
+            break;
+        }
+    }
+    assert_eq!(seen, 100);
+    l.host.stop().await
+}

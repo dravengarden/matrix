@@ -174,6 +174,7 @@ impl Joined {
             files: None,
             commands: None,
             paused: None,
+            drafts: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -368,16 +369,10 @@ impl Joined {
         for (position, id, dropped) in operations {
             let op = id.strip_prefix("command:").context("invalid operation")?;
             let data = self.message(session, &id)?;
-            let Some(text) = data["first"]["text"]
-                .as_str()
-                .or_else(|| data["prompt"]["text"].as_str())
+            let Some(uploads::More { text, content }) = self.prompt_body(session, &id, &data)?
             else {
                 continue;
             };
-            let more = self.more(session, &id, text)?;
-            let text =
-                self.effective_text(session, &id, more.as_ref().map_or(text, |m| &m.text))?;
-            let content = more.and_then(|m| m.content);
             let steers = self.steers(session, op)?;
             let size = serde_json::to_vec(&(&text, &content, &steers))?.len();
             if size > budget && !items.is_empty() {
@@ -394,7 +389,12 @@ impl Joined {
                 None
             };
             if dropped {
+                let moved = self
+                    .db
+                    .read_with(|tx| drafts::holds(tx, session, op))?
+                    .then_some(true);
                 items.push(Entry {
+                    moved,
                     content,
                     origin,
                     steers: None,
@@ -402,7 +402,12 @@ impl Joined {
                     text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: "Removed from the queue by a person.".into(),
+                        reason: if moved.is_some() {
+                            "Moved to drafts by a person."
+                        } else {
+                            "Removed from the queue by a person."
+                        }
+                        .into(),
                     }),
                 });
                 continue;
@@ -456,6 +461,7 @@ impl Joined {
                 });
             }
             items.push(Entry {
+                moved: None,
                 content,
                 origin,
                 steers,
@@ -620,6 +626,7 @@ impl Joined {
             Request::ListSessions(q) => {
                 return self.listing(owner, q.after.as_ref().map_or(0, |c| c.position));
             }
+            Request::Drafts(q) => return self.drafts(owner, q),
             Request::ReadReply(h) => &h.session,
             Request::History(h) => &h.session,
             Request::Lookup(h) => &h.session,

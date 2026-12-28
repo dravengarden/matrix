@@ -12,6 +12,8 @@ pub(crate) struct Offers {
     pub queue_control: bool,
     /// A new prompt before the waiting ones.
     pub send_first: bool,
+    /// Texts a person keeps with the session for every device.
+    pub drafts: bool,
     /// The commands a worker names.
     pub commands: bool,
     /// Machines which can search file names.

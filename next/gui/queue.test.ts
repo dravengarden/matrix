@@ -176,3 +176,82 @@ test("a prompt which goes first says so, one which cuts a turn stays refused", a
     outcome: "rejected",
   });
 });
+
+const kept = (prompt: string, extra: Json = {}): Json => ({
+  ...waiting(prompt, extra),
+  state: { tag: "kept", reason: "Removed." },
+});
+test("drafts are read once per change and stay apart from kept texts", async () => {
+  const messages: Json[] = [];
+  const sent: Json[] = [];
+  let changes = 3;
+  const line = new Matrix(
+    new Service(async (path, init) => {
+      const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
+      if (!record(body)) throw new Error("expected object");
+      if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+      const row = { ...summary, drafts: changes };
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [row] });
+      if (body["tag"] === "history") {
+        const items = [kept("a"), kept("b", { moved: true })];
+        return Response.json({ tag: "record", summary: row, items, queue: { prompts: [] } });
+      }
+      sent.push(body);
+      if (body["tag"] !== "drafts")
+        return Response.json({
+          tag: body["tag"] === "prompt" ? "accepted" : "stored",
+          session,
+          operation: body["operation"],
+        });
+      return body["after"] === undefined
+        ? Response.json({
+            tag: "drafts",
+            session,
+            items: [{ id: "b", revision: 1, text: "text b" }],
+            next: { position: 4 },
+          })
+        : Response.json({ tag: "drafts", session, items: [{ id: "d", revision: 2, text: "d" }] });
+    }),
+  );
+  await line.connect((m) => messages.push(m), { drafts: true });
+  await line.changed(session);
+  await line.changed(session);
+  expect(sent).toHaveLength(2);
+  expect(messages.findLast((m) => m["type"] === "sync_patch")?.["value"]).toMatchObject({
+    drafts: [
+      { id: "a", kept_reason: "Removed." },
+      { id: "b", revision: 1 },
+      { id: "d", revision: 2, text: "d" },
+    ],
+  });
+  sent.length = 0;
+  const draft = { id: "d", revision: 2 };
+  for (const edit of [
+    { kind: "save_draft", draft, text: "new" },
+    { kind: "drop_draft", draft },
+    { kind: "send_draft", draft, text: "go", front: true },
+  ] as const)
+    expect(await line.edit(session, edit)).toEqual({ state: "done" });
+  expect(
+    (await line.edit(session, { kind: "drop_draft", draft: { id: "d", revision: 1 } })).state,
+  ).toBe("refused");
+  expect(sent.map((body): Json => ({ ...body, operation: "" }))).toEqual([
+    { operation: "", session, draft, text: "new", tag: "save_draft" },
+    { operation: "", session, tag: "drop_draft", draft },
+    { operation: "", session, draft, text: "go", front: true, tag: "prompt" },
+  ]);
+  // The outbox may repeat a new draft: the operation is the same one.
+  sent.length = 0;
+  changes = 4;
+  const add = { type: "add_draft", session_id: session, cmid: "new", text: "x", content: [] };
+  await line.receive(add);
+  await line.receive(add);
+  const saves = sent.filter((body) => body["tag"] === "save_draft");
+  expect(saves).toEqual([
+    { tag: "save_draft", operation: "new", session, text: "x" },
+    { tag: "save_draft", operation: "new", session, text: "x" },
+  ]);
+  expect(messages.findLast((m) => m["type"] === "sync_patch")?.["confirmed"]).toEqual(["new"]);
+  await line.receive({ ...add, cmid: "lost", kept_reason: "Not confirmed" });
+  expect(sent.filter((body) => body["tag"] === "save_draft")).toHaveLength(2);
+});

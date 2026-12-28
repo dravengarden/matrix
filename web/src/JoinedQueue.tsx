@@ -1,11 +1,12 @@
 import { JoinedQueueActions, JoinedQueueEditor, JoinedQueueHeader, useOpenEdit } from "./JoinedQueueRow";
+import { keptRows } from "./service/savedDrafts";
 import { useSessionMeta } from "./service/sessionOffers";
 import { Box, Button, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { copyText } from "./clipboard";
 import type { QueuedMessage } from "./store/types";
 
-const delivery = {
+export const delivery = {
   committing: "Saving on this device",
   pending: "Waiting for connection",
   sending: "Waiting for confirmation",
@@ -35,12 +36,14 @@ export function CopyPrompt({ text }: { text: string }) {
 
 /** Recovery drafts stay beside the editor on both layouts, even with no panel open.
  * Their local sync status says nothing about delivery of the original prompt. */
-export function JoinedQueue({ session, items, retained = false }: {
+export function JoinedQueue({ session, items: rows, retained = false }: {
   session: string;
   items: readonly QueuedMessage[];
   retained?: boolean;
 }) {
-  const edit = useOpenEdit(session);
+  const items = retained ? keptRows(session, rows) : rows;
+  const open = useOpenEdit(session);
+  const edit = open?.draft ? undefined : open;
   const row = useSessionMeta(session);
   const offer = row?.next_queue;
   const waits = edit !== undefined && items.some((item) => item.id === edit.prompt);

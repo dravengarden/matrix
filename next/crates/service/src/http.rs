@@ -141,6 +141,16 @@ async fn command<B: Backend>(
 fn readable(response: &mut Response, headers: &HeaderMap) {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    if !reads("drafts") {
+        let items = match response {
+            Response::RecordPage(page) => page.items.as_mut_slice(),
+            Response::LookupResult(found) => found.record.items.as_mut_slice(),
+            _ => &mut [],
+        };
+        for item in items {
+            item.moved = None;
+        }
+    }
     let rows = match response {
         Response::Listing(list) => list.sessions.as_mut_slice(),
         Response::RecordPage(page) => std::slice::from_mut(&mut page.summary),
@@ -156,6 +166,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         }
         if !reads("paused") {
             row.paused = None;
+        }
+        if !reads("drafts") {
+            row.drafts = None;
         }
     }
 }

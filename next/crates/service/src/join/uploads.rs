@@ -208,6 +208,7 @@ impl Joined {
                 (c.first.as_deref().unwrap_or_default(), None)
             }
             Request::Prompt(p) => (p.text.as_str(), p.content.clone()),
+            Request::SaveDraft(p) => (p.text.as_str(), p.content.clone()),
             _ => return Ok(None),
         };
         if content.is_none() && text.chars().count() <= 8192 && !reference(text) {

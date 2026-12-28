@@ -27,6 +27,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+mod drafts;
 mod pausing;
 mod queue;
 mod recovery;
@@ -157,6 +158,7 @@ fn command(id: &str) -> String {
 #[derive(Clone)]
 struct Intake {
     more: Option<uploads::More>,
+    draft: Option<DraftMark>,
     answer: Option<String>,
     call: Option<calls::Record>,
     notice: Option<calls_notice::Notice>,
@@ -452,6 +454,7 @@ impl Joined {
         let submit =
             |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
         let mut restart = None;
+        let repeated = self.db.item(&key(session), &command(op))?.is_some();
         let message = match request {
             Request::Create(c) => {
                 ensure!(
@@ -485,6 +488,10 @@ impl Joined {
                         "not accepted: sending first is not available"
                     );
                     body["front"] = json!(true);
+                }
+                if c.draft.is_some() {
+                    ensure!(by == "person", "person required");
+                    ensure!(self.offers.drafts || repeated, drafts::OFF);
                 }
                 if let Some(choice) = &c.after_stop {
                     ensure!(by == "person", "person required");
@@ -542,7 +549,13 @@ impl Joined {
                 }
                 body
             }
-            Request::Withdraw(c) => json!({"tag":"withdraw","by":by,"prompt":c.prompt}),
+            Request::Withdraw(c) => {
+                ensure!(
+                    c.to_draft != Some(true) || self.offers.drafts || repeated,
+                    drafts::OFF
+                );
+                json!({"tag":"withdraw","by":by,"prompt":c.prompt})
+            }
             Request::Replace(c) => json!({"tag":"replace","by":by,"prompt":c.prompt,"text":c.text}),
             Request::Reorder(c) => {
                 json!({"tag":"reorder","by":by,"expected":c.expected,"prompts":c.prompts})
@@ -576,6 +589,10 @@ impl Joined {
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
             more,
+            draft: match request {
+                Request::Prompt(c) => c.draft.clone(),
+                _ => None,
+            },
             answer: match request {
                 Request::Approve(c) => c.answer.clone(),
                 _ => None,
@@ -626,6 +643,8 @@ impl Joined {
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
             ensure!(result != a::Commit::Stale, CHANGED);
+        } else {
+            self.check_draft_receipt(request)?;
         }
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
@@ -728,6 +747,10 @@ impl Joined {
                 Ok(None) => self.accept(owner, &request).await,
                 Err(e) => Err(e),
             }
+        } else if let Request::SaveDraft(q) = &request {
+            self.save_draft(&owner, q, &request)
+        } else if let Request::DropDraft(q) = &request {
+            self.drop_draft(&owner, q)
         } else if let Request::Pause(q) = &request {
             self.pause(&owner, q).await
         } else if let Request::Trash(q) = &request {

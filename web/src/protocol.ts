@@ -503,6 +503,8 @@ export type WireDeliveryOrigin =
 export interface WireQueued {
   /** Reason supplied by the joined history for a kept prompt. */
   kept_reason?: string;
+  /** A draft of the new Matrix as this device shows it. */
+  revision?: number;
   id: string;
   text: string;
   content: ContentBlock[];
@@ -730,6 +732,8 @@ export type Inbound =
   | {
       type: "add_draft";
       session_id: string;
+      /** The text of a prompt the new Matrix did not confirm. It is no draft there. */
+      kept_reason?: string;
       text?: string;
       content?: ContentBlock[];
       cmid?: string;

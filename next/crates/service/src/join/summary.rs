@@ -80,6 +80,9 @@ impl Joined {
             calls::describe(tx, row)?;
             row.trashed_ms = manage::trashed(tx, &row.session)?;
             row.paused = pausing::mark(tx, &row.session)?.map(|_| true);
+            if self.offers.drafts {
+                row.drafts = Some(drafts::changes(tx, &row.session)?);
+            }
             row.files = self.files_in(tx, &row.session)?.map(|_| true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)

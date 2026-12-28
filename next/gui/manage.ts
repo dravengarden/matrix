@@ -17,7 +17,7 @@ export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
 }
-const NAMES = ["rename", "trash", "queue_control", "send_first"] as const;
+const NAMES = ["rename", "trash", "queue_control", "send_first", "drafts"] as const;
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {

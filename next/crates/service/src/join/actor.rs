@@ -301,6 +301,16 @@ impl Ledger for Host {
                 && serde_json::from_str::<Value>(&p.state)?["cursor"]["queue"] == json!([]);
             let revision = turn.expected_rev + 1;
             let service = self.service.clone();
+            // Read at the revision this turn is committed for.
+            let moved = match &i.edit {
+                Some(Request::Withdraw(q)) if q.to_draft == Some(true) => {
+                    let id = command(&q.prompt);
+                    let body =
+                        service.prompt_body(session, &id, &service.message(session, &id)?)?;
+                    Some((&q.prompt, body.context("missing prompt")?))
+                }
+                _ => None,
+            };
             return self.service.db.command_with(turn, &i.input, |tx| {
                 ensure!(!tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reviews WHERE session=? AND operation=?)",
@@ -328,6 +338,12 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 }
                 if let Some(edit)=&i.edit {
                     queue::save(tx,session,&i.id,edit)?;
+                }
+                if let Some((prompt, body)) = &moved {
+                    drafts::keep(tx, session, prompt, body)?;
+                }
+                if let Some(mark) = &i.draft {
+                    drafts::take(tx, session, mark)?;
                 }
                 if let Some(choice)=&i.choice && choice.action==QueueAction::Drop {
                     for op in &choice.prompts{

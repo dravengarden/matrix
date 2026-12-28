@@ -1,3 +1,4 @@
+import { savedDrafts } from "../service/savedDrafts";
 import { joinedSession } from "../joinedSession";
 import { JoinedQueue } from "../JoinedQueue";
 import { JoinedQueueCommands } from "./JoinedQueueCommands";
@@ -176,7 +177,7 @@ export function DesktopPromptWorkbench(props: DesktopPromptWorkbenchProps): Reac
         planCount={planCount}
         paused={paused}
         queueCount={visibleQueue.length}
-        draftCount={drafts.length}
+        draftCount={savedDrafts(sessionId, drafts).length}
         onFocusPrompt={(): "focused" | "deferred" => handoffToNewPrompt(workspace.focusRegion)}
       >
         <DesktopPromptDeliveryContext.Provider

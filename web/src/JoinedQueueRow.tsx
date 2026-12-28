@@ -27,7 +27,7 @@ export function useOpenEdit(session: string) {
   return useSyncExternalStore(subscribeOpenEdit, () => openEdit(session), () => undefined);
 }
 
-function RowAction({
+export function RowAction({
   label,
   held,
   busy = false,
@@ -56,7 +56,7 @@ function RowAction({
 }
 
 /** Runs one change at a time. After an unclear answer only its receipt is looked up. */
-function useQueueChange(session: string) {
+export function useQueueChange(session: string) {
   const run = queueEditor();
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
@@ -147,19 +147,21 @@ export function JoinedQueueActions({ session, prompt, text }: {
           onClick={() => void change({ kind: "withdraw", prompt })}><DeleteOutline fontSize="small" /></RowAction>
         <RowAction label="Send now" held={heldReason("queue.sendNow", session) ?? withdrawHeld} busy={stuck}
           onClick={() => void change({ kind: "send_now", prompt })}><SendOutlined fontSize="small" /></RowAction>
-        <RowAction label="Move to drafts" held={heldReason("queue.toDraft", session)}><EditNoteOutlined fontSize="small" /></RowAction>
+        <RowAction label="Move to drafts" held={heldReason("queue.toDraft", session) ?? withdrawHeld ?? rowFixed(offer, prompt, "text")} busy={stuck}
+          onClick={() => void change({ kind: "to_draft", prompt })}><EditNoteOutlined fontSize="small" /></RowAction>
       </Box>
       {notice}
     </>
   );
 }
 
-/** The text of a waiting prompt while it is changed. */
+/** The text of a waiting prompt or a draft while it is changed. */
 export function JoinedQueueEditor({ session, gone = false }: { session: string; gone?: boolean }) {
   const edit = useOpenEdit(session);
   const run = queueEditor();
   if (!edit) return null;
   const { busy, operation } = edit;
+  const noun = edit.draft ? "draft" : "message";
   return (
     <Box sx={{ py: 0.5 }}>
       <TextField
@@ -167,7 +169,7 @@ export function JoinedQueueEditor({ session, gone = false }: { session: string; 
         multiline
         size="small"
         maxRows={6}
-        label={gone ? "Unsaved change" : "Edit message"}
+        label={gone ? "Unsaved change" : `Edit ${noun}`}
         value={edit.text}
         autoFocus={!gone}
         slotProps={{ htmlInput: { "data-desktop-vim": "off", readOnly: gone || busy || operation !== undefined } }}
@@ -175,7 +177,9 @@ export function JoinedQueueEditor({ session, gone = false }: { session: string; 
       />
       <Typography variant="caption" role="status" color="text.secondary" component="p">
         {gone
-          ? "This message left the queue. The conversation shows which text was sent."
+          ? edit.draft
+            ? "This draft was changed, sent or deleted on another device. Copy this text to keep it."
+            : "This message left the queue. The conversation shows which text was sent."
           : edit.note}
       </Typography>
       {!gone && (

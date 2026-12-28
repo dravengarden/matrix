@@ -110,6 +110,9 @@ function matches(q: T_Request, r: T_Response): boolean {
         q.operation === r.operation &&
         same(r.record, q.session)
       );
+    // This page asks for none.
+    case "drafts":
+      return false;
     case "stored":
       return q.tag === "set_option" && q.session === r.session && q.operation === r.operation;
     case "accepted":
@@ -119,6 +122,7 @@ function matches(q: T_Request, r: T_Response): boolean {
         q.tag === "lookup" ||
         q.tag === "history" ||
         q.tag === "reasons" ||
+        q.tag === "drafts" ||
         q.tag === "reply" ||
         q.session !== r.session ||
         q.operation !== r.operation

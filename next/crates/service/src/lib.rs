@@ -84,6 +84,14 @@ fn prompt_text(value: &str, content: Option<&Attachments>) -> Result<(), Problem
     }
     Ok(())
 }
+fn draft_mark(mark: Option<&DraftMark>) -> Result<(), Problem> {
+    let Some(mark) = mark else { return Ok(()) };
+    id("draft", &mark.id)?;
+    if mark.revision > MAX_COUNT {
+        return Err(problem("draft", "expected a safe integer", ""));
+    }
+    Ok(())
+}
 impl Request {
     fn edited_order(&self, mut order: Vec<Id>) -> Option<Vec<Id>> {
         match self {
@@ -114,7 +122,9 @@ impl Request {
     pub(crate) fn is_stored(&self) -> bool {
         matches!(
             self,
-            Self::Pause(_)
+            Self::SaveDraft(_)
+                | Self::DropDraft(_)
+                | Self::Pause(_)
                 | Self::Trash(_)
                 | Self::Restore(_)
                 | Self::Rename(_)
@@ -124,6 +134,8 @@ impl Request {
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::SaveDraft(x) => Some((&x.operation, &x.session)),
+            Self::DropDraft(x) => Some((&x.operation, &x.session)),
             Self::SendNow(x) => Some((&x.operation, &x.session)),
             Self::Clear(x) => Some((&x.operation, &x.session)),
             Self::Pause(x) => Some((&x.operation, &x.session)),
@@ -145,6 +157,7 @@ impl Request {
             Self::Stop(x) => Some((&x.operation, &x.session)),
             Self::Approve(x) => Some((&x.operation, &x.session)),
             Self::ReadReply(_)
+            | Self::Drafts(_)
             | Self::Lookup(_)
             | Self::ListSessions(_)
             | Self::History(_)
@@ -168,7 +181,16 @@ impl Request {
                 }
                 Ok(())
             }
-            Self::Prompt(x) => prompt_text(&x.text, x.content.as_ref()),
+            Self::Prompt(x) => {
+                draft_mark(x.draft.as_ref())?;
+                prompt_text(&x.text, x.content.as_ref())
+            }
+            Self::SaveDraft(x) => {
+                draft_mark(x.draft.as_ref())?;
+                prompt_text(&x.text, x.content.as_ref())
+            }
+            Self::DropDraft(x) => draft_mark(Some(&x.draft)),
+            Self::Drafts(x) => id("session", &x.session),
             Self::Reevaluate(Reevaluate { input_id, .. })
             | Self::Dismiss(Dismiss { input_id, .. }) => {
                 if valid_detail(input_id) {
@@ -309,6 +331,15 @@ impl Response {
             Self::Stored(x) => {
                 request.is_stored() && request.key() == Some((&x.operation, &x.session))
             }
+            Self::DraftPage(x) => {
+                matches!(request, Request::Drafts(q) if x.session == q.session)
+                    && x.items.len() <= 32
+                    && x.items.iter().all(|d| {
+                        id("draft", &d.id).is_ok()
+                            && prompt_text(&d.text, d.content.as_ref()).is_ok()
+                            && seen.insert(&d.id)
+                    })
+            }
             Self::ReplyPage(x) => {
                 matches!(request, Request::ReadReply(q) if x.session==q.session && x.reference==q.reference && x.offset==q.offset && !x.text.is_empty() && x.text.chars().count()<=8192 && (x.next==0 || x.next<=MAX_COUNT && Some(x.next)==q.offset.checked_add(x.text.chars().count() as u64)))
             }
@@ -329,6 +360,7 @@ impl Response {
                             files: None,
                             commands: None,
                             paused: None,
+                            drafts: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

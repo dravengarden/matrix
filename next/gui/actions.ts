@@ -11,6 +11,7 @@ export interface Outcome {
 export class Actions {
   #options = false;
   uploads = false;
+  drafts = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
   constructor(service: Service) {
@@ -20,6 +21,7 @@ export class Actions {
     this.#rows.clear();
     this.#options = record(offers) && offers["session_options"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
+    this.drafts = record(offers) && offers["drafts"] === true;
   }
   show(row: T_Summary): Json {
     this.#rows.set(row.session, row);

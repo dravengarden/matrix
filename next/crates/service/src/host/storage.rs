@@ -300,6 +300,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.send_first {
         list["send_first"] = json!(true);
     }
+    if cfg.drafts {
+        list["drafts"] = json!(true);
+    }
     axum::Router::new().route(
         "/v1/projects",
         get(

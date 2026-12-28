@@ -34,6 +34,8 @@ export interface ErrorNotice {
 export interface QueuedMessage extends WrapUpOutboxFields, NativeDeliveryState {
   /** Original prompt outcome, independent of the local draft's sync status. */
   retainedReason?: string;
+  /** Names one state of a draft of the new Matrix. */
+  revision?: number;
   /** Local-only native delivery intent; restored outboxes only read its receipt. */
   nativeDelivery?: "current_turn" | "next_checkpoint" | "interrupt";
   id: string;
