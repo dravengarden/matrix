@@ -560,7 +560,6 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("checks") ? { project_checks: true } : {}),
-      ...(offers.has("drafts") ? { drafts: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...(offers.has("activity") ? { activity: true } : {}),
       ...(offers.has("message_pins") ? { message_pins: true } : {}),
@@ -2320,6 +2319,42 @@ const cases: Readonly<
   async uneven(context, url, phone) {
     let answers = 0;
     await line(context, url, phone, () => (++answers % 3 === 0 ? 4000 : 300));
+  },
+  async reconnectReload(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await pause(1500);
+    const text = "sent while reconnecting";
+    await type(page, phone, text);
+    await send(page, phone, 5000);
+    await until("saved in outbox", async () => !(await read(page, phone))?.includes(text));
+    await page.getByText(text).filter({ visible: true }).first().waitFor();
+    commands = [];
+    listGate = Promise.withResolvers<void>();
+    unreachable = false;
+    await context.setOffline(false);
+    await until("reconnecting", () => commands.some(row => row["tag"] === "list"));
+    // Stretch the observed beforeunload → pagehide interval. The arriving
+    // list must not consume the first POST in the departing document.
+    await page.evaluate(() => window.dispatchEvent(new Event("beforeunload")));
+    listGate.resolve();
+    listGate = undefined;
+    await pause(300);
+    assert.deepEqual(prompts(), [], "old page started the POST during reload");
+    await page.reload();
+    await destination(page, phone, id);
+    await until("first delivery after reload", () => prompts().length > 0);
+    await page.reload();
+    await destination(page, phone, id);
+    await page.getByText(text).filter({ visible: true }).first().waitFor();
+    await pause(1500);
+    assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [[id, text]]);
   },
   earlyStay: (...it) => early(...it, "stay", false),
   earlyReload: (...it) => early(...it, "reload", false),

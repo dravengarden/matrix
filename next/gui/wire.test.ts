@@ -455,6 +455,20 @@ test("a fresh page checks the same operation and confirms only a matching receip
     await line.connect((m) => messages.push(m));
     return line;
   };
+  const previous = await make();
+  const navigation = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  previous.navigation = () => {
+    waiting.resolve();
+    return navigation.promise;
+  };
+  const outgoing = previous.receive(message);
+  await Promise.race([waiting.promise, outgoing]);
+  previous.close();
+  navigation.resolve();
+  await outgoing;
+  expect(sent).toEqual([]);
+  expect(saved.size).toBe(0);
   await (await make()).receive(message);
   await (await make()).receive({ ...message, text: "other" });
   await (await make()).receive(message);

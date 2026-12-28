@@ -740,6 +740,7 @@ class Line extends EventTarget {
   constructor(url: string, protocols: readonly string[]) {
     super();
     activate(this);
+    if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     this.url = url;
     this.protocol = protocols[0] ?? "";

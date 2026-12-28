@@ -1602,6 +1602,7 @@ export class Matrix {
     });
   }
 
+  navigation?: () => Promise<void> | undefined;
   canSubmit?: (session: string, operation?: string) => boolean;
 
   // The page replays a durable outbox in a burst. Keep prompt order separate
@@ -1710,6 +1711,11 @@ export class Matrix {
           );
         }
     }
+    // A live list can release this outbox while WebKit is replacing the page.
+    // Leave an unposted operation in the durable outbox for the next document.
+    // If navigation is cancelled, recheck ownership before its first POST.
+    const leaving = this.navigation?.();
+    if (leaving && !sent()) await leaving;
     if (!current()) return;
     const already = sent();
     // The conversation may have changed while preparing attachments.
