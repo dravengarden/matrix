@@ -1,4 +1,3 @@
-import { ServiceGate } from "../../service/ServiceGate";
 import { cssTint, tokenVar } from "../../ui/themes/variables";
 import { UI_TYPE } from "../../ui/tokens/designTokens";
 import { CheckCircle, CheckCircleOutline, Close, RateReviewOutlined, SendOutlined } from "@mui/icons-material";
@@ -329,7 +328,7 @@ function ReviewDocumentFooter({
           <LeaderKeycap leaderKey="VM" />
         </Button>
       )}
-      <ServiceGate fn="session.review" session={agentSessionId}><DelegateButtons onDelegate={onDelegate} /></ServiceGate>
+      <DelegateButtons onDelegate={onDelegate} />
       {onComment && (
         <Button size="small" color="inherit" disabled={canComment === false || !ready} onClick={onComment} data-review-add-note startIcon={<RateReviewOutlined />} sx={{ textTransform: "none", fontSize: UI_TYPE.sm, flexShrink: 0, gap: 0.5 }}>
           Note

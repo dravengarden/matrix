@@ -29,7 +29,7 @@ import {
   unboundProjectLabels,
 } from "../sessionFolders";
 import { useCollapsedSessionFolders, withFoldersCollapsed } from "../SessionFolderUi";
-import { hibernateAvailability, hibernateSession, resumesWith } from "../sessionHibernate";
+import { hibernateAvailability, hibernateSession } from "../sessionHibernate";
 import { useHistorySession, useHistorySessionIds } from "../sessionHistory";
 import { sessionProjectLabel } from "../sessionProject";
 import { useMinuteClock, useTrashExpanded, useTrashRetention, useTrashTree } from "../SessionTrash";
@@ -57,8 +57,6 @@ import {
   TRASH_URGENT_MS,
   type TrashRow,
 } from "../trashModel";
-import { joinedSession } from "../joinedSession";
-import { manageSession } from "../service/manageSession";
 import { groupSessionChildren } from "./sessionChildGroups";
 import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
@@ -73,19 +71,10 @@ function useSessionMenuState(
 ) {
   const menuHandedOff = useHistorySession(menuAnchor?.row.id ?? "");
   useSystemNotificationPreferences();
-  const menuSessionMuted = menuAnchor
-    ? joinedSession(menuAnchor.row.id)
-      ? menuAnchor.row.next_muted === true
-      : sessionNotificationsMuted(menuAnchor.row.id)
-    : false;
+  const menuSessionMuted = menuAnchor ? sessionNotificationsMuted(menuAnchor.row.id) : false;
   const toggleMenuSessionNotifications = (): void => {
     if (!menuAnchor) return;
-    const id = menuAnchor.row.id;
-    if (joinedSession(id))
-      void manageSession(id, { kind: "mute", muted: !menuSessionMuted }).catch((error: Error) =>
-        documentNotice(error.message),
-      );
-    else setSessionNotificationsMuted(id, !menuSessionMuted);
+    setSessionNotificationsMuted(menuAnchor.row.id, !menuSessionMuted);
     setMenuAnchor(null);
   };
   const sessionMachines = useStoreSelector((snapshot) => snapshot.machines);
@@ -97,7 +86,7 @@ function useSessionMenuState(
     void hibernateSession(session.id)
       .then(() =>
         documentNotice(
-          `${session.title || "Session"} is hibernating; it ${resumesWith(session.id)}.`,
+          `${session.title || "Session"} is hibernating; it resumes when you open it.`,
         ),
       )
       .catch((error: Error) => documentNotice(error.message));

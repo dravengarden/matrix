@@ -1,7 +1,3 @@
-import { hasActivity } from "../../api/workerActivity";
-import { reviewsAvailable } from "../../service/ReviewCalls";
-import { ServiceGate } from "../../service/ServiceGate";
-import { heldReason, tabFunction } from "../../service/serviceFunctions";
 import { knownPinnedDoc, useSessionPinnedDocs, useSessionPinnedDocLists } from "../../pinnedDocs/library";
 import { showSessionReview } from "./usePinnedStageRoutes";
 import { pinnedReviewTab } from "./stageModel";
@@ -13,7 +9,7 @@ import {
   FolderOutlined,
   GroupsOutlined,
 } from "@mui/icons-material";
-import { Box, Button, Stack } from "@mui/material";
+import { Box, Stack } from "@mui/material";
 import { useLayoutEffect, useRef, useState, type Ref } from "react";
 import {
   ChromeAction,
@@ -64,7 +60,7 @@ function labelForTab(
     case "session":
       return sessions.get(surface.sessionId)?.title ?? "Session";
     case "review":
-      return surface.itemId === "reviews" ? "Review" : "Code";
+      return "Code";
     case "plan":
       return "Plan";
     case "tasks":
@@ -137,7 +133,6 @@ function WorkTabPicker({ pane }: { pane: PaneSlot }) {
     id: tab.id,
     title: tab.id === MAIN_TAB ? "Main" : labelForTab(tab, stage, agents, messageTitles, fleet),
     icon: tabIcon(tab.surface.kind),
-    held: tab.id === MAIN_TAB ? undefined : heldReason(tabFunction(tab.surface), root.id, root),
   }));
   return (
     <ChoiceMenu
@@ -310,8 +305,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
   const tokens = useUiTokens();
   const current = activeTab(stage.state, pane.id);
   const tabs = pane.tabs.filter(
-    (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX) &&
-      !(tab.id === "reviews" && reviewsAvailable(stage.root?.id ?? "")) && !(tab.id === "tasks:all" && hasActivity(stage.root?.id ?? "")),
+    (tab) => tab.id !== MAIN_TAB && !tab.id.startsWith(AGENT_TAB_PREFIX),
   );
   const agents = useAgentsGroup();
   const isToolTab = (tab: WorkPaneTab) => {
@@ -384,13 +378,10 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
         sx={{ position: "sticky", left: 0, zIndex: 1, flexShrink: 0, bgcolor: tokens.surface.subtle }}>
         <PaneHeaderBadge pane={pane} />
         <MainWorkTab pane={pane} root={root} active={current?.id === MAIN_TAB} />
-        {reviewsAvailable(root.id) && <Button size="small" aria-pressed={current?.id === "reviews"} onClick={() => stage.showTab(pane.id, { id: "reviews", surface: { kind: "review", itemId: "reviews", sessionId: root.id } })}>Review</Button>}
-        {hasActivity(root.id) && <Button size="small" aria-pressed={current?.id === "tasks:all"} onClick={() => stage.showTab(pane.id, { id: "tasks:all", surface: { kind: "tasks", itemId: "all", sessionId: root.id } })}>Tasks</Button>}
       </Stack>
       {!root.system && (
         <>
-          {(!heldReason("session.workTabs", root.id, root) || !heldReason("message.pin", root.id)) && <OpenWorkTabs pane={pane} tabs={unique} />}
-          <ServiceGate fn="session.subagents" session={root.id} offers={root}>
+          <OpenWorkTabs pane={pane} tabs={unique} />
           <DesktopAgentsGroup
             paneId={pane.id}
             compact={compact}
@@ -398,7 +389,6 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
             inlineMaxWidth={inlineAgentMaxWidth}
             pinnedKeys={pinnedKeys}
           />
-          </ServiceGate>
         </>
       )}
       <Stack
@@ -409,7 +399,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
       >
         {!root.system && (
           <>
-            <ServiceGate fn="session.workTabs" session={root.id} offers={root}><WorkTabPicker pane={pane} /></ServiceGate>
+            <WorkTabPicker pane={pane} />
             <PaneHeaderChrome pane={pane} fold={fold} />
           </>
         )}

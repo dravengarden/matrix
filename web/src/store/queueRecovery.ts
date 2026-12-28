@@ -1,4 +1,3 @@
-import { bindCourse, confirmCourses } from "../courseDraft";
 import { clientCause, recordActionFailure } from "../clientFailure";
 import { deliveryDiagnostic, deliveryEcho } from "../deliveryUiTelemetry";
 import type { CurrentTurnConsumeSource } from "../currentTurnDelivery";
@@ -32,7 +31,6 @@ export async function qAdd(
   opts: WrapUpOutboxFields & {
     mode?: "back" | "front" | "force"; origin?: DeliveryOrigin; schedule?: DraftSchedule;
     cmid?: string; sourceCmid?: string; currentTurn?: boolean; nativeDelivery?: QueuedMessage["nativeDelivery"];
-    retainedReason?: string;
     nativeConsumeSource?: CurrentTurnConsumeSource;
     /** Continues a send that was already authored and saved. Runs once this
      * row is durable, to retire the row it replaces. */
@@ -47,12 +45,7 @@ export async function qAdd(
   let preparing = (target === "transcript" || target === "queue") && !opts.onSaved;
   const prepare = preparing
     ? async (): Promise<void> => {
-      await prepareAuthoredSend(sessionId, opts.sourceCmid, (deciding) => {
-        const preview = queuePreviews.get(sessionId)?.get(cmid);
-        if (!preview) return;
-        preview.deciding = deciding;
-        commitQueue(sessionId);
-      });
+      await prepareAuthoredSend(sessionId, opts.sourceCmid);
       preparing = false;
     }
     : undefined;
@@ -65,7 +58,6 @@ export async function qAdd(
     ...(opts.currentTurn ? { currentTurn: true } : {}),
     ...(opts.nativeDelivery ? { nativeDelivery: opts.nativeDelivery } : {}),
     ...(opts.nativeConsumeSource ? { nativeConsumeSource: opts.nativeConsumeSource } : {}),
-    ...(opts.retainedReason && { retainedReason: opts.retainedReason }),
     ...wrapUpOutboxPatch(opts),
     ...(opts.schedule !== undefined ? { schedule: opts.schedule } : {}),
   };
@@ -106,7 +98,6 @@ export async function qAdd(
     // Direct transcript submission mints its own outbox ID. Preserve the
     // composer capture ID for diagnostics only, outside the durable arguments.
     const captureId = origin === "composer" ? opts.sourceCmid ?? opts.cmid : undefined;
-    bindCourse(sessionId, captureId, cmid);
     await mutateQueueDurably(sessionId, mutator, { row }, cmid, prepare, captureId);
   } catch (error) {
     olderFailedByNewCmid.delete(cmid);
@@ -426,7 +417,6 @@ export function applyQueuePatch(sessionId: string, version: number, value: unkno
     // one-shot confirmation was lost. Never infer it from matching text.
     confirmed = [...new Set([...confirmed, ...[...next.queue, ...next.drafts].flatMap((row) => row.cmid === undefined ? [] : [row.cmid])])];
   }
-  confirmCourses(sessionId, confirmed);
   if (acceptsValue) noteSaving(sessionId, wire.saving);
   if (acceptsValue) deliveryDiagnostic("queue", sessionId, "sync_patch", { queue_len: next.queue.length, draft_count: next.drafts.length, revision: version }, "breadcrumb");
   const previousDraftIds = new Set(store.baseValue().drafts.map((draft) => draft.id));

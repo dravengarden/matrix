@@ -1,9 +1,8 @@
-import { heldReason } from "../service/serviceFunctions";
 import { useSyncExternalStore } from "react";
 import type { ReadingMode } from "../desktop/docReview/annotations";
 
 export function isPinnedDocHash(hash: string) {
-  return !heldReason("page.documents") && /^#pinned-docs\/[A-Za-z0-9_-]{1,160}$/.test(hash);
+  return /^#pinned-docs\/[A-Za-z0-9_-]{1,160}$/.test(hash);
 }
 
 const readHash = () => globalThis.location?.hash ?? "";

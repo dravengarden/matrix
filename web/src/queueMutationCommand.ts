@@ -11,7 +11,6 @@ export interface QueueMutationRow extends WrapUpOutboxFields {
   readonly text: string;
   readonly attachments: Attachment[];
   readonly schedule?: DraftSchedule;
-  readonly retainedReason?: string;
 }
 
 export function buildQueueMutationCommand(
@@ -27,7 +26,6 @@ export function buildQueueMutationCommand(
     return {
       type: "add_draft",
       session_id: sessionId,
-      ...(args.row.retainedReason && { kept_reason: args.row.retainedReason }),
       text: args.row.text,
       content: contentOf(args.row.text, args.row.attachments),
       cmid: m.id,

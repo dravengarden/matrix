@@ -1,4 +1,3 @@
-import { heldReason } from "./service/serviceFunctions";
 import { Box } from "@mui/material";
 import { ChatBubbleOutline, FolderOutlined, PublicOutlined } from "@mui/icons-material";
 import { type SegmentedTabChangeSource, SegmentedTabs } from "./SegmentedTabs";
@@ -57,7 +56,6 @@ export function CreateVariantPicker({
       options={CREATE_VARIANTS.filter((variant) => browser || variant.value !== "browser").map(({ value, label, icon }, index) => ({
         value,
         icon,
-        held: value === "session" ? undefined : heldReason(value === "folder" ? "page.folders" : "page.browsers"),
         label: keyboard ? (
           <Box component="span" sx={{ display: "inline-flex", alignItems: "center" }}>
             {label}

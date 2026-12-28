@@ -30,8 +30,6 @@ export interface CodeChanges {
   revision: string;
   changes: CodeChange[];
   truncated: boolean;
-  /** Changed files the Machine keeps out of the list. */
-  hiddenCount?: number;
   comparison?: string;
   defaultComparison?: string;
   comparisons: GitComparison[];

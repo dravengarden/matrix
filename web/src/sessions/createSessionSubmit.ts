@@ -27,7 +27,7 @@ export type CreateSessionRequestPayload = (
   runtime_machine_id: string | undefined;
   cwd: string;
   folder_id: string;
-  mode?: string;
+
   initial_prompt: string | undefined;
 };
 
