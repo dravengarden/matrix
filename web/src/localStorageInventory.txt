@@ -453,11 +453,6 @@ device-cache web/src/reviewContextBrowserConformance.tsx | removeItem "cowboy:mo
 device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
 device-cache web/src/reviewContextBrowserConformance.tsx | setItem "cowboy:mobile-product"
 durable-local web/src/reviewRequestBrowserConformance.tsx | useThemeMode
-device-cache web/src/service/signInReturn.ts | getItem KEY = "matrix:sign-in-return"
-device-cache web/src/service/signInReturn.ts | key "matrix:sign-in-return"
-device-cache web/src/service/signInReturn.ts | removeItem KEY = "matrix:sign-in-return"
-device-cache web/src/service/signInReturn.ts | removeItem KEY = "matrix:sign-in-return"
-device-cache web/src/service/signInReturn.ts | setItem KEY = "matrix:sign-in-return"
 device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
 device-cache web/src/sessionFoldBrowserConformance.tsx | getItem storageKey = "cowboy:session-children:expanded"
 device-cache web/src/sessionFoldBrowserConformance.tsx | key "cowboy:reveal-delegated-inputs"
