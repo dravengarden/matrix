@@ -124,6 +124,8 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/hibernate$/.test(path))
+      return req.method === "POST" && !url.search && req.body === null ? "new" : "refused";
     if (dismissPath(path))
       return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
     if (stopPath(path))

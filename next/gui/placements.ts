@@ -179,7 +179,12 @@ export function machines(raw: unknown): Json[] {
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),
     components: [],
     plugins: [],
-    ...(record(raw) && raw["fork"] === true ? { capabilities: { native_fork: true } } : {}),
+    ...(record(raw) && (raw["fork"] === true || raw["hibernate"] === true)
+      ? { capabilities: {
+          ...(raw["fork"] === true ? { native_fork: true } : {}),
+          ...(raw["hibernate"] === true ? { hibernation: true } : {}),
+        } }
+      : {}),
     capacity: { max_sessions: 0, draining: false },
     active_sessions: 0,
   }));

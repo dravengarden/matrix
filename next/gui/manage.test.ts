@@ -350,3 +350,18 @@ test("reload needs its offer and an explicit confirmation bound to a known turn"
   expect(await inspect(new Request(url + "?confirm_active_turn=true", { method: "POST" }))).toBe("new");
   expect(await inspect(new Request(url + "?upgrade_provider=true", { method: "POST" }))).toBe("refused");
 });
+
+import { machines } from "./placements.ts";
+
+test("the session menu only offers and posts hibernation when supported", async () => {
+  const offer = { accounts: [], projects: [{ name: "demo", machine: "worker" }] };
+  expect(machines(offer)[0]).not.toHaveProperty("capabilities");
+  expect(machines({ ...offer, hibernate: true, fork: true })[0]).toMatchObject({
+    capabilities: { hibernation: true, native_fork: true },
+  });
+  const path = "https://fixture.invalid/api/sessions/n-one/hibernate";
+  expect(await inspect(new Request(path, { method: "POST" }))).toBe("new");
+  expect(await inspect(new Request(path))).toBe("refused");
+  expect(await inspect(new Request(path + "?reload=true", { method: "POST" }))).toBe("refused");
+});
+
