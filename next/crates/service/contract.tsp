@@ -265,3 +265,10 @@ model PinList { docs: PinRows; }
 
 model DocumentRead { trashed: CallFlag; before?: Count; }
 model DocumentList { docs: PinRows; before?: Count; }
+
+alias ChildNames = List<Detail, 200>;
+model ChildLookup { session: Id; ids: ChildNames; }
+model ChildRead { session: Id; child: Detail; before?: Count; after?: Count; }
+model ChildEvent { position: Count; changed: Count; worker: Detail; sequence: Count; data: FrameText; }
+alias ChildEvents = List<ChildEvent, 200>;
+model ChildPage { events: ChildEvents; more: CallFlag; }

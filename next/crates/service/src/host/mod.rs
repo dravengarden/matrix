@@ -115,6 +115,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.upload_routes())
         .merge(reviews::routes(cfg, service.clone()))
         .merge(service.pin_routes(cfg.message_pins))
+        .merge(service.child_routes(cfg.worker_subagents && cfg.activity))
         .merge(service.document_routes(cfg.documents && cfg.message_pins))
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)

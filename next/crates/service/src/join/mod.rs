@@ -6,6 +6,7 @@ pub mod calls;
 mod calls_notice;
 mod direct;
 mod documents;
+mod observations;
 mod paid_models;
 mod pins;
 mod placement;

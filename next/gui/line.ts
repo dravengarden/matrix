@@ -148,6 +148,7 @@ type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "re
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
   readonly #actions: Actions;
@@ -563,13 +564,23 @@ export class Matrix {
       event.prompt === undefined
         ? undefined
         : this.#sessions.get(session)?.notices.get(event.prompt);
-    return shown(
+    const result = shown(
       session,
       event,
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope" && result.envelope.kind === "update" &&
+        result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
+      const raw: unknown = JSON.parse(event.frame);
+      const frame = record(raw) ? raw["frame"] : undefined;
+      if (record(frame) && typeof frame["worker_epoch"] === "string" && typeof frame["runtime_seq"] === "number")
+        this.children.remember(session, result.envelope.update, {
+          worker: frame["worker_epoch"], sequence: frame["runtime_seq"], position: event.position,
+        });
+    }
+    return result;
   }
 
   async bootstrap(session: string): Promise<Json | undefined> {
@@ -788,6 +799,8 @@ export class Matrix {
 
   async #receive(session: string, message: Json): Promise<void> {
     switch (message["type"]) {
+      case "cancel_subagent":
+        return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
         return this.#submit(session, message);
       case "add_draft":

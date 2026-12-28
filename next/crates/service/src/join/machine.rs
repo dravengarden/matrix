@@ -515,6 +515,9 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
 }
 
 impl<R: MachineRoute> Ledger for MachineJournal<R> {
+    fn observe_subagents(&self, session: &Session) -> bool {
+        self.service.offers.subagents && session.account == self.service.scope
+    }
     type Guard = R::Guard;
     type Time = R::Time;
     type Accounts = Journal;

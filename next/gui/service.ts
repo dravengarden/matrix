@@ -1,3 +1,4 @@
+import { Children } from "./children.ts";
 // Calls to the new service. A change is sent once per call and never repeated here.
 import { decodeCommandAnswer, Refusal as ContractRefusal } from "../contract/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
@@ -55,6 +56,7 @@ const post = (body: unknown, patience = 15000): RequestInit => ({
 
 import { put, restore } from "./uploads.ts";
 export class Service {
+  readonly children: Children;
   upload(item: Parameters<typeof put>[1]): ReturnType<typeof put> {
     return put(this.#call, item);
   }
@@ -63,6 +65,7 @@ export class Service {
   }
   readonly #call: Call;
   constructor(call: Call) {
+    this.children = new Children(call);
     this.#call = call;
   }
 

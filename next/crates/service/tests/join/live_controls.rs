@@ -4,6 +4,9 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v[feature] = json!(true);
+    if feature == "worker_subagents" {
+        v["activity"] = json!(true);
+    }
     if feature == "message_pins" {
         v["documents"] = json!(true);
     }
@@ -16,6 +19,10 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     reply(&mut ws, id, "/worktrees/n-a", true).await?;
     let mut start = workers::next(&mut ws, "ensure_session").await?;
     let prompt = workers::ready(&mut ws, &start, "w").await?;
+    assert_eq!(
+        prompt["observe_subagents"] == true,
+        feature == "worker_subagents"
+    );
     start["prompt_id"] = prompt["command_id"].clone();
     Ok((host, ws, start))
 }
@@ -185,5 +192,40 @@ async fn pin_completed_reply_once() -> Result<()> {
     );
     assert_eq!(post(&host, "/v1/pins/remove", key.clone()).await?.0, 200);
     assert_eq!(post(&host, "/v1/pins/read", key).await?.0, 409);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, _) = start(root.path(), "worker_subagents").await?;
+    for (seq, state) in [(2, "running"), (3, "completed")] {
+        event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Check files","state":state}})).await?;
+        timeout(Duration::from_secs(5), async {
+            loop {
+                let (_, body) = post(&host, "/v1/activity", json!({"session":"n-a"}))
+                    .await
+                    .unwrap();
+                if let Ok(v) = serde_json::from_str::<Value>(&body)
+                    && v["position"] == seq
+                {
+                    assert_eq!(body.contains("Check files"), state == "running");
+                    let (code, answer) = post(
+                        &host,
+                        "/v1/children/lookup",
+                        json!({"session":"n-a","ids":["child"]}),
+                    )
+                    .await
+                    .unwrap();
+                    assert_eq!(code, 200);
+                    assert!(answer.contains("Check files"));
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(30)).await;
+            }
+        })
+        .await?;
+    }
     host.stop().await
 }

@@ -131,7 +131,7 @@ impl Work {
                     };
                     self.add(
                         child,
-                        (fresh && w.supports_subagent_cancel).then(|| (id.into(), None)),
+                        (fresh && u["cancellable"] == true && w.supports_subagent_cancel).then(|| (id.into(), None)),
                     );
                 }
             }

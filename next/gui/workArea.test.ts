@@ -3,6 +3,7 @@ import { offered } from "./manage.ts";
 
 for (const key of [
   "documents",
+  "worker_subagents",
   "work_tabs",
   "conversation_branches",
   "conversation_pages",

@@ -1286,6 +1286,211 @@ impl<'de> serde::Deserialize<'de> for ChangesAsk {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChildEvent {
+    pub position: Count,
+    pub changed: Count,
+    pub worker: Detail,
+    pub sequence: Count,
+    pub data: FrameText,
+}
+impl<'de> serde::Deserialize<'de> for ChildEvent {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            position: Count,
+            changed: Count,
+            worker: Detail,
+            sequence: Count,
+            data: FrameText,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.position) {
+            return Err(serde::de::Error::custom(format!(
+                "ChildEvent.position: expected 0..=9007199254740991, got {:?}",
+                wire.position
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.changed) {
+            return Err(serde::de::Error::custom(format!(
+                "ChildEvent.changed: expected 0..=9007199254740991, got {:?}",
+                wire.changed
+            )));
+        }
+        if wire.worker.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "ChildEvent.worker: expected length <= 512, got {:?}",
+                wire.worker.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.sequence) {
+            return Err(serde::de::Error::custom(format!(
+                "ChildEvent.sequence: expected 0..=9007199254740991, got {:?}",
+                wire.sequence
+            )));
+        }
+        if wire.data.chars().count() > 33554432 {
+            return Err(serde::de::Error::custom(format!(
+                "ChildEvent.data: expected length <= 33554432, got {:?}",
+                wire.data.chars().count()
+            )));
+        }
+        Ok(Self {
+            position: wire.position,
+            changed: wire.changed,
+            worker: wire.worker,
+            sequence: wire.sequence,
+            data: wire.data,
+        })
+    }
+}
+
+pub type ChildEvents = Vec<ChildEvent>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChildLookup {
+    pub session: Id,
+    pub ids: ChildNames,
+}
+impl<'de> serde::Deserialize<'de> for ChildLookup {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            ids: ChildNames,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ChildLookup.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.ids.len() > 200 {
+            return Err(serde::de::Error::custom(format!(
+                "ChildLookup.ids: expected length <= 200, got {:?}",
+                wire.ids.len()
+            )));
+        }
+        for item in &wire.ids {
+            if item.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "ChildLookup.ids[]: expected length <= 512, got {:?}",
+                    item.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            ids: wire.ids,
+        })
+    }
+}
+
+pub type ChildNames = Vec<Detail>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChildPage {
+    pub events: ChildEvents,
+    pub more: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for ChildPage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            events: ChildEvents,
+            more: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.events.len() > 200 {
+            return Err(serde::de::Error::custom(format!(
+                "ChildPage.events: expected length <= 200, got {:?}",
+                wire.events.len()
+            )));
+        }
+        Ok(Self {
+            events: wire.events,
+            more: wire.more,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChildRead {
+    pub session: Id,
+    pub child: Detail,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub before: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for ChildRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            child: Detail,
+            #[serde(default, deserialize_with = "present")]
+            before: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            after: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ChildRead.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.child.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "ChildRead.child: expected length <= 512, got {:?}",
+                wire.child.chars().count()
+            )));
+        }
+        for value in wire.before.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ChildRead.before: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.after.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "ChildRead.after: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            child: wire.child,
+            before: wire.before,
+            after: wire.after,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Clear {
     pub tag: ClearTag,
     pub operation: Id,

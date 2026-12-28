@@ -25,6 +25,7 @@ type SettingsOffer =
   | "conversation_branches"
   | "work_tabs"
   | "documents"
+  | "worker_subagents"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -161,7 +162,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key === "work_tabs" || key === "documents" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "message_document" || key === "conversation_pages" || key === "conversation_branches" || key === "work_tabs" || key === "documents" || key === "worker_subagents" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -196,6 +197,7 @@ export function heldReason(
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
   if (fn === "session.otherTabs" && !offers?.next_tree) return SERVICE_LATER;
+  if (fn === "session.subagents" && pageOffered("worker_subagents")) return undefined;
   if (fn === "composer.activity" && offers?.next_calls) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
     if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;

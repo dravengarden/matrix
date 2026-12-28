@@ -26,6 +26,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) activity: bool,
     #[serde(default)]
+    pub(super) worker_subagents: bool,
+    #[serde(default)]
     pub(super) side_questions: bool,
     #[serde(default)]
     pub(super) message_pins: bool,
@@ -195,6 +197,7 @@ impl Config {
             commands: self.slash_commands,
             usage: self.settings_usage,
             calls: self.call_view,
+            subagents: self.worker_subagents && self.activity,
             answer_history: self.answer_history,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),

@@ -1,3 +1,4 @@
+import { childPath } from "./children.ts";
 import { documents } from "./documents.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { pins } from "./pins.ts";
@@ -428,6 +429,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "new": {
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
