@@ -50,6 +50,15 @@ import {
 } from "./wire.ts";
 
 const WRONG_TARGET = "Check the open conversation. Nothing was sent.";
+function promptMatches(
+  receipt: T_Response | undefined, session: string, operation: string, text: unknown, refs: readonly unknown[],
+): boolean {
+  return receipt?.tag === "lookup_result" && receipt.operation === operation &&
+    receipt.record.summary.session === session &&
+    receipt.record.items.some(item => item.prompt === operation && item.text === text &&
+      JSON.stringify(item.content ?? []) === JSON.stringify(refs));
+}
+
 type Send = (message: Json) => void;
 /** The drafts at one count of their changes, with the rows the GUI has of them. */
 interface Drafts {
@@ -1633,7 +1642,7 @@ export class Matrix {
   // The page replays a durable outbox in a burst. Keep prompt order separate
   // from the snapshot cursor: confirmation itself needs that cursor, and a
   // busy writer must not delay Stop or a different session.
-  async #enqueue(session: string, message: Json): Promise<void> {
+  async #enqueue(session: string, message: Json, confirmedReview?: () => void): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
     const batch = this.#submissions.get(session) ?? {
@@ -1653,7 +1662,7 @@ export class Matrix {
     const previous = batch.tail;
     const next = previous.then(ready => {
       if (!current()) return;
-      return this.#submit(session, message, operation, reject, current, ready);
+      return this.#submit(session, message, operation, reject, current, ready, confirmedReview);
     });
     // A receipt for a later prompt cannot clear an earlier gap. Only writes
     // wait for acceptance. A slow or failed history refresh never blocks them.
@@ -1670,7 +1679,7 @@ export class Matrix {
 
   async #submit(
     session: string, message: Json, operation: string,
-    reject: (reason: string) => void, current: () => boolean, ready: boolean,
+    reject: (reason: string) => void, current: () => boolean, ready: boolean, confirmedReview?: () => void,
   ): Promise<(() => Promise<void>) | void> {
     const content = message["content"];
     const front = message["front"] === true;
@@ -1800,11 +1809,7 @@ export class Matrix {
     if (!current()) return;
     const response = answer.tag === "ok" ? answer.response : undefined;
     const matches = (receipt: T_Response | undefined): boolean =>
-      receipt?.tag === "lookup_result" && receipt.operation === operation &&
-      receipt.record.summary.session === session &&
-      receipt.record.items.some(item => item.prompt === operation &&
-        item.text === message["text"] &&
-        JSON.stringify(item.content ?? []) === JSON.stringify(refs));
+      promptMatches(receipt, session, operation, message["text"], refs);
     const confirmPrompt = () => this.#serial(session, async () => {
       const history = await this.#history(session);
       this.#send?.(await this.#queue(history, [operation]));
@@ -1813,6 +1818,8 @@ export class Matrix {
       response?.tag === "accepted" && response.operation === operation && response.session === session;
     if (!confirmed) {
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
+      // The fork outbox owns its lookup across connections under a browser lock.
+      if (confirmedReview) return;
       const back = (reason: string): void => {
         release();
         reject(reason);
@@ -1820,7 +1827,23 @@ export class Matrix {
       this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
       return;
     }
+    confirmedReview?.();
     return confirmPrompt;
+  }
+
+  async submitReview(message: Json): Promise<boolean> {
+    const session = message["session_id"];
+    if (typeof session !== "string" || !newSession(session)) return false;
+    let confirmed = false;
+    await this.#enqueue(session, message, () => { confirmed = true; })
+      .catch(() => this.#error(session, "Check the fork for the result."));
+    return confirmed;
+  }
+
+  reviewOutcome(
+    session: string, operation: string, text: string, checks: { never: number },
+  ): Promise<"confirmed" | "never" | "unknown"> {
+    return this.#lookupPrompt(session, operation, receipt => promptMatches(receipt, session, operation, text, []), checks);
   }
 
   /** A prompt that never reached the service goes back to its person. Only the
@@ -1836,23 +1859,34 @@ export class Matrix {
   ): Promise<void> {
     if (this.#settling.has(key)) return;
     this.#settling.add(key);
-    const generation = this.#generation;
     try {
-      for (let never = 0; never < 2; ) {
-        await new Promise((resolve) => setTimeout(resolve, this.settleMs));
-        if (generation !== this.#generation) return;
-        const answer = await this.#service.command({ tag: "lookup", operation, session });
-        if (generation !== this.#generation) return;
-        if (answer.tag === "ok") {
-          if (matches(answer.response)) await confirmPrompt();
-          return;
-        }
-        never = answer.tag === "refused" && answer.reason === "never accepted" ? never + 1 : 0;
-        if (never === 2) return reject("Your message did not arrive. Nothing was sent.");
-      }
+      const outcome = await this.#lookupPrompt(session, operation, matches);
+      if (outcome === "confirmed") await confirmPrompt();
+      if (outcome === "never") reject("Your message did not arrive. Nothing was sent.");
     } finally {
       this.#settling.delete(key);
     }
+  }
+
+  async #lookupPrompt(
+    session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
+  ): Promise<"confirmed" | "never" | "unknown"> {
+    const generation = this.#generation;
+    const checks = review ?? { never: 0 };
+    while (checks.never < 2) {
+      await new Promise((resolve) => setTimeout(resolve, this.settleMs));
+      if (generation !== this.#generation) return "unknown";
+      const previous = checks.never;
+      checks.never = 0; // A cut during lookup breaks consecutive evidence.
+      const answer = await this.#service.command({ tag: "lookup", operation, session });
+      if (generation !== this.#generation) return "unknown";
+      if (answer.tag === "ok") {
+        if (matches(answer.response)) return "confirmed";
+        if (!review) return "unknown";
+      }
+      if (answer.tag === "refused" && answer.reason === "never accepted") checks.never = previous + 1;
+    }
+    return "never";
   }
 
   async #act(session: string, request: Json): Promise<void> {

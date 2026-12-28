@@ -1,6 +1,6 @@
 // Unlike a composer submit, the original page sends a fork question without
 // an outbox entry. Record it synchronously before the page can navigate.
-// Only the originating document may post. Recovery can only save a draft.
+// Only the originating document may post. Recovery may only look up a posted question.
 import { record } from "../crates/service/contract.generated.ts";
 import { waitForNoticeSlot } from "../install/prompt-guard.ts";
 import type { Matrix } from "./line.ts";
@@ -18,12 +18,15 @@ interface Page {
 
 export class ReviewSubmit {
   readonly #page: Page;
+  // A silent watch can be replaced between the two delayed lookups.
+  // Keep consecutive evidence for this operation across lines in this page.
+  readonly #checks = new Map<string, { never: number }>();
   #noticeAfter = 0;
   constructor(page: Page) { this.#page = page; }
 
   // The same device can have several tabs. A reconnect or another tab
   // must not turn a live wait into a draft while its owner can still post.
-  async #run(identity: string, key: string, submit?: () => Promise<void>): Promise<void> {
+  async #run(identity: string, key: string, submit?: () => Promise<boolean>): Promise<void> {
     const current = () => identity === this.#page.identity() && this.#page.connected();
     try {
       await navigator.locks.request(key, async () => {
@@ -32,15 +35,26 @@ export class ReviewSubmit {
         const { session, operation, text } = raw;
         if (typeof session !== "string" || typeof operation !== "string" || typeof text !== "string") return;
         const posted = () => localStorage.getItem(submitKey(session, operation)) === "1";
-        if (!posted() && current()) await submit?.();
-        // Matrix marks before fetch. Even an unanswered POST rules out a
-        // draft. A definite refusal releases that mark before returning.
-        if (posted()) {
+        if (!posted() && current() && await submit?.()) {
           localStorage.removeItem(key);
           return;
         }
         const matrix = current();
         if (!matrix) return;
+        // The marker is written before fetch. A replacement connection
+        // must check the same operation, even if it never saw the POST.
+        if (posted()) {
+          const checks = this.#checks.get(key) ?? { never: 0 };
+          this.#checks.set(key, checks);
+          const outcome = await matrix.reviewOutcome(session, operation, text, checks);
+          if (outcome === "unknown") return;
+          this.#checks.delete(key);
+          if (outcome === "confirmed") {
+            localStorage.removeItem(key);
+            return;
+          }
+          if (current() !== matrix) return;
+        }
         const saved = await matrix.keepReview(session, "draft-" + operation, text);
         // The original page has one global toast. Its startup messages
         // can replace a recovery notice before the first visible paint.
@@ -60,7 +74,7 @@ export class ReviewSubmit {
     }
   }
 
-  async take(message: Json, submit: () => Promise<void>): Promise<void> {
+  async take(message: Json, submit: () => Promise<boolean>): Promise<void> {
     const identity = this.#page.identity();
     const session = message["session_id"];
     const operation = message["cmid"];

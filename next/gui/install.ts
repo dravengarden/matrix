@@ -1013,7 +1013,8 @@ class Line extends EventTarget {
     if (targetScreen && review) {
       void reviewSubmit.take(message, async () => {
         if (review === "submit" && target.tag === "to" && target.side === "new" &&
-            active === this && this.connected()) await this.#matrix.receive(message);
+            active === this && this.connected()) return this.#matrix.submitReview(message);
+        return false;
       }).finally(() => targetScreen.finishReview(String(message["cmid"])));
       return;
     }

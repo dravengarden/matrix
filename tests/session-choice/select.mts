@@ -101,6 +101,7 @@ let pushRefuses = false;
 let running: string | undefined;
 /** The service takes prompts and answers none of them. */
 let lost = false;
+let forkCut: "before" | "after" | "unknown" | undefined;
 let commandFailure: "before" | "after" | "refused" | undefined;
 /** The session whose worker did not start, and what is known about it. */
 let failedStart: { readonly id: string; readonly start: Json } | undefined;
@@ -802,6 +803,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (forkCut && asked["tag"] === "prompt") {
+      if (forkCut === "after") await command(asked);
+      if (forkCut === "unknown") return json({tag:"error",field:"operation",
+        rule:"outcome unknown, look up the same operation ID before acting",value:""},500);
+      await away(1000);
+      return;
+    }
+    if (forkCut && forkCut !== "after" && asked["tag"] === "lookup")
+      return json({tag:"error",field:"operation",rule:"never accepted",value:""},422);
     if (commandFailure !== undefined && asked["tag"] === "prompt") {
       if (commandFailure === "refused")
         return json({tag:"error",field:"operation",rule:"not accepted: previous input still pending, command not sent",value:""},409);
@@ -1009,6 +1019,56 @@ async function selection(context: BrowserContext, url: string, phone: boolean) {
   await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
   if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
   return page;
+}
+
+async function reviewPost(context: BrowserContext, url: string, phone: boolean,
+  cut: NonNullable<typeof forkCut>, reload: boolean) {
+  const page = await selection(context, url, phone);
+  forkCut = cut;
+  // Keep the replacement watch healthy through both spaced lookups,
+  // as for ordinary Send. Only the POST connection is cut.
+  beats = setInterval(() => {
+    for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
+  }, 8000);
+  try {
+    await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
+    await until("fork question posted", () => prompts().length > 0);
+    const question = prompts()[0];
+    assert(question);
+    const id = String(question["session"]);
+    assert(copies.has(id));
+    const checks = () => commands.filter(q => q["tag"] === "lookup" && q["operation"] === question["operation"]);
+    const kept = () => page.evaluate(text => Object.keys(localStorage).some(key =>
+      key.startsWith("matrix.fork-question.") && JSON.parse(localStorage.getItem(key) ?? "null")?.text === text
+    ), question["text"]);
+    await until("line back", () => !unreachable);
+    if (reload) await page.reload();
+    await pause(1200);
+    assert.equal(await kept(), true, "the POST mark is not a receipt");
+    assert.deepEqual(draftTexts(id), []);
+    if (cut !== "after") {
+      await until("first lookup", () => checks().length > 0, 30000);
+      assert.equal(await kept(), true);
+      assert.deepEqual(draftTexts(id), []);
+      // Replace just the watch between two clear lookup answers.
+      if (cut === "unknown") for (const watcher of pages) watcher.end();
+      await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:30000});
+      assert.equal(checks().length, 2);
+      assert.deepEqual(draftTexts(id), [question["text"]]);
+      assert.deepEqual(sessions.get(id), []);
+    } else {
+      await until("confirmed by lookup", () => checks().length > 0, 30000);
+      assert.deepEqual(sessions.get(id), [{ operation: question["operation"], text: question["text"] }]);
+    }
+    await until("question resolved", async () => !await kept());
+    await pause(500);
+    assert(checks().every(q => q["session"] === id));
+    assert.equal(prompts().length, 1);
+    assert.deepEqual(commands.filter(q => q["tag"] === "save_draft").map(q => q["session"]),
+      cut === "after" ? [] : [id]);
+  } finally {
+    forkCut = undefined;
+  }
 }
 
 async function reviewWait(context: BrowserContext, url: string, phone: boolean,
@@ -3144,6 +3204,11 @@ const cases: Readonly<
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  reviewPostBefore: (c, u, p) => reviewPost(c, u, p, "before", false),
+  reviewPostBeforeReload: (c, u, p) => reviewPost(c, u, p, "before", true),
+  reviewPostAfter: (c, u, p) => reviewPost(c, u, p, "after", false),
+  reviewPostAfterReload: (c, u, p) => reviewPost(c, u, p, "after", true),
+  reviewPostUnknown: (c, u, p) => reviewPost(c, u, p, "unknown", false),
   reviewWaitLate: (context, url, phone) => reviewWait(context, url, phone, "late"),
   reviewWaitSwitch: (context, url, phone) => reviewWait(context, url, phone, "switch"),
   reviewWaitReload: (context, url, phone) => reviewWait(context, url, phone, "reload"),
