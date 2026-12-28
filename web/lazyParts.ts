@@ -8,7 +8,11 @@
 type Load = () => Promise<unknown>;
 export type Preload = (load: Load, paths?: readonly string[], importer?: string) => Promise<unknown>;
 
+/** At least so often, and for at least this long. An attempt through the worker
+ *  is long by itself; without one, a line that comes and goes fails at once. */
 const TRIES = 4;
+const PATIENCE_MS = 30_000;
+const LONGEST_PAUSE_MS = 8000;
 const IMPORTS = 3;
 const MISSING = /importing a module script failed|dynamically imported module|unable to preload css/i;
 const QUIET_MS = 45_000;
@@ -67,6 +71,7 @@ export interface LazyPartsOptions {
   readonly stored?: () => Promise<ReadonlySet<string>>;
   readonly pause?: (ms: number) => Promise<void>;
   readonly offline?: () => boolean;
+  readonly now?: () => number;
 }
 
 export function lazyParts(preload: Preload, {
@@ -74,16 +79,18 @@ export function lazyParts(preload: Preload, {
   stored = storedParts,
   pause = wait,
   offline = () => navigator.onLine === false,
+  now = Date.now,
 }: LazyPartsOptions = {}): Preload {
   const here = new Map<string, Promise<void>>();
   const whole = async (path: string): Promise<void> => {
+    const began = now();
     for (let attempt = 1; ; attempt++) {
       try {
         return await read(path);
       } catch {
         // The words of the browsers, which the app takes for a missing part.
-        if (attempt === TRIES || offline()) throw new Error(`Failed to fetch dynamically imported module: ${path}`);
-        await pause(1000 * 2 ** (attempt - 1));
+        if ((attempt >= TRIES && now() - began >= PATIENCE_MS) || offline()) throw new Error(`Failed to fetch dynamically imported module: ${path}`);
+        await pause(Math.min(1000 * 2 ** (attempt - 1), LONGEST_PAUSE_MS));
       }
     }
   };

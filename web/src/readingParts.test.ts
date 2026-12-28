@@ -70,18 +70,20 @@ test("a refused file is read again, a few times, and again at the next attempt",
   let reads = 0;
   let refuse = 3;
   const pauses: number[] = [];
+  let clock = 0;
   const open = lazyParts((load) => load(), {
     ...quiet,
-    pause: (ms) => { pauses.push(ms); return Promise.resolve(); },
+    now: () => clock,
+    pause: (ms) => { pauses.push(ms); clock += ms; return Promise.resolve(); },
     read: () => (++reads, refuse-- > 0 ? Promise.reject(new Error("cut")) : Promise.resolve()),
   });
   assertEquals(await open(() => Promise.resolve(1), ["assets/view.css"]), 1);
   assertEquals([reads, pauses], [4, [1000, 2000, 4000]]);
   reads = 0;
-  refuse = 4;
+  refuse = 7;
   const failure = await open(() => Promise.resolve(1), ["assets/other.js"]).then(() => "", String);
   assert(failure.includes("Failed to fetch dynamically imported module: /assets/other.js"));
-  assertEquals(reads, 4);
+  assertEquals([reads, pauses.slice(3)], [7, [1000, 2000, 4000, 8000, 8000, 8000]]);
   assertEquals(await open(() => Promise.resolve(2), ["assets/other.js"]), 2);
 });
 

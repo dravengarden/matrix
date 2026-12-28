@@ -2725,7 +2725,7 @@ const cases: Readonly<
     // at that moment goes nowhere. Only text that was there can get lost.
     for (const end = Date.now() + 12_000; (await read(page, phone)) !== "still typing"; await pause(300)) {
       assert(Date.now() < end, "nothing can be typed");
-      if ((await read(page, phone)) === "") await type(page, phone, "still typing");
+      if (!(await read(page, phone))?.includes("still typing")) await type(page, phone, "still typing");
     }
     let loads = 0;
     page.on("domcontentloaded", () => loads++);
