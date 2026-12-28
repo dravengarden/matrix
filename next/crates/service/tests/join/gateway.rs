@@ -710,6 +710,10 @@ async fn session_tier_is_owner_selected_and_saved_with_child() -> Result<()> {
     host.stop().await?;
     let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
     db.read_with(|tx|{
+        let policy:String=tx.query_row("SELECT policy FROM service_session_tools WHERE session=?",[child],|r|r.get(0))?;
+        let row:Value=serde_json::from_str(&policy)?;
+        assert_eq!(row["session"],child);
+        assert_eq!(row["rules"],json!({"targets":["codex"],"codex_preset":"astra-6-3-medium"}));
         for (k,v) in [("model","gpt-6.3-astra"),("reasoning_effort","medium")]{
             let value:String=tx.query_row("SELECT desired FROM service_options WHERE session=? AND name=? AND desired=initial",(child,k),|r|r.get(0))?;
             assert_eq!(value,json!(v).to_string());

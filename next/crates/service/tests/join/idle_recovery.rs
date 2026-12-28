@@ -773,3 +773,6 @@ async fn checkpoint_is_not_downgraded_before_the_worker_offers_it() -> Result<()
     assert!(api(&host, &changed).await.is_err());
     host.stop().await
 }
+
+#[path = "checkpoint_probes.rs"]
+mod checkpoint_probes;

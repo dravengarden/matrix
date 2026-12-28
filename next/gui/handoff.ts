@@ -11,6 +11,7 @@ export async function handoff(call:Call,session:string,path:string,req:Request):
     const q=decodeHandoff(fields);
     if(q instanceof Refusal) return undefined;
     const reply=await call("/v1/handoff",{method:"POST",signal:req.signal,headers:{"content-type":"application/json"},body:JSON.stringify(q)});
+    if(reply.status>=500) throw new Error("Unconfirmed hand-over");
     if(!reply.ok) return undefined;
     const v=decodeHandoffView(await reply.json());
     return v instanceof Refusal?undefined:v;
@@ -42,7 +43,8 @@ export async function handoff(call:Call,session:string,path:string,req:Request):
     const target=forkTarget({...other,project:cwd},true);
     return target?send({session,action:"stage",revision,sources,machine:machine_id,target}):undefined;
   };
-  const v=await edit();
+  const v=await edit().catch(()=>null);
+  if(v===null)return new Response("Hand-over unconfirmed. Check the session before trying again.",{status:503});
   if(!v)return unavailable();
   const delivery=v.operation && v.destination ? {
     operation:v.operation,session_id:v.destination,state:"accepted",source_trashed:false,

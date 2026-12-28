@@ -142,6 +142,39 @@ async fn scenario(case: &str) -> Result<()> {
             assert_eq!(peer.commands().len(), 2);
             return Ok(());
         }
+        if case == "google-wrap-late" {
+            // The turn ends before the hint is sent, then the front prompt runs.
+            feed(event(
+                2,
+                json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"EndTurn"}),
+            ));
+            service.step("n-a", 4).await?;
+            service.step("n-a", 4).await?;
+            service.follow("n-a", "w", 4).await?;
+            service.recover(5).await?;
+            let next = send().await?;
+            assert_eq!(peer.commands()[2]["command"], "prompt");
+            assert_eq!(peer.commands()[2]["content"][0]["text"], "next");
+            feed(started(3, &next.attempt_id));
+            let proof = link.lookup(&next.attempt_id).await;
+            service.record_result(&next, &proof)?;
+            service.step("n-a", 6).await?;
+            service.step("n-a", 6).await?;
+            service.follow("n-a", "w", 6).await?;
+            service.recover(7).await?;
+            assert!(service.reserve("n-a")?.is_none());
+            // an old target for the new turn is refused and stores no prompt
+            let old = json!({"tag":"prompt","session":"n-a","operation":"front2","front":true,"wrap":target,"text":"x"});
+            let r = post(&service, old).await?;
+            println!("RV old wrap target {r:?}");
+            assert!(!r.0.is_success());
+            let same = json!({"tag":"prompt","session":"n-a","operation":"front","front":true,"wrap":target,"text":"next"});
+            call(&service, same).await?;
+            assert!(service.reserve("n-a")?.is_none());
+            assert_eq!(peer.commands().len(), 3);
+            println!("RV wrap late ok; rollback {:?}", calls::refusal(&path)?);
+            return Ok(());
+        }
         let _hint = send().await?;
         assert_eq!(
             peer.commands()[2],
@@ -360,4 +393,10 @@ async fn steer_kill_after_write() -> Result<()> {
         assert!(service.reserve("n-a")?.is_none());
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn rv_wrap_late() -> Result<()> {
+    scenario("google-wrap-late").await
 }
