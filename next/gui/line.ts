@@ -959,6 +959,7 @@ export class Matrix {
         if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
         return;
       }
+      case "edit_draft":
       case "add_draft":
         // The page keeps a text of unknown delivery with its reason. It is no draft.
         if (this.#actions.drafts && message["kept_reason"] === undefined)
@@ -1091,15 +1092,20 @@ export class Matrix {
         outcome: "rejected",
         message: reason,
       });
+    const editing = message["type"] === "edit_draft";
+    const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    if (editing && (!source || !array(message["content"])))
+      return reject("Check the draft and its attachments before editing.");
     const text = message["text"];
     const parts = await prepare(message["content"] ?? [], text).catch(() => undefined);
-    if (parts === undefined)
+    if (parts === undefined || (parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
     for (const part of parts)
       if (!(await this.#service.upload(session, part)))
         return reject("Attachment upload not confirmed. The draft was not saved.");
     const answer = await this.#service.command({
       tag: "save_draft",
+      ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
       operation,
       session,
       text,
@@ -1228,7 +1234,7 @@ export class Matrix {
     if (!sent() && pending() !== undefined && !hasParts)
       return reject("Missing attachments. Nothing sent.");
     const parts = await prepare(content ?? [], message["text"]).catch(() => undefined);
-    if (parts === undefined)
+    if (parts === undefined || (parts.length && !this.#actions.uploads))
       return reject("Check attachments and the 256 KiB text limit. Nothing sent.");
     const refs = parts.map((p) => p.part);
     if (!sent()) {
