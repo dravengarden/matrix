@@ -36,6 +36,7 @@ rustPlatform.buildRustPackage {
   };
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
+  # The file program is tested against real repositories.
   nativeCheckInputs = serviceTools ++ [ procps gitMinimal ];
   # The Cargo setup hook sets this after the initial build environment.
   preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG";
