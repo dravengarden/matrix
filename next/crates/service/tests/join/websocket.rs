@@ -896,6 +896,8 @@ async fn floor_kind_holds_unclaimed_start_and_explains_why() -> Result<()> {
     Ok(())
 }
 
+#[path = "automations.rs"]
+mod automations;
 #[path = "projects.rs"]
 mod projects;
 

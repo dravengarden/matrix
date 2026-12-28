@@ -1401,3 +1401,18 @@ async fn browser_inventory_is_private_scoped_and_expires() {
         1
     );
 }
+
+#[tokio::test]
+async fn recent_browser_requires_this_owner_origin_and_current_approval() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    let h = Ask::default().session(&token).origin(ORIGIN).headers();
+    assert!(w.signin.recent_browser(&h, OWNER));
+    assert!(!w.signin.recent_browser(&h, "different"));
+    assert!(
+        !w.signin
+            .recent_browser(&Ask::default().session(&token).headers(), OWNER)
+    );
+    w.pass(301);
+    assert!(!w.signin.recent_browser(&h, OWNER));
+}

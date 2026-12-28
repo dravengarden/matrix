@@ -20,6 +20,7 @@ type SettingsOffer =
   | "settings_machines"
   | "settings_providers"
   | "settings_usage"
+  | "settings_automations"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -124,7 +125,7 @@ export const SERVICE_RULES = {
   "settings.machines": { scope: "page", offer: "settings_machines" },
   "settings.usage": { scope: "page", offer: "settings_usage" },
   "settings.integration": page,
-  "settings.automations": page,
+  "settings.automations": { scope: "page", offer: "settings_automations" },
   "settings.observability": page,
   "settings.upgrades": page,
   "settings.experiments": page,

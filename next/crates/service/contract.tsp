@@ -264,7 +264,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { update?: UpdatePlan; login_scope?: Id; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { automation?: Detail; update?: UpdatePlan; login_scope?: Id; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
@@ -336,3 +336,13 @@ alias VisibilityIds = List<Id, 100>;
 model VisibilityRead { session: Id; call_ids: VisibilityIds; }
 model PersonDismiss { session: Id; operation: Id; call_ids: VisibilityIds; dismissed: CallFlag; }
 model VisibilityResult { call_ids: VisibilityIds; }
+
+// A fixed-rate interval of zero is manual. A zero window skips missed slots.
+model AutomationPlan { title: Detail; account: Id; machine: Id; project: Id; text: PromptText; every_ms: Count; window_ms: Count; }
+enum AutomationAction { list, show, stage, challenge, challenge_reject, approve, reject, pause, resume, run, seen }
+model AutomationCommand { action: AutomationAction; id?: Id; operation?: Id; expected?: Count; plan?: AutomationPlan; run?: Id; token?: Id; before?: Count; }
+model AutomationInfo { id: Id; title: Detail; revision: Count; state: Id; due?: Count; }
+model AutomationRun { session: Id; title: Detail; revision: Count; created: Count; due?: Count; state: Id; seen?: Count; position: Count; }
+alias AutomationRows = List<AutomationInfo, 64>;
+alias AutomationRuns = List<AutomationRun, 32>;
+model AutomationResult { rows: AutomationRows; runs: AutomationRuns; plan?: AutomationPlan; token?: Id; digest?: UploadDigest; fresh: CallFlag; }

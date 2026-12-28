@@ -1,3 +1,4 @@
+import { automationRequest } from "./automations.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -256,6 +257,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (path === "/api/automations" || path.startsWith("/api/automations/") || path === "/api/cards/query") {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const translated = await automationRequest(req.clone(), path, choice, call);
+    if (translated) return translated;
+  }
   const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
@@ -441,6 +447,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  // Run addresses contain a new session ID. Only this local handler may
+  // consume them, and only in the shell with no legacy server.
+  if (!migrating && !url.search && /^\/api\/automations\/[\w-]+\/runs\/n-[\w-]+(?:\/(?:seen|continue))?$/.test(url.pathname))
+    return old(req);
   const allowLinks = !migrating && linksOffered(choice);
   if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
@@ -838,7 +848,18 @@ if (!migrating) {
     const ended = new URLSearchParams(location.search).has("sign-in");
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
-    openMain(main, integrity);
+    // The existing dialog reads the offer once, on its very first render.
+    // Only an automation link waits for the signed-in offer before rendering.
+    if (new URLSearchParams(location.search).has("automation")) {
+      void opening.then(async () => {
+        if (state !== "ready") return;
+        const res = await network("/v1/projects", {cache:"no-store",redirect:"error",signal:AbortSignal.timeout(ANSWER_MS)});
+        if (!res.ok || state !== "ready") return;
+        const offers:unknown = await res.json();
+        offerRead(offers);
+        Object.assign(globalThis, {matrixOffers: settingsOffers(offers)});
+      }).catch(() => undefined).then(() => openMain(main, integrity));
+    } else openMain(main, integrity);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;

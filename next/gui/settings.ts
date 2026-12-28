@@ -18,6 +18,7 @@ const SETTINGS_KEYS = [
   "settings_machines",
   "settings_providers",
   "settings_usage",
+  "settings_automations",
 ] as const;
 
 export function settingsOffers(raw: unknown): Record<string, boolean> {

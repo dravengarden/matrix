@@ -325,6 +325,14 @@ impl Joined {
             };
             ensure!(person, "person required");
         }
+        let by = if matches!(action, Action::Start | Action::Prompt(_))
+            && reg.creation.starts_with("auto-")
+            && self.automation_input(session, item.as_deref().unwrap_or(&turn.input_id))?
+        {
+            account_authority::By::Program
+        } else {
+            by
+        };
         Ok(Checked {
             by,
             reference: AttemptRef {
@@ -751,6 +759,9 @@ impl Joined {
                 link.flush_reports()
                     .map_err(|_| anyhow::anyhow!("account reports pending"))?;
                 self.wake_queues().await?;
+                if self.offers.automations {
+                    self.automation_tick().await?;
+                }
                 if self.offers.schedule_draft {
                     self.fire_due().await?;
                 }

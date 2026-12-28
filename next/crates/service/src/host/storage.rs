@@ -513,6 +513,9 @@ fn choices(
     if cfg.draft_library {
         list["draft_library"] = json!(true);
     }
+    if cfg.settings_automations && cfg.access_modes {
+        list["settings_automations"] = json!(true);
+    }
     if cfg.drafts {
         list["drafts"] = json!(true);
         if cfg.schedule_draft {
@@ -761,6 +764,11 @@ pub(super) fn connect(
                         a.provider_generation_digest.clone(),
                     )
                 });
+        }
+        if cfg.settings_automations && cfg.access_modes && provider == "codex" {
+            service.automation_account = account
+                .as_ref()
+                .map(|a| (cfg.signin.owner.clone(), a.uuid().to_owned()));
         }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
