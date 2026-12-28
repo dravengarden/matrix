@@ -15,6 +15,7 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "settings_sign_out_all"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -130,7 +131,7 @@ export const SERVICE_RULES = {
   "settings.experiments": page,
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
-  "account.signOutAll": page,
+  "account.signOutAll": { scope: "page", offer: "settings_sign_out_all" },
   "settings.maintenance": page,
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,

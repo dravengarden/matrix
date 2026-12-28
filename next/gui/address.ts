@@ -55,3 +55,23 @@ export const status = (person: Json | undefined): Json => ({
   ...(person === undefined ? {} : { me: person, session }),
   product_capabilities: ["cards_query_v1", "agent_placement_v1"],
 });
+
+import { record } from "../crates/service/contract.generated.ts";
+
+/** A wide logout can never fall through to the single-browser path. */
+export async function endEverywhere(call: Call, request: Request, enabled: boolean): Promise<Response | undefined> {
+  const body: unknown = request.body === null ? {} : await request.json().catch(() => null);
+  if (!record(body) || (body["provider_logout"] ?? false) !== false)
+    return new Response("Invalid sign-out request.", { status: 400 });
+  if (body["scope"] === undefined || body["scope"] === "current") return undefined;
+  if (body["scope"] !== "all" || !enabled)
+    return new Response("Cannot sign out all sessions.", { status: 403 });
+  const reply = await call("/auth/sign-out-all", {
+    method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => undefined);
+  if (reply?.status === 204) return reply;
+  if (reply?.status === 428)
+    return new Response("Sign in again with Cardea before signing out all sessions.", { status: 428 });
+  return new Response("Sign-out of all sessions could not be confirmed.", { status: 503 });
+}
