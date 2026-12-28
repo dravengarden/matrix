@@ -87,6 +87,9 @@ fn policy(
 ) -> Result<SessionPolicy> {
     let session = &q.session;
     let reg = Joined::registration_in(tx, session)?.context("session unavailable")?;
+    if q.change.is_some() {
+        shelved::open(tx, session)?;
+    }
     ensure!(
         reg.owner == Principal::Person(owner.into())
             && matches!(reg.provider.as_str(), "codex" | "antigravity")
@@ -161,7 +164,7 @@ impl Joined {
                       headers: axum::http::HeaderMap,
                       Json(q): Json<ToolRead>| async move {
                     let Caller::Person { subject } = w else {
-                        return Err(Code::FORBIDDEN);
+                        return Err(shelved::Refused::from(Code::FORBIDDEN));
                     };
                     let data = tokio::task::spawn_blocking(move || {
                         ensure!(!root.db.needs_review(), "review required");
@@ -180,7 +183,7 @@ impl Joined {
                     })
                     .await
                     .map_err(|_| Code::SERVICE_UNAVAILABLE)?
-                    .map_err(|_| Code::CONFLICT)?;
+                    .map_err(shelved::conflict)?;
                     Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
                 },
             ),

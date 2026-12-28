@@ -11,13 +11,20 @@ function visible(selector: string): HTMLElement | undefined {
  * A pinned editor or a different pane cannot redirect a send. */
 export function screen(): string | undefined {
   const phone = visible(mobile);
-  const id = (phone ?? visible(desktop))?.dataset["renameKey"];
-  if (id === undefined || id === "") return;
-  if (phone !== undefined) {
-    if (visible("[data-workspace-session]")?.dataset["workspaceSession"] !== id) return;
-  } else if (visible("[data-cockpit-prompt-session]")?.dataset["cockpitPromptSession"] !== id ||
-    visible("[data-desktop-prompt-session]")?.dataset["desktopPromptSession"] !== id) return;
-  return visible(`[data-transcript-session="${CSS.escape(id)}"]`) !== undefined ? id : undefined;
+  const title = (phone ?? visible(desktop))?.dataset["renameKey"];
+  if (!title) return;
+  const id = phone ? visible("[data-workspace-session]")?.dataset["workspaceSession"]
+    : visible("[data-cockpit-prompt-session]")?.dataset["cockpitPromptSession"];
+  if (!id || (!phone && visible("[data-desktop-prompt-session]")?.dataset["desktopPromptSession"] !== id)) return;
+  const transcript = visible(`[data-transcript-session="${CSS.escape(id)}"]`);
+  if (!transcript) return;
+  if (title === id) return id;
+  if (phone) return;
+  // A fork opens inside its source tab. Require the selected child title
+  // in the very pane displaying this transcript, even for identically named forks.
+  const pane = transcript.closest("[data-desktop-stage-pane]");
+  const tab = pane?.querySelector(`[data-inline-agent-tab="session:${CSS.escape(id)}"][aria-selected="true"]`);
+  return tab?.getClientRects().length ? id : undefined;
 }
 
 // Only the installed shell sees elements. The adapter supplies a live
@@ -28,7 +35,7 @@ export function watchPrompt(
   select: () => void,
   author: (session: string, text: string) => void,
 ): void {
-  const relevant = [reader, mobile, desktop, send, "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
+  const relevant = [reader, mobile, desktop, send, "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
   const touches = (node: Node) => node instanceof Element &&
     (node.matches(relevant) || node.querySelector(relevant) !== null);
   // Do not measure layout for streaming text or unrelated UI changes.
@@ -36,7 +43,7 @@ export function watchPrompt(
     if (changes.some(item => item.type === "attributes" ||
         [...item.addedNodes, ...item.removedNodes].some(touches))) change();
   }).observe(document.body, { subtree: true, childList: true, attributes: true,
-    attributeFilter: ["data-rename-key", "data-transcript-session", "aria-selected",
+    attributeFilter: ["data-inline-agent-tab", "data-rename-key", "data-transcript-session", "aria-selected",
       "data-desktop-prompt-session", "data-cockpit-prompt-session", "data-workspace-session"] });
   window.addEventListener("resize", change);
   window.addEventListener("pageshow", change);

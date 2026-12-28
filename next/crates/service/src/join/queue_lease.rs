@@ -37,10 +37,8 @@ fn update(tx: &Transaction<'_>, q: &QueueLease, person: &str, now: u64) -> Resul
     let until = now.saturating_add(TTL);
     match q.action {
         LeaseAction::Acquire => {
-            ensure!(
-                !id.starts_with("notice:") && manage::trashed(tx, s)?.is_none(),
-                CHANGED
-            );
+            shelved::open(tx, s)?;
+            ensure!(!id.starts_with("notice:"), CHANGED);
             // The cursor and the projected row must both still name this item.
             let available = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM service_ops o
@@ -78,6 +76,7 @@ impl Joined {
             bail!("person required")
         };
         let at = if q.action == LeaseAction::Acquire {
+            self.db.read_with(|tx| shelved::open(tx, s))?;
             let (rev, state) = self.latest(s)?;
             ensure!(
                 state["cursor"]["queue"]
@@ -121,7 +120,7 @@ impl Joined {
                         .await
                         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
                         .map(|()| StatusCode::NO_CONTENT)
-                        .map_err(|_| StatusCode::CONFLICT)
+                        .map_err(shelved::conflict)
                 },
             ),
         )

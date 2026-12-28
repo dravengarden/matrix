@@ -180,6 +180,9 @@ impl Joined {
                 )?,
                 "operation conflict"
             );
+            if !shelved::stays(kind) {
+                shelved::open(tx, session)?;
+            }
             tx.execute(
                 "INSERT INTO service_reviews VALUES(?,?,?,?)",
                 (session, operation, kind, by),
@@ -369,6 +372,7 @@ impl Joined {
                 "not accepted: confirm the installed release"
             );
             self.check_rest(tx, s, cursor)?;
+            shelved::open(tx, s)?;
             ensure!(!resting(tx, s)?, "not accepted: session unavailable");
             let epoch = machine::view(tx, s)?
                 .filter(|v| !v.exited && v.binding.worker.is_some() && v.ready.is_some())

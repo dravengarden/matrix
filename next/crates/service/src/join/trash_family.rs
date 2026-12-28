@@ -35,14 +35,29 @@ impl Joined {
         since: u64,
     ) -> Result<()> {
         let root = purge::version(tx, parent)?.context("missing move")?;
+        // The original sidebar folds unfiled forks under their source. An
+        // explicit placement elsewhere or Detach starts a separate subtree.
+        let reg = Self::registration_in(tx, parent)?.context("missing parent")?;
+        let folder: String = tx.query_row(
+            "SELECT coalesce((SELECT folder FROM service_places WHERE session=?1),
+                             (SELECT id FROM service_folders WHERE project=?2),'')",
+            (parent, reg.project().unwrap_or(&reg.provider)),
+            |row| row.get(0),
+        )?;
         let mut query = tx.prepare(
             "WITH RECURSIVE tree(id) AS (
-          SELECT ?1 UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id
-          WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=a.child))
-          SELECT id FROM tree ORDER BY id",
+              SELECT ?1
+              UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id
+                WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=a.child)
+              UNION SELECT f.session FROM service_forks f JOIN tree t ON f.source=t.id
+                WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=f.session)
+                  AND NOT EXISTS(SELECT 1 FROM service_detached WHERE session=f.session)
+                  AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=f.session AND folder<>?2)
+                  AND NOT EXISTS(SELECT 1 FROM agent_calls WHERE child=f.session)
+            ) SELECT id FROM tree ORDER BY id",
         )?;
         let group = query
-            .query_map([parent], |r| r.get(0))?
+            .query_map((parent, folder), |r| r.get(0))?
             .collect::<rusqlite::Result<Vec<String>>>()?;
         ensure!(group.len() <= 1000, "not accepted: too many child sessions");
         for child in group {

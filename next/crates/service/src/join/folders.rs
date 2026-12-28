@@ -239,10 +239,7 @@ fn apply(tx: &Transaction<'_>, ask: &FolderAsk, service: &Joined, caller: &Calle
         FolderChange::FolderFile(q) => {
             exists(tx, q.folder.as_ref())?;
             for session in &q.sessions {
-                ensure!(
-                    manage::trashed(tx, session)?.is_none(),
-                    "not accepted: restore the session first"
-                );
+                shelved::open(tx, session)?;
                 ensure!(
                     tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM service_sessions WHERE session=?)",

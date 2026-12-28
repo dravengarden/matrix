@@ -133,6 +133,7 @@ impl Joined {
         link: &machine_link::Link<impl machine_link::Ledger>,
     ) -> Result<()> {
         let s = &q.session;
+        self.db.read_with(|tx| shelved::open(tx, s))?;
         self.check_side(s)?;
         ensure!(
             !q.question.trim().is_empty() && q.question.chars().count() <= 2048,
@@ -151,6 +152,7 @@ impl Joined {
             "proposal":{"state":"{}","log":[],"messages":[],"timers":[],"answer":{"tag":"accepted"},"effects":[{"effect_id":effect,"kind":"aside","class":"never_repeat","payload":input}]}}),
         )?;
         let outcome=self.db.clone().command_with(turn,&a::Input::Message(a::Message{tag:a::MessageTag::Message,payload:input}),|tx|{
+            shelved::open(tx,s)?;
             let v=machine::view(tx,s)?.context("no worker")?;
             ensure!(v.binding.worker.as_ref()==Some(&q.worker)&&!manage::resting(tx,s)?,"worker changed");
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM side_questions WHERE session=? AND (created>? OR (worker=? AND state='unknown')))",(s,now.saturating_sub(10000),&q.worker),|r|r.get::<_,bool>(0))?,"wait before asking again");

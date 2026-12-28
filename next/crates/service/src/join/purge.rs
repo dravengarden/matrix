@@ -649,17 +649,16 @@ type Seen = (String, u64, Value);
 /// How the Trash was looked at before. Only a wait that this service saw counts.
 #[derive(Default)]
 pub(super) struct Looks {
-    /// Both clocks, and the last number that was given out before.
-    last: Option<(u64, u64, u64)>,
-    /// What was due at the last look, with its number.
-    due: Due,
+    /// Both clocks, and all that was in the Trash before they were read.
+    last: Option<(u64, u64, Plan)>,
+    /// What was due at the last look.
+    due: Plan,
 }
 pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
 
 /// A checked plan: each session with the number of its move to the Trash, and
 /// what a person saw of its content.
-type Plan = BTreeMap<String, (u64, Option<u64>)>;
-type Due = BTreeMap<String, u64>;
+type Plan = BTreeMap<String, (u64, u64)>;
 #[derive(Default)]
 struct Outcome {
     gone: Vec<String>,
@@ -924,7 +923,7 @@ impl Joined {
                     keep(&mut kept, s, "it is no longer in Trash as it was shown")?;
                     continue;
                 }
-                if saw != content::version(tx, s)? && who.is_some() {
+                if content::version(tx, s)? != Some(saw) {
                     keep(&mut kept, s, "something in it changed since it was shown")?;
                     continue;
                 }
@@ -1215,7 +1214,7 @@ impl Joined {
                 let mut plan = Plan::new();
                 for item in &q.sessions {
                     ensure!(
-                        plan.insert(item.session.to_string(), (item.version, Some(item.content)))
+                        plan.insert(item.session.to_string(), (item.version, item.content))
                             .is_none(),
                         "not accepted: a session is named twice"
                     );
@@ -1310,24 +1309,19 @@ impl Joined {
 
     /// Counts the time since the last look and deletes what waited long enough.
     /// `steady` never jumps, unlike the clock of the day. Where both disagree
-    /// nothing counts, and what is due must be due at two looks after that.
+    /// nothing counts, and what is due must be due at two looks after that. A
+    /// write to a session begins its time again, see `content`.
     pub(crate) fn expire_trash(&self, steady: impl Fn() -> u64) -> Result<Vec<String>> {
         if !self.offers.empty_trash || self.db.needs_review() {
             return Ok(vec![]);
         }
-        // Before the clocks are read: a later move is not in Trash yet.
-        let last = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT coalesce(max(last),0) FROM service_trash_count",
-                [],
-                |r| r.get(0),
-            )?)
-        })?;
+        // Before the clocks are read: what comes later waited for nothing yet.
+        let held = self.db.read_with(|tx| lying(tx, 0))?;
         let steady = steady();
         let day = (self.now)();
         let before = {
             let mut looks = self.observed.lock().expect("looks at the Trash");
-            let last = looks.last.replace((steady, day, last));
+            let last = looks.last.replace((steady, day, held));
             let due = std::mem::take(&mut looks.due);
             last.map(|last| (last, due))
         };
@@ -1340,19 +1334,20 @@ impl Joined {
             return Ok(vec![]);
         }
         let due = self.db.write_with(|tx| {
-            tx.execute(
-                "UPDATE service_trash_moves SET waited=waited+? WHERE version<=?",
-                (passed.min(STEP_MS), there),
-            )?;
-            let wait = retention(tx)?.days * DAY_MS;
-            Ok(tx
-                .prepare("SELECT session,version FROM service_trash_moves WHERE waited>=? ORDER BY session")?
-                .query_map([wait], |r| Ok((r.get(0)?, r.get(1)?)))?
-                .collect::<rusqlite::Result<Due>>()?)
+            // One that was written to since the last look began again with that.
+            for (s, seen) in lying(tx, 0)? {
+                if there.get(&s) == Some(&seen) {
+                    tx.execute(
+                        "UPDATE service_trash_moves SET waited=waited+? WHERE session=?",
+                        (passed.min(STEP_MS), &s),
+                    )?;
+                }
+            }
+            lying(tx, retention(tx)?.days * DAY_MS)
         })?;
         self.observed.lock().expect("looks at the Trash").due = due.clone();
         let mut both = due;
-        both.retain(|s, version| before.get(s) == Some(version));
+        both.retain(|s, seen| before.get(s) == Some(seen));
         let mut done: BTreeSet<String> = BTreeSet::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
         for s in both.keys() {
@@ -1364,7 +1359,7 @@ impl Joined {
             seen.extend(circle.iter().cloned());
             let plan: Option<Plan> = circle
                 .into_iter()
-                .map(|s| both.get(&s).map(|version| (s, (*version, None))))
+                .map(|s| both.get(&s).map(|seen| (s, *seen)))
                 .collect();
             let Some(plan) = plan else { continue };
             match self.erase_all(None, &plan, &[], None) {
@@ -1489,7 +1484,23 @@ impl Joined {
     }
 }
 
-/// How long the service saw it in the Trash.
+/// What waited at least so long: the number of its move, and of what it holds.
+/// One whose number nobody can say is not there, so it never becomes due.
+fn lying(tx: &Transaction<'_>, wait: u64) -> Result<Plan> {
+    let rows = tx
+        .prepare("SELECT session,version FROM service_trash_moves WHERE waited>=?")?
+        .query_map([wait], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
+    let mut all = Plan::new();
+    for (s, version) in rows {
+        if let Some(content) = content::version(tx, &s)? {
+            all.insert(s, (version, content));
+        }
+    }
+    Ok(all)
+}
+
+/// How long the service saw it in the Trash, with nothing written to it.
 fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
     Ok(tx
         .query_row(
@@ -1693,6 +1704,23 @@ pub(crate) mod tests {
         pub(crate) fn run(&self, sql: &str) -> Result<()> {
             self.joined.db.write_with(|tx| Ok(tx.execute_batch(sql)?))
         }
+        pub(crate) fn service(&self) -> &Joined {
+            &self.joined
+        }
+        pub(crate) fn with(
+            mut self,
+            change: impl FnOnce(Joined) -> Result<Joined>,
+        ) -> Result<Self> {
+            self.joined = change(self.joined)?;
+            Ok(self)
+        }
+        /// Out of the Trash, with nothing else changed.
+        pub(crate) fn lift(&self, s: &str) -> Result<()> {
+            self.joined.db.write_with(|tx| {
+                tx.execute("DELETE FROM service_trash WHERE session=?", [s])?;
+                back(tx, s)
+            })
+        }
         fn call(&self, caller: &str, child: &str, notice: &str) -> Result<()> {
             self.run(&format!(
                 "INSERT INTO agent_calls VALUES('{caller}-{child}','{caller}','{child}','d',NULL,NULL,'task',
@@ -1871,6 +1899,52 @@ pub(crate) mod tests {
         assert_eq!(expired, ["loose"]);
         assert_eq!(shelf.left()?, ["filed"]);
         assert_eq!(shelf.count("service_folder_trash_items")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn trash_follows_visible_forks_but_not_separate_rows() -> Result<()> {
+        let mut shelf = Shelf::new()?;
+        shelf.joined.offers.trash_children = true;
+        let who = Principal::Person("owner".into());
+        let restore = |s: &str, operation: &str| {
+            let q = serde_json::from_value(
+                json!({"tag":"restore_shown","session":s,"operation":operation}),
+            )?;
+            shelf.joined.restore_shown(&who, &q)
+        };
+        for s in ["source", "copy", "deep", "apart", "filed", "older"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+            if s != "older" {
+                restore(s, "initial")?;
+            }
+            if s != "source" {
+                let parent = if s == "deep" { "copy" } else { "source" };
+                shelf.run(&format!("INSERT INTO service_forks VALUES('{s}','{parent}',x'00','thread',NULL,'tree',1)"))?;
+            }
+        }
+        shelf.run(
+            "INSERT INTO service_detached VALUES('apart');
+                   INSERT INTO service_places VALUES('filed','elsewhere')",
+        )?;
+        let q = serde_json::from_value(
+            json!({"tag":"trash","session":"source","operation":"away","children":true}),
+        )?;
+        shelf.joined.trash(&who, &q)?;
+        shelf.joined.db.read_with(|tx| {
+            let root = version(tx, "source")?.context("missing source")?;
+            for child in ["copy", "deep"] {
+                assert_eq!(trash_family::root(tx, child)?, Some(root));
+            }
+            for other in ["apart", "filed"] {
+                assert!(version(tx, other)?.is_none());
+            }
+            assert!(trash_family::root(tx, "older")?.is_none());
+            Ok(())
+        })?;
+        restore("source", "undo")?;
+        assert_eq!(shelf.count("service_trash")?, 1);
+        assert_eq!(shelf.count("service_trash_children")?, 0);
         Ok(())
     }
 
@@ -2055,11 +2129,7 @@ pub(crate) mod tests {
             // What is due does not go without the one that still waits.
             let part = shelf.joined.db.read_with(|tx| {
                 let mut part = Plan::new();
-                for s in ["child", "grandchild", "parent"] {
-                    if waited(tx, s)? >= Some(30 * DAY_MS) {
-                        part.insert(s.to_owned(), (version(tx, s)?.context("in Trash")?, None));
-                    }
-                }
+                part.extend(lying(tx, 30 * DAY_MS)?);
                 Ok(part)
             })?;
             assert_eq!(part.len(), 2);
@@ -2150,7 +2220,7 @@ pub(crate) mod tests {
         assert!(shelf.jump(day, 60_000)?.is_empty());
         assert!(shelf.look()?.is_empty());
         // A longer time chosen meanwhile counts, also for what was due.
-        let shown = Plan::from([("a".to_owned(), (1, None))]);
+        let shown = shelf.joined.db.read_with(|tx| lying(tx, 0))?;
         shelf.ask(&json!({"tag":"keep_for","operation":"k","revision":0,"days":31}))?;
         assert!(shelf.joined.erase_all(None, &shown, &[], None)?.is_err());
         assert!(shelf.look()?.is_empty());
@@ -2194,6 +2264,72 @@ pub(crate) mod tests {
         assert_eq!(ms("late")?, Some(0));
         shelf.look()?;
         assert_eq!(ms("late")?, Some(60_000));
+        Ok(())
+    }
+
+    #[test]
+    fn a_write_begins_the_waiting_time_again() -> Result<()> {
+        type Write<'a> = &'a dyn Fn(&Shelf) -> Result<()>;
+        let title = "UPDATE service_activity SET title=title||'x' WHERE session='a'";
+        let writes: [Write<'_>; 3] = [
+            &|shelf| shelf.run("INSERT INTO service_drafts VALUES('a','late',1,x'01')"),
+            &|shelf| shelf.run(title),
+            // The journal writes this one itself.
+            &|shelf| {
+                let input = serde_json::from_value(json!({"tag":"message","payload":"more"}))?;
+                shelf.db().accept("steer:a", "two", &input).map(|_| ())
+            },
+        ];
+        for (n, write) in writes.into_iter().enumerate() {
+            for looks in 0..3 {
+                let shelf = Shelf::new()?;
+                for s in ["a", "b"] {
+                    shelf.add(s, &json!([]), &json!([]))?;
+                }
+                shelf.run("INSERT INTO service_activity(session,created,changed,title) VALUES('a',0,0,'one')")?;
+                let ms = |s: &'static str| shelf.joined.db.read_with(move |tx| waited(tx, s));
+                shelf.look()?;
+                shelf.look()?;
+                assert_eq!(ms("a")?, Some(60_000));
+                for s in ["a", "b"] {
+                    shelf.waited(s, 30)?;
+                }
+                // Before it is due, and at any moment while it is.
+                for _ in 0..looks.min(1) {
+                    assert!(shelf.look()?.is_empty());
+                }
+                let due = shelf.joined.db.read_with(|tx| lying(tx, 0))?;
+                write(&shelf)?;
+                assert_eq!(
+                    (ms("a")?, ms("b")?.is_some_and(|ms| ms >= 30 * DAY_MS)),
+                    (Some(0), true)
+                );
+                // Also when it came between the look and the deletion.
+                let plan: Plan = due.into_iter().filter(|(s, _)| s == "a").collect();
+                assert!(shelf.joined.erase_all(None, &plan, &[], None)?.is_err());
+                let mut gone = Vec::new();
+                for _ in 0..3 {
+                    gone.extend(shelf.look()?);
+                }
+                assert_eq!(gone, ["b"], "{n}");
+                // Its time counts from the first look after the write, and shows.
+                assert_eq!(ms("a")?, Some(2 * 60_000), "{n}");
+                shelf.waited("a", 30)?;
+                if looks == 2 {
+                    // The number alone holds it as well.
+                    let seen = shelf.joined.db.read_with(|tx| lying(tx, 0))?;
+                    let old = seen
+                        .into_iter()
+                        .map(|(s, (v, c))| (s, (v, c - 1)))
+                        .collect();
+                    assert!(shelf.joined.erase_all(None, &old, &[], None)?.is_err());
+                }
+                if n != 2 {
+                    shelf.look()?;
+                    assert_eq!(shelf.look()?, ["a"], "{n}");
+                }
+            }
+        }
         Ok(())
     }
 
@@ -2583,12 +2719,14 @@ pub(crate) mod tests {
         let shelf = Shelf::new()?;
         for s in ["a", "child", "lifted"] {
             shelf.add(s, &json!([]), &json!([]))?;
-            shelf.waited(s, 365)?;
         }
         shelf.call("a", "child", "dropped")?;
         shelf.run(
             "INSERT INTO service_folder_trash_items VALUES('child','one','f',0,0),('lifted','two','g',0,1);",
         )?;
+        for s in ["a", "child", "lifted"] {
+            shelf.waited(s, 365)?;
+        }
         let error = shelf.erase(&["a", "child"]).unwrap_err().to_string();
         assert!(error.contains("with its folder"), "{error}");
         let mut gone = Vec::new();

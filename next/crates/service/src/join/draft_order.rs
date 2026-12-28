@@ -24,6 +24,7 @@ impl Joined {
         );
         self.db.write_with(|tx| {
             // Both membership and order are compared inside the same write.
+            shelved::open(tx, s)?;
             ensure!(
                 !manage::resting(tx, s)? && drafts::changes(tx, s)? == q.expected,
                 "changed"
@@ -65,13 +66,13 @@ impl Joined {
             post(
                 move |Extension(who): Extension<Caller>, Json(q): Json<DraftOrder>| async move {
                     if !matches!(who, Caller::Person { .. }) {
-                        return Err(StatusCode::FORBIDDEN);
+                        return Err(StatusCode::FORBIDDEN.into());
                     }
                     tokio::task::spawn_blocking(move || service.reorder_drafts(who, q))
                         .await
                         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
                         .map(Json)
-                        .map_err(|_| StatusCode::CONFLICT)
+                        .map_err(shelved::conflict)
                 },
             ),
         )

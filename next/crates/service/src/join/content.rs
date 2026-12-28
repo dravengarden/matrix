@@ -3,6 +3,8 @@
 //! rows are found by the same table as in `purge`, so none has to remember it.
 //! The number lives in this connection. After a restart it is another one, and
 //! what a page was shown before that is no longer good for a deletion.
+//! The same write begins the waiting time in the Trash again, in one commit
+//! with it, so no restart and no sweep can come between the two.
 use super::purge::{QUIET, Rule, TABLES};
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
@@ -49,6 +51,7 @@ fn owners(table: &str) -> Option<String> {
 }
 
 fn watch(tables: &[ledger::Table]) -> String {
+    let waits = tables.iter().any(|t| t.name == "service_trash_moves");
     let mut sql = "CREATE TEMP TABLE IF NOT EXISTS service_content(session TEXT PRIMARY KEY,version INTEGER NOT NULL);".to_owned();
     if !tables.iter().any(|t| t.name == "service_sessions") {
         return sql;
@@ -66,9 +69,16 @@ fn watch(tables: &[ledger::Table]) -> String {
         let name = &table.name;
         let Some(owners) = owners(name) else { continue };
         let raise = |row: &str| {
+            let owners = owners.replace("row.", &format!("{row}."));
+            let again = if waits {
+                format!(
+                    "UPDATE service_trash_moves SET waited=0 WHERE waited>0 AND session IN ({owners});"
+                )
+            } else {
+                String::new()
+            };
             format!(
-                "UPDATE service_content SET version=version+1 WHERE session IN ({});",
-                owners.replace("row.", &format!("{row}."))
+                "UPDATE service_content SET version=version+1 WHERE session IN ({owners});{again}"
             )
         };
         let (new, old) = (raise("new"), raise("old"));
@@ -353,11 +363,27 @@ mod tests {
         db.write_with(|tx| Ok(tx.execute_batch("INSERT INTO service_sessions VALUES('a',x'')")?))?;
         let before = read(&db)?;
         assert!(before.is_some());
+        let waited = |db: &Journal| {
+            db.read_with(|tx| {
+                Ok(
+                    tx.query_row("SELECT waited FROM service_trash_moves", [], |r| {
+                        r.get::<_, u64>(0)
+                    })?,
+                )
+            })
+        };
+        db.write_with(|tx| Ok(tx.execute_batch("INSERT INTO service_trash VALUES('a',1); INSERT INTO service_trash_moves VALUES('a',1,1,NULL,0); UPDATE service_trash_moves SET waited=7")?))?;
         drop(db);
         let db = Journal::open(&path, &witness)?;
         assert_eq!(read(&db)?, None);
         Joined::install_events(&db)?;
         assert!(read(&db)?.is_some_and(|now| Some(now) != before));
+        // Its waiting time goes on, until something is written to it.
+        assert_eq!(waited(&db)?, 7);
+        db.write_with(|tx| {
+            Ok(tx.execute_batch("INSERT INTO service_drafts VALUES('a','late',1,x'01')")?)
+        })?;
+        assert_eq!(waited(&db)?, 0);
         // Nothing of this is in the file, where an older release would find it.
         assert!(
             db.read_with(|tx| Ok(tx

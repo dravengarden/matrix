@@ -5710,6 +5710,8 @@ impl TryFrom<String> for ForkTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ForkTarget {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent: Option<AgentRef>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub before: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub provider: Option<Id>,
@@ -5732,6 +5734,8 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            agent: Option<AgentRef>,
+            #[serde(default, deserialize_with = "present")]
             before: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             provider: Option<Id>,
@@ -5749,6 +5753,7 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
             effort: Option<Detail>,
         }
         let wire: Wire = object(d)?;
+
         for value in wire.before.as_slice() {
             if !(0..=9007199254740991).contains(value) {
                 return Err(serde::de::Error::custom(format!(
@@ -5820,6 +5825,7 @@ impl<'de> serde::Deserialize<'de> for ForkTarget {
             }
         }
         Ok(Self {
+            agent: wire.agent,
             before: wire.before,
             provider: wire.provider,
             account: wire.account,

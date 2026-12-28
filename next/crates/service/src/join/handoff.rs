@@ -208,6 +208,7 @@ impl Joined {
             self.handoff_member(s, t, q.machine.as_deref())?;
         }
         self.db.write_with(|tx|{
+            shelved::open(tx,s)?;
             ensure!(linked::available(tx,owner,s)?,"session unavailable");
             let mut v=read(tx,s)?;
             remember(tx,s,&v)?;
@@ -220,9 +221,18 @@ impl Joined {
             ensure!(q.revision==Some(v.revision) && (v.destination.is_none() || v.resumed),"stale revision");
             let sources=q.sources.clone().context("missing sources")?;
             ensure!(q.target.is_some() || sources.is_empty(),"cannot drop sources");
-            if q.target.is_some(){
+            if let Some(target) = &q.target {
+                if let Some(agent) = &target.agent {
+                    ensure!(self.agent_profiles, "agent unavailable");
+                    profiles::selected(tx, owner, target.account.as_deref().context("missing account")?,
+                        target.provider.as_deref().context("missing provider")?, agent)?;
+                }
                 Self::check_revision(tx,s,revision)?;
-                reader.check_rest(tx,s,&state["cursor"])?;
+                // Staging records intent only. Stop and turn completion remain available.
+                // store_fork still requires rest and an empty queue at actual delivery.
+                if state["cursor"]["phase"] != "running" {
+                    reader.check_rest(tx,s,&state["cursor"])?;
+                }
                 ensure!(state["cursor"]["queue"]==json!([]) && source.project().is_some(),"session busy");
                 ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_links WHERE session=? AND carrier IS NULL)",[s],|r|r.get::<_,bool>(0))?,"linked context pending");
                 for (i,id) in sources.iter().enumerate(){
@@ -341,13 +351,13 @@ impl Joined {
                     let service = root.clone();
                     async move {
                         let Caller::Person { subject } = w else {
-                            return Err(StatusCode::FORBIDDEN);
+                            return Err(shelved::Refused::from(StatusCode::FORBIDDEN));
                         };
                         let owner = Principal::Person(subject);
                         let mut v = service
                             .handoff(owner.clone(), q)
                             .await
-                            .map_err(|_| StatusCode::CONFLICT)?;
+                            .map_err(shelved::conflict)?;
                         v.available = service
                             .db
                             .read_with(|tx| {

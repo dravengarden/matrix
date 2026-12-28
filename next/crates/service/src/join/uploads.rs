@@ -50,7 +50,7 @@ async fn put(
     Path(id): Path<String>,
     headers: HeaderMap,
     body: Bytes,
-) -> Result<Json<UploadReceipt>, StatusCode> {
+) -> Result<Json<UploadReceipt>, shelved::Refused> {
     let bytes = body.len() as u64;
     tokio::task::spawn_blocking(move || {
         let _slot = slot;
@@ -62,11 +62,14 @@ async fn put(
             .ok_or(StatusCode::UNSUPPORTED_MEDIA_TYPE)?
             .to_owned();
         if body.is_empty() || digest(&body) != id {
-            return Err(StatusCode::UNPROCESSABLE_ENTITY);
+            return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
         }
         service
             .db
             .write_with(|tx| {
+                if let Some(scope) = &scope {
+                    scope.open(tx)?;
+                }
                 tx.execute(
                     "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
                     (&id, &media, body.as_ref()),
@@ -78,7 +81,7 @@ async fn put(
                 }
                 Ok(())
             })
-            .map_err(|_| StatusCode::CONFLICT)?;
+            .map_err(shelved::conflict)?;
         Ok(Json(UploadReceipt {
             digest: id,
             bytes,

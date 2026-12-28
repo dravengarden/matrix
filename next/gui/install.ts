@@ -1,3 +1,4 @@
+import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
@@ -44,6 +45,7 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
+import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -560,7 +562,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
   if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
     const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
-    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req);
+    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req,choice);
   }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
@@ -638,7 +640,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return options ? Response.json(options) : no("Check the target agent and project.", 409);
       }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
-        const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
+        if (!record(choice) || choice["fork"] !== true) return no(LATER, 409);
+        const body: unknown = await req.json().catch(() => undefined);
+        if (choice["fork_target"] !== true && (parts[4] === "duplicate" ||
+            (record(body) && [body["config"], body["overrides"]].some(v => record(v) && Object.keys(v).length > 0))))
+          return no(LATER, 409);
+        const copied = await matrix.fork(session, body, parts[4] === "duplicate");
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
@@ -1036,7 +1043,11 @@ if (!migrating) {
     targetScreen?.start();
     // Before the page reads them.
     earlier.start();
+    const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
+    phoneEdit(() => enabled("queue_control"));
+    if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
+    watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;
