@@ -3414,7 +3414,38 @@ const cases: Readonly<
   async updateNearlyFull(context, url, phone) {
     await fullDevice(context, url, phone, 8192);
   },
-  // Two tabs: the text moved by one is written over by the other.
+  // Two tabs show the text that was moved. Sent from one, it is over in both.
+  async updateSent(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("drafts");
+    await type(page, phone, "sent once");
+    await until("the stored text", () => page.evaluate(() => (localStorage.getItem("matrix:joined-draft:n-second") ?? "").includes("sent once")));
+    renew();
+    await updateButton(page).waitFor();
+    await updateButton(page).click();
+    await until("the new page", () => runs(page, newest));
+    await until("the moved text", async () => (await read(page, phone)) === "sent once");
+    const other = await context.newPage();
+    await other.goto(url + "?session=n-second");
+    await until("the moved text", async () => (await read(other, phone)) === "sent once");
+    assert(await runs(other, newest));
+    await other.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    await send(other, phone, 5000);
+    await until("prompt", () => prompts().length === 1);
+    // Longer than a tab waits before it tries to save a text again.
+    await pause(8000);
+    for (const tab of [other, page]) {
+      await tab.reload();
+      await editorOf(tab, phone).waitFor();
+      await pause(3000);
+      assert(!(await read(tab, phone))?.includes("sent once"), "the text returned");
+    }
+    assert.deepEqual(draftTexts("n-second"), [], "no draft of a sent text");
+    assert.equal(await page.evaluate(() => localStorage.getItem("matrix:joined-draft:n-second")), null);
+    assert.deepEqual(prompts().map((row) => row["text"]), ["sent once"]);
+  },
+  // Two tabs: a person writes over the moved text in the other one. The newer text
+  // stays, and the moved one does not return.
   async updateTabs(context, url, phone) {
     const page = await old(context, url, phone);
     offers.add("drafts");
@@ -3429,11 +3460,12 @@ const cases: Readonly<
     }
     await until("the moved text", async () => (await read(other, phone)) === "in between");
     await page.evaluate(() => localStorage.setItem("matrix:composer-draft:n-second", JSON.stringify({ text: "newer", attachments: [] })));
-    await other.getByText(/Earlier unsent text saved as a draft/).first().waitFor();
-    assert.deepEqual(draftTexts("n-second"), ["in between"]);
-    if (results) await other.screenshot({ path: join(results, "earlier-text.png") });
+    await pause(8000);
     await other.reload();
     await until("the newer text", async () => (await read(other, phone)) === "newer");
+    await pause(3000);
+    assert.deepEqual(draftTexts("n-second"), []);
+    assert.equal(await other.evaluate(() => localStorage.getItem("matrix:joined-draft:n-second")), null);
     assert.deepEqual(prompts(), []);
   },
   // The stored old page asks for a part that is gone, and recovers by itself.

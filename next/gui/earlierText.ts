@@ -49,9 +49,22 @@ const keysOf = (storage: Store): string[] =>
 const present = (storage: Store, session: string): string | null =>
   storage.getItem(TODAY + session) ?? storage.getItem(FORMER + session);
 
-/** Runs before the page reads its texts. Returns what it moved, by session. */
-export function carryDrafts(storage: Store): Map<string, string> {
-  const moved = new Map<string, string>();
+/** Where nothing can be removed, an empty text says that this one is settled. */
+function drop(storage: Store, key: string): void {
+  try {
+    storage.removeItem(key);
+  } catch {
+    try {
+      storage.setItem(key, '{"text":""}');
+    } catch {
+      // The next start finds the same text in both places.
+    }
+  }
+}
+
+/** Runs before the page reads its texts. A text that reached the editor belongs
+ *  to the person: what any tab does with it later never brings the old one back. */
+export function carryDrafts(storage: Store): void {
   for (const key of keysOf(storage)) {
     const session = key.slice(EARLIER.length);
     const raw = storage.getItem(key);
@@ -59,15 +72,14 @@ export function carryDrafts(storage: Store): Map<string, string> {
     if (raw === null || row === undefined) continue;
     const there = present(storage, session);
     if (empty(row) || there === raw) {
-      storage.removeItem(key);
+      drop(storage, key);
       continue;
     }
     if (isHeld(raw)) continue;
     if (there === null) {
       try {
         storage.setItem(TODAY + session, raw);
-        storage.removeItem(key);
-        moved.set(session, raw);
+        drop(storage, key);
         continue;
       } catch {
         // A full device keeps the text where it is.
@@ -75,52 +87,6 @@ export function carryDrafts(storage: Store): Map<string, string> {
     }
     hold(storage, key);
   }
-  return moved;
-}
-
-/** Another tab wrote where a text was moved to. Its text stays, and the moved
- *  one returns to its own place, unless this tab replaced it before. */
-export function overwritten(
-  storage: Store,
-  moved: Map<string, string>,
-  event: Pick<StorageEvent, "key" | "oldValue" | "newValue">,
-): boolean {
-  if (!event.key?.startsWith(TODAY)) return false;
-  const session = event.key.slice(TODAY.length);
-  const raw = moved.get(session);
-  if (raw === undefined || event.newValue === raw) return false;
-  moved.delete(session);
-  if (event.oldValue !== raw && event.oldValue !== null) return false;
-  // Both tabs wrote at the same moment, and the older text came last.
-  if (event.newValue !== null && storage.getItem(event.key) === raw)
-    storage.setItem(event.key, event.newValue);
-  if (storage.getItem(EARLIER + session) === null) storage.setItem(EARLIER + session, raw);
-  hold(storage, EARLIER + session);
-  return true;
-}
-
-/** Another tab moved a text while this page was open. This page has not read it
- *  and may write over it. Follows that text, then finds out and brings it back. */
-export function follow(
-  storage: Store,
-  others: Map<string, string>,
-  { key, oldValue, newValue }: Pick<StorageEvent, "key" | "oldValue" | "newValue">,
-): void {
-  if (key?.startsWith(TODAY)) others.delete(key.slice(TODAY.length));
-  if (!key?.startsWith(EARLIER) || newValue !== null || oldValue === null) return;
-  const session = key.slice(EARLIER.length);
-  if (storage.getItem(TODAY + session) === oldValue) others.set(session, oldValue);
-}
-export function replaced(storage: Store, others: Map<string, string>): boolean {
-  let found = false;
-  for (const [session, raw] of others) {
-    if (storage.getItem(TODAY + session) === raw) continue;
-    if (storage.getItem(EARLIER + session) === null) storage.setItem(EARLIER + session, raw);
-    hold(storage, EARLIER + session);
-    others.delete(session);
-    found = true;
-  }
-  return found;
 }
 
 const PICTURE = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)/g;
@@ -134,7 +100,11 @@ function textOf(session: string, raw: string | null): Text[] {
   return [{ session, raw, text: content.length > 0 ? text : text.replace(PICTURE, ""), content }];
 }
 export const earlierTexts = (storage: Store): Text[] =>
-  keysOf(storage).flatMap((key) => textOf(key.slice(EARLIER.length), storage.getItem(key)));
+  keysOf(storage).flatMap((key) => {
+    const session = key.slice(EARLIER.length);
+    // The same text in the editor is a move that has not ended.
+    return textOf(session, storage.getItem(key)).filter(({ raw }) => present(storage, session) !== raw);
+  });
 
 /** The same text always asks for the same draft, from every tab and start. */
 export async function operationOf({ session, raw }: Text): Promise<string> {
@@ -155,12 +125,8 @@ const RETRY_MS = 5000;
 export class EarlierText {
   /** Sessions this person has, with their titles. No other text is touched. */
   readonly #titles = new Map<string, string>();
-  /** Texts kept only by this tab, because no storage was left for them. */
-  readonly #unsaved = new Map<string, string>();
-  readonly #others = new Map<string, string>();
   readonly #told = new Set<string>();
   readonly #page: Page;
-  #moved = new Map<string, string>();
   #running = false;
   readonly #started = Date.now();
   constructor(page: Page) {
@@ -169,35 +135,10 @@ export class EarlierText {
 
   start(): void {
     try {
-      this.#moved = carryDrafts(localStorage);
+      carryDrafts(localStorage);
     } catch {
-      return; // No storage at all.
+      // No storage at all.
     }
-    globalThis.addEventListener("storage", (event) => {
-      const session = event.key?.startsWith(TODAY) ? event.key.slice(TODAY.length) : undefined;
-      const raw = session === undefined ? undefined : this.#moved.get(session);
-      try {
-        follow(localStorage, this.#others, event);
-        if (!overwritten(localStorage, this.#moved, event)) return;
-      } catch {
-        if (session !== undefined && raw !== undefined) this.#unsaved.set(session, raw);
-      }
-      this.#save();
-    });
-    for (const type of ["visibilitychange", "pagehide", "focusout"])
-      globalThis.addEventListener(type, () => this.#check());
-    setInterval(() => this.#check(), 2000);
-  }
-
-  #check(): void {
-    if (this.#others.size === 0) return;
-    try {
-      if (!replaced(localStorage, this.#others)) return;
-    } catch {
-      for (const [session, raw] of this.#others) this.#unsaved.set(session, raw);
-      this.#others.clear();
-    }
-    this.#save();
   }
 
   take({ type, sessions }: Json): void {
@@ -210,7 +151,6 @@ export class EarlierText {
 
   signedOut(): void {
     this.#titles.clear();
-    this.#unsaved.clear();
   }
 
   #save(): void {
@@ -228,8 +168,7 @@ export class EarlierText {
   /** Whether a text of this person is still without a draft. */
   async #saveAll(): Promise<boolean> {
     let left = false;
-    const own = [...this.#unsaved].flatMap(([session, raw]) => textOf(session, raw));
-    for (const row of [...own, ...earlierTexts(localStorage)]) {
+    for (const row of earlierTexts(localStorage)) {
       const title = this.#titles.get(row.session);
       if (title === undefined) continue;
       const operation = await operationOf(row);
@@ -239,19 +178,15 @@ export class EarlierText {
       if (stored === undefined && Date.now() - this.#started < 2 * RETRY_MS) continue;
       const where = title === "" ? "" : " in “" + title + "”";
       if (stored === true) {
-        if (own.includes(row)) this.#unsaved.delete(row.session);
         // Only the text that was saved. An older tab may have written since.
-        else if (localStorage.getItem(EARLIER + row.session) === row.raw)
-          localStorage.removeItem(EARLIER + row.session);
+        if (localStorage.getItem(EARLIER + row.session) === row.raw) drop(localStorage, EARLIER + row.session);
         this.#page.tell("Earlier unsent text saved as a draft" + where + ".");
       } else if (!this.#told.has(operation)) {
         this.#told.add(operation);
-        const full = present(localStorage, row.session) === null || own.includes(row);
+        const full = present(localStorage, row.session) === null;
         this.#page.tell(
           (full ? "Storage on this device was full. " : "") +
-            (own.includes(row)
-              ? "Keep this page open: earlier unsent text" + where + " is not saved yet."
-              : "Earlier unsent text" + where + " stays on this device until it can be saved as a draft."),
+            "Earlier unsent text" + where + " stays on this device until it can be saved as a draft.",
         );
       }
     }
