@@ -497,9 +497,23 @@ const translates = (): boolean => record(choice) && choice["settings_translation
 const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&
   choice["folders"] === true && choice["trash"] === true;
 
+// WebKit cancels the watch between beforeunload and pagehide. The page
+// responds to that disconnect by checking for a new bundle. Let navigation
+// finish first. If the user cancels it, the same request can still proceed.
+let leaving: Promise<void> | undefined;
+globalThis.addEventListener("beforeunload", () => {
+  leaving ??= new Promise<void>((resolve) => {
+    setTimeout(() => {
+      leaving = undefined;
+      resolve();
+    }, 1000);
+  });
+});
 let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
+  if (leaving && url.origin === location.origin && url.pathname === "/" &&
+      url.searchParams.has("cowboy-bundle-probe")) await leaving;
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
