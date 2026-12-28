@@ -376,6 +376,7 @@ const answers = {
     },
   },
   "/api/auth/me": who,
+  "/api/auth/devices": { devices: [] },
   "/api/auth/sessions": {
     sessions: [{
       id: "fixture-browser", current: true, client_kind: "browser", principal_class: "human",

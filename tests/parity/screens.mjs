@@ -76,6 +76,18 @@ async function capture(browser, phone, theme, i, screen) {
       })));
     }
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
+    if (phone && name === "settings-account") {
+      // Both recordings have zero CLI clients. Only the new browser grant
+      // panel precedes the original Sign out card.
+      const cards = page.locator("[data-mobile-account-sections]:visible > *");
+      await cards.getByText("Sign out", { exact: true }).waitFor();
+      if (i) {
+        await cards.first().getByText("Signed-in browsers", { exact: true }).waitFor();
+        await cards.first().getByText("Continue to Cardea", { exact: true }).waitFor();
+      }
+      if ((await cards.count()) !== (i ? 2 : 1)) throw Error("Unexpected Account section");
+      await cards.last().getByText("Sign out", { exact: true }).waitFor();
+    }
     const path = base.replace("-" + screen + "-", "-" + name + "-");
     const options = {
       animations: "disabled",
