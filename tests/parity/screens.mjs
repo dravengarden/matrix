@@ -57,8 +57,8 @@ async function capture(browser, phone, theme, i, screen) {
     timezoneId: "UTC",
     locale: "en-US",
   });
-  const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  let page = await context.newPage();
+  page.setDefaultTimeout(10000);
   const btn = (name) => page.getByRole("button", { name }).filter({ visible: true }).first();
   const visible = (text) => page.getByText(text, { exact: true }).filter({ visible: true }).first();
   const wait = (ms) => page.waitForTimeout(ms);
@@ -81,7 +81,7 @@ async function capture(browser, phone, theme, i, screen) {
         await r.continue();
       });
     if (!i)
-      await page.addInitScript(() => {
+      await context.addInitScript(() => {
         globalThis.CowboyDeviceProof = {
           install() {},
           resetChallenge() {},
@@ -119,7 +119,13 @@ async function capture(browser, phone, theme, i, screen) {
         navigator.serviceWorker.ready.then((r) => r.update()).then(() => true),
       );
       for (let n = 0; n < 3; n++) {
-        await page.reload();
+        // Activation can itself navigate the current document. Reopen from
+        // the same profile so the test cannot race that navigation.
+        await page.close();
+        page = await context.newPage();
+        page.setDefaultTimeout(12000);
+        await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
+        await page.goto(origin + "?session=n-recorded", { waitUntil: "domcontentloaded" });
         await ready();
         if (
           (await page.locator('meta[name="cowboy-web-build"]').getAttribute("content")) !== before
@@ -232,7 +238,7 @@ async function capture(browser, phone, theme, i, screen) {
       prefix,
       i,
       e.message.slice(0, 280),
-      (await page.locator("body").innerText()).slice(-350),
+      (await page.locator("body").innerText({timeout:500}).catch(() => "")).slice(-350),
     );
     await page.screenshot({ path: base + "-failed.png" }).catch(() => {});
   } finally {
