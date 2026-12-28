@@ -89,9 +89,12 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   return result;
 }
 
-export async function put(call: Call, { part, bytes, media }: Upload, session?: string): Promise<boolean> {
+export async function put(call: Call, { part, bytes, media }: Upload, session?: string, cache?: Attachments): Promise<boolean> {
   // The only repeat is the immutable PUT. Never advance on a missing receipt.
-  for (let n = 0; n < (session === undefined ? 2 : 1); n++) {
+  for (let n = 0; n < (session === undefined ? 2 : 3); n++) {
+    if (session !== undefined && n > 0)
+      await new Promise((resolve) => setTimeout(resolve, n === 1 ? 500 : 2500));
+    cache?.check();
     try {
       const reply = await call(path(part.digest), {
         ...init(),
@@ -160,6 +163,8 @@ export class Attachments {
   }
 }
 
+export class UnavailablePicture extends Error {}
+
 export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments): Promise<Json> {
   const local = cache?.read(session, part.digest);
   const reply = await call(path(part.digest), cache ? {
@@ -169,6 +174,9 @@ export async function restore(call: Call, part: T_UploadPart, session: string, c
       ...(local ? { "if-none-match": '"' + part.digest + '"' } : {}),
     },
   } : init());
+  cache?.check();
+  if (cache && [403, 404, 429].includes(reply.status))
+    throw new UnavailablePicture("Attachment unavailable");
   const same = local !== undefined && reply.status === 304;
   if (cache ? !same && reply.status !== 200 : !reply.ok)
     throw new Error("Attachment unavailable");

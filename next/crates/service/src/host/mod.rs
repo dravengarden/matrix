@@ -160,7 +160,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth, api)
+    let router = access::protect(auth.clone(), api)
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
@@ -170,7 +170,9 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         move |headers| hosts.accepts_host(headers),
     );
     Ok(if cfg.link.is_some() {
-        transfers::limit(app)
+        transfers::limit(app, move |req| {
+            auth.identify(req.method(), req.headers()).ok()
+        })
     } else {
         app
     })
@@ -205,10 +207,9 @@ fn requests(
                 65536
             };
             let (parts, body) = req.into_parts();
-            let bytes = match tokio::time::timeout(BODY, axum::body::to_bytes(body, max)).await {
-                Err(_) => return StatusCode::REQUEST_TIMEOUT.into_response(),
-                Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
-                Ok(Ok(data)) => data,
+            let bytes = match transfers::read(body, max, parts.extensions.get().copied()).await {
+                Ok(data) => data,
+                Err(status) => return status.into_response(),
             };
             // A slow upload has no effect yet. Once admitted, let a handler
             // finish its write even when the client stops reading.

@@ -12,7 +12,50 @@ use futures_util::StreamExt;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
-pub(super) fn limit(router: Router) -> Router {
+use signin::Who;
+use std::time::Duration;
+
+#[derive(Clone, Copy)]
+pub(super) struct Deadline(pub Duration);
+
+// Keep the total allowance for large, progressing uploads, but drop
+// stalled bodies promptly even when the client remains connected.
+pub(super) async fn read(
+    body: Body,
+    max: usize,
+    deadline: Option<Deadline>,
+) -> Result<axum::body::Bytes, StatusCode> {
+    let total = deadline.map_or(super::BODY, |d| d.0);
+    tokio::time::timeout(total, async {
+        if deadline.is_none() {
+            return axum::body::to_bytes(body, max)
+                .await
+                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        let mut stream = body.into_data_stream();
+        let mut data = Vec::new();
+        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(3), stream.next())
+            .await
+            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        {
+            let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+            if chunk.len() > max - data.len() {
+                return Err(StatusCode::PAYLOAD_TOO_LARGE);
+            }
+            data.extend_from_slice(&chunk);
+        }
+        Ok(data.into())
+    })
+    .await
+    .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+}
+
+pub(super) fn limit(
+    router: Router,
+    identify: impl Fn(&Request) -> Option<Who> + Clone + Send + Sync + 'static,
+) -> Router {
+    let unsigned = Arc::new(Semaphore::new(2));
+    let agents = Arc::new(Semaphore::new(4));
     let objects = Arc::new(Semaphore::new(8));
     let pages = Arc::new(Semaphore::new(8));
     let watches = Arc::new(Semaphore::new(32));
@@ -25,7 +68,16 @@ pub(super) fn limit(router: Router) -> Router {
             path if path.starts_with("/v1/uploads/") => Some(&objects),
             _ => None,
         }
-        .cloned();
+        .map(|person| {
+            // The ordinary guard checks again after buffering, including revocation.
+            let (pool, total) = match identify(&req) {
+                Some(Who::Person { .. }) => (person, super::BODY),
+                Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3)),
+                None => (&unsigned, Duration::from_secs(3)),
+            };
+            req.extensions_mut().insert(Deadline(total));
+            pool.clone()
+        });
         async move {
             let Some(pool) = pool else {
                 return next.run(req).await;
@@ -53,10 +105,15 @@ pub(super) fn limit(router: Router) -> Router {
 mod tests {
     use super::*;
     use tower::ServiceExt;
+    fn person(_: &Request) -> Option<Who> {
+        Some(Who::Person {
+            subject: "user".into(),
+        })
+    }
 
     #[tokio::test]
     async fn independent_limits_are_held_until_the_body_drops() {
-        let app = limit(Router::new().fallback(|| async { "body" }));
+        let app = limit(Router::new().fallback(|| async { "body" }), person);
         for (path, count) in [
             ("/v1/uploads/a", 8),
             ("/v1/transcript", 8),
@@ -84,7 +141,7 @@ mod tests {
 
     #[tokio::test]
     async fn no_compression_or_shared_storage_even_when_requested() {
-        let app = limit(Router::new().fallback(|| async { "external text" }));
+        let app = limit(Router::new().fallback(|| async { "external text" }), person);
         for path in ["/v1/uploads/a", "/v1/transcript", "/v1/watch", crate::PATH] {
             let req = Request::builder()
                 .uri(path)
@@ -98,6 +155,73 @@ mod tests {
                 r.headers()[header::CACHE_CONTROL],
                 "private, no-store, no-transform"
             );
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn partial_bodies_expire_and_leave_person_routes_available() {
+        let router =
+            super::super::requests(Router::new().fallback(|| async { "ok" }), true, |_| true);
+        let app = limit(router, |req| {
+            match req.headers()["role"].to_str().unwrap() {
+                "person" => person(req),
+                "agent" => Some(Who::AgentSession {
+                    session: "n-agent".into(),
+                }),
+                _ => None,
+            }
+        });
+        let call = |role: &str, path: &str, body: Body| {
+            app.clone().oneshot(
+                Request::builder()
+                    .uri(path)
+                    .method("POST")
+                    .header("role", role)
+                    .body(body)
+                    .unwrap(),
+            )
+        };
+        let mut pending = vec![];
+        for (role, count) in [("unsigned", 2), ("agent", 4)] {
+            for _ in 0..count {
+                let partial = futures_util::stream::once(async { Ok::<_, std::io::Error>("x") })
+                    .chain(futures_util::stream::pending());
+                pending.push(tokio::spawn(call(
+                    role,
+                    crate::PATH,
+                    Body::from_stream(partial),
+                )));
+            }
+            tokio::task::yield_now().await;
+            assert_eq!(
+                call(role, crate::PATH, Body::empty())
+                    .await
+                    .unwrap()
+                    .status(),
+                429
+            );
+        }
+        for tag in ["stop", "list", "prompt", "history"] {
+            let body = Body::from(format!(r#"{{"tag":"{tag}"}}"#));
+            assert_eq!(
+                call("person", crate::PATH, body).await.unwrap().status(),
+                200
+            );
+        }
+        for path in ["/v1/transcript", "/v1/watch", "/v1/uploads/a"] {
+            assert_eq!(
+                call("person", path, Body::empty()).await.unwrap().status(),
+                200
+            );
+        }
+        tokio::time::advance(std::time::Duration::from_secs(4)).await;
+        for job in pending {
+            let response = tokio::time::timeout(std::time::Duration::from_millis(10), job)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            assert_eq!(response.status(), 408);
         }
     }
 }

@@ -423,6 +423,7 @@ function buildCockpitCommands(
 function reviewSwitcherCommand(live: Live, host: React.MutableRefObject<CommandHostState>): DesktopCommand {
   return {
     id: "workspace.reviewSwitcher",
+    fallback: true,
     title: "Switch spec or pinned document",
     group: "Review",
     sequence: desktopLeaderSequence("F"),

@@ -11,11 +11,11 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `auth/ProductRecentAuthSheet.tsx` | Use the issuer for renewed sign-in. |
 | `auth/authTypes.ts` | Accept the service sign-in route and avoid inventing account metadata. |
 | `auth/nativeOidcFlow.ts` | Keep the service sign-in in its current browser. |
-| `auth/probeLater.ts` | Resume delayed authentication probes and identify the active sign-in boundary. |
-| `auth/sessionProtection.test.ts` | Check issuer deadlines, callback handling and address cleanup. |
+| `auth/probeLater.ts` | Resume delayed authentication probes and consume sign-in errors once. |
+| `auth/sessionProtection.test.ts` | Check issuer deadlines, callback cleanup and worker handoff. |
 | `auth/sessionProtection.ts` | Only show confirmed sign-in deadlines for Cardea. |
-| `auth/signInAnswer.ts` | Consume sign-in errors once and remove them from the address. |
-| `authNavigation.test.ts` | Test service worker sign-in handoff. |
+| `desktop/tiling/useCockpitCommands.ts` | Use the review switcher fallback to prevent Alt+K F crashes in Plan and Artifacts. |
+| `storeTimeline.ts` | Preserve raw sequence positions to deduplicate overlapping replies on reconnect. |
 | `authNavigation.ts` | Coordinate sign-in navigation with the controlling worker. |
 | `bootSnapshot.ts` | Preserve readable content during the first load. |
 | `bundleRecovery.ts` | Recover a failed application bundle. |
@@ -23,9 +23,9 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `crashRecovery.ts` | Recover the last usable shell on a failed load. |
 | `localStorageInventory.txt` | Register the startup and crash recovery messages and the tab restored by the adapter. |
 | `main.tsx` | Register the worker after a deferred start and detect stalled surface imports. |
-| `moduleRecovery.test.ts` | Check shell recovery after deferred imports. |
+| `moduleRecovery.test.ts` | Check shell recovery after stalled and deferred imports. |
 | `readingParts.test.ts` | Check Markdown readiness before replacing readable content. |
 | `readingParts.ts` | Load the Markdown renderer separately from the first screen. |
 | `serviceWorkerShell.test.ts` | Test worker cache and recovery messages. |
-| `surfaceLoad.test.ts` | Test recovery of stalled surface imports. |
+| `streamFold.test.ts` | Check exact text after two overlapping reconnects. |
 | `surfaceLoad.ts` | Detect a stalled application import after cached parts are available. |
