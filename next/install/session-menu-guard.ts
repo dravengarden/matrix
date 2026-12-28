@@ -1,3 +1,11 @@
+/** The original form omits its title from the POST and renames on success. */
+export function creationTitle(): string | undefined {
+  const fields = document.querySelectorAll<HTMLInputElement>(
+    '#create-variant-panel input[placeholder="Name this session"]',
+  );
+  return fields.length === 1 ? fields[0]?.value.trim() : undefined;
+}
+
 // Session menus are portals. Guard the legacy entries which have no
 // capability field. The original shortcut dispatcher also checks aria-disabled.
 export function watchSessionMenus(offers: () => Record<string, unknown> | undefined, reason: string): void {

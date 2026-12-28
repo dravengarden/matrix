@@ -562,6 +562,7 @@ async fn invoke_as(
                 "project required"
             );
             let req = Request::Create(Create {
+                title: None,
                 sources: None,
                 agent: None,
                 tag: CreateTag::Create,

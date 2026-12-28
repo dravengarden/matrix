@@ -164,6 +164,7 @@ impl Joined {
             }
         }
         let create = Request::Create(Create {
+            title: None,
             sources: handoff
                 .as_ref()
                 .and_then(|h| h.sources.clone())

@@ -41,6 +41,7 @@ const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
+let createAnswer: PromiseWithResolvers<void> | undefined;
 let listGate: PromiseWithResolvers<void> | undefined;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
@@ -269,6 +270,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   }
   if (asked["tag"] === "create") {
     sessions.set(id, []);
+    if (typeof asked["title"] === "string") titles.set(id, asked["title"]);
+    await createAnswer?.promise;
     if (typeof asked["mode"] === "string") chosenModes.set(id, asked["mode"]);
   }
   if (asked["tag"] === "fork") {
@@ -1041,6 +1044,39 @@ async function commandOutcome(
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
 }
 
+async function reloadCreate(context: BrowserContext, url: string, phone: boolean, immediate: boolean) {
+  const page = await opened(context, url, phone, ["rename"]);
+  const form = await creation(page, phone);
+  const title = "Typed before reload";
+  await form.getByRole("textbox", { name: "Title", exact: true }).fill(title);
+  commands = [];
+  // Keep the response from reaching the form in both timings. Neither
+  // a separate rename nor an automatic resubmit can rescue the title.
+  const creates = () => commands.filter(row => row["tag"] === "create");
+  createAnswer = Promise.withResolvers<void>();
+  try {
+    await form.getByRole("button", { name: START }).click();
+    if (!immediate) await until("accepted", () => creates().length === 1);
+    await page.reload();
+  } finally {
+    createAnswer.resolve();
+    createAnswer = undefined;
+  }
+  await until("one creation", () => creates().length === 1 && sessions.has(String(creates()[0]?.["session"])));
+  const id = String(creates()[0]?.["session"]);
+  assert.equal(titles.get(id), title);
+  // The original page stays on the previous session if the Create
+  // response never arrives. Explicitly open the saved row before typing.
+  await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+  await rowOf(page, id).filter({ hasText: title }).click();
+  await destination(page, phone, id, title);
+  assert.deepEqual(prompts(), []);
+  await settle(page, phone, id, title);
+  assert.equal(creates().length, 1);
+  assert.equal(titles.get(id), title);
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
@@ -1694,6 +1730,8 @@ const cases: Readonly<
     const ids = created[0]?.["sources"];
     assert(Array.isArray(ids) && ids.length === 1 && sessions.has(ids[0]));
   },
+  createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
+  createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);

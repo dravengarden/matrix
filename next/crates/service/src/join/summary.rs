@@ -1,6 +1,19 @@
 //! Compact list facts. Keep original text and options in their native rows.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+
+// A later rename must not change the receipt for the original Create.
+pub(super) fn same_title(tx: &Transaction<'_>, session: &str, title: Option<&str>) -> Result<bool> {
+    let digest = tx
+        .query_row(
+            "SELECT digest FROM service_creation_titles WHERE session=?",
+            [session],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+    Ok(digest == title.map(|t| Sha256::digest(t).to_vec()))
+}
 
 fn title(input: &a::Input) -> String {
     let a::Input::Message(message) = input else {
@@ -25,23 +38,31 @@ pub(super) fn record(
     now: u64,
     input: Option<&Intake>,
 ) -> Result<()> {
-    let name = input
-        .map(|i| {
-            i.more.as_ref().map_or_else(
-                || title(&i.input),
-                |m| {
-                    m.text
-                        .trim()
-                        .lines()
-                        .next()
-                        .unwrap_or_default()
-                        .chars()
-                        .take(80)
-                        .collect()
-                },
-            )
-        })
-        .unwrap_or_default();
+    let name = if let Some(title) = input.and_then(|i| i.creation_title.as_ref()) {
+        tx.execute(
+            "INSERT INTO service_creation_titles VALUES(?,?)",
+            (session, Sha256::digest(title).to_vec()),
+        )?;
+        title.clone()
+    } else {
+        input
+            .map(|i| {
+                i.more.as_ref().map_or_else(
+                    || title(&i.input),
+                    |m| {
+                        m.text
+                            .trim()
+                            .lines()
+                            .next()
+                            .unwrap_or_default()
+                            .chars()
+                            .take(80)
+                            .collect()
+                    },
+                )
+            })
+            .unwrap_or_default()
+    };
     tx.execute(
         "INSERT INTO service_activity(session,created,changed,title) VALUES(?,?,?,?)
  ON CONFLICT(session) DO UPDATE SET changed=max(changed,excluded.changed),

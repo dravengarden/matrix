@@ -370,15 +370,17 @@ export function decodeLinkedSources(raw: unknown): T_LinkedSources | Refusal {
   return values;
 }
 
-export type T_Create = { readonly tag: T_CreateTag; readonly agent?: T_AgentRef; readonly sources?: T_LinkedSources; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_PromptText; readonly model?: T_Detail; readonly effort?: T_Detail; readonly mode?: T_Id };
+export type T_Create = { readonly tag: T_CreateTag; readonly title?: T_Title; readonly agent?: T_AgentRef; readonly sources?: T_LinkedSources; readonly operation: T_Id; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly first?: T_PromptText; readonly model?: T_Detail; readonly effort?: T_Detail; readonly mode?: T_Id };
 
 export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "agent", "sources", "operation", "session", "provider", "project", "first", "model", "effort", "mode"];
+  const keys: readonly string[] = ["tag", "title", "agent", "sources", "operation", "session", "provider", "project", "first", "model", "effort", "mode"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeCreateTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_title = Object.hasOwn(raw, "title") ? decodeTitle(raw["title"]) : undefined;
+  if (v_title instanceof Refusal) return v_title.at("title");
   const v_agent = Object.hasOwn(raw, "agent") ? decodeAgentRef(raw["agent"]) : undefined;
   if (v_agent instanceof Refusal) return v_agent.at("agent");
   const v_sources = Object.hasOwn(raw, "sources") ? decodeLinkedSources(raw["sources"]) : undefined;
@@ -402,7 +404,7 @@ export function decodeCreate(raw: unknown): T_Create | Refusal {
   if (v_effort instanceof Refusal) return v_effort.at("effort");
   const v_mode = Object.hasOwn(raw, "mode") ? decodeId(raw["mode"]) : undefined;
   if (v_mode instanceof Refusal) return v_mode.at("mode");
-  return { tag: v_tag, ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_sources === undefined ? {} : { sources: v_sources }), operation: v_operation, session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), ...(v_first === undefined ? {} : { first: v_first }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }), ...(v_mode === undefined ? {} : { mode: v_mode }) };
+  return { tag: v_tag, ...(v_title === undefined ? {} : { title: v_title }), ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_sources === undefined ? {} : { sources: v_sources }), operation: v_operation, session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), ...(v_first === undefined ? {} : { first: v_first }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }), ...(v_mode === undefined ? {} : { mode: v_mode }) };
 }
 
 export type T_PromptTag = "prompt";
@@ -777,18 +779,4 @@ export function decodeDraft(raw: unknown): T_Draft | Refusal {
   const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
   if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
   return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
-}
-
-export type T_DraftRows = readonly T_Draft[];
-
-export function decodeDraftRows(raw: unknown): T_DraftRows | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 32) return new Refusal("", "length <= 32", raw.length);
-  const values = new Array<T_Draft>();
-  for (const item of raw) {
-    const value = decodeDraft(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

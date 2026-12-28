@@ -22,6 +22,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
  PRIMARY KEY(session,position),UNIQUE(session,epoch,seq)) STRICT, WITHOUT ROWID;
  CREATE INDEX IF NOT EXISTS service_frame_kind ON service_frames(session,kind,position) WHERE kind IS NOT NULL;
  CREATE INDEX IF NOT EXISTS service_prompt_range ON service_begin(session,worker,position);
+ CREATE TABLE IF NOT EXISTS service_creation_titles(session TEXT PRIMARY KEY,digest BLOB NOT NULL) STRICT;
  CREATE TABLE IF NOT EXISTS service_activity(session TEXT PRIMARY KEY,created INTEGER NOT NULL,changed INTEGER NOT NULL,title TEXT NOT NULL) STRICT;
  -- Older releases have no GUI positions. Fill only unindexed tails on
  -- upgrade or return, preserving every position already handed out.

@@ -1,7 +1,28 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_LookupResult, decodeLookupResult, type T_Listing, decodeListing, type T_RecordPage, decodeRecordPage, type T_Problem, decodeProblem, newer, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_Id, decodeId, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, array, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_ErrorTag, decodeErrorTag, type T_Detail, decodeDetail, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_LookupResult, decodeLookupResult, type T_Listing, decodeListing, type T_RecordPage, decodeRecordPage, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_Id, decodeId, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, array, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
 
+
+export type T_Problem = { readonly tag: T_ErrorTag; readonly field: T_Detail; readonly rule: T_Detail; readonly value: T_Detail };
+
+export function decodeProblem(raw: unknown): T_Problem | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "field", "rule", "value"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeErrorTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "field")) return new Refusal("field", "required");
+  const v_field = decodeDetail(raw["field"]);
+  if (v_field instanceof Refusal) return v_field.at("field");
+  if (!Object.hasOwn(raw, "rule")) return new Refusal("rule", "required");
+  const v_rule = decodeDetail(raw["rule"]);
+  if (v_rule instanceof Refusal) return v_rule.at("rule");
+  if (!Object.hasOwn(raw, "value")) return new Refusal("value", "required");
+  const v_value = decodeDetail(raw["value"]);
+  if (v_value instanceof Refusal) return v_value.at("value");
+  return { tag: v_tag, field: v_field, rule: v_rule, value: v_value };
+}
 
 export type T_Response = T_SessionInfo | T_DraftPage | T_Stored | T_ReplyPage | T_Accepted | T_LookupResult | T_Listing | T_RecordPage | T_Problem;
 
@@ -764,29 +785,4 @@ export function decodeFolderSettings(raw: unknown): T_FolderSettings | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_Folder = { readonly trashed_ms?: T_Count; readonly trash_batch?: T_Id; readonly id: T_Id; readonly name: T_FolderName; readonly parent?: T_Id; readonly project?: T_FolderProject; readonly defaults?: T_FolderSettings };
-
-export function decodeFolder(raw: unknown): T_Folder | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["trashed_ms", "trash_batch", "id", "name", "parent", "project", "defaults"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_trashed_ms = Object.hasOwn(raw, "trashed_ms") ? decodeCount(raw["trashed_ms"]) : undefined;
-  if (v_trashed_ms instanceof Refusal) return v_trashed_ms.at("trashed_ms");
-  const v_trash_batch = Object.hasOwn(raw, "trash_batch") ? decodeId(raw["trash_batch"]) : undefined;
-  if (v_trash_batch instanceof Refusal) return v_trash_batch.at("trash_batch");
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  if (!Object.hasOwn(raw, "name")) return new Refusal("name", "required");
-  const v_name = decodeFolderName(raw["name"]);
-  if (v_name instanceof Refusal) return v_name.at("name");
-  const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
-  if (v_parent instanceof Refusal) return v_parent.at("parent");
-  const v_project = Object.hasOwn(raw, "project") ? decodeFolderProject(raw["project"]) : undefined;
-  if (v_project instanceof Refusal) return v_project.at("project");
-  const v_defaults = Object.hasOwn(raw, "defaults") ? decodeFolderSettings(raw["defaults"]) : undefined;
-  if (v_defaults instanceof Refusal) return v_defaults.at("defaults");
-  return { ...(v_trashed_ms === undefined ? {} : { trashed_ms: v_trashed_ms }), ...(v_trash_batch === undefined ? {} : { trash_batch: v_trash_batch }), id: v_id, name: v_name, ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_defaults === undefined ? {} : { defaults: v_defaults }) };
 }

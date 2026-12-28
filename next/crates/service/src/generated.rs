@@ -2154,6 +2154,8 @@ pub type Count = u64;
 pub struct Create {
     pub tag: CreateTag,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<Title>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent: Option<AgentRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub sources: Option<LinkedSources>,
@@ -2178,6 +2180,8 @@ impl<'de> serde::Deserialize<'de> for Create {
         struct Wire {
             tag: CreateTag,
             #[serde(default, deserialize_with = "present")]
+            title: Option<Title>,
+            #[serde(default, deserialize_with = "present")]
             agent: Option<AgentRef>,
             #[serde(default, deserialize_with = "present")]
             sources: Option<LinkedSources>,
@@ -2196,6 +2200,21 @@ impl<'de> serde::Deserialize<'de> for Create {
             mode: Option<Id>,
         }
         let wire: Wire = object(d)?;
+
+        for value in wire.title.as_slice() {
+            if value.chars().count() > 160 {
+                return Err(serde::de::Error::custom(format!(
+                    "Create.title: expected length <= 160, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "Create.title: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
 
         for value in wire.sources.as_slice() {
             if value.len() > 32 {
@@ -2316,6 +2335,7 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         Ok(Self {
             tag: wire.tag,
+            title: wire.title,
             agent: wire.agent,
             sources: wire.sources,
             operation: wire.operation,

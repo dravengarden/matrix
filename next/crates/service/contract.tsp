@@ -27,7 +27,7 @@ alias LinkedSources = List<Id, 32>;
 model LinkedSource { session: Id; before: Count; available: CallFlag; }
 alias SourceRows = List<LinkedSource, 32>;
 model LinkedView { sources: SourceRows; claimed: CallFlag; }
-model Create { tag: CreateTag; agent?: AgentRef; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
+model Create { tag: CreateTag; title?: Title; agent?: AgentRef; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model Editing { id: Id; token: Id; }

@@ -25,6 +25,8 @@ interface Ports {
   call: Call;
   /** No old side exists. An operation without an entry here was never sent. */
   alone?: boolean;
+  /** The original Create form sends its title as a separate rename after success. */
+  title?: string;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
   /** The session exists, but not confirmed in the folder it was made for. */
   unfiled?: () => void;
@@ -217,8 +219,10 @@ export class Creation {
     if (mode !== undefined && placement.modes?.some((m) => m.value === mode) !== true)
       return refuse("The access mode is unavailable for this account.");
     const session = "n-" + crypto.randomUUID();
+    const title = this.#ports.title;
     const request = decodeRequest({
       tag: "create",
+      ...(title && this.#ports.alone && record(offer) && offer["rename"] === true ? { title } : {}),
       session,
       operation,
       provider,
@@ -260,7 +264,9 @@ export class Creation {
     const account = entry["account"];
     if (typeof account !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(account)) return pending();
     const service = new Service((path, init) =>
-      this.#ports.call(read ? path : "/accounts/" + account + path, init),
+      this.#ports.call(read ? path : "/accounts/" + account + path,
+        !read && this.#ports.alone && typeof init.body === "string" && new Blob([init.body]).size <= 65536
+          ? { ...init, keepalive: true } : init),
     );
     const answer = await service.command(
       read ? { tag: "lookup", session, operation } : entry["request"],

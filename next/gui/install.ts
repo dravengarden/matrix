@@ -45,7 +45,7 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
-import { watchSessionMenus } from "../install/session-menu-guard.ts";
+import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -231,7 +231,7 @@ async function waitForList(signal: AbortSignal): Promise<void> {
 }
 async function readChoice(signal: AbortSignal): Promise<boolean> {
   await waitForList(signal);
-  // The line has just read them. A creation reads them again before it is sent.
+  // The line has just read them.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
   if (!reply.ok) return false;
@@ -484,7 +484,13 @@ async function create(req: Request): Promise<Response> {
 }
 
 async function write(req: Request, scope: Saved): Promise<Response> {
+  // Only the submitting tab's operation owns the title. A receipt read
+  // must never take text from another form.
+  const title = !migrating && main !== undefined && !req.headers.has("matrix-receipt-only") &&
+    sessionStorage.getItem(forTab()) === req.headers.get("idempotency-key")
+    ? creationTitle() : undefined;
   const writer = new Creation({
+    ...(title ? { title } : {}),
     read: (k) => scope.load(k),
     write: (k, v) => {
       scope.save(k, v);
@@ -496,7 +502,12 @@ async function write(req: Request, scope: Saved): Promise<Response> {
       active?.tell("The session was created, but its folder is not confirmed. Look at the list.");
     },
     side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
-    call,
+    // Use the open form's live choices. The service checks account,
+    // project and agent revision at acceptance. A second round trip
+    // here would lose Start on immediate reload.
+    call: (path, init) => title !== undefined && path === "/v1/projects" && choice !== undefined &&
+      state === "ready" && Date.now() < expires && active?.connected() !== undefined
+      ? Promise.resolve(Response.json(choice)) : call(path, init),
   });
   if (typeof navigator === "undefined" || !("locks" in navigator))
     return refuse("Cannot safely save the creation. Open in a secure browser.");

@@ -219,6 +219,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    creation_title: Option<Title>,
     sources: LinkedSources,
     profile: Option<AgentRef>,
     more: Option<uploads::More>,
@@ -437,7 +438,10 @@ impl Joined {
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
                 && (!command.create
-                    || self.db.read_with(|tx| linked::ids(tx, session))? == command.sources)
+                    || self.db.read_with(|tx| {
+                        Ok(linked::ids(tx, session)? == command.sources
+                            && summary::same_title(tx, session, command.creation_title.as_deref())?)
+                    })?)
                 && (!command.create
                     || self.db.read_with(|tx| profiles::binding(tx, session))? == command.profile)
                 && previous.input == command.input
@@ -746,6 +750,18 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            creation_title: match request {
+                Request::Create(c) => {
+                    if let Some(title) = &c.title {
+                        ensure!(
+                            caller.signed_in() && self.offers.rename && manage::readable(title),
+                            "not accepted: title unavailable or invalid"
+                        );
+                    }
+                    c.title.clone()
+                }
+                _ => None,
+            },
             sources: match request {
                 Request::Create(c) if c.sources.is_some() => {
                     ensure!(

@@ -120,3 +120,34 @@ async fn session_login_scope_is_person_only_and_negotiated() -> Result<()> {
     assert!(!reply.contains("login_scope"));
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn create_keeps_the_title_without_a_second_request() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut host = Process::start(&cfg).await?;
+    let mut create = json!({"tag":"create","session":"n-a","provider":"codex","operation":"one",
+        "title":"Typed in Create"});
+    assert!(api(&host, &create).await.is_err());
+    host.child.kill().await?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["rename"] = json!(true);
+    fs::write(&cfg, data.to_string())?;
+    let mut host = Process::start(&cfg).await?;
+    for title in [" leading", "two\nlines", "a\u{202e}b"] {
+        let mut invalid = create.clone();
+        invalid["title"] = json!(title);
+        assert!(api(&host, &invalid).await.is_err());
+    }
+    api(&host, &create).await?;
+    host.child.kill().await?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(history(&host).await?["summary"]["title"], "Typed in Create");
+    api(&host, &rename("later", "Edited")).await?;
+    api(&host, &create).await?;
+    create["title"] = json!("Changed request");
+    assert!(api(&host, &create).await.is_err());
+    assert_eq!(history(&host).await?["summary"]["title"], "Edited");
+    host.stop().await
+}

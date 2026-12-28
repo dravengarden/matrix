@@ -89,6 +89,14 @@ fn prompt_text(value: &str, content: Option<&Attachments>) -> Result<(), Problem
     }
     Ok(())
 }
+fn validate_title(title: &str) -> Result<(), Problem> {
+    if title.trim() == title && !title.contains(char::is_control) {
+        Ok(())
+    } else {
+        Err(problem("title", "expected one trimmed line", ""))
+    }
+}
+
 fn draft_mark(mark: Option<&DraftMark>) -> Result<(), Problem> {
     let Some(mark) = mark else { return Ok(()) };
     id("draft", &mark.id)?;
@@ -188,6 +196,9 @@ impl Request {
         match self {
             Self::Create(x) => {
                 id("provider", &x.provider)?;
+                if let Some(title) = &x.title {
+                    validate_title(title)?;
+                }
                 if let Some(project) = &x.project {
                     id("project", project)?;
                 }
@@ -217,13 +228,7 @@ impl Request {
             }
             Self::EndAnyway(x) => id("end_id", &x.end_id),
             Self::EndWorker(x) => id("attempt_id", &x.attempt_id),
-            Self::Rename(x) => {
-                if x.title.trim() == x.title && !x.title.contains(char::is_control) {
-                    Ok(())
-                } else {
-                    Err(problem("title", "expected one trimmed line", ""))
-                }
-            }
+            Self::Rename(x) => validate_title(&x.title),
             Self::SetOption(x) => id("option", &x.option),
             Self::Resume(_) => Ok(()),
             Self::Withdraw(x) => id("prompt", &x.prompt),

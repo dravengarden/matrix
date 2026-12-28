@@ -614,6 +614,7 @@ fn creation_and_limit_inventory() {
     let classify = |q: &service::generated::Request| match q {
         Create(c) => {
             let service::generated::Create {
+                title: _,
                 tag: _,
                 agent: _,
                 sources,
