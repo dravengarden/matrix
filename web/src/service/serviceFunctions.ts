@@ -16,6 +16,7 @@ type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
   | "settings_sign_out_all"
+  | "settings_upgrades"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -127,7 +128,7 @@ export const SERVICE_RULES = {
   "settings.integration": page,
   "settings.automations": page,
   "settings.observability": page,
-  "settings.upgrades": page,
+  "settings.upgrades": { scope: "page", offer: "settings_upgrades" },
   "settings.experiments": page,
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,

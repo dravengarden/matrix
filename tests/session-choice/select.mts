@@ -346,6 +346,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("fleet") && path === "/v1/settings/upgrades") {
+    return json({ about: "3.2.1 " + "a".repeat(64), machines: [
+      { machine: "fixture", connected: true, since_ms: 1, version: "2.1", maximum: 4, used: 1 },
+    ] });
+  }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
     const machine = "fixture", label = "demo";
     const settings: Json = {
@@ -370,6 +375,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
@@ -582,6 +588,14 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async fleetRelease(context, url, phone) {
+    const page = await opened(context, url, phone, ["fleet"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
+    });
+    await page.getByText(/Controller 3.2.1/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/upgrades"));
+  },
   async endAll(context, url, phone) {
     const page = await opened(context, url, phone, ["endAll"]);
     await page.evaluate(() => {

@@ -361,6 +361,9 @@ fn choices(
     if cfg.settings_sign_out_all {
         list["settings_sign_out_all"] = json!(true);
     }
+    if cfg.settings_upgrades {
+        list["settings_upgrades"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
@@ -706,6 +709,7 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, db.clone(), &routes);
+    controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,
