@@ -638,6 +638,30 @@ impl<L: Ledger> Link<L> {
 
 impl<L: Ledger> Link<L> {
     /// Reads only. A write in progress goes first, the caller asks again.
+    pub fn extension_step(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::{MachineCommand as Cmd, PluginKind};
+        match &command {
+            Cmd::ObservePluginInstallation { .. } | Cmd::UninstallPluginStep { .. } => {}
+            Cmd::InstallPluginStep { step, plugin, .. }
+                if step.plugin_kind == PluginKind::WorkspaceExtension
+                    && plugin.release.plugin_kind == PluginKind::WorkspaceExtension => {}
+            _ => return Err(Error::Protocol),
+        }
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
     pub fn search_files(
         &self,
         conn: Connection,

@@ -563,6 +563,138 @@ impl<'de> serde::Deserialize<'de> for ExperimentRegistry {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExtensionAction {
+    pub target: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub install: Option<ExtensionInstall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removal: Option<ExtensionRemoval>,
+}
+impl<'de> serde::Deserialize<'de> for ExtensionAction {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            target: Id,
+            #[serde(default, deserialize_with = "present")]
+            install: Option<ExtensionInstall>,
+            #[serde(default, deserialize_with = "present")]
+            removal: Option<ExtensionRemoval>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.target.len() > 128
+            || !wire.target.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.target.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionAction.target: expected Id token up to 128, got {:?}",
+                wire.target
+            )));
+        }
+
+        Ok(Self {
+            target: wire.target,
+            install: wire.install,
+            removal: wire.removal,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExtensionInstall {
+    pub operation_id: Id,
+    pub version: Detail,
+    pub digest: Id,
+}
+impl<'de> serde::Deserialize<'de> for ExtensionInstall {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            operation_id: Id,
+            version: Detail,
+            digest: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.operation_id.len() > 128
+            || !wire.operation_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionInstall.operation_id: expected Id token up to 128, got {:?}",
+                wire.operation_id
+            )));
+        }
+        if wire.version.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionInstall.version: expected length <= 512, got {:?}",
+                wire.version.chars().count()
+            )));
+        }
+        if wire.digest.len() > 128
+            || !wire.digest.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.digest.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionInstall.digest: expected Id token up to 128, got {:?}",
+                wire.digest
+            )));
+        }
+        Ok(Self {
+            operation_id: wire.operation_id,
+            version: wire.version,
+            digest: wire.digest,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExtensionRemoval {
+    pub plan_id: Id,
+    pub confirm_active_sessions: Flag,
+}
+impl<'de> serde::Deserialize<'de> for ExtensionRemoval {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            plan_id: Id,
+            confirm_active_sessions: Flag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.plan_id.len() > 128
+            || !wire.plan_id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.plan_id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ExtensionRemoval.plan_id: expected Id token up to 128, got {:?}",
+                wire.plan_id
+            )));
+        }
+        Ok(Self {
+            plan_id: wire.plan_id,
+            confirm_active_sessions: wire.confirm_active_sessions,
+        })
+    }
+}
+
 pub type Flag = bool;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

@@ -873,3 +873,16 @@ All four settings default to false. The page discovers each from the project lis
 * `message_pins` records up to 128 completed reply ranges per session.
   The service reads the original text from the transcript for each open.
   Removing a pin leaves the reply in place.
+* `extension_catalog` is empty by default. Each entry pins `plugin_id`,
+  `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
+  the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,
+  data-only workspace extensions are accepted. The service reads up to 64
+  envelopes of at most 2 MiB each at startup. Include each version people
+  may select, including a previous release for return. The service verifies
+  the pins and package bytes locally and checks the connected Machine's
+  platform and decoder contracts before transfer. The Machine must admit
+  Plugin operations for this service and independently verifies the package.
+  Changes require a verified sign-in within five minutes. Removal plans
+  expire within one minute and cannot remove an extension with active
+  leases. After a lost answer, refresh inventory and check operation
+  history. The service keeps the operation ID and never retries a change.

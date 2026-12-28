@@ -368,6 +368,36 @@ impl SignIn {
         )
     }
 
+    /// Same proof as all-browser sign-out. Returns its exclusive Unix deadline.
+    /// Hold browser_registration through dispatch to serialize with revocation.
+    pub fn recent_browser(&self, headers: &HeaderMap) -> Result<u64, StatusCode> {
+        let denied = StatusCode::FORBIDDEN;
+        if !matches!(
+            self.identify(&axum::http::Method::POST, headers),
+            Ok(crate::Who::Person { .. })
+        ) {
+            return Err(denied);
+        }
+        let tokens = cookies(headers, SESSION_COOKIE).map_err(|_| denied)?;
+        let [token] = tokens.as_slice() else {
+            return Err(denied);
+        };
+        let scope = self.0.scope(self.address(headers).map_err(|_| denied)?);
+        self.approval_deadline(&browser_key(scope, token))
+    }
+
+    fn approval_deadline(&self, key: &str) -> Result<u64, StatusCode> {
+        let now = (self.0.clock)();
+        self.0
+            .starts()
+            .approvals
+            .get(key)
+            .copied()
+            .filter(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+            .map(|at| at.saturating_add(300))
+            .ok_or(StatusCode::PRECONDITION_REQUIRED)
+    }
+
     fn end_all(
         &self,
         headers: HeaderMap,
@@ -387,15 +417,7 @@ impl SignIn {
         };
         let scope = inner.scope(self.address(&headers).map_err(|_| denied)?);
         let key = browser_key(scope, token);
-        let now = (inner.clock)();
-        if !inner
-            .starts()
-            .approvals
-            .get(&key)
-            .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
-        {
-            return Err(StatusCode::PRECONDITION_REQUIRED);
-        }
+        self.approval_deadline(&key)?;
         let others = inner
             .persons
             .remove_others(&key, &inner.config.issuer, &subject)

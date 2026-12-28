@@ -21,6 +21,7 @@ type SettingsOffer =
   | "settings_observability"
   | "settings_evals"
   | "settings_security"
+  | "settings_extension_management"
   | "settings_experiments"
   | "settings_about"
   | "settings_capacity"
@@ -97,7 +98,7 @@ export const SERVICE_RULES = {
   "session.otherTabs": session,
   "session.review": session,
   "session.reviewCalls": { scope: "session", offer: "reviews" },
-  "session.extensions": session,
+  "session.extensions": { scope: "session", offer: "settings_extension_management" },
   // The conversation
   "message.fork": { scope: "session", offer: "fork" },
   "message.document": session,

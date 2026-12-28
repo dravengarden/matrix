@@ -40,6 +40,7 @@ let held = 0;
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
 const modes = [
@@ -347,6 +348,42 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
+    const digest = "sha256:" + "1".repeat(64);
+    const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
+    if (path === "/v1/extension-management") return json({
+      plugins: [{ ...identity, artifact_digest: digest, package_digest: digest, publisher: "fixture", release_state: "ready",
+        supported_platforms: [{os:"linux",architecture:"x86_64"}], compatibility_requirements: {
+          plugin_sdk_version: "1.9.0", manifest_schema: 1, package_schema: 1, release_schema: 3, plugin_kind: identity.plugin_kind, payload_schema: 1,
+        } }],
+      machines: { fixture: { platform: "linux", architecture: "x86_64", targets: {tools:installedExtension ? "active" : "vacant"},
+        plugins: installedExtension ? [{ ...identity, generation_digest: digest, contract_fingerprint: digest, state: "active",
+          active_session_leases: 0, replica_state: "absent", materialization_state: "current" }] : [],
+        plugin_contracts: {
+          plugin_sdk_version: "1.9.0",
+          ...Object.fromEntries(["manifest","package","release","agent_provider","authentication_provider","code_intelligence","host_bundle","host"].flatMap(key=>[
+            ["min_"+key+"_schema",1],["max_"+key+"_schema",key==="release"?3:1],
+          ])),
+        },
+      } },
+    });
+    if (path.endsWith("/history")) return json({}, 503);
+    const asked = JSON.parse(body);
+    assert.equal(asked.target, installedExtension ? "active" : "vacant");
+    if (path.endsWith("/uninstall-plan")) return json({plan_id:"one",machine_id:"fixture",plugin_id:"tools",affected_sessions:[]});
+    if (path.endsWith("/install")) {
+      assert.equal(asked.install.version, "1.0.0");
+      assert.equal(asked.install.digest, digest);
+      assert.match(asked.install.operation_id, /^installation-/);
+      installedExtension = true;
+    } else {
+      assert.equal(path,"/v1/extension-management/fixture/tools/uninstall");
+      assert.deepEqual(asked.removal,{plan_id:"one",confirm_active_sessions:false});
+      installedExtension = false;
+    }
+    reply.writeHead(204).end();
+    return;
+  }
   if (offers.has("security") && path === "/v1/settings/security") {
     return json({ sessions: [{ current: true, expires_ms: at + 600000 }, { current: false, expires_ms: at + 720000 }] });
   }
@@ -385,6 +422,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("security") ? { settings_security: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
@@ -603,6 +641,29 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async extensionManagement(context, url, phone) {
+    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+    if (phone) {
+      await button("Open code").click();
+      await button("Git changes").click();
+      await page.getByText("fresh.txt").filter({ visible: true }).first().waitFor();
+      await button("More review actions").click();
+      await button("Open extensions").click();
+    } else {
+      await page.getByRole("button",{name:/Open the Desktop leader/}).click();
+      await page.keyboard.press("x");
+    }
+    await button("Manage extensions").click();
+    await button("Install").click();
+    await page.getByText("1.0.0 · active", {exact:true}).first().waitFor();
+    await button("Uninstall").click();
+    await page.getByText("Uninstall extension",{exact:true}).filter({visible:true}).first().waitFor();
+    await page.locator("button.MuiButton-contained").filter({hasText:"Uninstall",visible:true}).last().click();
+    await page.getByText("Extension uninstalled.",{exact:true}).first().waitFor();
+    assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
+    assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
+  },
   async securityGrants(context, url, phone) {
     const page = await opened(context, url, phone, ["settings", "security"]);
     await page.evaluate(() => {
@@ -1989,6 +2050,7 @@ function start(offered: readonly string[]): void {
   rate = undefined;
   cutAt = undefined;
   offers = new Set(offered);
+  installedExtension = false;
   chosenModes.clear();
   titles.clear();
   trashed.clear();

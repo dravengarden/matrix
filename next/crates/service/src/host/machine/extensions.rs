@@ -1,0 +1,114 @@
+//! Replies belong only to the authenticated connection that received the request.
+use super::Machines;
+use axum::http::StatusCode;
+use machine_wire::{
+    MachineCommand as Cmd, MachineEvent as Event, MachineHello, PluginInventory, PluginKind,
+};
+use serde_json::{Value, json};
+use std::{collections::BTreeMap, time::Duration};
+use tokio::sync::oneshot;
+
+#[derive(Default)]
+pub(super) struct Inventory {
+    platform: Value,
+    plugins: Vec<PluginInventory>,
+    pending: BTreeMap<String, oneshot::Sender<Event>>,
+}
+
+impl Inventory {
+    pub(super) fn from_hello(h: &MachineHello) -> Self {
+        Self {
+            platform: json!({"platform":h.platform,"architecture":h.arch,"plugin_contracts":h.plugin_contracts}),
+            plugins: h.plugins.clone(),
+            pending: BTreeMap::new(),
+        }
+    }
+    pub(super) fn receive(&mut self, event: &Event) -> bool {
+        let id = match event {
+            Event::PluginInventory { plugins, .. } => {
+                self.plugins.clone_from(plugins);
+                return false;
+            }
+            Event::PluginInstallationStep { request_id, .. }
+            | Event::PluginInstallationTarget { request_id, .. }
+            | Event::PluginUninstallStep { request_id, .. } => request_id,
+            _ => return false,
+        };
+        if let Some(wait) = self.pending.remove(id) {
+            let _ = wait.send(event.clone());
+        }
+        true
+    }
+}
+
+impl Machines {
+    pub(in crate::host) fn extension_machines(&self) -> Vec<String> {
+        self.peers.keys().cloned().collect()
+    }
+
+    pub(in crate::host) fn extension_inventory(
+        &self,
+        id: &str,
+    ) -> Option<(Value, Vec<PluginInventory>)> {
+        let state = self.peers.get(id)?.presence.lock().ok()?;
+        if state.away.is_some() || state.active.is_none() {
+            return None;
+        }
+        let data = &state.extensions;
+        Some((data.platform.clone(), data.plugins.clone()))
+    }
+
+    pub(in crate::host) async fn extension_exchange(
+        &self,
+        machine: &str,
+        request_id: String,
+        command: Cmd,
+        authorize: impl FnOnce(&Value) -> Result<Option<std::fs::File>, StatusCode> + Send + 'static,
+    ) -> Result<Event, StatusCode> {
+        let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+        let peer = self
+            .peers
+            .get(machine)
+            .ok_or(StatusCode::NOT_FOUND)?
+            .clone();
+        let wait = tokio::task::spawn_blocking(move || {
+            let mut state = peer.presence.lock().map_err(|_| unavailable)?;
+            let conn = state.active.ok_or(unavailable)?;
+            if state.away.is_some() {
+                return Err(unavailable);
+            }
+            let Inventory {
+                platform, pending, ..
+            } = &mut state.extensions;
+            pending.retain(|_, p| !p.is_closed());
+            if pending.len() >= 16 || pending.contains_key(&request_id) {
+                return Err(StatusCode::TOO_MANY_REQUESTS);
+            }
+            let (tx, rx) = oneshot::channel();
+            let _guard = authorize(platform)?;
+            peer.link
+                .extension_step(conn, command)
+                .map_err(|_| unavailable)?;
+            pending.insert(request_id, tx);
+            Ok(rx)
+        })
+        .await
+        .map_err(|_| unavailable)??;
+        tokio::time::timeout(Duration::from_secs(20), wait)
+            .await
+            .map_err(|_| StatusCode::GATEWAY_TIMEOUT)?
+            .map_err(|_| unavailable)
+    }
+}
+
+pub(in crate::host) fn visible(plugins: Vec<PluginInventory>) -> Vec<PluginInventory> {
+    plugins
+        .into_iter()
+        .filter(|p| p.plugin_kind == PluginKind::WorkspaceExtension)
+        .map(|mut p| {
+            p.detail = None;
+            p.auth_generation = None;
+            p
+        })
+        .collect()
+}
