@@ -75,7 +75,9 @@ impl Joined {
             return Ok(false);
         };
         ensure!(
-            self.offers.automations && self.binding(&serde_json::from_slice(&plan)?)? == pin,
+            self.offers.automations
+                && matches!((self.gate)(session), StartGate::Open)
+                && self.binding(&serde_json::from_slice(&plan)?)? == pin,
             "automation unavailable"
         );
         Ok(true)
@@ -124,6 +126,8 @@ impl Joined {
             }
             let request = Request::Create(Create {
                 tag: CreateTag::Create,
+                agent: None,
+                title: None,
                 sources: None,
                 operation: s[2..].into(),
                 session: s.clone(),

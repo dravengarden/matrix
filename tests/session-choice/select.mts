@@ -3310,17 +3310,17 @@ const cases: Readonly<
       if (phone) {
         await page.getByRole("button",{name:"Open sessions",exact:true}).first().tap();
         await page.getByRole("button",{name:"Settings",exact:true}).last().click();
-        await page.locator("[data-mobile-settings-route="+id+"]").click();
+        await page.locator("[data-mobile-settings-route="+id+"]").first().click();
       } else {
         await page.locator("[data-desktop-global-action=settings]").click();
         await page.locator('[data-settings-section="'+section+'"]').click();
       }
     };
-    await settings("automations",11);
+    await settings("automations",12);
     await page.getByText("Morning",{exact:true}).filter({visible:true}).first().click();
     await page.goto(url);
     await editorOf(page, phone).waitFor();
-    await settings("agent",3);
+    await settings("agent",4);
     await page.getByRole("button",{name:"Edit or replace Agents"}).click();
     await page.getByText("Stage automation",{exact:true}).click();
     const form = page.locator("details").filter({hasText:"Stage automation"});

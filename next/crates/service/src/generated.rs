@@ -12186,6 +12186,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub automation_state: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_root: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_kept: Option<CallFlag>,
@@ -12295,6 +12297,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             #[serde(default, deserialize_with = "present")]
             automation: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
+            automation_state: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             trash_root: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             trash_kept: Option<CallFlag>,
@@ -12402,6 +12406,21 @@ impl<'de> serde::Deserialize<'de> for Summary {
                 return Err(serde::de::Error::custom(format!(
                     "Summary.automation: expected length <= 512, got {:?}",
                     value.chars().count()
+                )));
+            }
+        }
+        for value in wire.automation_state.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.automation_state: expected Id token up to 128, got {:?}",
+                    value
                 )));
             }
         }
@@ -12728,6 +12747,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
 
         Ok(Self {
             automation: wire.automation,
+            automation_state: wire.automation_state,
             trash_root: wire.trash_root,
             trash_kept: wire.trash_kept,
             trash_kept_reason: wire.trash_kept_reason,

@@ -17,12 +17,14 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("schema.sql"))?;
     Ok(())
 }
-pub(super) fn title(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+// Explicit folder placement (including the workspace root) is Take Over.
+// This changes only the list. The original receipt still governs dispatch.
+pub(super) fn listed(tx: &Transaction<'_>, session: &str) -> Result<Option<(String, String)>> {
     Ok(tx
         .query_row(
-            "SELECT title FROM automation_runs WHERE session=?",
+            "SELECT title,state FROM automation_runs WHERE session=?1 AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=?1)",
             [session],
-            |r| r.get(0),
+            |r| Ok((r.get(0)?,r.get(1)?)),
         )
         .optional()?)
 }
@@ -333,7 +335,13 @@ pub(super) fn claim(
     by: account_authority::By,
 ) -> Result<()> {
     let s = &request.attempt.session;
-    if by != account_authority::By::Program || !s.starts_with("n-auto-") || title(tx, s)?.is_none()
+    if by != account_authority::By::Program
+        || !s.starts_with("n-auto-")
+        || !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE session=?)",
+            [s],
+            |r| r.get::<_, bool>(0),
+        )?
     {
         return Ok(());
     }

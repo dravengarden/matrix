@@ -178,6 +178,7 @@ impl Joined {
             trash_waited_ms: None,
             trash_content: seen,
             automation: None,
+            automation_state: None,
             login_scope: None,
             update: None,
             agent: if self.agent_profiles {

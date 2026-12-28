@@ -131,3 +131,22 @@ async fn removed_account_keeps_the_run_without_starting_or_repeating() -> Result
     assert_eq!(sent, service.automation("owner", run, &|| true)?);
     Ok(())
 }
+
+#[test]
+fn take_over_removes_only_the_list_marker() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    folders::install(&tx)?;
+    install(&tx)?;
+    stage(&tx, "one", 0)?;
+    assert!(schedule::enqueue(&tx, "owner", "one", 1, None)?);
+    let query = command(json!({"action":"show","id":"one"}));
+    let before = read(&tx, "owner", &query, false)?;
+    let session = &before.runs[0].session;
+    assert_eq!(listed(&tx, session)?.unwrap().0, "Morning");
+    tx.execute("INSERT INTO service_places VALUES(?,'')", [session])?;
+    assert_eq!(listed(&tx, session)?, None);
+    assert_eq!(read(&tx, "owner", &query, false)?, before);
+    assert!(!schedule::enqueue(&tx, "owner", "one", 2, None)?);
+    Ok(())
+}
