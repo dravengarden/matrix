@@ -484,7 +484,7 @@ function useReaderFocusKeys(
 }
 
 function heldMessageAction(action: ReaderMessageAction, sessionId: string): boolean {
-  const fn = action === "B" ? "message.fork" : action === "P" ? "message.pin" : action === "L" ? "session.workTabs" : null;
+  const fn = action === "B" ? "message.fork" : action === "P" ? "message.pin" : action === "L" ? "message.document" : null;
   return fn !== null && heldReason(fn, sessionId) !== undefined;
 }
 

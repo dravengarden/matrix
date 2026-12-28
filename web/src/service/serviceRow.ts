@@ -12,6 +12,8 @@ export interface ServiceRow {
   next_uploads?: boolean;
   /** File names of its checkout can be searched. */
   next_files?: boolean;
+  /** Directories and files of its checkout can be read. */
+  next_tree?: boolean;
   /** The commands of its worker, or why there are none now. */
   next_commands?: readonly AvailableCommand[] | string;
   next_steer_prompt?: string;

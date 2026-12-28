@@ -1,13 +1,17 @@
 import { CompareArrowsRounded, FolderOutlined } from "@mui/icons-material";
 import { ToggleButton, ToggleButtonGroup } from "@mui/material";
 import { useSurfaceProfile } from "../../surface/SurfaceProfile";
+import type { SessionMeta } from "../../protocol";
+import { serviceMark } from "../../service/serviceFunctions";
 import type { ReviewMode } from "./reviewMode";
 
 export function ReviewModeSwitcher({
   mode,
+  session,
   onChange,
 }: {
   mode: ReviewMode;
+  session?: SessionMeta | undefined;
   onChange: (mode: ReviewMode) => void;
 }): React.JSX.Element {
   const mobile = useSurfaceProfile().kind !== "desktop";
@@ -33,10 +37,10 @@ export function ReviewModeSwitcher({
         "& .MuiSvgIcon-root": { fontSize: "1.5rem" },
       }}
     >
-      <ToggleButton value="git" aria-label="Git changes">
+      <ToggleButton value="git" aria-label="Git changes" {...serviceMark("session.changes", session?.id, session)}>
         <CompareArrowsRounded />
       </ToggleButton>
-      <ToggleButton value="files" aria-label="Worktree files">
+      <ToggleButton value="files" aria-label="Worktree files" {...serviceMark("session.files", session?.id, session)}>
         <FolderOutlined />
       </ToggleButton>
     </ToggleButtonGroup>

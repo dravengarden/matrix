@@ -10,9 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_tree" | "next_commands"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "workTabs" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type PageOffer = "rename" | "trash";
 type Offer = RowOffer | PageOffer;
@@ -66,12 +66,17 @@ export const SERVICE_RULES = {
   "session.signIn": session,
   "session.providerUpdate": session,
   "session.subagents": session,
-  "session.workTabs": session,
+  // Beside the conversation: files work, the other kinds of tab are held.
+  "session.workTabs": { scope: "session", offer: "workTabs" },
+  "session.files": { scope: "session", offer: "tree" },
+  "session.changes": session,
+  "session.otherTabs": session,
   "session.review": session,
   "session.extensions": session,
   // The conversation
   "message.fork": session,
   "message.pin": session,
+  "message.document": session,
   "conversation.branches": session,
   "conversation.pages": session,
   // One row of the session list
@@ -108,6 +113,13 @@ export const SERVICE_RULES = {
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
 
+/** The function behind one kind of tab beside the conversation. */
+export function tabFunction(surface: { readonly kind: string; readonly itemId?: string }): ServiceFunction {
+  if (surface.kind === "review") return "session.changes";
+  if (surface.kind === "doc" && surface.itemId?.startsWith("message:")) return "message.document";
+  return surface.kind === "artifact" || surface.kind === "doc" ? "session.files" : "session.otherTabs";
+}
+
 /** Set by the adapter when the page has no old server behind it. */
 export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
@@ -126,6 +138,8 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   steer: (row) => Boolean(row.next_steer_prompt?.trim()),
   queue: (row) => row.next_queue !== undefined,
   files: (row) => row.next_files === true,
+  tree: (row) => row.next_tree === true,
+  workTabs: (row) => row.next_tree === true,
   commands: (row) => Array.isArray(row.next_commands),
 };
 
@@ -198,7 +212,14 @@ const COMMANDS: readonly (readonly [string, ServiceFunction, "row"?])[] = [
   ["workspace.btw", "composer.sideQuestion"],
   ["workspace.reviewSwitcher", "session.review"],
   ["workspace.extensions", "session.extensions"],
-  ["review.", "session.review"],
+  ["review.history", "session.review"],
+  ["review.worktrees", "session.review"],
+  ["review.pulls", "session.review"],
+  ["review.context", "session.review"],
+  ["review.explain", "session.review"],
+  ["review.delegate", "session.review"],
+  ["review.check", "session.review"],
+  ["review.", "session.changes"],
   ["item.rename", "session.rename", "row"],
   ["tabs.renameFocused", "session.rename", "row"],
   ["session.moveToFolder", "session.move", "row"],

@@ -172,6 +172,7 @@ impl Joined {
             mode: None,
             trashed_ms: None,
             files: None,
+            tree: None,
             commands: None,
             title: String::new(),
             created_ms: 0,

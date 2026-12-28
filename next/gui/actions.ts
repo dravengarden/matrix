@@ -1,4 +1,5 @@
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
+import type { Offered } from "./checkout.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -31,6 +32,7 @@ export class Actions {
         : {}),
       ...this.#mode(row),
       ...(row.files === true ? { next_files: true } : {}),
+      ...(row.tree === true ? { next_tree: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
@@ -38,6 +40,10 @@ export class Actions {
   /** Whether the service searches files for this session. An older one never does. */
   files(session: string): boolean {
     return this.#rows.get(session)?.files === true;
+  }
+  /** What of its checkout the service shows for this session. */
+  checkout(session: string): Offered {
+    return { tree: this.#rows.get(session)?.tree === true };
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {

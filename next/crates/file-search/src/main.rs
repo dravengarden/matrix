@@ -1,6 +1,9 @@
-//! Finds file names inside one session checkout. The Machine starts it with a
-//! private socket and its own directories; it never returns file contents.
+//! Shows one session checkout: finds file names, lists a directory and reads a
+//! file. The Machine starts it with a private socket and its own directories.
+//! It changes nothing.
+mod place;
 mod search;
+mod view;
 
 use std::{
     io::{BufRead as _, BufReader, Read as _, Write as _},
@@ -18,23 +21,27 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 const REQUEST_BYTES: u64 = 16 * 1024;
-const PARALLEL: usize = 4;
+const PARALLEL: usize = 8;
 const PEER_PATIENCE: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Request {
-    root: PathBuf,
-    #[serde(rename = "type")]
-    operation: Operation,
-    query: String,
-    limit: usize,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum Operation {
-    Search,
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+enum Request {
+    Search {
+        root: PathBuf,
+        query: String,
+        limit: usize,
+    },
+    Tree {
+        root: PathBuf,
+        path: String,
+    },
+    File {
+        root: PathBuf,
+        path: String,
+        offset: usize,
+        revision: Option<String>,
+    },
 }
 
 fn main() -> Result<()> {
@@ -93,14 +100,22 @@ fn converse(mut stream: &UnixStream, roots: &[PathBuf], busy: bool) -> Result<()
 }
 
 fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
-    let Request {
-        root,
-        operation: Operation::Search,
-        query,
-        limit,
-    } = serde_json::from_str(line).context("not a file search")?;
-    checkout(&root, roots)?;
-    Ok(json!({"type": "search", "value": search::search(&root, &query, limit.clamp(1, 100))}))
+    let request = serde_json::from_str(line).context("not a file search")?;
+    let (Request::Search { root, .. } | Request::Tree { root, .. } | Request::File { root, .. }) =
+        &request;
+    checkout(root, roots)?;
+    Ok(match &request {
+        Request::Search { query, limit, .. } => {
+            json!({"type": "search", "value": search::search(root, query, (*limit).clamp(1, 100))})
+        }
+        Request::Tree { path, .. } => view::tree(root, path)?,
+        Request::File {
+            path,
+            offset,
+            revision,
+            ..
+        } => view::file(root, path, *offset, revision.as_deref())?,
+    })
 }
 
 /// The checkout is named by its real path, strictly below a given directory.
@@ -165,9 +180,16 @@ mod tests {
             PathBuf::from("one"),
         ] {
             assert_eq!(search(&root)["ok"], false, "{}", root.display());
+            for request in [
+                json!({"root": root, "type": "tree", "path": ""}),
+                json!({"root": root, "type": "file", "path": "main.rs", "offset": 0}),
+            ] {
+                assert_eq!(ask(&socket, &request.to_string())["ok"], false);
+            }
         }
         for line in [
-            json!({"root": trees.join("one"), "type": "file", "path": "main.rs"}).to_string(),
+            json!({"root": trees.join("one"), "type": "write", "path": "main.rs"}).to_string(),
+            json!({"root": trees.join("one"), "type": "tree", "path": "", "all": true}).to_string(),
             "nonsense".to_owned(),
         ] {
             assert_eq!(

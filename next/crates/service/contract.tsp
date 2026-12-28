@@ -94,6 +94,14 @@ model FilesAsk { session: Id; query: FileQuery; }
 alias FileName = NonBlankText<1024>;
 alias FileNames = List<FileName, 20>;
 model Files { files: FileNames; }
+alias FilePath = Text<1024>;
+model TreeAsk { session: Id; path: FilePath; }
+model TreeEntry { name: FileName; directory: CallFlag; }
+alias TreeEntries = List<TreeEntry, 500>;
+model Tree { entries: TreeEntries; truncated: CallFlag; }
+model FileAsk { session: Id; path: FileName; offset?: Count; revision?: Detail; }
+alias FileText = Text<524288>;
+model FilePart { size: Count; revision: Detail; text: FileText; media?: Detail; binary?: CallFlag; limited?: CallFlag; next?: Count; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
@@ -122,7 +130,7 @@ model SteerTarget { prompt: Id; }
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; commands?: Count; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; commands?: Count; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

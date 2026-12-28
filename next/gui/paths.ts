@@ -1,6 +1,7 @@
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
-// family's policy. Only two exact conversation reads and the file names have a
-// translation.
+// family's policy. Only two exact conversation reads, the file names and the
+// reads of a checkout have a translation.
+import { checkoutRead } from "./checkout.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 
@@ -114,6 +115,7 @@ export async function inspect(req: Request): Promise<Destination> {
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (checkoutRead(path) !== undefined) return req.method === "GET" ? "new" : "refused";
     const kind = classify(path);
     const query = [...url.searchParams.entries()];
     if (kind === "files" && parts[3]?.startsWith("n-") === true)

@@ -1,0 +1,135 @@
+//! What the checkout of a session holds, for the person of the session only.
+//! Every answer comes from the Machine and is kept nowhere.
+use super::machine::{Machines, Refusal};
+use crate::{
+    generated::{FileAsk, FilePart, Tree, TreeAsk},
+    http::Caller,
+    join::{Joined, manage::Offers},
+};
+use axum::{
+    Extension, Json, Router,
+    body::Bytes,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::post,
+};
+use machine_wire::CheckoutView;
+use serde::{Serialize, de::DeserializeOwned};
+use std::{collections::BTreeSet, sync::Arc};
+
+type Refused = (StatusCode, &'static str);
+
+/// A question of the page, for the Machine which has the checkout.
+trait Ask: DeserializeOwned + Send + 'static {
+    type Shown: DeserializeOwned + Serialize;
+    fn session(&self) -> String;
+    fn view(self, root: String) -> CheckoutView;
+    fn offered(offers: &Offers) -> &BTreeSet<String>;
+    fn sound(_: &Self::Shown) -> bool {
+        true
+    }
+}
+
+impl Ask for TreeAsk {
+    type Shown = Tree;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        let path = self.path;
+        CheckoutView::Tree { root, path }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.tree
+    }
+    fn sound(tree: &Tree) -> bool {
+        (tree.entries.iter()).all(|entry| {
+            !matches!(entry.name.as_str(), "." | "..")
+                && !entry.name.contains(|c: char| c == '/' || c.is_control())
+        })
+    }
+}
+
+impl Ask for FileAsk {
+    type Shown = FilePart;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::File {
+            root,
+            path: self.path,
+            offset: self.offset.unwrap_or(0),
+            revision: self.revision,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.tree
+    }
+}
+
+pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
+    Router::new()
+        .route("/v1/tree", route::<TreeAsk>(&service, &machines))
+        .route("/v1/file", route::<FileAsk>(&service, &machines))
+}
+
+fn route<A: Ask>(service: &Joined, machines: &Arc<Machines>) -> axum::routing::MethodRouter {
+    let (service, machines) = (service.clone(), machines.clone());
+    post(
+        move |caller: Option<Extension<Caller>>, body: Bytes| async move {
+            // Always JSON for the page, never a document of this origin.
+            let headers = [
+                (header::CACHE_CONTROL, "no-store"),
+                (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+            ];
+            match show::<A>(service, machines, caller, &body).await {
+                Ok(shown) => (headers, Json(shown)).into_response(),
+                Err((status, reason)) => refused(status, reason),
+            }
+        },
+    )
+}
+
+fn refused(status: StatusCode, reason: &str) -> Response {
+    (status, Json(serde_json::json!({"reason":reason}))).into_response()
+}
+
+async fn show<A: Ask>(
+    service: Joined,
+    machines: Arc<Machines>,
+    caller: Option<Extension<Caller>>,
+    body: &[u8],
+) -> Result<A::Shown, Refused> {
+    let forbidden = (StatusCode::FORBIDDEN, "person of this session required");
+    let failed = (StatusCode::BAD_GATEWAY, "The Machine cannot show this now");
+    let Some(Extension(caller @ Caller::Person { .. })) = caller else {
+        return Err(forbidden);
+    };
+    let ask: A = serde_json::from_slice(body)
+        .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "invalid question"))?;
+    let session = ask.session();
+    let name = session.clone();
+    let place = tokio::task::spawn_blocking(move || service.place(caller, &name, A::offered))
+        .await
+        .ok()
+        .and_then(Result::ok)
+        .ok_or(forbidden)?
+        .ok_or((StatusCode::CONFLICT, "Not available for this session"))?;
+    let answer = machines
+        .view(place.machine, session, ask.view(place.root))
+        .await
+        .map_err(|refusal| match refusal {
+            Refusal::Away => (StatusCode::SERVICE_UNAVAILABLE, "The Machine is away"),
+            Refusal::Full => (StatusCode::TOO_MANY_REQUESTS, "Too many questions at once"),
+            Refusal::Slow => (StatusCode::GATEWAY_TIMEOUT, "The Machine did not answer"),
+            Refusal::Unavailable => failed,
+            Refusal::Said((status, reason)) => {
+                (StatusCode::from_u16(status).unwrap_or(failed.0), reason)
+            }
+        })?;
+    serde_json::from_value(answer)
+        .ok()
+        .filter(A::sound)
+        .ok_or(failed)
+}

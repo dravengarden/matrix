@@ -2,6 +2,7 @@
 //! receipt and the change are one write of this service.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
+use std::collections::BTreeSet;
 
 /// What the service offers a person for every session.
 #[derive(Clone, Default)]
@@ -11,7 +12,9 @@ pub(crate) struct Offers {
     /// The commands a worker names.
     pub commands: bool,
     /// Machines which can search file names.
-    pub files: std::collections::BTreeSet<String>,
+    pub files: BTreeSet<String>,
+    /// Machines which can show directories and files.
+    pub tree: BTreeSet<String>,
 }
 
 pub(crate) struct Place {
@@ -109,17 +112,27 @@ impl Joined {
         Ok(())
     }
 
-    /// The Machine and checkout whose file names this person may search.
-    pub(crate) fn files_place(&self, who: Caller, session: &str) -> Result<Option<Place>> {
+    /// The Machine and checkout this person may look into.
+    pub(crate) fn place(
+        &self,
+        who: Caller,
+        session: &str,
+        offered: fn(&Offers) -> &BTreeSet<String>,
+    ) -> Result<Option<Place>> {
         let Caller::Person { subject } = who else {
             anyhow::bail!("person required")
         };
         self.check_person(&Principal::Person(subject), session)?;
-        self.db.read_with(|tx| self.files_in(tx, session))
+        self.db
+            .read_with(|tx| Self::place_in(tx, session, offered(&self.offers)))
     }
 
-    pub(super) fn files_in(&self, tx: &Transaction<'_>, session: &str) -> Result<Option<Place>> {
-        if self.offers.files.is_empty() {
+    pub(super) fn place_in(
+        tx: &Transaction<'_>,
+        session: &str,
+        machines: &BTreeSet<String>,
+    ) -> Result<Option<Place>> {
+        if machines.is_empty() {
             return Ok(None);
         }
         let project::Checkout::Ready(root) = Self::checkout_in(tx, session)? else {
@@ -130,7 +143,7 @@ impl Joined {
             [session],
             |r| r.get(0),
         )?;
-        let offered = self.offers.files.contains(&machine);
+        let offered = machines.contains(&machine);
         Ok(offered.then_some(Place { machine, root }))
     }
 

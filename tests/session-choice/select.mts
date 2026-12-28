@@ -51,7 +51,16 @@ let running: string | undefined;
 const named = new Set<string>();
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
+/** Every look at a checkout: [address, path]. */
+let looks: (readonly [string, string])[] = [];
 let machine: "here" | "away" | "silent" = "here";
+const pixel = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==";
+const checkout: Readonly<Record<string, Json>> = {
+  "README.md": { text: "# Read this\n\nSee [the code](src/main.rs).\n\n<script>document.title='ran'</script>\n" },
+  "page.html": { text: "<script>document.title='ran'</script>plain markup\n" },
+  "dot.png": { text: pixel, media: "image/png" },
+  "src/main.rs": { text: "fn main() {}\n".repeat(60) },
+};
 const pages = new Set<ServerResponse>();
 const at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
@@ -67,6 +76,7 @@ function summary(id: string): Json {
     changed_ms: at + 5000,
     last: 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
+    ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
@@ -239,6 +249,21 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return machine === "silent"
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
+  }
+  if (path === "/v1/tree" || path === "/v1/file") {
+    const name = String(asked["path"]);
+    looks.push([path, name]);
+    if (machine === "away") return json({ reason: "The Machine is away" }, 503);
+    if (path === "/v1/file") {
+      const file = checkout[name];
+      return file === undefined
+        ? json({ reason: "This file is not available" }, 404)
+        : json({ ...file, size: String(file["text"]).length, revision: "a-1" });
+    }
+    const entries = name === "src"
+      ? [{ name: "main.rs", directory: false }]
+      : [{ name: "src", directory: true }, ...["LICENSE", "README.md", "dot.png", "page.html"].map((entry) => ({ name: entry, directory: false }))];
+    return json({ entries, truncated: false });
   }
   if (path.endsWith("/v1/commands")) {
     commands.push(asked);
@@ -471,6 +496,51 @@ const cases: Readonly<
     await fresh(page, phone, "@silent");
     await until("silent search", () => searches.length > count);
     await said(page, phone, "@silent", 3000);
+  },
+  // Files beside the conversation. Nothing in a file runs in the page.
+  async checkout(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+    const held = () => door().evaluate((el) => el.closest("[data-service-later]") !== null);
+    assert(await held(), "an older service");
+    page = await opened(context, url, phone, ["tree"]);
+    await until("offered", async () => !(await held()));
+    await door().click();
+    if (!phone) {
+      const plan = page.getByRole("option", { name: /^Plan/ }).or(page.getByRole("menuitem", { name: /^Plan/ })).first();
+      assert.equal(await plan.getAttribute("aria-disabled"), "true");
+      await page.getByText("Artifacts", { exact: true }).filter({ visible: true }).first().click();
+    }
+    const shown = (text: string) => page.getByText(text, { exact: false }).filter({ visible: true }).first();
+    const entry = async (name: string): Promise<void> => {
+      const closed = page.getByRole("button", { name: "Open file tree sidebar" });
+      if (phone) await pause(500);
+      if (phone && (await closed.isVisible())) await closed.click();
+      await page.getByText(name, { exact: true }).filter({ visible: true }).last().click();
+    };
+    await entry("README.md");
+    await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `files-${phone ? "phone" : "desktop"}.png`) });
+    // On the desktop the directory opens in place, on the phone the link does.
+    if (phone) await page.getByRole("link", { name: "the code" }).first().click();
+    else {
+      await entry("src");
+      await entry("main.rs");
+    }
+    await shown("fn main() {}").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `code-${phone ? "phone" : "desktop"}.png`) });
+    if (!phone) await page.getByRole("button", { name: /^Parent/ }).filter({ visible: true }).first().click();
+    await entry("dot.png");
+    await page.locator("img[src^='blob:'], img[src^='data:image/png']").filter({ visible: true }).first().waitFor();
+    await entry("page.html");
+    await shown("plain markup").waitFor();
+    assert.notEqual(await page.title(), "ran");
+    machine = "away";
+    await entry("LICENSE");
+    await shown(phone ? "Couldn’t load this file" : "The Machine is away").waitFor();
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    await fresh(page, phone, "still here");
+    await said(page, phone, "still here");
   },
   // The commands the worker names, and why some or all of them are held.
   async slash(context, url, phone) {
@@ -715,6 +785,7 @@ async function opened(
   trashed.clear();
   named.clear();
   searches = [];
+  looks = [];
   machine = "here";
   running = undefined;
   held = 0;

@@ -247,6 +247,23 @@ silent or refusing Machine gives a reason after at most four seconds, and a
 search never waits before a prompt. Nothing is stored, so an earlier release
 only needs a configuration without the list.
 
+## Files of a checkout
+
+The optional top-level `file_view` list names the Machines whose program also
+shows files. The summary then has `tree` under the same rules as `files`.
+`POST /v1/tree` takes a session and a directory (empty for the first one) and
+answers with up to 500 names. `POST /v1/file` takes a file, and for a later
+piece the `offset` and `revision` of the last answer. It gives up to 256 KiB:
+text, or base64 when `media` names a PNG, JPEG, GIF or WebP image. Text ends at
+2 MiB and an image at 4 MiB. Another content since the first piece is refused.
+
+The rules are those of the search. In addition no link is followed at any
+place of a path, a file with a second name is refused, and one named like a
+secret (keys, `.pem`, `credentials.json` and the like) stays closed. A Machine
+holds four such questions, two of one session and twenty in a second, apart
+from the searches, and has nine seconds. The answer is JSON for the page and
+never a document. Its content is neither stored nor logged.
+
 ## Commands of the worker
 
 The optional top-level `slash_commands` flag defaults to false. With it the

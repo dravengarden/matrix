@@ -1,3 +1,4 @@
+import type { ServiceMark } from "../../service/serviceFunctions";
 import { KeyboardArrowDown } from "@mui/icons-material";
 import { Box, ButtonBase, Typography } from "@mui/material";
 import type { ReactNode } from "react";
@@ -13,6 +14,7 @@ export function ReviewContextButton({
   onOpen,
   branch,
   changes,
+  mark,
 }: {
   label: string;
   title: string;
@@ -21,6 +23,7 @@ export function ReviewContextButton({
   onOpen: () => void;
   branch?: string | undefined;
   changes?: number | undefined;
+  mark?: ServiceMark;
 }): React.JSX.Element {
   const mobile = useSurfaceProfile().kind !== "desktop";
   return (
@@ -33,6 +36,7 @@ export function ReviewContextButton({
     >
       <ButtonBase
         data-review-context-button
+        {...mark}
         aria-label={label}
         onClick={onOpen}
         sx={{

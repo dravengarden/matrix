@@ -598,12 +598,12 @@ impl<L: Ledger> Link<L> {
 }
 
 impl<L: Ledger> Link<L> {
-    /// Reads names only. A write in progress goes first, the caller asks again.
+    /// Reads only. A write in progress goes first, the caller asks again.
     pub fn search_files(
         &self,
         conn: Connection,
         request_id: String,
-        search: machine_wire::FileSearch,
+        payload: machine_wire::AdapterPayload,
     ) -> Result<(), Error> {
         self.with(|i| {
             if i.connection != conn {
@@ -616,7 +616,7 @@ impl<L: Ledger> Link<L> {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
                     adapter: machine_wire::WorkspaceAdapter::Code,
-                    payload: machine_wire::AdapterPayload::Files(search),
+                    payload,
                 },
             })
         })

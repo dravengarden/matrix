@@ -1,5 +1,5 @@
 import { AskedSessionNotice } from "../../askedSessionNotice";
-import { heldReason } from "../../service/serviceFunctions";
+import { heldReason, tabFunction } from "../../service/serviceFunctions";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
 import { Box, Stack } from "@mui/material";
 import {
@@ -239,7 +239,7 @@ function PaneBody({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
-  if (session && heldReason("session.workTabs", session.id) && surface?.kind !== "session") {
+  if (session && surface && surface.kind !== "session" && heldReason(tabFunction(surface), session.id, session)) {
     return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
   }
   const reviewAllowed =

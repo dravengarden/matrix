@@ -335,6 +335,7 @@ impl Session {
             mode: None,
             trashed_ms: None,
             files: None,
+            tree: None,
             commands: None,
             title: self
                 .items

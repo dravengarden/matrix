@@ -28,6 +28,7 @@ import { sessionStatusColor } from "./ReviewContextSheet";
 import { ReviewDiffPager, type useReviewSlotContainers } from "./reviewDocumentSlots";
 import { isMarkdownReviewPath } from "./reviewMarkdown";
 import type { ReviewMode } from "./reviewMode";
+import { serviceMark } from "../../service/serviceFunctions";
 import { ReviewModeSwitcher } from "./ReviewModeSwitcher";
 import { ReviewMoreActions } from "./ReviewMoreActions";
 import { ReviewTabStrip } from "./ReviewTabStrip";
@@ -530,6 +531,7 @@ function ReviewWorkbenchBar(props: ReviewBottomChromeProps): React.JSX.Element {
               ? sessionStatusColor(currentSession.status)
               : "text.disabled"
         }
+        mark={serviceMark("session.review", currentSession?.id)}
         onOpen={onOpenContextSwitcher}
         subtitle={
           <>
@@ -544,7 +546,7 @@ function ReviewWorkbenchBar(props: ReviewBottomChromeProps): React.JSX.Element {
           </>
         }
       />
-      <ReviewModeSwitcher mode={mode} onChange={onActivateReviewMode} />
+      <ReviewModeSwitcher mode={mode} session={currentSession} onChange={onActivateReviewMode} />
       <ReviewWorkbenchExtensionsMenu {...props} />
     </Stack>
   );

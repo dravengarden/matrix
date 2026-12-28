@@ -304,6 +304,24 @@ pub enum WorkspaceAdapter {
 pub enum AdapterPayload {
     Workspace(WorkspaceRequest),
     Files(FileSearch),
+    View(CheckoutView),
+}
+
+/// What the program of a file search shows besides names. It writes nothing.
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CheckoutView {
+    Tree {
+        root: String,
+        path: String,
+    },
+    File {
+        root: String,
+        path: String,
+        offset: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        revision: Option<String>,
+    },
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

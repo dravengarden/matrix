@@ -43,6 +43,9 @@ pub struct Config {
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
+    /// Machines whose program also shows directories and files.
+    #[serde(default)]
+    pub(super) file_view: BTreeSet<String>,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
@@ -102,6 +105,7 @@ impl Config {
             trash: self.trash,
             commands: self.slash_commands,
             files: self.file_search.clone(),
+            tree: self.file_view.clone(),
         }
     }
 
@@ -184,8 +188,8 @@ impl Config {
             );
         }
         ensure!(
-            cfg.file_search
-                .iter()
+            (cfg.file_search.iter())
+                .chain(&cfg.file_view)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
         );

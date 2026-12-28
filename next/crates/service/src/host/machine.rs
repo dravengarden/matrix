@@ -112,6 +112,7 @@ pub(super) use search::Refusal;
 struct Presence {
     preparing: workspace::Pending,
     searches: search::Searches,
+    views: search::Searches,
     active: Option<Connection>,
     away: Option<u64>,
 }
@@ -149,7 +150,8 @@ impl Machines {
                         routes,
                         presence: Mutex::new(Presence {
                             preparing: Default::default(),
-                            searches: Default::default(),
+                            searches: search::Searches::names(),
+                            views: search::Searches::views(),
                             active: None,
                             away: Some(now()),
                         }),
@@ -291,6 +293,7 @@ impl Machines {
             }
             state.preparing.clear();
             state.searches.disconnected();
+            state.views.disconnected();
             state.active = Some(id);
             drop(state);
             Ok::<_, anyhow::Error>((Session { peer, id }, access))
@@ -323,7 +326,7 @@ impl Machines {
                                 if floor {for route in &peer.routes {route.wake();}return Ok(())}
                                 let decoded=machine_wire::decode(&text);
                                 if let Ok(MachineFrame::Event{event})=&decoded {
-                                    if state.searches.answered(event) {return Ok(())}
+                                    if state.searches.answered(event) || state.views.answered(event) {return Ok(())}
                                     if let Some(work)=workspace::response(&mut state.preparing,event)? {
                                         work.wake_dispatch();
                                         return Ok(())
@@ -382,6 +385,7 @@ impl Drop for Session {
             }
             state.active = None;
             state.searches.disconnected();
+            state.views.disconnected();
             state.away.get_or_insert_with(now);
         }
     }

@@ -299,7 +299,7 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
             <HintTooltip title="Code">
               <IconButton
                 data-mobile-open-code="true"
-                {...serviceMark("session.review", active?.id)}
+                {...serviceMark("session.workTabs", active?.id, active ?? undefined)}
                 onPointerDown={(event): void => {
                   if (event.pointerType === "touch") {
                     event.currentTarget.dataset.touchActivated = "true";

@@ -1,0 +1,178 @@
+use super::{
+    files::{answer, asked_for},
+    *,
+};
+
+/// Asks the page's question and lets the Machine give one answer.
+async fn exchange(
+    host: &Process,
+    ws: &mut Socket,
+    (path, question): (&str, &Value),
+    payload: Value,
+    (accepted, value): (bool, Value),
+) -> Result<(u16, String)> {
+    let person = person();
+    let question = question.to_string();
+    let (reply, sent) = tokio::join!(host.request(path, Some(&question), &person), async {
+        let id = asked_for(ws, payload).await?;
+        answer(ws, &id, accepted, value).await
+    });
+    sent?;
+    reply
+}
+fn person() -> String {
+    format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n")
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["file_view"] = json!(["elsewhere"]);
+    fs::write(&cfg, data.to_string())?;
+    assert!(Config::read(&cfg).is_err(), "an unknown Machine");
+    data.as_object_mut().unwrap().remove("file_view");
+    fs::write(&cfg, data.to_string())?;
+
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let summary = json!({"tag":"history","session":"n-a"});
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+    let tree = json!({"session":"n-a","path":"src"});
+    let file = json!({"session":"n-a","path":"src/a.rs"});
+    assert!(api(&host, &summary).await?["summary"]["tree"].is_null());
+    for (path, question) in [("/v1/tree", &tree), ("/v1/file", &file)] {
+        let text = question.to_string();
+        let (status, _) = host.request(path, Some(&text), &person()).await?;
+        assert_eq!(status, 409, "not offered");
+    }
+
+    host.child.kill().await?;
+    data["file_view"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    assert_eq!(api(&host, &summary).await?["summary"]["tree"], true);
+    let old = api_reading(&host, &summary, "files").await?;
+    assert_eq!(old["summary"].get("tree"), None);
+    let mut ws = online(&host, &key, &enc).await?;
+
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    let own = person();
+    for (path, question, headers, expected) in [
+        ("/v1/tree", tree.clone(), &agent, 403),
+        ("/v1/file", file.clone(), &agent, 403),
+        ("/v1/file", json!({"session":"n-b","path":"a"}), &own, 403),
+        ("/v1/file", json!({"session":"n-a","path":""}), &own, 422),
+        (
+            "/v1/file",
+            json!({"session":"n-a","path":"a","root":"/"}),
+            &own,
+            422,
+        ),
+        (
+            "/v1/tree",
+            json!({"session":"n-a","path":"x".repeat(1025)}),
+            &own,
+            422,
+        ),
+    ] {
+        let text = question.to_string();
+        let (status, body) = host.request(path, Some(&text), headers).await?;
+        assert_eq!(status, expected, "{question} {body}");
+    }
+
+    let asked = json!({"type":"tree","root":"/worktrees/n-a","path":"src"});
+    let listed = json!({"entries":[{"name":"a.rs","directory":false}],"truncated":false});
+    let shown = (true, listed.clone());
+    let (status, body) =
+        exchange(&host, &mut ws, ("/v1/tree", &tree), asked.clone(), shown).await?;
+    assert_eq!(
+        (status, serde_json::from_str::<Value>(&body)?),
+        (200, listed)
+    );
+    for name in ["../x", "..", "a\nb"] {
+        let wrong = json!({"entries":[{"name":name,"directory":false}],"truncated":false});
+        let question = ("/v1/tree", &tree);
+        let (status, _) = exchange(&host, &mut ws, question, asked.clone(), (true, wrong)).await?;
+        assert_eq!(status, 502, "{name}");
+    }
+
+    let next = json!({"session":"n-a","path":"src/a.rs","offset":5,"revision":"r"});
+    let asked =
+        json!({"type":"file","root":"/worktrees/n-a","path":"src/a.rs","offset":5,"revision":"r"});
+    let part = json!({"size":9,"revision":"r","text":"<script>","next":8,"media":"image/png"});
+    let shown = (true, part.clone());
+    let (status, body) =
+        exchange(&host, &mut ws, ("/v1/file", &next), asked.clone(), shown).await?;
+    assert_eq!((status, serde_json::from_str::<Value>(&body)?), (200, part));
+    for (detail, expected) in [
+        ("no such file here", 404),
+        ("a file named like a secret stays closed", 403),
+        ("the file has changed", 409),
+        ("the file is too large", 413),
+        ("too many file searches", 429),
+        ("no socket at /private/place", 502),
+    ] {
+        let refusal = (false, json!(detail));
+        let (status, body) =
+            exchange(&host, &mut ws, ("/v1/file", &next), asked.clone(), refusal).await?;
+        assert_eq!(status, expected, "{detail}");
+        assert!(!body.contains("private"), "{body}");
+    }
+    for part in [
+        json!({}),
+        json!({"size":9,"revision":"r","text":"x".repeat(524_289)}),
+    ] {
+        let question = ("/v1/file", &next);
+        let shown = (true, part);
+        assert_eq!(
+            exchange(&host, &mut ws, question, asked.clone(), shown)
+                .await?
+                .0,
+            502
+        );
+    }
+
+    // The answer is a value for the page, also when somebody opens it.
+    let mut stream = TcpStream::connect(host.addr).await?;
+    let text = next.to_string();
+    let request = format!(
+        "POST /v1/file HTTP/1.1\r\nHost: {NAME}\r\n{own}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}",
+        text.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let id = asked_for(&mut ws, asked).await?;
+    let part = json!({"size":9,"revision":"r","text":"<script>"});
+    answer(&mut ws, &id, true, part).await?;
+    let mut reply = String::new();
+    stream.read_to_string(&mut reply).await?;
+    let reply = reply.to_ascii_lowercase();
+    for header in [
+        "content-type: application/json",
+        "x-content-type-options: nosniff",
+        "cache-control: no-store",
+    ] {
+        assert!(reply.contains(header), "{header}\n{reply}");
+    }
+
+    // Nothing of a file is kept.
+    host.stop().await?;
+    for found in fs::read_dir(root.path())? {
+        let path = found?.path();
+        if path.is_file() {
+            let bytes = fs::read(&path)?;
+            assert!(
+                !bytes.windows(8).any(|part| part == b"<script>"),
+                "{path:?}"
+            );
+        }
+    }
+    Ok(())
+}

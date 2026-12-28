@@ -15,6 +15,7 @@ import {
   SERVICE_RULES,
   type ServiceFunction,
   serviceMark,
+  tabFunction,
 } from "./serviceFunctions";
 
 const all = Object.keys(SERVICE_RULES) as ServiceFunction[];
@@ -92,6 +93,21 @@ describe("in the page of the new service", () => {
     expect(heldToolbar("attach", "n-1", { next_uploads: true })).toBeUndefined();
     expect(commandHeld("composer.attach", "n-1", { next_uploads: true })).toBeUndefined();
     expect(commandHeld("composer.attach", "n-1", {})).toBe(SERVICE_LATER);
+  });
+
+  test("tabs beside the conversation follow what each shows", () => {
+    alone(true);
+    const tree = { next_tree: true };
+    expect(heldReason("session.workTabs", "n-1", {})).toBe(SERVICE_LATER);
+    expect(heldReason("session.workTabs", "n-1", tree)).toBeUndefined();
+    const held = (kind: string, itemId?: string) =>
+      heldReason(tabFunction(itemId === undefined ? { kind } : { kind, itemId }), "n-1", tree);
+    expect(held("artifact")).toBeUndefined();
+    expect(held("doc", "README.md")).toBeUndefined();
+    for (const [kind, item] of [["doc", "message:1"], ["review"], ["plan"], ["tasks"], ["session"], ["draft"], ["pinned_doc"]] as const)
+      expect(held(kind, item)).toBe(SERVICE_LATER);
+    for (const id of ["review.delegate", "review.history", "review.pulls", "review.refresh"])
+      expect(commandHeld(id, "n-1", tree)).toBe(SERVICE_LATER);
   });
 
   test("an offer for every session needs no row", () => {

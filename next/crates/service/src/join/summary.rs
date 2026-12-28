@@ -79,7 +79,9 @@ impl Joined {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
             row.trashed_ms = manage::trashed(tx, &row.session)?;
-            row.files = self.files_in(tx, &row.session)?.map(|_| true);
+            let (files, tree) = (&self.offers.files, &self.offers.tree);
+            row.files = Self::place_in(tx, &row.session, files)?.map(|_| true);
+            row.tree = Self::place_in(tx, &row.session, tree)?.map(|_| true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;

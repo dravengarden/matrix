@@ -237,7 +237,7 @@ const CURSOR_ACTIONS = [
 ] as const;
 
 const MESSAGE_FUNCTIONS: Partial<Record<ReaderMessageAction, ServiceFunction>> = {
-  B: "message.fork", L: "session.workTabs", P: "message.pin",
+  B: "message.fork", L: "message.document", P: "message.pin",
 };
 
 /** A real disabled button keeps both the slot and its inactive keycap.
