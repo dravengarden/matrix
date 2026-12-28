@@ -42,8 +42,8 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
 const cut = (): Response => new Response("", { status: 502 });
 
 test("an older service offers nothing", () => {
-  expect(offered(undefined)).toEqual({ rename: false, trash: false });
-  expect(offered({ accounts: [], rename: true })).toEqual({ rename: true, trash: false });
+  expect(offered(undefined)).toEqual({ rename: false, trash: false, createOptions: false });
+  expect(offered({ accounts: [], rename: true })).toEqual({ rename: true, trash: false, createOptions: false });
 });
 
 test("a lost answer is asked for again under the same operation", async () => {

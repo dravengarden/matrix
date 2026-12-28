@@ -19,7 +19,7 @@ function hold(region: HTMLElement, reason: string): void {
   }
 }
 
-function Held({ reason, children }: { reason: string; children: ReactNode }) {
+function Held({ reason, block, children }: { reason: string; block: boolean; children: ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const region = ref.current;
@@ -36,7 +36,7 @@ function Held({ reason, children }: { reason: string; children: ReactNode }) {
   }, [reason]);
   return (
     <HeldControl.Provider value>
-      <span ref={ref} data-service-region="" data-service-later={reason} style={{ display: "contents" }}>
+      <span ref={ref} data-service-region="" data-service-later={reason} style={{ display: block ? "block" : "contents" }}>
         {children}
       </span>
     </HeldControl.Provider>
@@ -49,14 +49,17 @@ export function ServiceGate({
   fn,
   session,
   offers,
+  block = false,
   children,
 }: {
   /** Absent: a control every service has. */
   fn: ServiceFunction | undefined;
   session?: string | null | undefined;
   offers?: SessionMeta | undefined;
+  /** One block of a stacked form, which spaces its direct children. */
+  block?: boolean;
   children: ReactNode;
 }): React.JSX.Element {
   const reason = fn && heldReason(fn, session, offers);
-  return reason ? <Held reason={reason}>{children}</Held> : <>{children}</>;
+  return reason ? <Held reason={reason} block={block}>{children}</Held> : <>{children}</>;
 }

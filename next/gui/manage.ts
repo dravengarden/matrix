@@ -25,9 +25,11 @@ const NAMES = ["rename", "trash"] as const satisfies readonly (Change["kind"] & 
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {
-  return Object.fromEntries(
-    NAMES.map((name) => [name, record(offers) && offers[name] === true]),
-  );
+  const on = (name: string): boolean => record(offers) && offers[name] === true;
+  return {
+    ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
+    createOptions: on("session_options"),
+  };
 }
 
 export async function change(service: Service, session: string, wish: Change): Promise<Changed> {

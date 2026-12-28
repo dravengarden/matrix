@@ -1,5 +1,6 @@
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
+import type { Told } from "./placements.ts";
 import type { Json } from "./wire.ts";
 
 type Receipts = Pick<Storage, "getItem" | "setItem">;
@@ -35,6 +36,12 @@ export class Actions {
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
+  }
+  /** What the workers of the listed sessions can be set to, the newest session first. */
+  told(): Told[] {
+    return [...this.#rows.values()]
+      .toSorted((a, b) => b.created_ms - a.created_ms)
+      .map((row) => ({ provider: row.provider, options: row.options }));
   }
   /** Whether the service searches files for this session. An older one never does. */
   files(session: string): boolean {
@@ -151,4 +158,20 @@ function offered(option: Json, value: unknown): boolean {
           (array(v["options"]) && v["options"].some((c) => record(c) && c["value"] === value))),
     )
   );
+}
+
+export function status(summary: T_Summary): string {
+  switch (summary.start.tag) {
+    case "refused":
+    case "unknown":
+      return "crashed";
+    case "held":
+    case "waiting":
+    case "starting":
+      return "starting";
+    case "ready":
+      if (summary.activity === "busy" || summary.activity === "stopping") return "busy";
+      if (summary.activity === "starting") return "starting";
+      return summary.worker?.state === "ended" ? "exited" : "running";
+  }
 }
