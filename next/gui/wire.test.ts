@@ -1054,3 +1054,39 @@ test("Stop on an old idle page reads the current prompt without an offer", async
   expect(stops[0]).toMatchObject({ session, prompt: "current" });
   line.close();
 });
+
+test("structured plan progress reaches both a live page and a reopened conversation", async () => {
+  const entries = [
+    { content: "Read fixture", priority: "medium", status: "completed" },
+    { content: "Check result", priority: "medium", status: "in_progress" },
+  ];
+  const plan = { type: "items", planId: "codex-structured-plan", entries };
+  const progress = frame(2, { event: "update", update: { sessionUpdate: "plan_update", plan } });
+  const rows = [frame(1, { event: "turn_started" })];
+  const line = client((body) => {
+    if (body["tag"] === "list") return listing;
+    if (body["tag"] === "history") return history;
+    return page(rows.slice(Number(body["after"] ?? 0)), rows.length);
+  });
+  const messages: Json[] = [];
+  await line.connect((m) => messages.push(m));
+  await line.bootstrap(session);
+  rows.push(progress);
+  await line.changed(session);
+  const expected = { kind: "update", session_id: session, seq: 2, update: { sessionUpdate: "plan", entries } };
+  expect(messages.filter((m) => m["type"] === "event")).toMatchObject([{ envelope: expected }]);
+  const snapshot = (await line.bootstrap(session))?.["messages"];
+  if (!Array.isArray(snapshot)) throw new Error("missing snapshot");
+  expect(object(snapshot[0])["events"]).toMatchObject([{}, expected]);
+  line.close();
+});
+
+test("a structured plan can clear the list, while malformed entries cannot replace it", () => {
+  const project = (body: Json) => shown(session, frame(1, { event: "update", update: body }));
+  const items = (entries: unknown) => ({ sessionUpdate: "plan_update", plan: { type: "items", planId: "p", entries } });
+  const empty = { sessionUpdate: "plan", entries: [] };
+  expect(project(items([]))).toEqual(project(empty));
+  expect(project(items([{ content: 7 }]))).toEqual({ tag: "nothing" });
+  const file = { sessionUpdate: "plan_update", plan: { type: "file", planId: "f", uri: "file:///fixture" } };
+  expect(project(file)).toMatchObject({ envelope: { update: file } });
+});
