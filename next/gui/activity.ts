@@ -8,7 +8,7 @@ import {
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
-export function activity(call: Call, available: (session: string) => boolean) {
+export function activity(call: Call, available: (session: string) => boolean = () => false) {
   async function post(
     path: string,
     body: unknown,
