@@ -559,7 +559,7 @@ impl<L: Ledger> Link<L> {
             ApplyProviderAuth { envelope, .. } => {
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "grok"
+                    "codex-deepseek" | "deepseek-harness" | "grok" | "matrix-pi-openai"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && envelope.action == machine_wire::ProviderAuthAction::Apply

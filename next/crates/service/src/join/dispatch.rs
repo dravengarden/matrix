@@ -380,6 +380,40 @@ impl Joined {
         ) && matches.next().is_none())
     }
 
+    // A create with text already owns the start effect. Its later write
+    // belongs to the readiness delivery in the ledger, but service_ops
+    // binds that exact write to the original person's command at commit.
+    fn person_effect(
+        &self,
+        session: &str,
+        provider: &str,
+        effect: &a::Effect,
+        item: &str,
+    ) -> Result<bool> {
+        use rusqlite::OptionalExtension;
+        self.db.read_with(|tx| {
+            if effect.kind != "write_prompt"
+                || !matches!(
+                    provider,
+                    "grok" | "codex-deepseek" | "deepseek-harness" | "matrix-pi-openai"
+                )
+            {
+                return machine::person_command(tx, session, item);
+            }
+            let source: Option<String> = tx
+                .query_row(
+                    "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                    (session, &effect.effect_id),
+                    |r| r.get(0),
+                )
+                .optional()?;
+            match source {
+                Some(id) => machine::person_command(tx, session, &id),
+                None => Ok(false),
+            }
+        })
+    }
+
     /// Each sweep includes effects from earlier turns, even after a restart.
     pub fn reserve(&self, session: &str) -> Result<Option<Reservation>> {
         if !self.owns(session)? {
@@ -459,9 +493,7 @@ impl Joined {
         }
         if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
             && self.person_only(&reg.provider, Some(&reg.digest))
-            && !self
-                .db
-                .read_with(|tx| machine::person_command(tx, session, &pending.item))?
+            && !self.person_effect(session, &reg.provider, effect, &pending.item)?
         {
             return Ok(None);
         }

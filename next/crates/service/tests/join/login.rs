@@ -1,11 +1,25 @@
 use super::*;
 
 async fn exited() -> Result<(Lab, Machine)> {
+    exited_for("fixture", service::join::ProviderKind::Codex).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pi_openai_first_prompt_uses_the_original_person() -> Result<()> {
+    let (_, peer) = exited_for("matrix-pi-openai", service::join::ProviderKind::PiOpenAi).await?;
+    assert_eq!(peer.commands().len(), 2);
+    Ok(())
+}
+
+async fn exited_for(provider: &str, kind: service::join::ProviderKind) -> Result<(Lab, Machine)> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
-    let cat = catalog().await?;
+    let cat = catalog_for(provider).await?;
+    let digest = cat.pin(provider)?.digest().to_owned();
     let service = fixture_service(db.clone(), cat.clone(), "fixture".into())
+        .with_provider_kinds([(digest, kind)])
         .with_login_generation(|| Some(1));
     let lab = Lab {
         root,
@@ -17,11 +31,13 @@ async fn exited() -> Result<(Lab, Machine)> {
     let link = lab.line();
     link.enroll(enrollment()).unwrap();
     let mut first = session(SESSION, None);
+    first.launch.provider = provider.into();
+    lab.store.route(&first.launch);
     first.launch.provider_auth_generation = Some(1);
     link.bind(first.clone()).unwrap();
     let peer = lab.peer();
     let c = open(&link, &peer, "one", vec![]);
-    call(&lab.service,json!({"tag":"create","provider":"fixture","session":SESSION,"operation":"one","first":"first"})).await?;
+    call(&lab.service,json!({"tag":"create","provider":provider,"session":SESSION,"operation":"one","first":"first"})).await?;
     unknown(lab.service.reserve(SESSION)?.unwrap().send(&link).await?);
     first.worker = Some("w".into());
     link.bind(first.clone()).unwrap();
@@ -39,6 +55,25 @@ async fn exited() -> Result<(Lab, Machine)> {
     lab.service.recover(5).await?;
     let prompt = lab.service.reserve(SESSION)?.unwrap();
     let id = prompt.request().attempt.attempt_id.clone();
+    if kind == service::join::ProviderKind::PiOpenAi {
+        assert_eq!(prompt.by(), account_authority::By::Person);
+        // A person on the session alone cannot authorize an unbound write.
+        let bind = |attempt: Option<&str>| {
+            lab.db.write_with(|tx| {
+                assert_eq!(
+                    tx.execute(
+                        "UPDATE service_ops SET attempt=? WHERE session=? AND id='command:one'",
+                        (attempt, SESSION),
+                    )?,
+                    1
+                );
+                Ok(())
+            })
+        };
+        bind(None)?;
+        assert!(lab.service.reserve(SESSION)?.is_none());
+        bind(Some(&id))?;
+    }
     unknown(prompt.send(&link).await?);
     for (n, raw) in [
         started(1, &id),

@@ -166,6 +166,24 @@ fn started(seq: u64, id: &str) -> String {
 #[tokio::test]
 #[ignore = "uses staged Wasm and the pinned runtime via test-join.sh"]
 async fn story() -> Result<()> {
+    provider_story("fixture", service::join::ProviderKind::Codex).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_provider_first_prompt() -> Result<()> {
+    use service::join::ProviderKind;
+    for (provider, kind) in [
+        ("grok", ProviderKind::Grok),
+        ("codex-deepseek", ProviderKind::DeepSeek),
+        ("deepseek-harness", ProviderKind::DeepSeek),
+    ] {
+        provider_story(provider, kind).await?;
+    }
+    Ok(())
+}
+
+async fn provider_story(provider: &str, kind: service::join::ProviderKind) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = std::env::var_os("JOIN_TEST_ROOT")
         .map(std::path::PathBuf::from)
@@ -173,9 +191,16 @@ async fn story() -> Result<()> {
         .join("db");
     let db = Journal::create(&path, &path.with_extension("witness"))?;
     Joined::install_events(&db)?;
-    let plugins = catalog().await?;
-    let service = fixture_service(db.clone(), plugins.clone(), "fixture".into());
-    let create = json!({"tag":"create","provider":"fixture","session":"n-a","operation":"one","first":"first text"});
+    let plugins = catalog_for(provider).await?;
+    let digest = plugins.pin(provider)?.digest().to_owned();
+    let service = fixture_service(db.clone(), plugins.clone(), "fixture".into())
+        .with_provider_kinds([(digest.clone(), kind)]);
+    let binding = |worker| {
+        let mut s = session("n-a", worker);
+        s.launch.provider = provider.into();
+        s
+    };
+    let create = json!({"tag":"create","provider":provider,"session":"n-a","operation":"one","first":"first text"});
     call(&service, create.clone()).await?;
     assert_eq!(history(&service).await?["items"][0]["text"], "first text");
 
@@ -184,7 +209,7 @@ async fn story() -> Result<()> {
     let link = machine_link::Link::new("node".into(), account, store.clone());
     let peer = Machine::new(&store, None);
     link.enroll(enrollment()).unwrap();
-    link.bind(session("n-a", None)).unwrap();
+    link.bind(binding(None)).unwrap();
     let c = link.connect(peer.clone(), challenge("first"), 0).unwrap();
     let feed = |text: String| link.receive(c, &text, 1).unwrap();
     feed(hello("first").to_string());
@@ -201,8 +226,10 @@ async fn story() -> Result<()> {
     };
     let start = send().await?;
     assert_eq!(peer.commands().len(), 1);
-    link.bind(session("n-a", Some("w"))).unwrap();
-    feed(frame(json!({"type":"snapshot","worker":worker(0)})));
+    link.bind(binding(Some("w"))).unwrap();
+    let mut snapshot = worker(0);
+    snapshot["launch"]["provider"] = json!(provider);
+    feed(frame(json!({"type":"snapshot","worker":snapshot})));
     feed(event(0, json!({"event":"status","state":"running"})));
     let state = account::state(&db)?;
     let entry = state.sessions["n-a"].start.as_ref().unwrap();
@@ -271,7 +298,8 @@ async fn story() -> Result<()> {
         Journal::open(&path, &path.with_extension("witness"))?,
         plugins,
         "fixture".into(),
-    );
+    )
+    .with_provider_kinds([(digest, kind)]);
     // No worker identity is supplied by the caller after reopening.
     assert!(restored.recover(7).await?.is_empty());
     assert!(restored.recover(8).await?.is_empty());
