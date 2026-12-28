@@ -8,7 +8,7 @@ import {
   Refusal,
 } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
-import { choose, choices } from "./chooser.ts";
+import { choices, wanted } from "./placements.ts";
 import { Service, type Call } from "./service.ts";
 import type { Side } from "./both.ts";
 import type { Json } from "./wire.ts";
@@ -19,6 +19,8 @@ interface Ports {
   side(provider: string): Side;
   old(req: Request): Promise<Response>;
   call: Call;
+  /** No old side exists. An operation without an entry here was never sent. */
+  alone?: boolean;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
 }
 
@@ -97,9 +99,10 @@ export class Creation {
       }
       if (entry["side"] === "new" && entry["prepared"] === true) {
         if (read) return refuse("No session was created. Check the project and submit again.");
-        const body = strictJson(text, 8_388_608, 64);
+        const raw = strictJson(text, 8_388_608, 64);
         const provider = entry["provider"];
-        if (!record(body) || typeof provider !== "string") return pending();
+        const body = record(raw) ? wanted(raw) : undefined;
+        if (body === undefined || typeof provider !== "string") return pending();
         return this.#place(req, body, provider, key, operation, hash);
       }
       const session = entry["session"];
@@ -111,12 +114,15 @@ export class Creation {
     }
     // A receipt from before the adapter was installed can only be
     // checked on the old side, never reconstituted from a payload.
+    if (read && this.#ports.alone === true)
+      return refuse("No session was created. Check the project and submit again.");
     if (read)
       return text === "" && req.headers.get("matrix-creation-receipt") === "1"
         ? this.#ports.old(req)
         : pending();
-    const body = strictJson(text, 8_388_608, 64);
-    if (!record(body)) return refuse("Invalid session request.");
+    const raw = strictJson(text, 8_388_608, 64);
+    if (!record(raw)) return refuse("Invalid session request.");
+    const body = wanted(raw);
     const provider = await providerOf(body, req, this.#ports).catch(() => undefined);
     if (provider === undefined) return refuse("Cannot verify this agent. Check the selection.");
     const side = this.#ports.side(provider);
@@ -174,9 +180,15 @@ export class Creation {
       return refuse("Model and effort choices are unavailable.");
     const list = choices(offer, provider);
     if (list.length === 0) return refuse("No project and account are available for this provider.");
-    const placement = await choose(list, body, req.signal, enabled);
-    if (placement === undefined) return refuse("Creation cancelled or placement unavailable.");
-    const mode = placement.mode ?? body["mode"];
+    const placement = list.find(
+      (o) =>
+        o.project === body["project"] &&
+        o.account === body["provider_account_id"] &&
+        o.machine === body["machine_id"],
+    );
+    if (placement === undefined)
+      return refuse("This project and account are not available together. Choose again.");
+    const { mode, model, effort } = body;
     if (mode !== undefined && placement.modes?.some((m) => m.value === mode) !== true)
       return refuse("The access mode is unavailable for this account.");
     const session = "n-" + crypto.randomUUID();
@@ -186,12 +198,8 @@ export class Creation {
       operation,
       provider,
       project: placement.project,
-      ...(placement.model === undefined && body["model"] === undefined
-        ? {}
-        : { model: placement.model ?? body["model"] }),
-      ...(placement.effort === undefined && body["effort"] === undefined
-        ? {}
-        : { effort: placement.effort ?? body["effort"] }),
+      ...(model === undefined ? {} : { model }),
+      ...(effort === undefined ? {} : { effort }),
       ...(mode === undefined ? {} : { mode }),
       ...(body["initial_prompt"] === undefined ? {} : { first: body["initial_prompt"] }),
     });

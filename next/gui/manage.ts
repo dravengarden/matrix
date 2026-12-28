@@ -26,9 +26,11 @@ const NAMES = ["info", "hibernate", "mute", "rename", "trash"] as const satisfie
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {
-  return Object.fromEntries(
-    NAMES.map((name) => [name, record(offers) && offers[name] === true]),
-  );
+  const on = (name: string): boolean => record(offers) && offers[name] === true;
+  return {
+    ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
+    createOptions: on("session_options"),
+  };
 }
 
 /** Where a session runs, or undefined when the service does not say. */

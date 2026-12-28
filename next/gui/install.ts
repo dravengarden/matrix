@@ -10,7 +10,7 @@ import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 import { connecting, settled } from "./waiting.ts";
-import { CONNECTED, installPlacements, supported } from "./placements.ts";
+import { agents, options, placement, supported } from "./placements.ts";
 import { accountAction } from "./address.ts";
 import { LATER } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
@@ -29,6 +29,18 @@ const main = document.currentScript?.dataset["main"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
+declare global {
+  /** The page asks in its own dialog. Absent until it is drawn. */
+  var matrixAsk:
+    | ((question: {
+        readonly title: string;
+        readonly text: string;
+        readonly confirm: string;
+        readonly cancel: string;
+        readonly signal: AbortSignal;
+      }) => Promise<boolean>)
+    | undefined;
+}
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
@@ -135,6 +147,60 @@ function saved(): Saved {
   return new Saved(localStorage, identity);
 }
 
+/** What a new session can be made of, as last read. The page's own list of
+ *  projects follows every reading. */
+let choice: unknown;
+let chosenAt = 0;
+function offerRead(list: unknown): void {
+  choice = list;
+  chosenAt = list === undefined ? 0 : Date.now();
+}
+async function readChoice(signal: AbortSignal): Promise<boolean> {
+  // A form can be opened before the live list. It waits for the line, not for a retry.
+  if (active?.connected() === undefined)
+    await new Promise<void>((resolve) => {
+      const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
+      end.addEventListener("abort", () => resolve(), { once: true });
+      globalThis.addEventListener(CONNECTED, () => resolve(), { once: true, signal: end });
+    });
+  // The line has just read them. A creation reads them again before it is sent.
+  if (Date.now() < chosenAt + KEPT_MS) return true;
+  const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
+  if (!reply.ok) return false;
+  offerRead(await reply.json());
+  active?.connected()?.offer(choice);
+  return true;
+}
+/** The questions of the present creation form, answered from the service. */
+async function form(req: Request, path: string): Promise<Response | undefined> {
+  switch (req.method + " " + path) {
+    case "POST /api/cards/query": {
+      const asked: unknown = await req.json();
+      return record(asked) && asked["describe"] === "domains" ? Response.json("agent") : undefined;
+    }
+    case "GET /api/project-policies":
+      return Response.json({
+        schema: 1,
+        revision: "service",
+        default_runtime_machine_id: null,
+        machines: {},
+      });
+    case "GET /api/agents": {
+      const read = await readChoice(req.signal).catch(() => false);
+      const list = read ? agents(choice) : [];
+      return list.length === 0
+        ? json("No account of this service takes new sessions now.")
+        : Response.json({ agents: list });
+    }
+    case "GET /api/agents/options":
+      return Response.json(options(choice, active?.connected()?.told() ?? []));
+    case "POST /api/agents/placement":
+      return Response.json(placement(choice, await req.text()));
+    default:
+      return undefined;
+  }
+}
+
 async function old(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
   if (!migrating) {
@@ -155,6 +221,7 @@ async function old(req: Request): Promise<Response> {
           return Response.json({
             me,
             registration: { enabled: false, mode: "disabled", accepts_registration: false },
+            product_capabilities: ["cards_query_v1", "agent_placement_v1"],
           });
         case "/api/sync/dataset":
           return Response.json(descriptor);
@@ -167,7 +234,7 @@ async function old(req: Request): Promise<Response> {
           });
       }
     }
-    return json("Only the copy on this device is available.", 410);
+    return (await form(req, path)) ?? json("Only the copy on this device is available.", 410);
   }
   const keep = req.method === "GET" && boot.has(path);
   const response = await network(req).catch(() => undefined);
@@ -243,44 +310,64 @@ async function call(path: string, init: RequestInit): Promise<Response> {
 // Let the person leave the check without erasing or repeating the operation.
 function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
   if (signal.aborted || state !== "ready") return Promise.resolve(false);
-  return new Promise((resolve) => {
-    const dialog = document.createElement("dialog");
-    const text = document.createElement("p");
-    text.textContent =
+  const question = {
+    title: "Stop checking this creation?",
+    text:
       "Creation of " +
       session +
-      " is unconfirmed. It may still appear in Sessions. Stop checking to free this tab without sending again.";
-    const keep = document.createElement("button"),
-      stop = document.createElement("button");
-    keep.textContent = "Keep checking";
-    stop.textContent = "Stop checking";
-    const cancel = () => dialog.close();
-    keep.onclick = cancel;
-    stop.onclick = () => dialog.close("stop");
-    dialog.onclose = () => {
-      signal.removeEventListener("abort", cancel);
-      dialog.remove();
-      resolve(!signal.aborted && dialog.returnValue === "stop");
-    };
-    signal.addEventListener("abort", cancel, { once: true });
-    dialog.append(text, keep, stop);
-    document.body.append(dialog);
-    dialog.showModal();
-  });
+      " is unconfirmed. It may still appear in Sessions. Stop checking to start another one without sending again.",
+    confirm: "Stop checking",
+    cancel: "Keep checking",
+    signal,
+  };
+  return (globalThis.matrixAsk?.(question) ?? Promise.resolve(false)).then(
+    (yes) => yes && !signal.aborted,
+  );
 }
 
-async function create(req: Request, onSaved?: () => void): Promise<Response> {
-  let remember = onSaved;
+// The page remembers an open creation for its tab only. This device keeps it
+// until the result is known, so a closed page cannot forget it.
+const OPEN = "pending-create";
+const forTab = (): string => "matrix.pending-create." + (principalOf(descriptor) ?? "local");
+function principalOf(row: Json | undefined): string | undefined {
+  const user = row?.["user_id"];
+  return typeof user === "string" ? user : undefined;
+}
+function recallCreation(): void {
+  const operation = saved().load(OPEN) ?? "";
+  if (operation !== "" && sessionStorage.getItem(forTab()) === null)
+    sessionStorage.setItem(forTab(), operation);
+}
+
+async function create(req: Request): Promise<Response> {
   const scope = saved();
+  const operation = req.headers.get("idempotency-key") ?? "";
+  const fresh = !req.headers.has("matrix-receipt-only") && (scope.load(OPEN) ?? "") === "";
+  if (!migrating && operation !== "" && fresh) {
+    try {
+      scope.save(OPEN, operation);
+    } catch {
+      return refuse("Cannot save the operation. Nothing was sent.");
+    }
+  }
+  const reply = await write(req, scope);
+  if (
+    !migrating &&
+    (reply.ok || reply.headers.has("matrix-creation-final")) &&
+    scope.load(OPEN) === operation
+  )
+    scope.save(OPEN, "");
+  return reply;
+}
+
+async function write(req: Request, scope: Saved): Promise<Response> {
   const writer = new Creation({
     read: (k) => scope.load(k),
     write: (k, v) => {
       scope.save(k, v);
-      // Link the dialog only after its receipt exists, before any send.
-      remember?.();
-      remember = undefined;
     },
     old,
+    alone: !migrating,
     stopChecking,
     side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
     call,
@@ -328,6 +415,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 
+/** Sent on the page's global scope whenever the live line is complete. */
+const CONNECTED = "matrix-connected";
 /** How long the service may take for one answer while a line is opened. The
  *  joined page has two sides to wait for and keeps its one short limit. */
 const ANSWER_MS = migrating ? 4000 : 15_000;
@@ -405,6 +494,8 @@ class Line extends EventTarget {
     confirmed = 0;
     settled();
     globalThis.dispatchEvent(new Event(CONNECTED));
+    // An open form then reads its choices anew.
+    globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
   }
 
   #emit(message: Json): void {
@@ -476,12 +567,17 @@ class Line extends EventTarget {
       const offers = network("/v1/projects", {
         cache: "no-store",
         redirect: "error",
-        signal: AbortSignal.any([this.#end.signal, AbortSignal.timeout(migrating ? 2500 : ANSWER_MS)]),
+        signal: AbortSignal.any([
+          this.#end.signal,
+          AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
+        ]),
       })
         .then(async (r): Promise<unknown> => (r.ok ? await r.json() : undefined))
         .catch(() => undefined)
         .then((list) => {
-          if (!this.#end.signal.aborted) Object.assign(globalThis, { matrixOffers: offered(list) });
+          if (this.#end.signal.aborted) return list;
+          Object.assign(globalThis, { matrixOffers: offered(list) });
+          offerRead(list);
           return list;
         });
       const notices = this.#matrix.watch(this.#end.signal);
@@ -588,7 +684,7 @@ if (!migrating) {
           return;
         }
         localStorage.removeItem("cowboy:auth-status-cache");
-        installPlacements({ saved: saved(), call, create });
+        recallCreation();
         openMain(main);
       })
       .catch(() => {

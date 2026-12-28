@@ -1,9 +1,10 @@
-import { Actions, type Outcome } from "./actions.ts";
+import { Actions, status, type Outcome } from "./actions.ts";
 import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
 import { array } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
+import { inventory, places, type Told } from "./placements.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { change, details, type Change, type Changed } from "./manage.ts";
 import { prepare } from "./uploads.ts";
@@ -105,22 +106,6 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
   }
 }
 
-function status(summary: T_Summary): string {
-  switch (summary.start.tag) {
-    case "refused":
-    case "unknown":
-      return "crashed";
-    case "held":
-    case "waiting":
-    case "starting":
-      return "starting";
-    case "ready":
-      if (summary.activity === "busy" || summary.activity === "stopping") return "busy";
-      if (summary.activity === "starting") return "starting";
-      return summary.worker?.state === "ended" ? "exited" : "running";
-  }
-}
-
 type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
 
 export class Matrix {
@@ -136,6 +121,8 @@ export class Matrix {
   readonly #pending = new Map<string, string>();
   readonly #posted = new Set<string>();
   #generation = 0;
+  #revision = 0;
+  #places: ReadonlyMap<string, string> = new Map();
   #version = Date.now();
   #send: Send | undefined;
 
@@ -259,7 +246,7 @@ export class Matrix {
       ...this.#commands.show(summary, this.#opened.has(summary.session)),
       id: summary.session,
       provider: summary.provider,
-      machine_id: "local",
+      machine_id: this.#places.get(summary.project ?? "") ?? "local",
       cwd: summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       title,
@@ -332,8 +319,8 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#actions.reset(offered);
+    this.#places = places(offered);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-    send({ type: "machines", revision: 1, machines: [], resync: true });
     for (const [state, value] of [
       ["title", {}],
       ["order", []],
@@ -342,7 +329,17 @@ export class Matrix {
     ] as const)
       send({ type: "sync_patch", state, version: 1, value, confirmed: [], resync: true });
     this.#send = send;
+    this.offer(offered);
     send({ type: "bootstrap_complete" });
+  }
+  /** The Machines and projects a new session can have, whenever they are read. */
+  offer(offers: unknown): void {
+    this.#places = places(offers);
+    this.#revision += 1;
+    this.#send?.(inventory(offers, this.#revision));
+  }
+  told(): Told[] {
+    return this.#actions.told();
   }
 
   close(): void {

@@ -31,6 +31,12 @@ const watchers = new Set<(session: string) => void>();
 const conversations = new Map<string, Conversation>();
 let lose: string | undefined;
 
+const MODES = [
+  { value: "read-only", name: "Read-only" },
+  { value: "workspace-write", name: "Workspace access" },
+  { value: "agent", name: "Auto review" },
+  { value: "agent-full-access", name: "Full access", default: true },
+];
 const EFFORTS = ["low", "medium", "high"];
 const options = (): Json[] => [
   {
@@ -172,6 +178,8 @@ function edit(row: Conversation, body: Json): Response | undefined {
 function command(body: Json): Response {
   if (body["tag"] === "list")
     return Response.json({ tag: "listing", sessions: [...conversations.values()].map(summary) });
+  if (body["tag"] === "create")
+    add(String(body["session"]), "New session", String(body["provider"]), 0);
   const row = conversations.get(String(body["session"]));
   if (row === undefined) return problem("session", "expected an existing session");
   const { operation } = body;
@@ -185,6 +193,9 @@ function command(body: Json): Response {
     case "set_option":
       for (const option of row.summary["options"] as Json[])
         if (option["id"] === body["option"]) option["currentValue"] = body["value"];
+      return Response.json({ ...accepted, tag: "stored" });
+    case "rename":
+      row.summary["title"] = body["title"];
       return Response.json({ ...accepted, tag: "stored" });
     case "prompt":
       row.items.push({
@@ -237,8 +248,12 @@ async function serve(path: string, init: RequestInit | undefined): Promise<Respo
   if (path === "/v1/me") return Response.json({ person: "demo", expires_ms: Date.now() + 3.6e6 });
   if (path === "/v1/projects")
     return Response.json({
-      projects: [],
-      ...(boot.offers === true ? { session_options: true, uploads: true } : {}),
+      accounts: [
+        { machine: "studio", provider: "codex", scope: "personal", access_modes: MODES },
+        { machine: "studio", provider: "antigravity", scope: "research" },
+      ],
+      projects: ["demo", "website"].map((name) => ({ machine: "studio", name })),
+      ...(boot.offers === true ? { session_options: true, uploads: true, rename: true } : {}),
     });
   if (path === "/v1/push" && boot.pushLost === true) throw new TypeError("offline");
   if (path === "/v1/watch") return watch(init?.signal);
