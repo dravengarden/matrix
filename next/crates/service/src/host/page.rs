@@ -51,6 +51,32 @@ fn inline_scripts(html: &str) -> String {
     hashes
 }
 
+// Only the installed worker fetches foreign bytes. Keep script, font and
+// style URLs local even on pages with a second download origin.
+fn bundle_source(origin: &str) -> Result<String> {
+    let uri = origin.parse::<axum::http::Uri>()?;
+    ensure!(
+        uri.scheme_str() == Some("https")
+            && uri.authority().is_some_and(|a| {
+                a.as_str().bytes().all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c))
+                    && origin == format!("https://{a}")
+            }),
+        "invalid bundle origin"
+    );
+    Ok(format!(" {origin}"))
+}
+
+fn worker_policy(bytes: &[u8]) -> Result<Option<HeaderValue>> {
+    let Some(rest) = bytes.strip_prefix(b"// bundle ") else {
+        return Ok(None);
+    };
+    let origin = std::str::from_utf8(rest)?.lines().next().unwrap_or("");
+    let source = bundle_source(origin)?;
+    Ok(Some(HeaderValue::try_from(format!(
+        "connect-src 'self'{source}"
+    ))?))
+}
+
 /// What a page may do. It is made from the very bytes of the answer, so a new
 /// page needs no new service.
 /// - Styles are inline because the editor, diagrams and components add them.
@@ -58,12 +84,19 @@ fn inline_scripts(html: &str) -> String {
 ///   and loading it would already send something out.
 /// - `ipc:` is how the native shells talk to the page.
 fn policy(html: &[u8]) -> Result<HeaderValue> {
-    let scripts = inline_scripts(std::str::from_utf8(html)?);
+    let html = std::str::from_utf8(html)?;
+    let scripts = inline_scripts(html);
+    let source = html
+        .split_once(r#"<meta name="matrix-bundle" content=""#)
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(origin, _)| bundle_source(origin))
+        .transpose()?
+        .unwrap_or_default();
     Ok(HeaderValue::try_from(format!(
         "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{scripts}; \
          style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
          font-src 'self' data:; media-src 'self' data: blob:; \
-         connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:; \
+         connect-src 'self' ipc: http://ipc.localhost{source}; worker-src 'self' blob:; \
          object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ))?)
 }
@@ -192,14 +225,17 @@ pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
         } else {
             "no-cache"
         };
+        let worker = name == "sw.js";
         let asset = get(move || async move {
             let (bytes, policy) = tokio::task::spawn_blocking(move || {
                 let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
                 // Without its policy a page is not sent at all.
-                let policy = (file.mime == HTML)
-                    .then(|| policy(&bytes))
-                    .transpose()
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                let policy = if worker {
+                    worker_policy(&bytes)
+                } else {
+                    (file.mime == HTML).then(|| policy(&bytes)).transpose()
+                }
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
                 Ok::<_, StatusCode>((bytes, policy))
             })
             .await
@@ -234,6 +270,25 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
+
+    #[test]
+    fn only_connect_to_one_bundle_origin() -> Result<()> {
+        let marker = br#"<meta name="matrix-bundle" content="https://files.test">"#;
+        let old = policy(b"")?;
+        assert_eq!(
+            policy(marker)?,
+            old.to_str()?.replace("ipc.localhost;", "ipc.localhost https://files.test;")
+        );
+        assert!(worker_policy(b"// ordinary")?.is_none());
+        assert_eq!(
+            worker_policy(b"// bundle https://files.test\ncode")?.unwrap(),
+            "connect-src 'self' https://files.test"
+        );
+        for invalid in ["http://a", "https://*.test", "https://a; img-src *", "https://a/b"] {
+            assert!(bundle_source(invalid).is_err());
+        }
+        Ok(())
+    }
 
     #[tokio::test]
     async fn every_html_answer_carries_the_policy_of_its_own_scripts() -> Result<()> {
