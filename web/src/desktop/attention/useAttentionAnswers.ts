@@ -100,8 +100,8 @@ export function useAttentionAnswers(options: Options): AttentionAnswers {
           return Promise.resolve(false);
         return answerPresentedCall(request, decision);
       },
-      sendCourse: (sessionId, text) =>
-        joinedSession(sessionId) ? submitPrompt(sessionId, text) : frontPrompt(sessionId, text),
+      sendCourse: (sessionId, text, capture) =>
+        joinedSession(sessionId) ? submitPrompt(sessionId, text, [], capture) : frontPrompt(sessionId, text),
       confirmed: (request) => latest.current.options.onConfirmed?.(request),
       abandoned: (request) => latest.current.options.onAbandoned?.(request),
       failedCourse: () =>

@@ -1,4 +1,5 @@
-import { courseKey, courseText, keepCourse } from "../../courseDraft";
+import { courseKey, trackCourse } from "../../courseDraft";
+import { newCmid } from "../../store/types";
 import type { CallApprovalDecision } from "../../callApproval";
 import {
   PERMISSION_CONFIRM_TIMEOUT_MS,
@@ -37,7 +38,7 @@ export interface AttentionAnswerPorts {
   answerCall: (request: CallAttention, decision: CallApprovalDecision) => Promise<boolean>;
   /** Queue the user's explicit follow-up for this exact session. Called only
    * after a confirmed decline; never borrow the current Prompt target. */
-  sendCourse: (sessionId: string, text: string) => Promise<void>;
+  sendCourse: (sessionId: string, text: string, capture?: string) => Promise<void>;
   confirmed: (request: Answerable) => void;
   abandoned?: ((request: Answerable) => void) | undefined;
   failedCourse: (sessionId: string, text: string, error: unknown) => void;
@@ -131,8 +132,7 @@ export function createAttentionAnswers(ports: AttentionAnswerPorts) {
     finishing.add(request.key);
     try {
       if (course) {
-        await ports.sendCourse(request.owner.sessionId, course);
-        clearSentCourse(request, course);
+        await ports.sendCourse(request.owner.sessionId, course, captureCourse(request, course));
       }
       if (active) ports.confirmed(request);
     } catch (error) {
@@ -265,9 +265,12 @@ export function createAttentionAnswers(ports: AttentionAnswerPorts) {
 
 export type AttentionAnswers = ReturnType<typeof createAttentionAnswers>;
 
-function clearSentCourse(request: Answerable, course: string) {
-  if (request.kind === "permission") {
-    const key = courseKey(request.owner.sessionId, request.item.requestId + ":" + request.item.seq);
-    if (courseText(key).trim() === course) keepCourse(key, "");
-  }
+function captureCourse(request: Answerable, course: string): string | undefined {
+  if (request.kind !== "permission") return undefined;
+  const session = request.owner.sessionId;
+  const key = courseKey(session, request.item.requestId + ":" + request.item.seq);
+  if (!key) return undefined;
+  const capture = newCmid();
+  trackCourse(session, key, course, capture);
+  return capture;
 }

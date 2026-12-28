@@ -154,3 +154,37 @@ test("answer drafts survive reload in this tab and never seed another request or
     else Reflect.deleteProperty(globalThis, "sessionStorage");
   }
 });
+
+import { bindCourse, confirmCourses, courseKey, courseText, keepCourse, trackCourse } from "./courseDraft";
+
+test("a cut after decline keeps the follow-up until its exact service receipt", () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "localStorage");
+  const data = new Map<string, string>();
+  Object.defineProperty(globalThis, "localStorage", {
+    configurable: true,
+    value: {
+      getItem: (key: string) => data.get(key) ?? null,
+      setItem: (key: string, v: string) => data.set(key, v),
+      removeItem: (key: string) => data.delete(key),
+    },
+  });
+  try {
+    const key = courseKey("n-test", "q:4");
+    if (!key) throw new Error("missing draft key");
+    expect(keepCourse(key, "follow-up")).toBe(true);
+    trackCourse("n-test", key, "follow-up", "capture");
+    bindCourse("n-test", "capture", "submission");
+    confirmCourses("n-test", ["capture", "another"]);
+    confirmCourses("n-other", ["submission"]);
+    expect(courseText(key)).toBe("follow-up");
+    confirmCourses("n-test", ["submission"]);
+    expect(courseText(key)).toBe("");
+    keepCourse(key, "newer");
+    trackCourse("n-test", key, "older", "queued");
+    confirmCourses("n-test", ["queued"]);
+    expect(courseText(key)).toBe("newer");
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "localStorage", previous);
+    else Reflect.deleteProperty(globalThis, "localStorage");
+  }
+});
