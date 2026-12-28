@@ -10,6 +10,7 @@ mod calls_notice;
 mod direct;
 mod documents;
 mod handoff;
+mod inheritance;
 mod library;
 mod linked;
 mod observations;

@@ -423,3 +423,6 @@ async fn provider_update_now_kill_each_step() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "reload_probes.rs"]
+mod reload_probes;

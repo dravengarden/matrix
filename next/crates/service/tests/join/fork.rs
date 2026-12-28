@@ -543,3 +543,9 @@ async fn agent_change_commits_the_first_prompt_and_destination_together() -> Res
     assert_eq!(source["summary"]["handoff_resumed"], true);
     host.stop().await
 }
+
+#[path = "copy_probes.rs"]
+mod copy_probes;
+
+#[path = "selection_probes.rs"]
+mod selection_probes;
