@@ -351,13 +351,6 @@ export class Matrix {
   }
 
   // Missing rows cause the GUI to prune drafts. Publish only a complete listing.
-  async located(): Promise<import("./maintenance.ts").Located[]> {
-    const places = this.#places;
-    return (await this.#listing()).map(summary => ({
-      machine: places.get(summary.project ?? ""), summary,
-    }));
-  }
-
   async #listing(): Promise<T_Summary[]> {
     const rows = new Map<string, T_Summary>();
     let after: T_PageCursor | undefined;

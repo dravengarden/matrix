@@ -347,6 +347,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("experiments") && path === "/v1/settings/experiments") return json({ enabled: false, total: 0 });
   if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
   if (offers.has("maintain") && path === "/v1/settings/maintenance") {
@@ -381,6 +382,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
@@ -597,6 +599,22 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async emptyExperiments(context, url, phone) {
+    const page = await opened(context, url, phone, ["experiments"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
+    });
+    await page.locator("[data-experiments-empty]").filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/experiments"));
+    for (const command of ["pause", "fence"]) {
+      const [status, reason] = await page.evaluate(async action => {
+        const response = await fetch("/api/experiments/absent/" + action, { method: "POST", body: "{}" });
+        return [response.status, await response.text()] as const;
+      }, command);
+      assert.equal(status, 409);
+      assert.match(reason, /no experiments/);
+    }
+  },
   async evaluate(context, url, phone) {
     const page = await opened(context, url, phone, ["evaluate"]);
     if (phone) await page.evaluate(() => {

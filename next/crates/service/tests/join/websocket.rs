@@ -1022,6 +1022,7 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
         "maintenance",
         "upgrades",
         "evals",
+        "experiments",
     ];
     let mut cfg: Value = serde_json::from_slice(&fs::read(&file)?)?;
     let host = Process::start(&file).await?;
@@ -1042,6 +1043,10 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
         let path = format!("/v1/settings/{name}");
         assert_eq!(host.request(&path, None, &agent).await?.0, 403);
         assert_eq!(host.request(&path, None, &browser).await?.0, 200);
+    }
+    for action in ["pause", "fence"] {
+        let path = format!("/v1/settings/experiments/missing/{action}");
+        assert_eq!(host.request(&path, Some("{}"), &browser).await?.0, 409);
     }
     assert_eq!(host.request(end, Some(""), &agent).await?.0, 403);
     assert_eq!(host.request(end, Some(""), &browser).await?.0, 428);

@@ -21,6 +21,7 @@ type SettingsOffer =
   | "settings_observability"
   | "settings_evals"
   | "settings_security"
+  | "settings_experiments"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -133,7 +134,7 @@ export const SERVICE_RULES = {
   "settings.automations": page,
   "settings.observability": { scope: "page", offer: "settings_observability" },
   "settings.upgrades": { scope: "page", offer: "settings_upgrades" },
-  "settings.experiments": page,
+  "settings.experiments": { scope: "page", offer: "settings_experiments" },
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": { scope: "page", offer: "settings_security" },
   "account.signOutAll": { scope: "page", offer: "settings_sign_out_all" },

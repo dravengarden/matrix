@@ -9,6 +9,7 @@ const SETTINGS_KEYS = [
   "settings_observability",
   "settings_evals",
   "settings_security",
+  "settings_experiments",
   "settings_about",
   "settings_capacity",
   "settings_machines",
@@ -48,9 +49,13 @@ export async function accountActionForPerson(account: unknown, action: unknown):
       break;
     case "release":
       // Only a hold that this person saw.
-      if (!row.release?.some((h) => h.id === command.id && h.reason === command.reason)) throw new Error("Unavailable");
+      if (row.release?.some((h) => h.id === command.id && h.reason === command.reason) !== true) throw new Error("Unavailable");
       break;
-    default:
+    case "adopt":
+    case "brake_seen":
+    case "handover":
+    case "open":
+    case "status":
       throw new Error("Unavailable");
   }
   const path = row.primary ? "/v1/account" : "/v1/account/" + encodeURIComponent(row.label);
@@ -61,7 +66,7 @@ export async function accountActionForPerson(account: unknown, action: unknown):
   if (data instanceof Refusal) throw new Error("Unconfirmed");
   if (data.login?.verification_url !== undefined) {
     const [target] = accounts({ accounts: [{ provider: row.provider, scope: row.label, machine: "" }] });
-    if (!target || !challenge(target.provider, data.login, Date.now())) throw new Error("Unconfirmed");
+    if (target === undefined || challenge(target.provider, data.login, Date.now()) === undefined) throw new Error("Unconfirmed");
   }
   return data.login;
 }
