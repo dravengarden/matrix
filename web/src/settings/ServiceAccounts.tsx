@@ -16,11 +16,43 @@ interface Login {
 }
 type Command = (row: ProviderRow, command: object) => Promise<Login | undefined>;
 
+/** Exactly the holds that the person saw. */
+async function releaseShown(row: ProviderRow): Promise<void> {
+  const run = (globalThis as { matrixAccountAction?: Command }).matrixAccountAction;
+  if (!run) throw new Error();
+  for (const { id, reason } of row.release ?? []) await run(row, { tag: "release", id, reason });
+}
+
+function ReleaseHold(props: { row: ProviderRow; busy: boolean; release: () => Promise<void> }) {
+  const { row, busy, release } = props;
+  const [open, setOpen] = useState(false);
+  const confirmed = () => {
+    setOpen(false);
+    return release();
+  };
+  return (
+    <>
+      <Action variant="ghost" disabled={busy} onClick={() => setOpen(true)}>
+        Release
+      </Action>
+      <ConfirmSheet
+        open={open}
+        onClose={() => setOpen(false)}
+        title="Release the account?"
+        confirm={{ label: "Release", disabled: busy, onConfirm: confirmed }}
+      >
+        {row.provider} · {row.label} is on hold: {row.holds.join(", ")}. Look at the account with the
+        provider first. After a suspension, a verification request or a policy notice stop using it
+        everywhere else too.
+      </ConfirmSheet>
+    </>
+  );
+}
+
 function ProviderAccount({ row }: { row: ProviderRow }) {
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
   const [confirm, setConfirm] = useState(false);
-  const [releasing, setReleasing] = useState(false);
   const [login, setLogin] = useState<Login>();
   const [code, setCode] = useState("");
   const [message, setMessage] = useState("");
@@ -65,11 +97,8 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
-    setReleasing(false);
     try {
-      const run = (globalThis as { matrixAccountAction?: Command }).matrixAccountAction;
-      if (!run) throw new Error();
-      for (const { id, reason } of row.release ?? []) await run(row, { tag: "release", id, reason });
+      await releaseShown(row);
       setMessage("Released. A session that stopped waits for its Resume.");
     } catch {
       setMessage("Outcome unknown. Check account state before trying again.");
@@ -123,11 +152,7 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
         <Action variant="ghost" disabled={busy || !row.can_logout} onClick={() => setConfirm(true)}>
           Sign out
         </Action>
-        {!!row.release?.length && (
-          <Action variant="ghost" disabled={busy} onClick={() => setReleasing(true)}>
-            Release
-          </Action>
-        )}
+        {!!row.release?.length && <ReleaseHold row={row} busy={busy} release={release} />}
         {login && (
           <Action
             variant="ghost"
@@ -180,16 +205,6 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
         }}
       >
         Sign out of {row.provider} · {row.label} on this Machine?
-      </ConfirmSheet>
-      <ConfirmSheet
-        open={releasing}
-        onClose={() => setReleasing(false)}
-        title="Release the account?"
-        confirm={{ label: "Release", disabled: busy, onConfirm: release }}
-      >
-        {row.provider} · {row.label} is on hold: {row.holds.join(", ")}. Look at the account with the
-        provider first. After a suspension, a verification request or a policy notice stop using it
-        everywhere else too.
       </ConfirmSheet>
     </Stack>
   );
