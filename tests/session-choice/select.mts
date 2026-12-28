@@ -1258,7 +1258,7 @@ const cases: Readonly<
     }, build).catch(() => false), 120_000);
     gap = { file: /^\/assets\//, times: 1000, how: "silent" };
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-    assert(await looks(page, 20_000) < 3000, "plain text for too long");
+    assert(await readingDelay(page, 20_000) < 3000, "plain text for too long");
     assert(await runs(page, newest));
   },
   // A picture of the last screen is not taken from a conversation without its look.
@@ -2233,7 +2233,7 @@ const version = async (): Promise<string> =>
   /name="cowboy-web-build" content="([^"]+)"/.exec(await readFile(join(newest, "index.html"), "utf8"))?.[1] ?? "";
 /** Watches the prompt until it is Markdown. It never loses its bubble, its wrap
  *  or the reading font meanwhile. Tells how long it was source text. */
-async function looks(page: Page, within: number): Promise<number> {
+async function readingDelay(page: Page, within: number): Promise<number> {
   let since: number | undefined;
   const fonts = new Set<string>();
   const end = Date.now() + within;
@@ -2277,7 +2277,7 @@ async function reads(context: BrowserContext, url: string, phone: boolean, missi
   let loads = 0;
   page.on("domcontentloaded", () => loads++);
   await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-  const plain = await looks(page, 150_000);
+  const plain = await readingDelay(page, 150_000);
   console.log(`   plain text for ${String(plain)} ms`);
   assert.equal(gap?.times ?? 0, 0, "the file was missed");
   assert.equal(loads, 1, "no reload");
