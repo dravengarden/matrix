@@ -829,6 +829,11 @@ A page always leads somewhere. Before the app runs, the start guard offers
 the service worker is stored so far, it answers a start without a network with a
 small page that has **Try again** and opens the app once the service answers.
 
+WebKit passes the messages of a `MessageChannel` through its network process. If
+that process ends, a message on its way is lost, and React, which posts its own
+steps this way, would never draw again. `next/install/start-guard.js` therefore
+brings a `setImmediate` for WebKit that notices a lost step; React uses it.
+
 Layer 2 is the SSG-like part. `bootSnapshot.ts` captures a few seconds after
 the screen settles, re-armed whenever what is on screen changes, and only from
 a *resting* screen: no sheet, dialog, drawer, keyboard, gesture, placeholder,
