@@ -440,7 +440,7 @@ async fn folder_trash_restores_the_remaining_batch_only() -> Result<()> {
         "folder",
     )
     .await?;
-    api(&l.host, &trash::change("restore", "single")).await?;
+    api(&l.host, &trash::change("restore_shown", "single")).await?;
     let live = ask(&l.host, None, &person()).await?.1;
     assert_eq!(live["places"][0]["folder"], "f1");
     let undo = json!({"tag":"folder_restore","id":"f2","revision":live["revision"]});
