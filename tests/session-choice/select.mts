@@ -49,6 +49,8 @@ const trashed = new Map<string, number>();
 let running: string | undefined;
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
+/** Sessions that are calls of the first one, and how each stands. */
+const called = new Map<string, string>();
 /** Every file search, and what the Machine does with it. */
 let searches: Json[] = [];
 /** Every look at a checkout: [address, path]. */
@@ -78,6 +80,8 @@ function summary(id: string): Json {
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
+    ...(offers.has("calls") ? { calls: true } : {}),
+    ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
@@ -138,6 +142,7 @@ function page(id: string): Json {
     text,
     state: { tag: "ended", reason: "done" },
   }));
+  if (called.has(id)) items.push({ prompt: "p-" + id, text: "Look", state: { tag: "delivered", reply: "Reply of " + id } });
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
@@ -563,7 +568,7 @@ const cases: Readonly<
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     await link("the code").click();
     await shown("Not available in the new Matrix yet").waitFor();
-    assert.deepEqual(looks, []);
+    assert.equal(looks.length, 0);
     page = await opened(context, url, phone, ["links", "tree"]);
     await until("offered", async () => {
       const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
@@ -586,6 +591,36 @@ const cases: Readonly<
     await link("the code").click();
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
+  },
+  // The calls of the session. They open here, a person cannot stop or clear one.
+  async calls(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();
+    assert.equal(await page.locator("[data-inline-agent-tab],[data-background-line-chip]").count(), 0);
+    page = await opened(context, url, phone, ["calls"]);
+    const pick = async (name: string): Promise<void> => {
+      if (phone) await page.getByRole("dialog").getByText(name).filter({ visible: true }).first().click();
+      else await page.locator("[data-inline-agent-tab]").filter({ hasText: name }).click();
+    };
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    const held = async (control: Locator): Promise<void> => {
+      await control.waitFor();
+      assert.equal(await control.getAttribute("aria-disabled"), "true");
+    };
+    if (phone) await inside("[data-mobile-session-activity]").click();
+    if (phone) await pause(500);
+    const clear = () => page.getByRole("button", { name: /^Clear ended calls/ }).filter({ visible: true }).first();
+    if (phone) await held(clear());
+    await pick("Check n-open");
+    await shown("History of n-open").waitFor();
+    await held(inside("[data-task-detail-stop]"));
+    if (results !== undefined) await page.screenshot({ path: join(results, `call-${phone ? "phone" : "desktop"}.png`) });
+    if (phone) await inside("[data-mobile-tasks-all]").click();
+    if (phone) await pause(500);
+    await pick("Check n-done");
+    await shown("Reply of n-done").waitFor();
+    if (!phone) await held(clear());
+    assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {
@@ -869,6 +904,13 @@ async function opened(
   requests = [];
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
+  called.clear();
+  if (offers.has("calls"))
+    for (const [id, state] of [["n-open", "open"], ["n-done", "finished"]] as const) {
+      sessions.set(id, []);
+      called.set(id, state);
+      titles.set(id, "Check " + id);
+    }
   const page = context.pages()[0] ?? (await context.newPage());
   await page.goto(url);
   await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");

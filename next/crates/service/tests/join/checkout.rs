@@ -46,7 +46,8 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
     read(&mut ws).await?;
     let tree = json!({"session":"n-a","path":"src"});
     let file = json!({"session":"n-a","path":"src/a.rs"});
-    assert!(api(&host, &summary).await?["summary"]["tree"].is_null());
+    let none = api(&host, &summary).await?;
+    assert!(none["summary"]["tree"].is_null() && none["summary"]["calls"].is_null());
     for (path, question) in [("/v1/tree", &tree), ("/v1/file", &file)] {
         let text = question.to_string();
         let (status, _) = host.request(path, Some(&text), &person()).await?;
@@ -195,6 +196,7 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     let cfg = projects::config(root.path())?;
     let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     data["change_view"] = json!(["fixture"]);
+    data["call_view"] = json!(true);
     fs::write(&cfg, data.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
@@ -206,6 +208,9 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     let summary = json!({"tag":"history","session":"n-a"});
     let shown = api(&host, &summary).await?;
     assert_eq!(shown["summary"]["changes"], true);
+    assert_eq!(shown["summary"]["calls"], true);
+    let old = api_reading(&host, &summary, "changes").await?;
+    assert_eq!(old["summary"].get("calls"), None);
     assert!(shown["summary"]["tree"].is_null());
 
     let question = json!({"session":"n-a","base":true});

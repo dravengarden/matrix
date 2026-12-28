@@ -1,0 +1,99 @@
+// The calls a session made, in the shape the present views read. Each one is
+// the session it runs in, so everything here comes from the list the page has
+// already. Nothing stops or removes a call.
+import { array, record, type T_RecordPage, type T_Summary } from "../crates/service/contract.generated.ts";
+import type { Json } from "./wire.ts";
+
+const refuse = (status: number, reason: string): Response =>
+  Response.json({ error: reason, code: null }, { status });
+
+/** The two reads of the present views, for a new session. */
+export function callRead(path: string): { session: string; call?: string } | undefined {
+  const found = /^\/api\/sessions\/(n-[^/]+)\/calls(?:\/(?!approval$|dismiss$)([^/]+))?$/.exec(path);
+  const session = found?.[1];
+  const call = found?.[2];
+  return session === undefined ? undefined : { session, ...(call === undefined ? {} : { call }) };
+}
+
+type Called = T_Summary & { readonly call: NonNullable<T_Summary["call"]> };
+
+/** An outcome nobody knows and a call that waits for a person are both open. */
+function state({ approvals, call, questions }: Called): string {
+  switch (call.state) {
+    case "open":
+      return approvals + questions > 0 ? "waiting_input" : "running";
+    case "finished":
+      return "completed";
+    case "stopped":
+      return "cancelled";
+    case "failed":
+      return "failed";
+    case "unclear":
+    case "needs_person":
+      return "waiting_input";
+  }
+}
+
+function configuration({ options }: T_Summary): Json | null {
+  const now = (...ids: string[]): Json =>
+    (array(options) ? options : [])
+      .filter(record)
+      .find((option) => ids.some((id) => id === option["id"])) ?? {};
+  const model = now("model")["currentValue"];
+  const effort = now("reasoning_effort", "effort", "thought_level")["currentValue"];
+  if (typeof model !== "string") return null;
+  return { model, ...(typeof effort === "string" ? { reasoning_effort: effort } : {}) };
+}
+
+function shown(row: Called): Json {
+  const { call, session } = row;
+  const { purpose } = call;
+  return {
+    call_id: call.id,
+    request_id: call.id,
+    provider: row.provider,
+    purpose,
+    labels: { title: row.title === "" ? session : row.title },
+    placement: { parent_session_id: row.parent, machine_id: "local", workspace_id: row.project ?? "" },
+    child_session_id: session,
+    state: state(row),
+    created_at_ms: row.created_ms,
+    updated_at_ms: row.changed_ms,
+    configuration: configuration(row),
+    // Its conversation can be read from the start on.
+    input_revision: session,
+    has_result: call.state === "finished",
+    runtime_machine_id: null,
+    provider_version: null,
+    cancel_requested: false,
+    error:
+      call.state === "unclear"
+        ? { code: "outcome_unclear", detail: "A person must look." }
+        : null,
+  };
+}
+
+/** Answers one of the reads. `reply` reads the last answer of the session a call runs in. */
+export async function answerCalls(
+  asked: { readonly session: string; readonly call?: string },
+  rows: readonly T_Summary[],
+  reply: (session: string) => Promise<T_RecordPage>,
+): Promise<Response> {
+  const { call, session } = asked;
+  if (rows.find((row) => row.session === session)?.calls !== true)
+    return refuse(409, "Calls are not available here");
+  const calls = rows.filter(
+    (row): row is Called => row.call !== undefined && row.parent === session && row.session !== session,
+  );
+  if (call === undefined)
+    return Response.json({
+      calls: calls.sort((a, b) => b.created_ms - a.created_ms).map(shown),
+    });
+  const row = calls.find((one) => one.call.id === call);
+  if (row === undefined) return refuse(404, "This call is not in the list");
+  const done = row.call.state === "finished" ? await reply(row.session) : undefined;
+  const last = done?.items.findLast((item) => item.state.tag === "delivered")?.state;
+  return Response.json({
+    call: { ...shown(row), result: last?.tag === "delivered" ? { text: last.reply } : null },
+  });
+}

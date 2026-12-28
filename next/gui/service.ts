@@ -34,7 +34,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,tree,changes";
+const READS = "files,commands,tree,changes,calls";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),

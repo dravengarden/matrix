@@ -4672,6 +4672,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub calls: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Count>,
     pub title: Detail,
     pub created_ms: Count,
@@ -4720,6 +4722,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             folder: Option<FileName>,
             #[serde(default, deserialize_with = "present")]
             changes: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            calls: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             commands: Option<Count>,
             title: Detail,
@@ -4923,6 +4927,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             tree: wire.tree,
             folder: wire.folder,
             changes: wire.changes,
+            calls: wire.calls,
             commands: wire.commands,
             title: wire.title,
             created_ms: wire.created_ms,

@@ -182,6 +182,31 @@ test("a notice kept without an echo stays readable outside drafts", async () => 
   expect(obj(snapshot.find((m) => m["type"] === "sync_patch")?.["value"])["drafts"]).toEqual([]);
 });
 
+test("the calls of a session come from the list, the reply from its history", async () => {
+  const f = fixture();
+  const seen = { ...parent, calls: true };
+  const options = [{ id: "model", currentValue: "m-1" }];
+  const done = { ...child, session: "n-done", options, call: { ...call, id: "c-done", state: "finished" } };
+  const foreign = { ...child, session: "n-other", parent: "n-else", call: { ...call, id: "c-other" } };
+  f.data.sessions = [parent, child];
+  await f.connect();
+  expect((await f.line.calls({ session: "n-parent" })).status).toBe(409);
+  f.data.sessions = [seen, child, done, foreign];
+  await f.connect();
+  const list = rows(obj(await (await f.line.calls({ session: "n-parent" })).json())["calls"]);
+  expect(list.map((row) => [row["call_id"], row["state"], row["child_session_id"]])).toEqual([
+    ["c-proof", "waiting_input", "n-child"],
+    ["c-done", "completed", "n-done"],
+  ]);
+  expect(list[1]).toMatchObject({ labels: { title: "Child" }, configuration: { model: "m-1" } });
+  f.data.items = [{ prompt: "p", text: "Go", state: { tag: "delivered", reply: "Found it" } }];
+  const one = async (id: string) => f.line.calls({ session: "n-parent", call: id });
+  const detail = obj(obj(await (await one("c-done")).json())["call"]);
+  expect(detail["result"]).toEqual({ text: "Found it" });
+  expect(obj(obj(await (await one("c-proof")).json())["call"])["result"]).toBeNull();
+  expect((await one("c-other")).status).toBe(404);
+});
+
 test("a cold continuation links the original notice to its durable child", async () => {
   const f = fixture();
   f.data.sessions = [parent, { ...child, call: { ...call, id: "later" } }];

@@ -338,6 +338,7 @@ impl Session {
             tree: None,
             folder: None,
             changes: None,
+            calls: None,
             commands: None,
             title: self
                 .items

@@ -158,6 +158,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("changes") {
             row.changes = None;
         }
+        if !reads("calls") {
+            row.calls = None;
+        }
         if !reads("commands") {
             row.commands = None;
         }

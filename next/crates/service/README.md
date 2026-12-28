@@ -283,6 +283,15 @@ monitors and transports a repository names never start. It writes nothing, not
 even a refreshed index, reads only the repository that knows the checkout, and
 ends after six seconds. A checkout with a split index cannot be shown.
 
+## Calls beside a session
+
+The optional top-level `call_view` flag defaults to false. With it a summary
+has `calls`, and the page shows the calls of the session beside it. It reads
+them from the list: every call is a session with `parent` and `call`, so no
+other question is asked, and the last reply comes from the history of that
+session. Stopping one and clearing the list are not offered to a person.
+Subagents inside a worker are not reported to the service.
+
 ## Commands of the worker
 
 The optional top-level `slash_commands` flag defaults to false. With it the

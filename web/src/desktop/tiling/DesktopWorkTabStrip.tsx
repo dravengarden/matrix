@@ -385,7 +385,7 @@ export function WorkTabStripContent({ pane, width, stripRef }: {
       {!root.system && (
         <>
           {!heldReason("session.workTabs", root.id, root) && <OpenWorkTabs pane={pane} tabs={unique} />}
-          <ServiceGate fn="session.subagents" session={root.id}>
+          <ServiceGate fn="session.subagents" session={root.id} offers={root}>
           <DesktopAgentsGroup
             paneId={pane.id}
             compact={compact}

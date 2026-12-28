@@ -87,6 +87,7 @@ impl Joined {
                 row.folder = place.folder(&row.session);
             }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
+            row.calls = self.offers.calls.then_some(true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;

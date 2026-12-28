@@ -1,4 +1,5 @@
 import { Actions, type Outcome } from "./actions.ts";
+import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
@@ -488,6 +489,12 @@ export class Matrix {
     const found = this.#service.files(session, query);
     this.#searching = found;
     return found;
+  }
+
+  calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
+    return answerCalls(asked, this.#actions.rows, (child) =>
+      this.#serial(child, () => this.#history(child)),
+    );
   }
 
   async older(session: string, before: number): Promise<Json> {

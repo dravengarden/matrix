@@ -105,7 +105,7 @@ describe("in the page of the new service", () => {
     expect(held("artifact")).toBeUndefined();
     expect(held("doc", "README.md")).toBeUndefined();
     expect(held("review", "file:src/main.rs")).toBeUndefined();
-    for (const [kind, item] of [["doc", "message:1"], ["review"], ["plan"], ["tasks"], ["session"], ["draft"], ["pinned_doc"]] as const)
+    for (const [kind, item] of [["doc", "message:1"], ["review"], ["plan"], ["tasks"], ["call"], ["session"], ["draft"], ["pinned_doc"]] as const)
       expect(held(kind, item)).toBe(SERVICE_LATER);
     const changes = { next_changes: true };
     expect(heldReason("session.workTabs", "n-1", changes)).toBeUndefined();
@@ -113,6 +113,13 @@ describe("in the page of the new service", () => {
     expect(heldReason("session.files", "n-1", changes)).toBe(SERVICE_LATER);
     expect(commandHeld("review.refresh", "n-1", changes)).toBeUndefined();
     expect(commandHeld("review.refresh", "n-1", tree)).toBe(SERVICE_LATER);
+    const calls = { next_calls: true };
+    expect(heldReason("session.workTabs", "n-1", calls)).toBeUndefined();
+    for (const kind of ["tasks", "call", "session"])
+      expect(heldReason(tabFunction({ kind }), "n-1", calls)).toBeUndefined();
+    expect(commandHeld("prompt.focusCalls", "n-1", calls)).toBeUndefined();
+    for (const id of ["tasks.stop", "conversation.stopSubagent"])
+      expect(commandHeld(id, "n-1", calls)).toBe(SERVICE_LATER);
     for (const id of ["review.delegate", "review.history", "review.pulls"])
       expect(commandHeld(id, "n-1", changes)).toBe(SERVICE_LATER);
   });

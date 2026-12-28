@@ -10,9 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_tree" | "next_changes" | "next_commands"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_tree" | "next_changes" | "next_calls" | "next_commands"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "workTabs" | "commands";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "workTabs" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type PageOffer = "rename" | "trash";
 type Offer = RowOffer | PageOffer;
@@ -47,7 +47,7 @@ export const SERVICE_RULES = {
   "composer.saveDraft": session,
   "composer.drafts": session,
   "composer.sideQuestion": session,
-  "composer.activity": session,
+  "composer.activity": { scope: "session", offer: "calls" },
   // Queue rows
   "queue.edit": { scope: "session", offer: "queue" },
   "queue.withdraw": { scope: "session", offer: "queue" },
@@ -65,7 +65,10 @@ export const SERVICE_RULES = {
   "session.fork": session,
   "session.signIn": session,
   "session.providerUpdate": session,
-  "session.subagents": session,
+  // The calls of the session: each one opens, none can be stopped or cleared.
+  "session.subagents": { scope: "session", offer: "calls" },
+  "call.stop": session,
+  "call.clear": session,
   // Beside the conversation: files and changes, the other kinds of tab are held.
   "session.workTabs": { scope: "session", offer: "workTabs" },
   "session.files": { scope: "session", offer: "tree" },
@@ -118,6 +121,7 @@ export function tabFunction(surface: { readonly kind: string; readonly itemId?: 
   if (surface.kind === "review")
     return surface.itemId?.startsWith("file:") ? "session.files" : "session.changes";
   if (surface.kind === "doc" && surface.itemId?.startsWith("message:")) return "message.document";
+  if (["tasks", "call", "session"].includes(surface.kind)) return "session.subagents";
   return surface.kind === "artifact" || surface.kind === "doc" ? "session.files" : "session.otherTabs";
 }
 
@@ -141,7 +145,8 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   files: (row) => row.next_files === true,
   tree: (row) => row.next_tree === true,
   changes: (row) => row.next_changes === true,
-  workTabs: (row) => row.next_tree === true || row.next_changes === true,
+  calls: (row) => row.next_calls === true,
+  workTabs: (row) => row.next_tree === true || row.next_changes === true || row.next_calls === true,
   commands: (row) => Array.isArray(row.next_commands),
 };
 
@@ -206,7 +211,8 @@ const COMMANDS: readonly (readonly [string, ServiceFunction, "row"?])[] = [
   ["topbar.providerUpdate", "session.providerUpdate"],
   ["topbar.reload", "session.reload"],
   ["conversation.toggleProjection", "conversation.pages"],
-  ["conversation.stopSubagent", "session.subagents"],
+  ["conversation.stopSubagent", "call.stop"],
+  ["tasks.stop", "call.stop"],
   ["conversation.reader.branches", "conversation.branches"],
   ["session.branches", "conversation.branches"],
   ["stage.wn", "session.workTabs"],

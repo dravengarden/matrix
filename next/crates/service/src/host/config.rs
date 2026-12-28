@@ -40,6 +40,9 @@ pub struct Config {
     pub(super) steer: bool,
     #[serde(default)]
     pub(super) slash_commands: bool,
+    /// The calls of a session are shown beside it.
+    #[serde(default)]
+    pub(super) call_view: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
@@ -107,6 +110,7 @@ impl Config {
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,
+            calls: self.call_view,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),

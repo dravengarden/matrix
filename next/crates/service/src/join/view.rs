@@ -175,6 +175,7 @@ impl Joined {
             tree: None,
             folder: None,
             changes: None,
+            calls: None,
             commands: None,
             title: String::new(),
             created_ms: 0,

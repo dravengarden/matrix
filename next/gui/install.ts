@@ -3,6 +3,7 @@
 import { record } from "../crates/service/contract.generated.ts";
 import { away, Both, route, type Side, sides } from "./both.ts";
 import { Creation, destination, refuse } from "./create.ts";
+import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
 import { access, Saved, type Access } from "./shelf.ts";
@@ -312,6 +313,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
+      const called = callRead(decodeURIComponent(url.pathname));
+      if (called !== undefined) return matrix.calls(called);
       const parts = decodeURIComponent(url.pathname).split("/");
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")

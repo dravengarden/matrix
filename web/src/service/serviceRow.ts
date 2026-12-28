@@ -18,6 +18,8 @@ export interface ServiceRow {
   next_folder?: string;
   /** What its checkout changed can be read. */
   next_changes?: boolean;
+  /** The calls it made can be read. */
+  next_calls?: boolean;
   /** The commands of its worker, or why there are none now. */
   next_commands?: readonly AvailableCommand[] | string;
   next_steer_prompt?: string;

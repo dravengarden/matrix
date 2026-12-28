@@ -35,6 +35,7 @@ export class Actions {
       ...(row.tree === true ? { next_tree: true } : {}),
       ...(row.folder === undefined ? {} : { next_folder: row.folder }),
       ...(row.changes === true ? { next_changes: true } : {}),
+      ...(row.calls === true ? { next_calls: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
@@ -42,6 +43,9 @@ export class Actions {
   /** Whether the service searches files for this session. An older one never does. */
   files(session: string): boolean {
     return this.#rows.get(session)?.files === true;
+  }
+  get rows(): readonly T_Summary[] {
+    return [...this.#rows.values()];
   }
   /** What of its checkout the service shows for this session. */
   checkout(session: string): Offered {
