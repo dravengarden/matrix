@@ -26,8 +26,9 @@ pub(super) struct Order {
 }
 
 /// The end of a finished turn: the ID of its last answer, if the worker named
-/// it, and the first position of the transcript that the copy does not have.
-type Point = (Option<String>, u64);
+/// it, the first position of the transcript that the copy does not have, and
+/// the turn itself.
+type Point = (Option<String>, u64, String);
 
 /// The newest finished turn, or the one that this answer ended.
 fn point(tx: &Transaction<'_>, session: &str, wanted: Option<&str>) -> Result<Option<Point>> {
@@ -41,16 +42,16 @@ fn point(tx: &Transaction<'_>, session: &str, wanted: Option<&str>) -> Result<Op
         let raw: Value = serde_json::from_str(&row.get::<_, String>(1)?).unwrap_or_default();
         let event = &raw["frame"]["event"];
         if event["event"] == "turn_ended" {
-            end = Some(row.get::<_, u64>(0)? + 1);
+            let turn = event["turn_id"].as_str().unwrap_or_default().to_owned();
+            end = Some((row.get::<_, u64>(0)? + 1, turn));
         } else if event["event"] == "update"
             && event["update"]["sessionUpdate"] == "agent_message_chunk"
-            && let Some(before) = end
+            && let Some((before, turn)) = end.take()
         {
             let message = event["update"]["messageId"].as_str();
             if wanted.is_none() || wanted == message {
-                return Ok(Some((message.map(str::to_owned), before)));
+                return Ok(Some((message.map(str::to_owned), before, turn)));
             }
-            end = None;
         }
     }
     Ok(None)
@@ -108,6 +109,9 @@ impl Joined {
             effort: None,
             mode: None,
         });
+        if q.message.is_some() && self.answers_a_command(q)? {
+            bail!("not accepted: a fork cannot start at the answer to a command")
+        }
         let (revision, mut state) = self.latest(&q.source)?;
         let order = Order {
             q: q.clone(),
@@ -120,6 +124,30 @@ impl Joined {
         // The list of folders can have the new session as well.
         self.changed("");
         Ok(answer)
+    }
+
+    /// The worker may answer a command itself, and its copy would not find that answer.
+    fn answers_a_command(&self, q: &Fork) -> Result<bool> {
+        let id: Option<String> = self.db.read_with(|tx| {
+            let Some((.., turn)) = point(tx, &q.source, q.message.as_deref())? else {
+                return Ok(None);
+            };
+            Ok(tx
+                .query_row(
+                    "SELECT id FROM service_ops WHERE session=? AND attempt=?",
+                    (&q.source, turn),
+                    |r| r.get(0),
+                )
+                .optional()?)
+        })?;
+        let Some(id) = id else { return Ok(false) };
+        let message = self.message(&q.source, &id)?;
+        let text = message["first"]["text"]
+            .as_str()
+            .or_else(|| message["prompt"]["text"].as_str())
+            .unwrap_or_default();
+        let text = self.effective_text(&q.source, &id, text)?;
+        Ok(text.trim_start().starts_with('/'))
     }
 
     /// In the write that creates the session. Any refusal leaves nothing behind.
@@ -183,7 +211,7 @@ impl Joined {
             );
         }
         let found = point(tx, s, q.message.as_deref())?;
-        let (message, before) = found.context(if q.message.is_some() {
+        let (message, before, _) = found.context(if q.message.is_some() {
             "not accepted: this answer did not end a finished turn"
         } else {
             EARLY
@@ -236,11 +264,15 @@ impl Joined {
     }
 
     /// What the first worker copies. Later workers continue the copy itself.
+    /// The whole thread needs no message, unless its source went on meanwhile.
     pub(super) fn native_fork(&self, session: &str) -> Result<Option<machine_wire::NativeFork>> {
         self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
-                    "SELECT thread,message FROM service_forks WHERE session=?",
+                    "SELECT thread,CASE WHEN json_extract(CAST(intent AS TEXT),'$[2].message') IS NOT NULL OR EXISTS(
+ SELECT 1 FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
+ WHERE f.session=source AND f.position>=before AND instr(e.frame,'turn_started')) THEN message END
+ FROM service_forks WHERE service_forks.session=?",
                     [session],
                     |r| {
                         Ok(machine_wire::NativeFork {

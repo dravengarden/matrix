@@ -264,18 +264,43 @@ async fn copied(kill: usize) -> Result<()> {
     })
     .await??;
 
-    // The whole source as soon as its turn is over.
+    // The answer to a command is no point to begin at.
     ends(&mut ws, &mut seq, &two).await?;
+    let mut status = more("status");
+    status["text"] = json!("/status");
+    soon(&host, &status).await?;
+    let own = workers::next(&mut ws, "prompt").await?["command_id"].clone();
+    answer(&mut ws, &mut seq, &own, "m-own").await?;
+    ends(&mut ws, &mut seq, &own).await?;
+    until(&host, "n-a", |s| s["last"] == seq).await?;
+    let bad = fork("n-own", Some("m-own"));
+    refused(&host, &bad, "the answer to a command").await?;
+
+    // The whole source as soon as its turn is over.
     soon(&host, &fork("n-whole", None)).await?;
     let id = tree(&mut ws, "n-whole", "n-a").await?;
     reply(&mut ws, id, "/worktrees/n-whole", true).await?;
     let copy = workers::next(&mut ws, "ensure_session").await?;
     assert_eq!(
         copy["session"]["native_fork"],
-        json!({"agent_session_id":"thread","message_id":"m-two"})
+        json!({"agent_session_id":"thread"})
     );
     let text = older(root.path())?;
     assert!(text.contains("before rollback for n-whole"), "{text}");
+
+    // The source goes on before its copy is made, which then ends where it was asked for.
+    soon(&host, &fork("n-late", None)).await?;
+    let id = tree(&mut ws, "n-late", "n-a").await?;
+    soon(&host, &more("third")).await?;
+    let three = workers::next(&mut ws, "prompt").await?["command_id"].clone();
+    answer(&mut ws, &mut seq, &three, "m-three").await?;
+    until(&host, "n-a", |s| s["last"] == seq).await?;
+    reply(&mut ws, id, "/worktrees/n-late", true).await?;
+    let copy = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(
+        copy["session"]["native_fork"],
+        json!({"agent_session_id":"thread","message_id":"m-own"})
+    );
     host.stop().await
 }
 

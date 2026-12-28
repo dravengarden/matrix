@@ -445,9 +445,10 @@ function NewSessionForm({
   const submittedRunning = observed.injection_pending === true && session.status === "busy";
   const replaceWaits = submittedRunning;
   const allPoints = useSessionForkPoints(session, initialForkPoint);
-  // Only the named answers of a worker can be found again in its own copy.
+  // Only the named answers of a worker can be found again in its own copy, and
+  // not those of a command, which it may have answered itself.
   const forkPoints = kept
-    ? { ...allPoints, turns: allPoints.turns.filter((turn) => turn.messageId) }
+    ? { ...allPoints, turns: allPoints.turns.filter((turn) => turn.messageId && !turn.promptPreview.startsWith("/")) }
     : allPoints;
   const selectedTurn = allowFork && samePlacement ? forkPoints.selectedTurn : null;
   const { forkMode, sourceBusy, waitForTurn, forkWaits, executeFork } =
