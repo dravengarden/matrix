@@ -1107,6 +1107,19 @@ fn released_crash_survives_inventory_and_restart() {
         authority
             .release("fixture", holds[0].id, account_authority::By::Person)
             .unwrap();
+        // The broker repeats the words of a worker that is gone.
+        w["exit_detail"] = json!(format!("{detail} "));
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 5)
+            .unwrap();
+        let holds = lab.state().holds;
+        assert_eq!(holds.len(), 1, "other words {provider}");
+        authority
+            .release("fixture", holds[0].id, account_authority::By::Person)
+            .unwrap();
+        w["worker_epoch"] = json!("broker-n-a");
+        peer.deliver(&link, c, &frame(json!({"type":"snapshot","worker":w})), 6)
+            .unwrap();
+        assert!(lab.state().holds.is_empty(), "same crash twice {provider}");
         link.disconnect(c).unwrap();
         drop(link);
 

@@ -103,6 +103,9 @@ impl<R: MachineRoute> MachineJournal<R> {
             .chain_update([u8::from(detail.is_some())])
             .chain_update(detail.unwrap_or_default())
             .finalize();
+        // After End the inventory repeats the last words of the worker under
+        // the broker's name. It is the same crash of the same start.
+        let placeholder = worker == format!("broker-{}", binding.launch.session_id);
         let key = (
             scope,
             &binding.launch.session_id,
@@ -115,8 +118,8 @@ impl<R: MachineRoute> MachineJournal<R> {
             .read_with(|tx| {
                 Ok(tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM service_reported_crashes
-                 WHERE scope=? AND session=? AND epoch=? AND worker=? AND detail=?)",
-                    key,
+                 WHERE scope=? AND session=? AND epoch=? AND (worker=? OR ?) AND detail=?)",
+                    (key.0, key.1, key.2, key.3, placeholder, key.4),
                     |row| row.get::<_, bool>(0),
                 )?)
             })
