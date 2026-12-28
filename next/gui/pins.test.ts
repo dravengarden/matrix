@@ -83,7 +83,7 @@ test("the page receives a document for the exact reply that was saved", async ()
   );
   const saved = await client.pin("n-a", 11, 15);
   expect(saved.doc.message_id).toBe("reply-11-15");
-  expect(saved.doc.snapshot_sha).toBe(doc.digest);
+  expect(String(saved.doc.snapshot_sha)).toBe(doc.digest);
   expect(await client.documents("n-a")).toEqual([saved.doc]);
   expect(await client.document(doc.id, false)).toEqual(saved);
 });
