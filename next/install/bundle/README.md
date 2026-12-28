@@ -99,7 +99,7 @@ navigation start to the browser's paint entries and to the editor and
 selected history both being visible.
 
 
-Run `bash tests/session-choice/bundle-updates.sh "$web"` to test an installed
+Run `bash next/install/bundle/bundle-updates.sh "$web"` to test an installed
 release with a waiting successor, both offline and after disabling the bundle.
 Chromium stops its worker via CDP. WebKit resets the installed bundle's
 volatile state in the test server because it lacks a worker stop command.
