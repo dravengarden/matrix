@@ -18,6 +18,7 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
+import { editFields, QueueLeases } from "./queueLease.ts";
 import { pageEdit, queueFrame } from "./pageQueue.ts";
 import { editQueue, inOrder, queueOffer, type Edit, type Edited } from "./queue.ts";
 import { arranges, Folders } from "./folders.ts";
@@ -196,6 +197,8 @@ export class Matrix {
   readonly #children = new CallChildren();
   readonly #opened = new Set<string>();
   readonly #pending = new Map<string, string>();
+  #leases: QueueLeases | undefined;
+  #steerSource = false;
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
   readonly #settling = new Set<string>();
@@ -336,7 +339,7 @@ export class Matrix {
       for (const steer of item.steers ?? [])
         reasons.add(
           "Steer · " +
-            steer.state.replaceAll("_", " ") +
+            (steer.state === "unclear" ? "unknown" : steer.state.replaceAll("_", " ")) +
             (steer.reason !== undefined ? " · " + steer.reason : "") +
             " · " +
             steer.text,
@@ -490,6 +493,7 @@ export class Matrix {
       state: `queue:${record.summary.session}`,
       version: this.#version,
       value: {
+        ...(this.#leases ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
           inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service, record.summary.session)),
         ),
@@ -511,6 +515,9 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
+    this.#leases?.close();
+    this.#leases = record(offered) && offered["queue_lease"] === true ? new QueueLeases(this.#service) : undefined;
+    this.#steerSource = record(offered) && offered["steer_source"] === true;
     this.#locations.clear();
     this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
     this.#actions.reset(offered);
@@ -579,6 +586,8 @@ export class Matrix {
   }
 
   close(): void {
+    this.#leases?.close();
+    this.#leases = undefined;
     this.#service.questions.reset(false);
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
@@ -1176,7 +1185,10 @@ export class Matrix {
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
   async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
-    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts);
+    const known = this.#known(session);
+    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
+      this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
+      known.record?.queue?.editing);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
@@ -1270,8 +1282,15 @@ export class Matrix {
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {
-    // No edit lease exists on this service. Leave the page's hold unconfirmed.
-    if (message["type"] === "set_queue_editing") return;
+    if (message["type"] === "set_queue_editing") {
+      const leases = this.#leases;
+      if (!leases) return;
+      return this.#serial(session, async () => {
+        if (leases !== this.#leases) return;
+        await leases.set(session, message);
+        this.#send?.(await this.#queue(await this.#history(session), []));
+      });
+    }
     const cmid = message["cmid"];
     const reject = (reason: string): void => {
       if (typeof cmid === "string")

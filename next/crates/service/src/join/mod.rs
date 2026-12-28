@@ -63,11 +63,13 @@ pub(crate) mod memory;
 mod pausing;
 mod provider_update;
 mod queue;
+mod queue_lease;
 mod receipt;
 mod recovery;
 mod reload;
 mod reply;
 mod resume;
+mod steer_source;
 pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
@@ -613,11 +615,10 @@ impl Joined {
                                 || self.latest(session)?.1["cursor"]["stopped"] != true,
                             clearing::WAIT
                         );
-                        if self
-                            .db
-                            .read_with(|tx| pausing::mark(tx, session))?
-                            .is_some()
-                        {
+                        if self.db.read_with(|tx| {
+                            Ok(pausing::mark(tx, session)?.is_some()
+                                || queue_lease::current(tx, session, (self.now)())?.is_some())
+                        })? {
                             None
                         } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));

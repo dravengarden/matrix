@@ -7,10 +7,11 @@ use rusqlite::{OptionalExtension, Transaction};
 #[derive(PartialEq)]
 pub(super) struct Mark {
     /// The one prompt a person sends in spite of the pause.
-    next: Option<String>,
+    pub(super) next: Option<String>,
 }
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    queue_lease::install(tx)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_paused(session TEXT PRIMARY KEY,since INTEGER NOT NULL,next TEXT) STRICT;",
     )?;
@@ -186,7 +187,14 @@ impl Joined {
             "not accepted: queue control is not available"
         );
         let stored = self.review_exists(&q.session, &q.operation)?;
-        if !q.paused && !stored && released(&self.latest(&q.session)?.1) {
+        if !q.paused
+            && !stored
+            && released(&self.latest(&q.session)?.1)
+            && self
+                .db
+                .read_with(|tx| queue_lease::current(tx, &q.session, (self.now)()))?
+                .is_none()
+        {
             // Its commit also ends the pause and stores this receipt.
             let resume = Request::Resume(Resume {
                 tag: ResumeTag::Resume,
@@ -204,13 +212,19 @@ impl Joined {
                 )?;
                 return Ok(());
             }
+            if released(&state) {
+                ensure!(
+                    queue_lease::current(tx, &q.session, (self.now)())?.is_some(),
+                    BUSY
+                );
+                queue_lease::remember(tx, &q.session)?;
+            }
             ensure!(
-                !released(&state)
-                    && tx.query_row(
-                        "SELECT max(revision)=? FROM log WHERE actor=?",
-                        (revision, key(&q.session)),
-                        |r| r.get::<_, bool>(0)
-                    )?,
+                tx.query_row(
+                    "SELECT max(revision)=? FROM log WHERE actor=?",
+                    (revision, key(&q.session)),
+                    |r| r.get::<_, bool>(0)
+                )?,
                 BUSY
             );
             tx.execute("DELETE FROM service_paused WHERE session=?", [&q.session])?;

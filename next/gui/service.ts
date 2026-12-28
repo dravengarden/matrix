@@ -6,6 +6,7 @@ import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
   decodeMoveDraft,
+  decodeQueueLease,
   decodeTimeDraft,
   decodeStored,
   decodeNotice,
@@ -47,7 +48,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -92,6 +93,13 @@ export class Service {
     this.children = new Children(call);
     this.questions = new SideQuestions(call);
     this.#call = call;
+  }
+
+  async lease(query: unknown): Promise<boolean> {
+    const q = decodeQueueLease(query);
+    if (q instanceof Refusal) return false;
+    const response = await this.#call("/v1/queue/lease", post(q, 5000));
+    return response.status === 204;
   }
 
   // Only reads feed the estimator. No command can be retried here.

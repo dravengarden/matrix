@@ -8,6 +8,7 @@ pub fn backup(&self, directory: &Path) -> Result<PathBuf>
 pub fn blocked_message(&self) -> Option<&'static str>
 pub fn claim( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, ) -> Result<(Attempt, Effect)>
 pub fn claim_with( &self, scope: &str, actor: &str, item: Option<&str>, reference: &AttemptRef, apply: impl FnOnce(&rusqlite::Transaction, &Attempt) -> Result<()>, ) -> Result<(Attempt, Effect)>
+pub fn command_pair_with( &mut self, first: (Turn, &Input), second: (Turn, &Input), apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn command_with( &mut self, turn: Turn, input: &Input, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_for( &mut self, turn: Turn, bindings: &[(&str, &str)], apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>
 pub fn commit_with( &mut self, turn: Turn, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<Commit>

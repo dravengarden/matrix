@@ -30,7 +30,10 @@ model LinkedView { sources: SourceRows; claimed: CallFlag; }
 model Create { tag: CreateTag; agent?: AgentRef; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
-model QueueView { prompts: StoppedQueue; }
+model Editing { id: Id; token: Id; }
+enum LeaseAction { acquire, renew, release }
+model QueueLease { session: Id; editing: Editing; owner: Id; action: LeaseAction; }
+model QueueView { prompts: StoppedQueue; editing?: Editing; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
 model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; }
 alias WithdrawTag = "withdraw";
@@ -274,7 +277,9 @@ model CallView { selection?: ReviewSelection; id: Id; purpose: CallPurpose; stat
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }
-model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; checkpoint?: CallFlag; target?: DeliveryTarget; }
+enum SourceKind { queued, draft }
+model SteerSource { kind: SourceKind; id: Id; revision?: Count; }
+model Steer { tag: SteerTag; consume_source?: SteerSource; operation: Id; session: Id; prompt: Id; text: Body; checkpoint?: CallFlag; target?: DeliveryTarget; }
 model SteerTarget { prompt: Id; checkpoint?: CallFlag; target?: DeliveryTarget; }
 /** A person can start the session again: now, after the release of its account, or it is under way. */
 enum Again { offered, held, going }
