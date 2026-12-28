@@ -8,7 +8,8 @@ import {
   type T_GoneItem,
   type T_Summary,
   type T_TrashAsk,
-  type T_TrashItem,
+  decodeTrashItems,
+  type T_TrashItems,
   type T_TrashState,
 } from "../crates/service/contract.generated.ts";
 import { question as asked, type Question, type Shelf } from "./question.ts";
@@ -68,7 +69,7 @@ interface Move {
 /** A session, whose Trash, and the service's word on how long it waited. */
 type Row = Pick<
   T_Summary,
-  "session" | "parent" | "login_scope" | "trashed_ms" | "trash_version" | "trash_waited_ms" | "trash_kept" | "trash_kept_reason"
+  "session" | "trash_root" | "login_scope" | "trashed_ms" | "trash_version" | "trash_waited_ms" | "trash_kept" | "trash_kept_reason"
 >;
 
 const MOVES = "matrix.trashMoves.v1";
@@ -102,6 +103,8 @@ function moves(store: Kept | undefined): Move[] {
  * move it was told of, and which one each change of its Undo history was.
  */
 export class TrashView {
+  readonly #versions = new Map<number, Row>();
+  readonly #times = new WeakMap<Row, number>();
   readonly #rows = new Map<string, Row>();
   readonly #told = new Map<string, Told>();
   readonly #titles = new Map<string, string>();
@@ -126,9 +129,17 @@ export class TrashView {
   }
 
   learn(rows: readonly Row[]): void {
-    for (const row of rows) this.#rows.set(row.session, row);
+    for (const row of rows) {
+      const last = this.#rows.get(row.session)?.trash_version;
+      if (last !== undefined) this.#versions.delete(last);
+      this.#rows.set(row.session, row);
+      if (row.trash_version !== undefined && row.trashed_ms !== undefined)
+        this.#versions.set(row.trash_version, row);
+    }
   }
   forget(session: string): void {
+    const last = this.#rows.get(session)?.trash_version;
+    if (last !== undefined) this.#versions.delete(last);
     this.#rows.delete(session);
     this.#told.delete(session);
     this.#titles.delete(session);
@@ -160,16 +171,9 @@ export class TrashView {
     });
   }
 
-  /** The outermost session above it that is in Trash with it. */
+  // A parent link alone cannot prove that two sessions were moved together.
   #root(row: Row): Row {
-    const seen = new Set([row.session]);
-    let root = row;
-    for (;;) {
-      const above = root.parent === undefined || seen.has(root.parent) ? undefined : this.#rows.get(root.parent);
-      if (above?.trashed_ms === undefined) return root;
-      seen.add(above.session);
-      root = above;
-    }
+    return row.trash_root === undefined ? row : (this.#versions.get(row.trash_root) ?? row);
   }
   /** What keeps one of them keeps all that go with it. */
   #kept(): ReadonlyMap<string, string> {
@@ -193,12 +197,18 @@ export class TrashView {
   }
   /** The page counts down from here. The service counts only what it saw itself. */
   #at(row: Row): number {
+    // A child can be listed before the root. Sample the clock only once per
+    // summary so the old page sees the exact same time for the whole group.
+    const known = this.#times.get(row);
+    if (known !== undefined) return known;
     const before = this.#told.get(row.session);
     const same = before !== undefined && before.version === row.trash_version && before.root === undefined;
     const at = row.trash_waited_ms === undefined ? (row.trashed_ms ?? 0) : Date.now() - row.trash_waited_ms;
-    if (same && Math.abs(before.at - at) < DRIFT_MS) return before.at;
+    const stable = same && Math.abs(before.at - at) < DRIFT_MS;
     // Another move is another time for the page, also in the same moment.
-    return before !== undefined && !same && before.at === at ? at + 1 : at;
+    const time = stable ? before.at : before !== undefined && !same && before.at === at ? at + 1 : at;
+    this.#times.set(row, time);
+    return time;
   }
 
   /**
@@ -208,7 +218,7 @@ export class TrashView {
   plan(
     wanted: readonly { readonly id: string; readonly at: unknown }[],
     drafts: readonly { readonly id: unknown; readonly state: string }[] = [],
-  ): T_TrashItem[] | undefined {
+  ): T_TrashItems | undefined {
     const yes = this.#question.confirmed();
     if (yes === undefined) return undefined;
     const { kind, seen, now } = yes;
@@ -231,7 +241,8 @@ export class TrashView {
         [...shelf].filter(([id, state]) => kind === "all" || plan.has(id) || wanted.some((it) => goes(state, it.id))).sort(),
       );
     if (part(seen) !== part(now)) return undefined;
-    return [...plan].map(([session, version]) => ({ session, version }));
+    const items = decodeTrashItems([...plan].map(([session, version]) => ({ session, version })));
+    return items instanceof Refusal ? undefined : items;
   }
 
   /** This device moved it. Its Undo means this move and no later one. */

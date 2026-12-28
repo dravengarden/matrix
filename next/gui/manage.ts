@@ -13,6 +13,7 @@ export interface Trash {
   readonly kind: "hibernate" | "trash" | "restore" | "restore_shown";
   /** The move that Restore takes back. A later one stays. */
   readonly version?: number;
+  readonly children?: boolean;
 }
 /** Starts the worker again after a refused start. The kept prompt then goes first. */
 export interface Resume {
@@ -56,6 +57,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...(alone && on("session_provider_update") && on("session_reload") ? { session_provider_update:true } : {}),
     ...(alone && on("create_context") ? { create_context: true } : {}),
     fork: alone && on("fork"),
+    ...(alone && on("trash") && on("trash_children") ? { trash_children: true } : {}),
     ...(alone && on("trash") && on("folders") && on("folder_trash") ? { folder_trash: true } : {}),
     folder_defaults: alone && on("folders") && on("folder_defaults"),
     sidebar_detach: alone && on("folders") && on("sidebar_detach"),

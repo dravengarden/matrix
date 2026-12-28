@@ -79,7 +79,7 @@ export class Question {
     return true;
   }
 }
-export const question = new Question();
+export const question: Question = new Question();
 
 const words = (element: Element | null | undefined): string => (element?.textContent ?? "").trim();
 const DIALOG = '[role="dialog"]';
@@ -107,7 +107,9 @@ if (typeof document !== "undefined") {
   // The page takes this key for the main button of an open dialog.
   globalThis.addEventListener(
     "keydown",
-    ({ key, metaKey, ctrlKey, target }) => {
+    (event) => {
+      if (!(event instanceof KeyboardEvent)) return;
+      const { key, metaKey, ctrlKey, target } = event;
       if (key !== "Enter" || !(metaKey || ctrlKey)) return;
       const dialog = target instanceof Element ? target.closest(DIALOG) : null;
       const main = [...(dialog?.querySelectorAll("button") ?? [])].find((it) =>

@@ -291,6 +291,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("clear") {
             row.clear = None;
         }
+        if !reads("trash_family") {
+            row.trash_root = None;
+        }
         if !reads("trash_kept") {
             row.trash_kept = None;
             row.trash_kept_reason = None;

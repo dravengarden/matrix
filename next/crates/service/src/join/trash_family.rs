@@ -1,0 +1,90 @@
+//! Membership belongs to two specific moves. A second move in the same
+//! millisecond, or another child of the same parent, cannot inherit an Undo.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+
+pub(super) fn root(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+    Ok(tx
+        .query_row(
+            "SELECT m.root_version FROM service_trash_children m
+        JOIN service_trash_moves c ON c.version=m.child_version AND c.session=m.session
+        JOIN service_trash_moves p ON p.version=m.root_version
+        JOIN service_trash t ON t.session=p.session AND t.since=p.since
+        WHERE m.session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn owns(tx: &Transaction<'_>, s: &str, caller: &Principal) -> Result<()> {
+    let reg = Joined::registration_in(tx, s)?.context("not accepted: missing child")?;
+    ensure!(
+        !reg.owner.signed_in() || caller == &reg.owner,
+        "not accepted: person required"
+    );
+    Ok(())
+}
+
+impl Joined {
+    pub(super) fn take_children(
+        &self,
+        tx: &Transaction<'_>,
+        who: &Principal,
+        parent: &str,
+        since: u64,
+    ) -> Result<()> {
+        let root = purge::version(tx, parent)?.context("missing move")?;
+        let mut query = tx.prepare(
+            "WITH RECURSIVE tree(id) AS (
+          SELECT ?1 UNION SELECT a.child FROM agent_calls a JOIN tree t ON a.caller=t.id
+          WHERE NOT EXISTS(SELECT 1 FROM service_trash WHERE session=a.child))
+          SELECT id FROM tree ORDER BY id",
+        )?;
+        let group = query
+            .query_map([parent], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        ensure!(group.len() <= 1000, "not accepted: too many child sessions");
+        for child in group {
+            let s = child.as_str();
+            owns(tx, s, who)?;
+            ensure!(!tx.prepare("SELECT 1 FROM agent_calls WHERE (caller=?1 OR child=?1) AND state IN ('open','unclear','needs_person')")?.exists([s])?,
+                "not accepted: a call is still active or needs review");
+            if s == parent {
+                continue;
+            }
+            let turn = Journal::read_in(tx, &key(s), None)?
+                .context("not accepted: missing child history")?;
+            let state: Value = serde_json::from_str(&turn.proposal.state)?;
+            self.check_rest(tx, s, &state["cursor"])?;
+            again::drop_wish(tx, s)?;
+            tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
+            tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
+            tx.execute("INSERT INTO service_trash VALUES(?,?)", (s, since))?;
+            purge::along(tx, s, since, root)?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) fn restore(tx: &Transaction<'_>, who: &Principal, parent: &str) -> Result<()> {
+    let Some(version) = purge::version(tx, parent)? else {
+        return Ok(());
+    };
+    let children = tx
+        .prepare(
+            "SELECT c.session FROM service_trash_children c
+        JOIN service_trash_moves m ON m.version=c.child_version AND m.session=c.session
+        JOIN service_trash t ON t.session=m.session AND t.since=m.since
+        WHERE c.root_version=?",
+        )?
+        .query_map([version], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for s in children {
+        owns(tx, &s, who)?;
+        folder_trash::restore_one(tx, &s)?;
+        tx.execute("DELETE FROM service_trash WHERE session=?", [&s])?;
+        purge::back(tx, &s)?;
+    }
+    Ok(())
+}

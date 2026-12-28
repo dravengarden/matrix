@@ -178,9 +178,13 @@ impl Joined {
             .unwrap_or_default();
         let cursor = &state["cursor"];
         if row.trashed_ms.is_some() {
-            let (kept, version, waited) = self
-                .db
-                .read_with(|tx| self.describe_trash(tx, session, cursor))?;
+            let ((kept, version, waited), root) = self.db.read_with(|tx| {
+                Ok((
+                    self.describe_trash(tx, session, cursor)?,
+                    trash_family::root(tx, session)?,
+                ))
+            })?;
+            row.trash_root = root;
             row.trash_kept = kept.is_some().then_some(true);
             row.trash_kept_reason = kept;
             row.trash_version = version;

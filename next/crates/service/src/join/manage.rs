@@ -17,6 +17,7 @@ pub(crate) struct Offers {
     pub mute: bool,
     pub folders: bool,
     pub folder_defaults: bool,
+    pub trash_children: bool,
     pub folder_trash: bool,
     pub sidebar_detach: bool,
     pub fork: bool,
@@ -420,6 +421,10 @@ impl Joined {
         ensure!(self.offers.trash, "not accepted: Trash is not available");
         let (revision, state) = self.latest(s)?;
         let stored = self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
+            ensure!(
+                q.children != Some(true) || self.offers.trash_children,
+                "not accepted: child Trash is unavailable"
+            );
             Self::check_revision(tx, s, revision)?;
             // A dead worker has no turn that its end could interrupt.
             if !machine::view(tx, s)?.as_ref().is_some_and(again::dead) {
@@ -435,9 +440,15 @@ impl Joined {
             )? > 0
             {
                 purge::moved(tx, s, since, &q.operation)?;
+                if q.children == Some(true) {
+                    self.take_children(tx, caller, s, since)?;
+                }
             }
             Ok(())
         })?;
+        if q.children == Some(true) {
+            self.changed("");
+        }
         self.trash_dead(caller, q)?;
         let version = self
             .db
@@ -487,10 +498,12 @@ impl Joined {
                     "not accepted: it was moved to Trash again since then, restore it from there"
                 );
             }
+            trash_family::restore(tx, caller, session)?;
             folder_trash::restore_one(tx, session)?;
             tx.execute("DELETE FROM service_trash WHERE session=?", [session])?;
             purge::back(tx, session)
         })
+        .inspect(|_| self.changed(""))
     }
 
     /// Refuses what the end of the worker could interrupt or leave unclear.

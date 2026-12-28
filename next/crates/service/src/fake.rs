@@ -327,6 +327,7 @@ impl Session {
             .filter(|item| matches!(item.stage, Stage::Pending))
             .count() as u64;
         Summary {
+            trash_root: None,
             trash_kept: None,
             trash_kept_reason: None,
             trash_version: None,

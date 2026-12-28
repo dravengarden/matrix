@@ -14,11 +14,13 @@ type Send = (message: Json) => void;
 export class SessionList {
   #rename = false;
   #trash = false;
+  #children = false;
   #version = 1;
   #last = Promise.resolve();
 
   reset(offers: unknown): void {
     this.#rename = record(offers) && offers["rename"] === true;
+    this.#children = record(offers) && offers["trash_children"] === true;
     this.#trash = record(offers) && offers["trash"] === true;
   }
 
@@ -59,7 +61,7 @@ export class SessionList {
       return refuse();
     const kind = type === "restore_items" ? "restore" : "trash";
     for (const session of new Set(sessions)) {
-      const result = await apply(session, { kind });
+      const result = await apply(session, { kind, ...(kind === "trash" && this.#children ? { children: true } : {}) });
       if (result.state !== "done") return refuse(result.reason);
     }
   }

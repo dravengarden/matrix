@@ -11572,6 +11572,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_root: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_kept: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_kept_reason: Option<Detail>,
@@ -11675,6 +11677,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            trash_root: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
             trash_kept: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             trash_kept_reason: Option<Detail>,
@@ -11773,6 +11777,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.trash_root.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.trash_root: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
 
         for value in wire.trash_kept_reason.as_slice() {
             if value.chars().count() > 512 {
@@ -12079,6 +12091,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            trash_root: wire.trash_root,
             trash_kept: wire.trash_kept,
             trash_kept_reason: wire.trash_kept_reason,
             trash_version: wire.trash_version,
@@ -12342,6 +12355,8 @@ pub struct Trash {
     pub tag: TrashTag,
     pub operation: Id,
     pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub children: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Trash {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -12351,6 +12366,8 @@ impl<'de> serde::Deserialize<'de> for Trash {
             tag: TrashTag,
             operation: Id,
             session: Id,
+            #[serde(default, deserialize_with = "present")]
+            children: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -12384,6 +12401,7 @@ impl<'de> serde::Deserialize<'de> for Trash {
             tag: wire.tag,
             operation: wire.operation,
             session: wire.session,
+            children: wire.children,
         })
     }
 }

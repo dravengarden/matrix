@@ -544,6 +544,9 @@ fn choices(
     }
     if cfg.trash {
         list["trash"] = json!(true);
+        if cfg.trash_children {
+            list["trash_children"] = json!(true);
+        }
         if cfg.delete_permanently {
             list["delete_permanently"] = json!(true);
         }

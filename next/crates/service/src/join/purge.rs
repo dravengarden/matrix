@@ -171,6 +171,7 @@ const TABLES: &[(&str, Rule)] = &[
     ("service_steers", SESSION),
     ("service_trash", SESSION),
     ("service_trash_moves", SESSION),
+    ("service_trash_children", SESSION),
     ("service_worktrees", SESSION),
     ("service_wrap_live", SESSION),
     ("service_wrap_pending", SESSION),
@@ -263,6 +264,9 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          last INTEGER NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS service_trash_moves(session TEXT PRIMARY KEY,version INTEGER UNIQUE NOT NULL,
          since INTEGER NOT NULL,operation TEXT,waited INTEGER NOT NULL DEFAULT 0) STRICT;
+         CREATE TABLE IF NOT EXISTS service_trash_children(session TEXT PRIMARY KEY,
+           child_version INTEGER NOT NULL,root_version INTEGER NOT NULL) STRICT;
+         CREATE INDEX IF NOT EXISTS trash_children_root ON service_trash_children(root_version);
          CREATE TABLE IF NOT EXISTS service_trash_plans(operation TEXT PRIMARY KEY,owner TEXT NOT NULL,
          plan BLOB,done BLOB) STRICT;
          DELETE FROM service_trash_moves WHERE NOT EXISTS(SELECT 1 FROM service_trash t
@@ -299,7 +303,13 @@ fn number(tx: &Transaction<'_>, s: &str, since: u64, operation: Option<&str>) ->
 pub(super) fn moved(tx: &Transaction<'_>, s: &str, since: u64, operation: &str) -> Result<()> {
     number(tx, s, since, Some(operation))
 }
+pub(super) fn along(tx: &Transaction<'_>, s: &str, since: u64, root: u64) -> Result<()> {
+    number(tx, s, since, None)?;
+    tx.execute("INSERT OR REPLACE INTO service_trash_children SELECT session,version,? FROM service_trash_moves WHERE session=?",(root,s))?;
+    Ok(())
+}
 pub(super) fn back(tx: &Transaction<'_>, s: &str) -> Result<()> {
+    tx.execute("DELETE FROM service_trash_children WHERE session=?1 OR root_version=(SELECT version FROM service_trash_moves WHERE session=?1)",[s])?;
     tx.execute("DELETE FROM service_trash_moves WHERE session=?", [s])?;
     Ok(())
 }
@@ -1402,11 +1412,11 @@ impl Joined {
             if kept.is_none()
                 && exists(
                     tx,
-                    "SELECT 1 FROM agent_calls WHERE caller=? AND child NOT IN (SELECT session FROM service_trash_moves)",
+                    "SELECT 1 FROM agent_calls WHERE caller=? AND child NOT IN (SELECT session FROM service_trash_moves JOIN service_trash USING(session,since))",
                     &one,
                 )?
             {
-                kept = Some("a session it started is not in Trash, move that one first".into());
+                kept = Some("a session it started is outside Trash, move that one first".into());
             }
         }
         Ok((
@@ -1779,6 +1789,113 @@ pub(crate) mod tests {
             (0, 0)
         );
         Ok(())
+    }
+
+    #[test]
+    fn folder_members_survive_a_direct_plan_and_expiry() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["filed", "loose"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+            shelf.waited(s, 31)?;
+        }
+        shelf.run("INSERT INTO service_folder_trash_items VALUES('filed','batch','f',0,0)")?;
+        assert!(shelf.refusal("filed")?.contains("with its folder"));
+        let mut expired = Vec::new();
+        for _ in 0..4 {
+            expired.extend(shelf.look()?);
+        }
+        assert_eq!(expired, ["loose"]);
+        assert_eq!(shelf.left()?, ["filed"]);
+        assert_eq!(shelf.count("service_folder_trash_items")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn parent_trash_is_atomic_and_restores_only_its_own_moves() -> Result<()> {
+        let mut shelf = Shelf::new()?;
+        for s in ["parent", "child", "deep", "separate"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        for (parent, child) in [
+            ("parent", "child"),
+            ("child", "deep"),
+            ("parent", "separate"),
+        ] {
+            shelf.call(parent, child, "dropped")?;
+        }
+        let who = Principal::Person("owner".into());
+        let restore = |joined: &Joined, s: &str, op: &str| {
+            let q =
+                serde_json::from_value(json!({"tag":"restore_shown","session":s,"operation":op}))?;
+            joined.restore_shown(&who, &q)
+        };
+        for s in ["parent", "child", "deep"] {
+            restore(&shelf.joined, s, "initial")?;
+        }
+        let q: Trash = serde_json::from_value(
+            json!({"tag":"trash","session":"parent","operation":"away","children":true}),
+        )?;
+        assert!(shelf.joined.trash(&who, &q).is_err());
+        shelf.joined.offers.trash_children = true;
+        shelf.run("UPDATE agent_calls SET state='needs_person' WHERE child='deep'")?;
+        assert!(shelf.joined.trash(&who, &q).is_err());
+        assert_eq!(shelf.count("service_trash")?, 1);
+        shelf.run("UPDATE agent_calls SET state='finished' WHERE child='deep'")?;
+        shelf.joined.trash(&who, &q)?;
+        shelf.joined.trash(&who, &q)?;
+        assert_eq!(shelf.count("service_trash")?, 4);
+        shelf.joined.db.read_with(|tx| {
+            let parent = version(tx, "parent")?.context("missing parent")?;
+            for s in ["child", "deep"] {
+                assert_eq!(trash_family::root(tx, s)?, Some(parent));
+            }
+            assert_eq!(trash_family::root(tx, "separate")?, None);
+            Ok(())
+        })?;
+        restore(&shelf.joined, "deep", "alone")?;
+        shelf.joined.trash(
+            &who,
+            &serde_json::from_value(json!({"tag":"trash","session":"deep","operation":"later"}))?,
+        )?;
+        restore(&shelf.joined, "parent", "undo")?;
+        shelf.joined.trash(&who, &q)?;
+        shelf.joined.db.read_with(|tx| {
+            for s in ["parent", "child"] {
+                assert!(version(tx, s)?.is_none());
+            }
+            for s in ["deep", "separate"] {
+                assert!(version(tx, s)?.is_some());
+            }
+            let cursor = json!({"phase":"idle","queue":[]});
+            assert_eq!(
+                shelf.joined.describe_trash(tx, "separate", &cursor)?.0,
+                None
+            );
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_parent_names_what_stops_it() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["parent", "child"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("parent", "child", "dropped")?;
+        shelf.run("DELETE FROM service_trash WHERE session='child'")?;
+        shelf.joined.db.read_with(|tx| {
+            let reason = |queue: Value| {
+                shelf
+                    .joined
+                    .describe_trash(tx, "parent", &json!({"phase":"idle","queue":queue}))?
+                    .0
+                    .context("missing reason")
+            };
+            assert!(reason(json!([]))?.contains("outside Trash"));
+            assert!(reason(json!(["waiting"]))?.contains("prompts"));
+            Ok(())
+        })
     }
 
     #[test]

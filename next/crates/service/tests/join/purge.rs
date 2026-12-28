@@ -435,9 +435,14 @@ async fn work_that_is_open_keeps_a_session() -> Result<()> {
     let page = api_reading(
         &l.host,
         &json!({"tag":"history","session":"n-a"}),
-        "trash_kept",
+        "trash_kept,trash_family",
     )
     .await?;
+    assert!(
+        page["summary"]["trash_kept_reason"]
+            .as_str()
+            .is_some_and(|reason| reason.contains("prompts"))
+    );
     assert_eq!(page["summary"]["trash_kept"], true, "{page}");
     assert!(
         history(&l.host, "n-a").await?["summary"]

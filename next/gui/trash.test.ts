@@ -1,4 +1,6 @@
 import { expect, test } from "bun:test";
+import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
+import { TrashView } from "./trash.ts";
 import { Both } from "./both.ts";
 import { Matrix } from "./line.ts";
 import { offered } from "./manage.ts";
@@ -98,14 +100,14 @@ const drafts = (...revisions: number[]): void =>
 
 test("a plan is what the person saw when the confirmation opened", async () => {
   for (const kind of ["item", "all"] as const) {
-    const start = [trashed("n-a", 7), trashed("n-child", 8, { parent: "n-a" }), row("n-live")];
+    const start = [trashed("n-a", 7), trashed("n-child", 8, { trash_root: 7, parent: "n-a" }), row("n-live")];
     // Whatever happens behind the open question: all of it stays.
     const news: [string, Json | undefined][] = [
-      ["n-child", trashed("n-child", 9, { parent: "n-a" })],
+      ["n-child", trashed("n-child", 9, { trash_root: 7, parent: "n-a" })],
       ["n-child", row("n-child", { parent: "n-a" })],
       ["n-a", trashed("n-a", 9)],
-      ["n-late", trashed("n-late", 9, { parent: "n-a" })],
-      ["n-child", trashed("n-child", 8, { parent: "n-a", trash_kept: true })],
+      ["n-late", trashed("n-late", 9, { trash_root: 7, parent: "n-a" })],
+      ["n-child", trashed("n-child", 8, { trash_root: 7, parent: "n-a", trash_kept: true })],
     ];
     if (kind === "all") news.push(["n-late", trashed("n-late", 9)]);
     for (const [id, next] of news) {
@@ -174,7 +176,7 @@ test("drafts count as they were when the confirmation opened", async () => {
 test("what keeps one of them keeps all that go with it, also for the page", async () => {
   const rows = [
     trashed("n-a", 1, { trash_waited_ms: 9 }),
-    trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9, trash_kept: true, trash_kept_reason: "an outcome is unknown" }),
+    trashed("n-child", 2, { trash_root: 1, parent: "n-a", trash_waited_ms: 9, trash_kept: true, trash_kept_reason: "an outcome is unknown" }),
     trashed("n-b", 3, { trash_waited_ms: 9 }),
   ];
   const { line, shown, connect } = world(rows);
@@ -183,7 +185,7 @@ test("what keeps one of them keeps all that go with it, also for the page", asyn
   expect(shown("n-child")).toMatchObject({ trash_kept: true });
   expect(shown("n-b")).not.toHaveProperty("trash_kept");
   // The other way round too: a kept parent keeps its child.
-  rows.splice(0, 2, trashed("n-a", 1, { trash_waited_ms: 9, trash_kept: true }), trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9 }));
+  rows.splice(0, 2, trashed("n-a", 1, { trash_waited_ms: 9, trash_kept: true }), trashed("n-child", 2, { trash_root: 1, parent: "n-a", trash_waited_ms: 9 }));
   const above = world([...rows]);
   await above.connect();
   expect(above.shown("n-child")).toMatchObject({ trash_kept: true });
@@ -194,7 +196,7 @@ test("what keeps one of them keeps all that go with it, also for the page", asyn
   expect(off.shown("n-b")).toMatchObject({ trash_kept: true, trash_kept_reason: expect.stringContaining("switched off") });
   expect((await off.purge(off.plan("n-b"))).status).toBe(409);
   expect(off.asked).toEqual([]);
-  rows.splice(1, 1, trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9 }));
+  rows.splice(1, 1, trashed("n-child", 2, { trash_root: 1, parent: "n-a", trash_waited_ms: 9 }));
   await line.changed("n-child");
   expect(shown("n-a")).not.toHaveProperty("trash_kept");
 });
@@ -312,10 +314,21 @@ test("a long Trash is still one question", async () => {
   expect(asked).toHaveLength(1);
 });
 
+test("child first and a later root paint use one clock reading", async () => {
+  const view = new TrashView(() => undefined);
+  const child = decodeSummary(trashed("n-b", 2, { trash_root: 1 }));
+  const root = decodeSummary(trashed("n-a", 1, { trash_waited_ms: 1500 }));
+  if (child instanceof Refusal || root instanceof Refusal) throw new Error("Invalid fixture");
+  view.learn([child, root]);
+  const time = view.show(child, "Child")["trashed_at_ms"];
+  await Bun.sleep(5);
+  expect(view.show(root, "Root")["trashed_at_ms"]).toBe(time);
+});
+
 test("the page shows what goes along, and only that is named", async () => {
   const rows = [
-    trashed("n-child", 3, { parent: "n-a" }),
-    trashed("n-deep", 4, { parent: "n-child" }),
+    trashed("n-child", 3, { parent: "n-a", trash_root: 5 }),
+    trashed("n-deep", 4, { parent: "n-child", trash_root: 5 }),
     trashed("n-a", 5, { trashed_ms: 50 }),
     trashed("n-far", 6, { parent: "n-live" }),
     row("n-live"),
@@ -327,16 +340,18 @@ test("the page shows what goes along, and only that is named", async () => {
   for (const id of ["n-child", "n-deep"])
     expect(shown(id)).toMatchObject({ trashed_at_ms: 50, trashed_with: "n-a" });
   expect(shown("n-far")).not.toHaveProperty("trashed_with");
-  // Without the session above it, it stands for itself.
+  // Neither a restore nor a later move reattaches an earlier child.
   rows.splice(2, 1, row("n-a"));
   await line.changed("n-a");
-  expect(shown("n-deep")).toMatchObject({ trashed_at_ms: 5, trashed_with: "n-child" });
+  expect(shown("n-deep")).not.toHaveProperty("trashed_with");
   rows.splice(2, 1, trashed("n-a", 9, { trashed_ms: 60 }));
   await line.changed("n-a");
-  expect(shown("n-deep")).toMatchObject({ trashed_at_ms: 60, trashed_with: "n-a" });
+  expect(shown("n-deep")).not.toHaveProperty("trashed_with");
+  rows.splice(2, 1, trashed("n-a", 5, { trashed_ms: 50 }));
+  await line.changed("n-a");
   await purge(plan("n-a"));
   expect((asked[0] as Json)["sessions"]).toEqual([
-    { session: "n-a", version: 9 },
+    { session: "n-a", version: 5 },
     { session: "n-child", version: 3 },
     { session: "n-deep", version: 4 },
   ]);
@@ -344,12 +359,13 @@ test("the page shows what goes along, and only that is named", async () => {
 
 test("the countdown follows the time that the service counted", async () => {
   const waited = 3_600_000;
-  const rows = [trashed("n-a", 1, { trash_waited_ms: waited, trash_kept: true })];
+  const rows = [trashed("n-a", 1, { trash_waited_ms: waited, trash_kept: true, trash_kept_reason: "prompts are waiting" })];
   const { line, shown, connect } = world(rows);
   await connect();
   const first = Number(shown("n-a")?.["trashed_at_ms"]);
   expect(Math.abs(Date.now() - waited - first)).toBeLessThan(1000);
   expect(shown("n-a")?.["trash_kept"]).toBe(true);
+  expect(shown("n-a")?.["trash_kept_reason"]).toBe("Kept in Trash: prompts are waiting.");
   rows.splice(0, 1, trashed("n-a", 1, { trash_waited_ms: waited + 60_000 }));
   await line.changed("n-a");
   expect(shown("n-a")?.["trashed_at_ms"]).toBe(first);

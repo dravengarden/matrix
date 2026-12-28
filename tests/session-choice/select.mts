@@ -158,7 +158,7 @@ function summary(id: string): Json {
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
-    ...(kept.get(id)?.includes("review") ? { trash_kept: true } : {}),
+    ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
     questions: 0,
     queued: 0,
@@ -2681,9 +2681,24 @@ const cases: Readonly<
     // The page has read it again before the other device comes.
     await pause(1000);
     const first = moves.get("n-second");
+    if (phone) {
+      await openTrash(page, phone);
+      await rowOf(page, "trash:session:n-second").waitFor();
+    }
     trashed.delete("n-second");
     for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
-    await pause(1000);
+    // The list holds newly arrived rows while someone is reading it. End
+    // that interaction, without a navigation or a reload.
+    if (phone) {
+      await rowOf(page, "trash:session:n-second").waitFor({ state: "detached" });
+      await page.mouse.move(388, 300);
+      await page.locator('[data-mobile-drawer-close="left"]').first().press("Enter");
+      await editorOf(page, phone).tap();
+      await page.getByRole("button", { name: /^Open sessions$/ }).tap();
+    } else {
+      await editorOf(page, phone).click();
+    }
+    await rowOf(page, "n-second").waitFor({ timeout: 6000 });
     move("n-second");
     for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
     await pause(1000);
