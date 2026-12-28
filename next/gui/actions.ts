@@ -12,6 +12,7 @@ export class Actions {
   #options = false;
   uploads = false;
   drafts = false;
+  #compact = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
   constructor(service: Service) {
@@ -22,6 +23,7 @@ export class Actions {
     this.#options = record(offers) && offers["session_options"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
+    this.#compact = record(offers) && offers["compact"] === true;
   }
   show(row: T_Summary): Json {
     this.#rows.set(row.session, row);
@@ -35,6 +37,19 @@ export class Actions {
       ...(row.files === true ? { next_files: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
+    };
+  }
+  /** Compact and Clear: true, or why not now. Missing without the offer. */
+  conversation({ clear, activity }: T_Summary, commands: unknown): Json {
+    const compact = !array(commands)
+      ? commands
+      : commands.some((c) => record(c) && c["name"] === "compact" && c["held"] === undefined) ||
+        "This agent has no compact command";
+    return {
+      ...(this.#compact && compact !== undefined ? { next_compact: compact } : {}),
+      ...(clear === true
+        ? { next_clear: activity === "idle" || "Wait until the turn ends, or stop it first" }
+        : {}),
     };
   }
   /** Whether the service searches files for this session. An older one never does. */

@@ -11,10 +11,11 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 type SessionOffers = Pick<
   SessionMeta,
   "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_commands"
+  | "next_compact" | "next_clear"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash" | "queue_control" | "send_first" | "drafts";
+type PageOffer = "rename" | "trash" | "queue_control" | "send_first" | "drafts" | "context";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -58,9 +59,9 @@ export const SERVICE_RULES = {
   "queue.clear": { scope: "session", offer: "queue_control" },
   // The running session
   "session.settings": session,
-  "session.context": session,
-  "session.compact": session,
-  "session.clear": session,
+  "session.context": { scope: "session", offer: "context" },
+  "session.compact": { scope: "session", offer: "compact" },
+  "session.clear": { scope: "session", offer: "clear" },
   "session.reload": session,
   "session.fork": session,
   "session.signIn": session,
@@ -113,7 +114,7 @@ export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
 }
 
-const PAGE_OFFERS: readonly string[] = ["rename", "trash", "queue_control", "send_first", "drafts"] satisfies PageOffer[];
+const PAGE_OFFERS: readonly string[] = ["rename", "trash", "queue_control", "send_first", "drafts", "context"] satisfies PageOffer[];
 const forPage = (offer: Offer): offer is PageOffer => PAGE_OFFERS.includes(offer);
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -129,6 +130,8 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   queue: (row) => row.next_queue !== undefined,
   files: (row) => row.next_files === true,
   commands: (row) => Array.isArray(row.next_commands),
+  compact: (row) => row.next_compact === true,
+  clear: (row) => row.next_clear === true,
 };
 
 /** Why the function is held, or undefined when it works. */
@@ -144,8 +147,11 @@ export function heldReason(
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.
-  if (rule.offer === "commands" && typeof offers?.next_commands === "string")
-    return offers.next_commands;
+  const why =
+    rule.offer === "commands" || rule.offer === "compact" || rule.offer === "clear"
+      ? offers?.[`next_${rule.offer}`]
+      : undefined;
+  if (typeof why === "string") return why;
   return rule.reason ?? SERVICE_LATER;
 }
 

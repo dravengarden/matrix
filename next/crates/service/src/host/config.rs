@@ -42,6 +42,13 @@ pub struct Config {
     pub(super) send_first: bool,
     #[serde(default)]
     pub(super) drafts: bool,
+    /// The exact context figures a worker reports.
+    #[serde(default)]
+    pub(super) context: bool,
+    #[serde(default)]
+    pub(super) compact: bool,
+    #[serde(default)]
+    pub(super) clear_conversation: bool,
     #[serde(default)]
     pub(super) steer: bool,
     #[serde(default)]
@@ -109,6 +116,7 @@ impl Config {
             queue_control: self.queue_control,
             send_first: self.send_first,
             drafts: self.drafts,
+            clear: self.clear_conversation,
             commands: self.slash_commands,
             files: self.file_search.clone(),
         }

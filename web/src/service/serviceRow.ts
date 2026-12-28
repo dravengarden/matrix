@@ -14,6 +14,9 @@ export interface ServiceRow {
   next_files?: boolean;
   /** The commands of its worker, or why there are none now. */
   next_commands?: readonly AvailableCommand[] | string;
+  /** Its worker can compact and it can be cleared, or why not now. */
+  next_compact?: boolean | string;
+  next_clear?: boolean | string;
   next_steer_prompt?: string;
   /** The whole editable order, and the rows whose text must stay as it is. */
   next_queue?: { readonly prompts: readonly string[]; readonly fixed: readonly string[] };

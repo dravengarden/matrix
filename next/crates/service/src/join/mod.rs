@@ -27,6 +27,7 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+mod clearing;
 mod drafts;
 mod pausing;
 mod queue;
@@ -506,6 +507,11 @@ impl Joined {
                         old.get("start").cloned()
                     } else {
                         self.check_login(session, reg)?;
+                        ensure!(
+                            !self.db.read_with(|tx| clearing::waits(tx, session))?
+                                || self.latest(session)?.1["cursor"]["stopped"] != true,
+                            clearing::WAIT
+                        );
                         if self
                             .db
                             .read_with(|tx| pausing::mark(tx, session))?
@@ -747,6 +753,8 @@ impl Joined {
                 Ok(None) => self.accept(owner, &request).await,
                 Err(e) => Err(e),
             }
+        } else if let Request::ClearConversation(q) = &request {
+            self.clear_conversation(&owner, q)
         } else if let Request::SaveDraft(q) = &request {
             self.save_draft(&owner, q, &request)
         } else if let Request::DropDraft(q) = &request {

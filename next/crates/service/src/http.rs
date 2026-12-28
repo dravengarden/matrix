@@ -170,5 +170,8 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("drafts") {
             row.drafts = None;
         }
+        if !reads("clear") {
+            row.clear = None;
+        }
     }
 }

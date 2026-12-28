@@ -1,7 +1,48 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_FileNames, decodeFileNames, type T_Id, decodeId, type T_Events, decodeEvents, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail } from "./contract.part3.generated.ts";
+import { Refusal, array, type T_Event, decodeEvent, brand, record, refusal, newer, type T_Id, decodeId, type T_Count, decodeCount, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail } from "./contract.part3.generated.ts";
 
+
+export type T_Events = readonly T_Event[];
+
+export function decodeEvents(raw: unknown): T_Events | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 128) return new Refusal("", "length <= 128", raw.length);
+  const values = new Array<T_Event>();
+  for (const item of raw) {
+    const value = decodeEvent(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_FileName = string & { readonly [brand]: "Service.FileName" };
+
+export function isFileName(raw: unknown): raw is T_FileName {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 1024;
+}
+export function makeFileName(raw: unknown): T_FileName | Refusal {
+  return isFileName(raw) ? raw : new Refusal("", "FileName", raw);
+}
+
+export function decodeFileName(raw: unknown): T_FileName | Refusal {
+  return makeFileName(raw);
+}
+
+export type T_FileNames = readonly T_FileName[];
+
+export function decodeFileNames(raw: unknown): T_FileNames | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 20) return new Refusal("", "length <= 20", raw.length);
+  const values = new Array<T_FileName>();
+  for (const item of raw) {
+    const value = decodeFileName(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_FileQuery = string & { readonly [brand]: "Service.FileQuery" };
 

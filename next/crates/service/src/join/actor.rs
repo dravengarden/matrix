@@ -276,6 +276,7 @@ impl Ledger for Host {
                 record.save(tx, &self.service.scope, session, self.now, i.create)?;
             }
             if let Some((ref id, ref attempt)) = link {
+                ensure!(!clearing::waits(tx, session)?, clearing::WAIT);
                 ensure!(tx.execute("UPDATE service_ops SET attempt=?1 WHERE session=?2 AND id=?3 AND attempt IS NULL AND NOT EXISTS(SELECT 1 FROM service_dropped WHERE session=?2 AND id=?3)",(attempt,session,id))?==1,"prompt already bound");
             }
             Ok(())

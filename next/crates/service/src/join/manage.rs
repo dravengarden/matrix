@@ -14,6 +14,8 @@ pub(crate) struct Offers {
     pub send_first: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
+    /// The next worker starts a new conversation.
+    pub clear: bool,
     /// The commands a worker names.
     pub commands: bool,
     /// Machines which can search file names.
@@ -197,7 +199,7 @@ impl Joined {
     }
 
     /// Refuses what the end of the worker could interrupt or leave unclear.
-    fn check_rest(&self, tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<()> {
+    pub(super) fn check_rest(&self, tx: &Transaction<'_>, s: &str, cursor: &Value) -> Result<()> {
         let v = machine::view(tx, s)?.filter(|v| !v.exited);
         let active: bool = tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_cursor WHERE session=? AND active IS NOT NULL)",

@@ -157,6 +157,13 @@ impl View {
             && (!self.materialized || self.native.as_ref().is_none_or(|id| id.trim().is_empty()))
     }
 
+    /// The next launch starts a new conversation. Only for an ended worker.
+    pub fn forget(&mut self) {
+        self.native = None;
+        self.materialized = false;
+        self.conversation = false;
+    }
+
     pub(crate) fn thread(&mut self, id: &str, materialized: bool) {
         if self.native.as_deref() != Some(id) {
             self.native = Some(id.to_owned());

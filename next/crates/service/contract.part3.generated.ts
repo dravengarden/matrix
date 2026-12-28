@@ -1,7 +1,45 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, array, type T_DraftsTag, decodeDraftsTag, type T_PageCursor, decodePageCursor, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_HeldReason, decodeHeldReason, type T_CallView, decodeCallView, type T_CallFlag, decodeCallFlag, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_StoppedQueue, decodeStoppedQueue, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Rename, decodeRename, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_EndWorker, decodeEndWorker, type T_Dismiss, decodeDismiss, type T_Reevaluate, decodeReevaluate, type T_ReadReply, decodeReadReply, type T_Resume, decodeResume, type T_Create, decodeCreate, type T_Prompt, decodePrompt, type T_Withdraw, decodeWithdraw, type T_Replace, decodeReplace, type T_Reorder, decodeReorder, type T_Stop, decodeStop, type T_Approve, decodeApprove, type T_Lookup, decodeLookup, type T_ListSessions, decodeListSessions, type T_History, decodeHistory, type T_Reasons, decodeReasons, newer, type T_Id, decodeId, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, array, type T_DraftsTag, decodeDraftsTag, type T_PageCursor, decodePageCursor, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_HeldReason, decodeHeldReason, type T_CallView, decodeCallView, type T_CallFlag, decodeCallFlag, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_StoppedQueue, decodeStoppedQueue, type T_Accepted, decodeAccepted, brand } from "./contract.part2.generated.ts";
 
+
+export type T_Request = T_ClearConversation | T_SaveDraft | T_DropDraft | T_Drafts | T_SendNow | T_Clear | T_Pause | T_Trash | T_Restore | T_Rename | T_SetOption | T_Steer | T_EndAnyway | T_EndWorker | T_Dismiss | T_Reevaluate | T_ReadReply | T_Resume | T_Create | T_Prompt | T_Withdraw | T_Replace | T_Reorder | T_Stop | T_Approve | T_Lookup | T_ListSessions | T_History | T_Reasons;
+
+export function decodeRequest(raw: unknown): T_Request | Refusal {
+  if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
+  switch (raw["tag"]) {
+    case "clear_conversation": return decodeClearConversation(raw);
+    case "save_draft": return decodeSaveDraft(raw);
+    case "drop_draft": return decodeDropDraft(raw);
+    case "drafts": return decodeDrafts(raw);
+    case "send_now": return decodeSendNow(raw);
+    case "clear": return decodeClear(raw);
+    case "pause": return decodePause(raw);
+    case "trash": return decodeTrash(raw);
+    case "restore": return decodeRestore(raw);
+    case "rename": return decodeRename(raw);
+    case "set_option": return decodeSetOption(raw);
+    case "steer": return decodeSteer(raw);
+    case "end_anyway": return decodeEndAnyway(raw);
+    case "end_worker": return decodeEndWorker(raw);
+    case "dismiss": return decodeDismiss(raw);
+    case "reevaluate": return decodeReevaluate(raw);
+    case "reply": return decodeReadReply(raw);
+    case "resume": return decodeResume(raw);
+    case "create": return decodeCreate(raw);
+    case "prompt": return decodePrompt(raw);
+    case "withdraw": return decodeWithdraw(raw);
+    case "replace": return decodeReplace(raw);
+    case "reorder": return decodeReorder(raw);
+    case "stop": return decodeStop(raw);
+    case "approve": return decodeApprove(raw);
+    case "lookup": return decodeLookup(raw);
+    case "list": return decodeListSessions(raw);
+    case "history": return decodeHistory(raw);
+    case "reasons": return decodeReasons(raw);
+    default: return new Refusal("tag", "known variant", raw["tag"]);
+  }
+}
 
 export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments };
 
@@ -220,11 +258,11 @@ export function decodeWorkerView(raw: unknown): T_WorkerView | Refusal {
   return { attempt_id: v_attempt_id, state: v_state, ...(v_reason === undefined ? {} : { reason: v_reason }) };
 }
 
-export type T_Summary = { readonly parent?: T_Id; readonly call?: T_CallView; readonly calls_open?: T_Count; readonly steer?: T_SteerTarget; readonly options?: T_SessionOptions; readonly mode?: T_Id; readonly trashed_ms?: T_Count; readonly files?: T_CallFlag; readonly commands?: T_Count; readonly paused?: T_CallFlag; readonly drafts?: T_Count; readonly title: T_Detail; readonly created_ms: T_Count; readonly changed_ms: T_Count; readonly last: T_Count; readonly activity: T_Activity; readonly approvals: T_Count; readonly questions: T_Count; readonly queued: T_Count; readonly context?: T_UsageContext; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly start: T_Start; readonly issue?: T_InputIssue; readonly worker?: T_WorkerView };
+export type T_Summary = { readonly parent?: T_Id; readonly call?: T_CallView; readonly calls_open?: T_Count; readonly steer?: T_SteerTarget; readonly options?: T_SessionOptions; readonly mode?: T_Id; readonly trashed_ms?: T_Count; readonly files?: T_CallFlag; readonly commands?: T_Count; readonly paused?: T_CallFlag; readonly drafts?: T_Count; readonly clear?: T_CallFlag; readonly title: T_Detail; readonly created_ms: T_Count; readonly changed_ms: T_Count; readonly last: T_Count; readonly activity: T_Activity; readonly approvals: T_Count; readonly questions: T_Count; readonly queued: T_Count; readonly context?: T_UsageContext; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly start: T_Start; readonly issue?: T_InputIssue; readonly worker?: T_WorkerView };
 
 export function decodeSummary(raw: unknown): T_Summary | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["parent", "call", "calls_open", "steer", "options", "mode", "trashed_ms", "files", "commands", "paused", "drafts", "title", "created_ms", "changed_ms", "last", "activity", "approvals", "questions", "queued", "context", "session", "provider", "project", "start", "issue", "worker"];
+  const keys: readonly string[] = ["parent", "call", "calls_open", "steer", "options", "mode", "trashed_ms", "files", "commands", "paused", "drafts", "clear", "title", "created_ms", "changed_ms", "last", "activity", "approvals", "questions", "queued", "context", "session", "provider", "project", "start", "issue", "worker"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_parent = Object.hasOwn(raw, "parent") ? decodeId(raw["parent"]) : undefined;
   if (v_parent instanceof Refusal) return v_parent.at("parent");
@@ -248,6 +286,8 @@ export function decodeSummary(raw: unknown): T_Summary | Refusal {
   if (v_paused instanceof Refusal) return v_paused.at("paused");
   const v_drafts = Object.hasOwn(raw, "drafts") ? decodeCount(raw["drafts"]) : undefined;
   if (v_drafts instanceof Refusal) return v_drafts.at("drafts");
+  const v_clear = Object.hasOwn(raw, "clear") ? decodeCallFlag(raw["clear"]) : undefined;
+  if (v_clear instanceof Refusal) return v_clear.at("clear");
   if (!Object.hasOwn(raw, "title")) return new Refusal("title", "required");
   const v_title = decodeDetail(raw["title"]);
   if (v_title instanceof Refusal) return v_title.at("title");
@@ -289,7 +329,7 @@ export function decodeSummary(raw: unknown): T_Summary | Refusal {
   if (v_issue instanceof Refusal) return v_issue.at("issue");
   const v_worker = Object.hasOwn(raw, "worker") ? decodeWorkerView(raw["worker"]) : undefined;
   if (v_worker instanceof Refusal) return v_worker.at("worker");
-  return { ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_call === undefined ? {} : { call: v_call }), ...(v_calls_open === undefined ? {} : { calls_open: v_calls_open }), ...(v_steer === undefined ? {} : { steer: v_steer }), ...(v_options === undefined ? {} : { options: v_options }), ...(v_mode === undefined ? {} : { mode: v_mode }), ...(v_trashed_ms === undefined ? {} : { trashed_ms: v_trashed_ms }), ...(v_files === undefined ? {} : { files: v_files }), ...(v_commands === undefined ? {} : { commands: v_commands }), ...(v_paused === undefined ? {} : { paused: v_paused }), ...(v_drafts === undefined ? {} : { drafts: v_drafts }), title: v_title, created_ms: v_created_ms, changed_ms: v_changed_ms, last: v_last, activity: v_activity, approvals: v_approvals, questions: v_questions, queued: v_queued, ...(v_context === undefined ? {} : { context: v_context }), session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), start: v_start, ...(v_issue === undefined ? {} : { issue: v_issue }), ...(v_worker === undefined ? {} : { worker: v_worker }) };
+  return { ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_call === undefined ? {} : { call: v_call }), ...(v_calls_open === undefined ? {} : { calls_open: v_calls_open }), ...(v_steer === undefined ? {} : { steer: v_steer }), ...(v_options === undefined ? {} : { options: v_options }), ...(v_mode === undefined ? {} : { mode: v_mode }), ...(v_trashed_ms === undefined ? {} : { trashed_ms: v_trashed_ms }), ...(v_files === undefined ? {} : { files: v_files }), ...(v_commands === undefined ? {} : { commands: v_commands }), ...(v_paused === undefined ? {} : { paused: v_paused }), ...(v_drafts === undefined ? {} : { drafts: v_drafts }), ...(v_clear === undefined ? {} : { clear: v_clear }), title: v_title, created_ms: v_created_ms, changed_ms: v_changed_ms, last: v_last, activity: v_activity, approvals: v_approvals, questions: v_questions, queued: v_queued, ...(v_context === undefined ? {} : { context: v_context }), session: v_session, provider: v_provider, ...(v_project === undefined ? {} : { project: v_project }), start: v_start, ...(v_issue === undefined ? {} : { issue: v_issue }), ...(v_worker === undefined ? {} : { worker: v_worker }) };
 }
 
 export type T_SteerState = "waiting" | "sending" | "taken" | "not_delivered" | "unclear";
@@ -748,45 +788,4 @@ export function decodeEvent(raw: unknown): T_Event | Refusal {
   const v_frame = decodeFrameText(raw["frame"]);
   if (v_frame instanceof Refusal) return v_frame.at("frame");
   return { position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), frame: v_frame };
-}
-
-export type T_Events = readonly T_Event[];
-
-export function decodeEvents(raw: unknown): T_Events | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 128) return new Refusal("", "length <= 128", raw.length);
-  const values = new Array<T_Event>();
-  for (const item of raw) {
-    const value = decodeEvent(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
-}
-
-export type T_FileName = string & { readonly [brand]: "Service.FileName" };
-
-export function isFileName(raw: unknown): raw is T_FileName {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 1024;
-}
-export function makeFileName(raw: unknown): T_FileName | Refusal {
-  return isFileName(raw) ? raw : new Refusal("", "FileName", raw);
-}
-
-export function decodeFileName(raw: unknown): T_FileName | Refusal {
-  return makeFileName(raw);
-}
-
-export type T_FileNames = readonly T_FileName[];
-
-export function decodeFileNames(raw: unknown): T_FileNames | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 20) return new Refusal("", "length <= 20", raw.length);
-  const values = new Array<T_FileName>();
-  for (const item of raw) {
-    const value = decodeFileName(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

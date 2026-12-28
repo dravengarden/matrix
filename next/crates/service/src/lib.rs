@@ -122,7 +122,8 @@ impl Request {
     pub(crate) fn is_stored(&self) -> bool {
         matches!(
             self,
-            Self::SaveDraft(_)
+            Self::ClearConversation(_)
+                | Self::SaveDraft(_)
                 | Self::DropDraft(_)
                 | Self::Pause(_)
                 | Self::Trash(_)
@@ -134,6 +135,7 @@ impl Request {
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::ClearConversation(x) => Some((&x.operation, &x.session)),
             Self::SaveDraft(x) => Some((&x.operation, &x.session)),
             Self::DropDraft(x) => Some((&x.operation, &x.session)),
             Self::SendNow(x) => Some((&x.operation, &x.session)),
@@ -261,7 +263,11 @@ impl Request {
             }
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
-            Self::ListSessions(_) | Self::Pause(_) | Self::Trash(_) | Self::Restore(_) => Ok(()),
+            Self::ListSessions(_)
+            | Self::ClearConversation(_)
+            | Self::Pause(_)
+            | Self::Trash(_)
+            | Self::Restore(_) => Ok(()),
         }
     }
 }
@@ -361,6 +367,7 @@ impl Response {
                             commands: None,
                             paused: None,
                             drafts: None,
+                            clear: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

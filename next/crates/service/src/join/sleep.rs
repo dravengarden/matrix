@@ -49,8 +49,10 @@ impl Joined {
                 .map(|(_, _, holders)| holders.clone())
                 .unwrap_or_default()
         };
-        // They end at once, also with waiting prompts or after a stop.
-        let trashed = self.trashed_workers().unwrap_or_default();
+        // In Trash or with a cleared conversation. They end at once, also with
+        // waiting prompts or after a stop.
+        let mut trashed = self.trashed_workers().unwrap_or_default();
+        trashed.extend(self.clearing_workers().unwrap_or_default());
         if self.idle_delay.is_none() && owners.is_empty() && trashed.is_empty() {
             return;
         }
@@ -151,7 +153,10 @@ impl Joined {
             // A future lookup timer is not queued work. Any due input,
             // concurrent command or unprocessed frame invalidates this choice.
             let p = transcript::Stream::new(s, w)?.position(tx)?;
-            ensure!(!trashed || manage::trashed(tx, s)?.is_some(), "restored");
+            ensure!(
+                !trashed || manage::trashed(tx, s)?.is_some() || clearing::waits(tx, s)?,
+                "restored"
+            );
             ensure!(
                 p.through == v.position
                     && p.observed == v.position

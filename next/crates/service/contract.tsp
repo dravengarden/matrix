@@ -40,6 +40,8 @@ alias ClearTag = "clear";
 model Clear { tag: ClearTag; operation: Id; session: Id; expected: StoppedQueue; }
 alias PauseTag = "pause";
 model Pause { tag: PauseTag; operation: Id; session: Id; paused: CallFlag; }
+alias ClearConversationTag = "clear_conversation";
+model ClearConversation { tag: ClearConversationTag; operation: Id; session: Id; }
 alias SaveDraftTag = "save_draft";
 // One state of one draft. Another device cannot replace or send it unseen.
 model DraftMark { id: Id; revision: Count; }
@@ -80,7 +82,7 @@ model Trash { tag: TrashTag; operation: Id; session: Id; }
 alias RestoreTag = "restore";
 model Restore { tag: RestoreTag; operation: Id; session: Id; }
 model Rename { tag: RenameTag; operation: Id; session: Id; title: Title; }
-union Request { SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
+union Request { ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
 alias ReadyTag = "ready";
 alias UnknownTag = "unknown";
@@ -139,7 +141,7 @@ model SteerTarget { prompt: Id; }
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; commands?: Count; paused?: CallFlag; drafts?: Count; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; commands?: Count; paused?: CallFlag; drafts?: Count; clear?: CallFlag; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

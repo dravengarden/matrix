@@ -200,6 +200,7 @@ impl Joined {
             } else {
                 ensure!(epoch == 1, "wrong initial epoch");
             }
+            clearing::forget(tx, session)?;
             tx.execute("INSERT INTO service_runs(session,revision,epoch) VALUES(?,?,?) ON CONFLICT(session) DO UPDATE SET revision=excluded.revision,epoch=excluded.epoch,worker=NULL,exited=0,idle_position=NULL,restart=0",(session,revision,epoch))?;
         } else if let a::Input::Message(m) = &i.input {
             let body: Value = serde_json::from_str(&m.payload)?;

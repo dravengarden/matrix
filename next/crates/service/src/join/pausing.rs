@@ -163,7 +163,7 @@ fn receipt(tx: &Transaction<'_>, caller: &Principal, q: &Pause) -> Result<()> {
 }
 
 impl Joined {
-    fn latest(&self, session: &str) -> Result<(u64, Value)> {
+    pub(super) fn latest(&self, session: &str) -> Result<(u64, Value)> {
         let turn = self
             .db
             .read(&key(session), None)?

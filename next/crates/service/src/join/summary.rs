@@ -61,11 +61,20 @@ pub(super) fn record(
 }
 
 pub(super) fn latest(tx: &Transaction<'_>, session: &str, kind: &str) -> Result<Option<Value>> {
+    latest_after(tx, session, kind, 0)
+}
+
+fn latest_after(
+    tx: &Transaction<'_>,
+    session: &str,
+    kind: &str,
+    position: u64,
+) -> Result<Option<Value>> {
     let raw: Option<String> = tx
         .query_row(
             "SELECT e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
- WHERE f.session=? AND f.kind=? ORDER BY position DESC LIMIT 1",
-            (session, kind),
+ WHERE f.session=? AND f.kind=? AND f.position>? ORDER BY position DESC LIMIT 1",
+            (session, kind, position),
             |r| r.get(0),
         )
         .optional()?;
@@ -84,6 +93,7 @@ impl Joined {
                 row.drafts = Some(drafts::changes(tx, &row.session)?);
             }
             row.files = self.files_in(tx, &row.session)?.map(|_| true);
+            self.describe_clear(row, reg);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)
         })?;
@@ -106,7 +116,7 @@ impl Joined {
                 row.last = last;
                 row.changed_ms = row.changed_ms.max(changed);
             }
-            if let Some(v) = latest(tx, session, "context_usage")? {
+            if let Some(v) = latest_after(tx, session, "context_usage", clearing::position(tx, session)?)? {
                 row.context = serde_json::from_value(json!({"used":v["used"],"size":v["size"]})).ok();
             }
             if let Some(mut v) = latest(tx, session, "config_options")? {

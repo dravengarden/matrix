@@ -303,6 +303,12 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.drafts {
         list["drafts"] = json!(true);
     }
+    if cfg.context {
+        list["context"] = json!(true);
+    }
+    if cfg.compact && cfg.slash_commands {
+        list["compact"] = json!(true);
+    }
     axum::Router::new().route(
         "/v1/projects",
         get(

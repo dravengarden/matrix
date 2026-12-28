@@ -200,6 +200,22 @@ draft takes it away, each in the write of its own receipt. A revision another
 device already changed is refused. `drafts` lists them, for persons only. An
 earlier release leaves the table alone and shows a moved prompt as kept.
 
+The optional top-level `clear_conversation` flag defaults to false. A person
+can then use `clear_conversation` on an idle Codex session whose worker may
+hibernate. Codex has no command for this. The worker ends as in hibernation
+and the next prompt starts a new conversation in the same workspace. From the
+receipt on nothing reaches the old worker, and prompts sent meanwhile wait.
+The transcript gets one marker, and pages show nothing from before it. The
+older rows stay in the ledger. `--check-call-rollback` names a session until
+the old worker has ended, because an earlier release would continue its
+conversation.
+
+The optional top-level `context` and `compact` flags default to false and only
+offer functions of the page. `context` shows the last figures a worker
+reported. After a compaction they are marked as old until its next report.
+`compact` sends the worker's own `/compact` as an ordinary prompt and needs
+`slash_commands`.
+
 ## Access modes
 
 The optional top-level `access_modes` flag defaults to false. When enabled,

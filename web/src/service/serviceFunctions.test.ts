@@ -94,6 +94,21 @@ describe("in the page of the new service", () => {
     expect(commandHeld("composer.attach", "n-1", {})).toBe(SERVICE_LATER);
   });
 
+  test("compact and clear follow the row, or its reason", () => {
+    alone(true);
+    expect(heldReason("session.compact", "n-1", {})).toBe(SERVICE_LATER);
+    for (const [id, field] of [
+      ["prompt.compact", "next_compact"],
+      ["prompt.clear", "next_clear"],
+    ] as const) {
+      expect(commandHeld(id, "n-1", { [field]: true })).toBeUndefined();
+      expect(commandHeld(id, "n-1", { [field]: "Why" })).toBe("Why");
+    }
+    expect(heldReason("session.context", "n-1")).toBe(SERVICE_LATER);
+    offer({ context: true });
+    expect(heldReason("session.context", "n-1")).toBeUndefined();
+  });
+
   test("an offer for every session needs no row", () => {
     alone(true);
     offer({ rename: false });

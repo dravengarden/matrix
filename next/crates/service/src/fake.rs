@@ -336,6 +336,7 @@ impl Session {
             trashed_ms: None,
             paused: None,
             drafts: None,
+            clear: None,
             files: None,
             commands: None,
             title: self
@@ -613,6 +614,7 @@ impl Memory {
                 });
             }
             Request::EndAnyway(_)
+            | Request::ClearConversation(_)
             | Request::SaveDraft(_)
             | Request::DropDraft(_)
             | Request::SendNow(_)

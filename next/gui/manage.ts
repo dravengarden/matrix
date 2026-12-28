@@ -12,12 +12,16 @@ export interface Rename {
 export interface Trash {
   readonly kind: "trash" | "restore";
 }
-export type Change = Rename | Trash;
+/** The next message starts a new conversation in the same place. */
+export interface Clear {
+  readonly kind: "clear_conversation";
+}
+export type Change = Rename | Trash | Clear;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
 }
-const NAMES = ["rename", "trash", "queue_control", "send_first", "drafts"] as const;
+const NAMES = ["rename", "trash", "queue_control", "send_first", "drafts", "context"] as const;
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {

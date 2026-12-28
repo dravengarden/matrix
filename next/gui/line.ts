@@ -18,6 +18,7 @@ import type {
 import { CallChildren, newSession, Service, type Found } from "./service.ts";
 import {
   type Json,
+  type Envelope,
   type Frame,
   type Page,
   Projection,
@@ -42,7 +43,10 @@ interface Known {
   notices: Map<string, T_Entry>;
   record: T_RecordPage | undefined;
   drafts: Drafts;
-  context: Json;
+  /** The last report of the worker, and when a compaction made it history. */
+  context: { readonly usage?: Json; readonly compacted?: number };
+  /** Whether it reported since the last compaction began. */
+  reported: boolean;
   options: unknown;
   /** The options last handed to the GUI, as text. */
   told: string | undefined;
@@ -67,6 +71,8 @@ const chosen = (
     ? { option: "accept", answer: given.slice("accept:".length) }
     : undefined;
 };
+const updateOf = (envelope: Envelope): unknown =>
+  envelope.kind === "update" ? envelope.update["sessionUpdate"] : undefined;
 const active = (item: T_Entry): boolean =>
   item.state.tag === "running" ||
   item.state.tag === "sending" ||
@@ -171,6 +177,7 @@ export class Matrix {
       record: undefined,
       drafts: NO_DRAFTS,
       context: {},
+      reported: false,
       options: undefined,
       told: undefined,
     };
@@ -222,6 +229,9 @@ export class Matrix {
 
   #meta(summary: T_Summary): Json {
     const { approvals, questions, context, start } = summary;
+    const read = this.#sessions.get(summary.session)?.context;
+    const usage = read?.usage ?? context;
+    const commands = this.#commands.show(summary, this.#opened.has(summary.session));
     const call = this.#children.observe(summary) ? summary.call : undefined;
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
     let title: string = summary.title.length > 0 ? summary.title : summary.session;
@@ -267,7 +277,8 @@ export class Matrix {
     return {
       ...this.#actions.show(summary),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
-      ...this.#commands.show(summary, this.#opened.has(summary.session)),
+      ...commands,
+      ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
       provider: summary.provider,
       machine_id: "local",
@@ -292,8 +303,22 @@ export class Matrix {
           ? {}
           : { attention: { approvals, questions } }),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
-      ...this.#sessions.get(summary.session)?.context,
-      ...(context === undefined ? {} : { context_used: context.used, context_size: context.size }),
+      ...(usage === undefined
+        ? {}
+        : {
+            context_used: context?.used ?? usage["used"],
+            context_size: context?.size ?? usage["size"],
+          }),
+      ...(usage === undefined || (read?.usage === undefined && read?.compacted === undefined)
+        ? {}
+        : {
+            usage: {
+              raw: null,
+              observed_at_ms: 0,
+              ...usage,
+              ...(read.compacted === undefined ? {} : { compacted_at_ms: read.compacted }),
+            },
+          }),
     };
   }
 
@@ -448,10 +473,16 @@ export class Matrix {
   async #window(session: string, before?: number) {
     const pages: Page[] = [];
     for (;;) {
-      const page = await this.#service.transcript(session, before === undefined ? {} : { before });
+      const read = await this.#service.transcript(session, before === undefined ? {} : { before });
+      // Nothing before a clear is shown again, here as on a page that saw it happen.
+      const cleared = read.events.findLastIndex((event) => {
+        const result = shown(session, event);
+        return result.tag === "envelope" && updateOf(result.envelope) === "context_cleared";
+      });
+      const page = cleared < 0 ? read : { ...read, events: read.events.slice(cleared) };
       pages.unshift(page);
       const from = page.events[0]?.position ?? page.first;
-      const reached = from <= page.first;
+      const reached = cleared >= 0 || from <= page.first;
       const rows = page.events.flatMap((event) => {
         const result = this.#shown(session, event);
         return result.tag === "envelope" ? [result.envelope] : [];
@@ -559,6 +590,14 @@ export class Matrix {
       const result = this.#shown(session, event);
       switch (result.tag) {
         case "envelope":
+          if (updateOf(result.envelope) === "context_cleared") known.context = {};
+          // A report since the compaction began is about the shorter context.
+          if (updateOf(result.envelope) === "compaction_update") {
+            const update = result.envelope.kind === "update" ? result.envelope.update : {};
+            if (update["status"] === "in_progress") known.reported = false;
+            else if (update["status"] === "completed" && !known.reported)
+              known.context = { ...known.context, compacted: Date.now() };
+          }
           if (!known.projection.keep(result.envelope, result.notice)) break;
           if (live) this.#send?.({ type: "event", envelope: result.envelope });
           else events.push(result.envelope);
@@ -568,9 +607,8 @@ export class Matrix {
           if (live) this.#tell(session);
           break;
         case "context":
+          known.reported = true;
           known.context = {
-            context_used: result.used,
-            context_size: result.size,
             usage: {
               used: result.used,
               size: result.size,
@@ -703,6 +741,11 @@ export class Matrix {
         const paused = message["paused"] === true;
         const { reason } = await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
+        return;
+      }
+      case "reset_session": {
+        const { reason } = await this.manage(session, { kind: "clear_conversation" });
+        if (reason !== undefined) this.#error(session, reason.replace(/^not accepted: /, ""));
         return;
       }
       case "open_session":

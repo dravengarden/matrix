@@ -74,6 +74,7 @@ pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab>
         settings["queue_control"] = json!(trash);
         settings["send_first"] = json!(trash);
         settings["drafts"] = json!(trash);
+        settings["clear_conversation"] = json!(trash);
         settings["uploads"] = json!(trash);
         fs::write(&cfg, settings.to_string())?;
     }
