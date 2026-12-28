@@ -75,8 +75,10 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             })
             .transpose()?
     };
+    // Restore the selected Pack before recovery can pin it for a turn.
+    let selection = updates::prepare(cfg, catalog.clone()).await?;
     let (service, peers, account) =
-        storage::connect(push.clone(), cfg, db.clone(), catalog.clone(), stop.clone())?;
+        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
     let notifications = if let Some(sender) = push {
         let routes = push::routes(sender.clone(), cfg.notification_choices);
         tokio::spawn(sender.run(stop.clone()));
@@ -125,7 +127,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(
-        updates::mount(router, cfg, catalog, stop).await?,
+        updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
     ))

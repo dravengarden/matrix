@@ -28,7 +28,7 @@ struct Selection {
     operation: Option<String>,
 }
 
-struct Updates {
+pub(super) struct Updates {
     root: PathBuf,
     base: String,
     original: PathBuf,
@@ -93,14 +93,9 @@ impl Updates {
     }
 }
 
-pub(super) async fn mount(
-    router: Router,
-    cfg: &Config,
-    catalog: Arc<Catalog>,
-    mut stop: watch::Receiver<bool>,
-) -> Result<Router> {
+pub(super) async fn prepare(cfg: &Config, catalog: Arc<Catalog>) -> Result<Option<Updates>> {
     let Some(root) = cfg.component_updates.clone() else {
-        return page::mount(router, cfg);
+        return Ok(None);
     };
     ensure!(root.is_absolute(), "absolute component directory required");
     let base = format!(
@@ -113,7 +108,7 @@ pub(super) async fn mount(
     } else {
         Selection::default()
     };
-    let (router, pages) = page::Pages::new(router);
+    let pages = page::Pages::new();
     let mut updates = Updates {
         root,
         base,
@@ -124,6 +119,19 @@ pub(super) async fn mount(
         current: None,
     };
     updates.apply(selection).await?;
+    Ok(Some(updates))
+}
+
+pub(super) fn mount(
+    router: Router,
+    cfg: &Config,
+    selection: Option<Updates>,
+    mut stop: watch::Receiver<bool>,
+) -> Result<Router> {
+    let Some(mut updates) = selection else {
+        return page::mount(router, cfg);
+    };
+    let router = updates.pages.mount(router);
     let socket = cfg
         .ledger
         .parent()
@@ -168,7 +176,8 @@ mod tests {
         use tower::ServiceExt;
         let temp = tempfile::tempdir()?;
         let root = temp.path();
-        let (router, pages) = page::Pages::new(Router::new().fallback(|| async { "private" }));
+        let pages = page::Pages::new();
+        let router = pages.mount(Router::new().fallback(|| async { "private" }));
         let read = async |path: &str| {
             let response = router
                 .clone()

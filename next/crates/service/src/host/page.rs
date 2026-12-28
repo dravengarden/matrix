@@ -249,16 +249,18 @@ async fn answer(
     Ok::<_, StatusCode>(response)
 }
 
+type Routes = BTreeMap<String, (std::path::PathBuf, Asset)>;
 #[derive(Clone)]
-pub(super) struct Pages(
-    tokio::sync::watch::Sender<std::sync::Arc<BTreeMap<String, (std::path::PathBuf, Asset)>>>,
-);
+pub(super) struct Pages(tokio::sync::watch::Sender<std::sync::Arc<Routes>>);
 
 impl Pages {
-    pub(super) fn new(router: Router) -> (Router, Self) {
-        let pages = Self(tokio::sync::watch::channel(Default::default()).0);
-        let current = pages.clone();
-        let router = router.layer(axum::middleware::from_fn(
+    pub(super) fn new() -> Self {
+        Self(tokio::sync::watch::channel(Default::default()).0)
+    }
+
+    pub(super) fn mount(&self, router: Router) -> Router {
+        let current = self.clone();
+        router.layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
                 let name = match req.uri().path() {
                     "/" => "index.html",
@@ -282,8 +284,7 @@ impl Pages {
                     next.run(req).await
                 }
             },
-        ));
-        (router, pages)
+        ))
     }
 
     pub(super) async fn publish(
@@ -295,7 +296,7 @@ impl Pages {
             let index = index(&path)?;
             policy(&index.files["index.html"].read(&index.root.join("index.html"))?)?;
             let mut next = BTreeMap::new();
-            if archive.try_exists()? {
+            if archive.join("assets").try_exists()? {
                 let mut chunks = Files::new();
                 collect(&archive, "assets/", &mut chunks)?;
                 for (name, file) in chunks {
