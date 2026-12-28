@@ -197,6 +197,15 @@ async fn handle(
                 && language.as_deref() == Some("js")
                 && timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
             {
+                if root.settings_agents
+                    && policy.mode != Mode::List
+                    && let Caller::AgentSession { session } = &caller
+                    && let Ok(Some(provider)) = root.preferred_target(session)
+                {
+                    return ok(json!(format!(
+                        "{HELP} Preferred provider when unspecified: {provider}."
+                    )));
+                }
                 ok(json!(HELP))
             } else {
                 no("only_calls_help")

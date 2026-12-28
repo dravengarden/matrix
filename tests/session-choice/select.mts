@@ -111,6 +111,8 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
+    ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
     project: "demo",
@@ -394,6 +396,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const name = path.slice("/v1/settings/".length);
     return json({ [name]: settings[name] });
   }
+  if (offers.has("session_login") && path === "/v1/settings/providers")
+    return json({providers:[{label:"fixture",provider:"codex",primary:true,signed_in:false,generation:0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+  if (offers.has("session_login") && path === "/v1/account/fixture") {
+    const cmd:unknown = JSON.parse(body);
+    assert(record(cmd));
+    commands.push(cmd);
+    const id = cmd["operation"] ?? cmd["request_id"];
+    return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      ...(id ? { login:{request_id:id,state:"sent",generation:1,verification_url:"https://auth.openai.com/codex/device",user_code:"TEST-ONLY",expires_at_ms:Date.now()+60000}} : {})});
+  }
+  if (offers.has("session_tools") && path === "/v1/session-tools") {
+    const cmd:unknown=JSON.parse(body); assert(record(cmd));
+    if(record(cmd["change"])) { commands.push(cmd); return json({...cmd["change"],revision:1}); }
+    return json({session:cmd["session"],provider:"codex",base:0,revision:0});
+  }
+  if (path === "/v1/linked") return json({ sources: [], claimed: false });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -401,10 +419,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           machine: "fixture",
           provider: "codex",
           scope: "fixture",
+          ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
       ],
+      ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
+      ...(offers.has("session_login") ? { session_login:true } : {}),
+      ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
@@ -902,6 +925,50 @@ const cases: Readonly<
       }));
     },
   ])),
+  async sessionUpdate(context,url,phone){
+    const page=await opened(context,url,phone,["session_provider_update"]);
+    if(phone) await settings(page,phone);
+    await page.locator(phone?"[data-provider-update-card] button":"[data-desktop-topbar-action=update], [data-dock-action=provider-update] button").filter({visible:true}).first().click();
+    await page.locator("[data-provider-update-confirm]").click({trial:true});
+    if (results) await page.screenshot({path:join(results,phone?"update-confirm-phone.png":"update-confirm-desktop.png")});
+    await page.locator("[data-provider-update-confirm]").click();
+    await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
+    await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
+    assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
+  },
+  async sessionTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools"]);
+    await settings(page,phone);
+    const toggle=page.locator("[data-session-tools] input[aria-label='Allow agent calls']").filter({visible:true}).first();
+    await toggle.click({force:true});
+    await until("session policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
+  },
+  async sessionLogin(context, url, phone) {
+    const page = await opened(context,url,phone,["session_login"]);
+    await settings(page,phone);
+    const button = (name: RegExp) => page.getByRole("button",{name}).filter({visible:true}).last();
+    await button(/^Manage account sign-ins$/).click();
+    await button(/^Sign in…$/).click();
+    await page.getByRole("combobox",{name:"Machine"}).click();
+    await page.getByRole("option",{name:"fixture"}).click();
+    await button(/^Start sign-in$/).click();
+    await page.getByText("TEST-ONLY").waitFor();
+    assert.equal(commands.filter(c=>c["tag"]==="begin_login").length,1);
+  },
+  async linkedCreate(context, url, phone) {
+    const page = await opened(context, url, phone, ["create_context"]);
+    const form = await creation(page, phone);
+    await form.locator("[data-context-picker] button").first().click();
+    await page.locator(phone ? "[data-context-choice-index]" : "[data-session-destination-session]").filter({visible:true}).first().click();
+    await page.getByRole("button", { name: "Done", exact:true }).last().click();
+    await form.getByRole("button", { name: START }).click();
+    await until("linked creation", () => commands.some(row => row["tag"] === "create"));
+    const created = commands.filter(row => row["tag"] === "create");
+    assert.equal(created.length,1);
+    const ids = created[0]?.["sources"];
+    assert(Array.isArray(ids) && ids.length === 1 && sessions.has(ids[0]));
+  },
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);

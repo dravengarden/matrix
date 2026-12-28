@@ -56,6 +56,7 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    defaults: Option<(String, String, String)>,
     caller: String,
     operation: String,
     input_digest: String,
@@ -88,6 +89,13 @@ impl Record {
         if let Some(id) = &self.cancel {
             ensure!(tx.execute("UPDATE agent_calls SET cancel_operation=?,cancel_digest=? WHERE caller=? AND call=? AND child=? AND state='open' AND cancel_operation IS NULL",(&self.operation,&self.input_digest,caller,id,child))?==1,"call is not running");
             return Ok(());
+        }
+        ensure!(
+            self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
+            "session tools require owner defaults"
+        );
+        if let Some((owner, provider, target)) = &self.defaults {
+            agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
         }
         ensure!(self.fence == Fence::read(tx, scope)?, "account changed");
         ensure!(
@@ -404,6 +412,7 @@ pub async fn invoke(
                 "project required"
             );
             let req = Request::Create(Create {
+                sources: None,
                 tag: CreateTag::Create,
                 operation: id.clone(),
                 session: child,
@@ -458,6 +467,18 @@ pub async fn invoke(
         .select_account(&request)?;
     ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
     let record = Record {
+        defaults: if root.settings_agents && cancel.is_none() {
+            let Principal::Person(owner) = &reg.owner else {
+                bail!("person required")
+            };
+            let provider = match &request {
+                Request::Create(c) => c.provider.clone(),
+                _ => root.registration(child)?.provider,
+            };
+            Some((owner.clone(), reg.provider.clone(), provider))
+        } else {
+            None
+        },
         hosted: source.recovered.is_some(),
         source: source_fence,
         cancel,

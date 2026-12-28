@@ -1942,6 +1942,8 @@ pub type Count = u64;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Create {
     pub tag: CreateTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<LinkedSources>,
     pub operation: Id,
     pub session: Id,
     pub provider: Id,
@@ -1962,6 +1964,8 @@ impl<'de> serde::Deserialize<'de> for Create {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: CreateTag,
+            #[serde(default, deserialize_with = "present")]
+            sources: Option<LinkedSources>,
             operation: Id,
             session: Id,
             provider: Id,
@@ -1978,6 +1982,30 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         let wire: Wire = object(d)?;
 
+        for value in wire.sources.as_slice() {
+            if value.len() > 32 {
+                return Err(serde::de::Error::custom(format!(
+                    "Create.sources: expected length <= 32, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Create.sources[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
         if wire.operation.len() > 128
             || !wire.operation.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -2073,6 +2101,7 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         Ok(Self {
             tag: wire.tag,
+            sources: wire.sources,
             operation: wire.operation,
             session: wire.session,
             provider: wire.provider,
@@ -2100,6 +2129,45 @@ impl TryFrom<String> for CreateTag {
         }
     }
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum DefaultField {
+    #[serde(rename = "project")]
+    Project,
+    #[serde(rename = "machine")]
+    Machine,
+    #[serde(rename = "runtime_machine")]
+    RuntimeMachine,
+    #[serde(rename = "default_agent_id")]
+    DefaultAgentId,
+    #[serde(rename = "provider")]
+    Provider,
+    #[serde(rename = "preset")]
+    Preset,
+    #[serde(rename = "review_directory")]
+    ReviewDirectory,
+    #[serde(rename = "language_servers")]
+    LanguageServers,
+}
+impl TryFrom<String> for DefaultField {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "project" => Ok(Self::Project),
+            "machine" => Ok(Self::Machine),
+            "runtime_machine" => Ok(Self::RuntimeMachine),
+            "default_agent_id" => Ok(Self::DefaultAgentId),
+            "provider" => Ok(Self::Provider),
+            "preset" => Ok(Self::Preset),
+            "review_directory" => Ok(Self::ReviewDirectory),
+            "language_servers" => Ok(Self::LanguageServers),
+            _ => Err(format!("expected DefaultField, got {:?}", value)),
+        }
+    }
+}
+
+pub type DefaultText = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Delivered {
@@ -3487,6 +3555,8 @@ pub struct Folder {
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<FolderProject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<FolderSettings>,
 }
 impl<'de> serde::Deserialize<'de> for Folder {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -3499,6 +3569,8 @@ impl<'de> serde::Deserialize<'de> for Folder {
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             project: Option<FolderProject>,
+            #[serde(default, deserialize_with = "present")]
+            defaults: Option<FolderSettings>,
         }
         let wire: Wire = object(d)?;
         if wire.id.len() > 128
@@ -3555,11 +3627,20 @@ impl<'de> serde::Deserialize<'de> for Folder {
                 )));
             }
         }
+        for value in wire.defaults.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "Folder.defaults: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         Ok(Self {
             id: wire.id,
             name: wire.name,
             parent: wire.parent,
             project: wire.project,
+            defaults: wire.defaults,
         })
     }
 }
@@ -3671,6 +3752,8 @@ impl TryFrom<String> for FolderBindTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum FolderChange {
+    SidebarDetach(SidebarDetach),
+    FolderDefaults(FolderDefaults),
     FolderCreate(FolderCreate),
     FolderRename(FolderRename),
     FolderMove(FolderMove),
@@ -3691,6 +3774,8 @@ pub struct FolderCreate {
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub project: Option<FolderProject>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub defaults: Option<FolderSettings>,
 }
 impl<'de> serde::Deserialize<'de> for FolderCreate {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -3704,6 +3789,8 @@ impl<'de> serde::Deserialize<'de> for FolderCreate {
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             project: Option<FolderProject>,
+            #[serde(default, deserialize_with = "present")]
+            defaults: Option<FolderSettings>,
         }
         let wire: Wire = object(d)?;
 
@@ -3761,12 +3848,21 @@ impl<'de> serde::Deserialize<'de> for FolderCreate {
                 )));
             }
         }
+        for value in wire.defaults.as_slice() {
+            if value.len() > 8 {
+                return Err(serde::de::Error::custom(format!(
+                    "FolderCreate.defaults: expected length <= 8, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             id: wire.id,
             name: wire.name,
             parent: wire.parent,
             project: wire.project,
+            defaults: wire.defaults,
         })
     }
 }
@@ -3783,6 +3879,75 @@ impl TryFrom<String> for FolderCreateTag {
         match value.as_str() {
             "create" => Ok(Self::Create),
             _ => Err(format!("expected FolderCreateTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FolderDefaults {
+    pub tag: FolderDefaultsTag,
+    pub id: Id,
+    pub values: FolderSettings,
+    pub inherit: InheritedFields,
+}
+impl<'de> serde::Deserialize<'de> for FolderDefaults {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: FolderDefaultsTag,
+            id: Id,
+            values: FolderSettings,
+            inherit: InheritedFields,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FolderDefaults.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if wire.values.len() > 8 {
+            return Err(serde::de::Error::custom(format!(
+                "FolderDefaults.values: expected length <= 8, got {:?}",
+                wire.values.len()
+            )));
+        }
+        if wire.inherit.len() > 8 {
+            return Err(serde::de::Error::custom(format!(
+                "FolderDefaults.inherit: expected length <= 8, got {:?}",
+                wire.inherit.len()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            id: wire.id,
+            values: wire.values,
+            inherit: wire.inherit,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum FolderDefaultsTag {
+    #[serde(rename = "defaults")]
+    Defaults,
+}
+impl TryFrom<String> for FolderDefaultsTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "defaults" => Ok(Self::Defaults),
+            _ => Err(format!("expected FolderDefaultsTag, got {:?}", value)),
         }
     }
 }
@@ -4116,6 +4281,46 @@ impl TryFrom<String> for FolderRenameTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FolderSetting {
+    pub field: DefaultField,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<DefaultText>,
+}
+impl<'de> serde::Deserialize<'de> for FolderSetting {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            field: DefaultField,
+            #[serde(default, deserialize_with = "present")]
+            value: Option<DefaultText>,
+        }
+        let wire: Wire = object(d)?;
+
+        for value in wire.value.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "FolderSetting.value: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "FolderSetting.value: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            field: wire.field,
+            value: wire.value,
+        })
+    }
+}
+
+pub type FolderSettings = Vec<FolderSetting>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FolderSort {
     pub tag: FolderSortTag,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4196,6 +4401,8 @@ impl TryFrom<String> for FolderSortTag {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Folders {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub detached: Option<PlacedSessions>,
     pub revision: Count,
     pub folders: FolderList,
     pub places: FolderPlaces,
@@ -4207,6 +4414,8 @@ impl<'de> serde::Deserialize<'de> for Folders {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            detached: Option<PlacedSessions>,
             revision: Count,
             folders: FolderList,
             places: FolderPlaces,
@@ -4214,6 +4423,30 @@ impl<'de> serde::Deserialize<'de> for Folders {
             rows: RowKeys,
         }
         let wire: Wire = object(d)?;
+        for value in wire.detached.as_slice() {
+            if value.len() > 4096 {
+                return Err(serde::de::Error::custom(format!(
+                    "Folders.detached: expected length <= 4096, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Folders.detached[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
         if !(0..=9007199254740991).contains(&wire.revision) {
             return Err(serde::de::Error::custom(format!(
                 "Folders.revision: expected 0..=9007199254740991, got {:?}",
@@ -4273,6 +4506,7 @@ impl<'de> serde::Deserialize<'de> for Folders {
             }
         }
         Ok(Self {
+            detached: wire.detached,
             revision: wire.revision,
             folders: wire.folders,
             places: wire.places,
@@ -4477,6 +4711,10 @@ impl TryFrom<String> for HeldTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Hibernate {
     pub tag: HibernateTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdateWish>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reload: Option<CallFlag>,
     pub operation: Id,
     pub session: Id,
 }
@@ -4486,6 +4724,10 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: HibernateTag,
+            #[serde(default, deserialize_with = "present")]
+            update: Option<UpdateWish>,
+            #[serde(default, deserialize_with = "present")]
+            reload: Option<CallFlag>,
             operation: Id,
             session: Id,
         }
@@ -4519,6 +4761,8 @@ impl<'de> serde::Deserialize<'de> for Hibernate {
         }
         Ok(Self {
             tag: wire.tag,
+            update: wire.update,
+            reload: wire.reload,
             operation: wire.operation,
             session: wire.session,
         })
@@ -4651,6 +4895,8 @@ impl TryFrom<String> for InfoTag {
         }
     }
 }
+
+pub type InheritedFields = Vec<DefaultField>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct InputIssue {
@@ -4914,6 +5160,78 @@ impl<'de> serde::Deserialize<'de> for LinkTable {
 }
 
 pub type LinkTimeout = u64;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkedSource {
+    pub session: Id,
+    pub before: Count,
+    pub available: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for LinkedSource {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            before: Count,
+            available: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "LinkedSource.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.before) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkedSource.before: expected 0..=9007199254740991, got {:?}",
+                wire.before
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            before: wire.before,
+            available: wire.available,
+        })
+    }
+}
+
+pub type LinkedSources = Vec<Id>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkedView {
+    pub sources: SourceRows,
+    pub claimed: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for LinkedView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            sources: SourceRows,
+            claimed: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.sources.len() > 32 {
+            return Err(serde::de::Error::custom(format!(
+                "LinkedView.sources: expected length <= 32, got {:?}",
+                wire.sources.len()
+            )));
+        }
+        Ok(Self {
+            sources: wire.sources,
+            claimed: wire.claimed,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ListSessions {
@@ -7993,6 +8311,60 @@ impl TryFrom<String> for SideState {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SidebarDetach {
+    pub tag: SidebarDetachTag,
+    pub session: Id,
+    pub detached: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for SidebarDetach {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: SidebarDetachTag,
+            session: Id,
+            detached: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SidebarDetach.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            session: wire.session,
+            detached: wire.detached,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum SidebarDetachTag {
+    #[serde(rename = "sidebar_detach")]
+    SidebarDetach,
+}
+impl TryFrom<String> for SidebarDetachTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "sidebar_detach" => Ok(Self::SidebarDetach),
+            _ => Err(format!("expected SidebarDetachTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SortRows {
     pub tag: SortRowsTag,
     pub order: RowKeys,
@@ -8107,6 +8479,8 @@ impl TryFrom<String> for SortSessionsTag {
         }
     }
 }
+
+pub type SourceRows = Vec<LinkedSource>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
@@ -8550,6 +8924,10 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdatePlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_scope: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<CallView>,
@@ -8619,6 +8997,10 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            update: Option<UpdatePlan>,
+            #[serde(default, deserialize_with = "present")]
+            login_scope: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             call: Option<CallView>,
@@ -8683,6 +9065,22 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+
+        for value in wire.login_scope.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.login_scope: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.parent.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -8893,6 +9291,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            update: wire.update,
+            login_scope: wire.login_scope,
             parent: wire.parent,
             call: wire.call,
             calls_open: wire.calls_open,
@@ -9417,6 +9817,116 @@ impl TryFrom<String> for UnknownTag {
             "unknown" => Ok(Self::Unknown),
             _ => Err(format!("expected UnknownTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UpdatePlan {
+    pub source: Detail,
+    pub target: Detail,
+    pub epoch: Count,
+    pub current: Detail,
+    pub version: Detail,
+    pub scheduled: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for UpdatePlan {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            source: Detail,
+            target: Detail,
+            epoch: Count,
+            current: Detail,
+            version: Detail,
+            scheduled: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.source.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.source: expected length <= 512, got {:?}",
+                wire.source.chars().count()
+            )));
+        }
+        if wire.target.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.target: expected length <= 512, got {:?}",
+                wire.target.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.epoch) {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.epoch: expected 0..=9007199254740991, got {:?}",
+                wire.epoch
+            )));
+        }
+        if wire.current.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.current: expected length <= 512, got {:?}",
+                wire.current.chars().count()
+            )));
+        }
+        if wire.version.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdatePlan.version: expected length <= 512, got {:?}",
+                wire.version.chars().count()
+            )));
+        }
+        Ok(Self {
+            source: wire.source,
+            target: wire.target,
+            epoch: wire.epoch,
+            current: wire.current,
+            version: wire.version,
+            scheduled: wire.scheduled,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct UpdateWish {
+    pub source: Detail,
+    pub target: Detail,
+    pub epoch: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub when_idle: Option<CallFlag>,
+}
+impl<'de> serde::Deserialize<'de> for UpdateWish {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            source: Detail,
+            target: Detail,
+            epoch: Count,
+            #[serde(default, deserialize_with = "present")]
+            when_idle: Option<CallFlag>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.source.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdateWish.source: expected length <= 512, got {:?}",
+                wire.source.chars().count()
+            )));
+        }
+        if wire.target.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "UpdateWish.target: expected length <= 512, got {:?}",
+                wire.target.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.epoch) {
+            return Err(serde::de::Error::custom(format!(
+                "UpdateWish.epoch: expected 0..=9007199254740991, got {:?}",
+                wire.epoch
+            )));
+        }
+        Ok(Self {
+            source: wire.source,
+            target: wire.target,
+            epoch: wire.epoch,
+            when_idle: wire.when_idle,
+        })
     }
 }
 

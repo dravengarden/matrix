@@ -4,6 +4,7 @@ import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
 // family's policy. Only two exact conversation reads, the file names, the
 // reads of a checkout and those of calls have a translation.
+import { linkedIds } from "./linked.ts";
 import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -117,7 +118,7 @@ async function payload(req: Request): Promise<unknown> {
 }
 
 export type Destination = "old" | "new" | "create" | "refused";
-export async function inspect(req: Request): Promise<Destination> {
+export async function inspect(req: Request, allowLinks = false): Promise<Destination> {
   try {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").map(decodeURIComponent);
@@ -141,6 +142,16 @@ export async function inspect(req: Request): Promise<Destination> {
           .join() === "limit,q"
         ? "new"
         : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/sidebar-detach$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/reload$/.test(path)) {
+      if (req.method === "PUT" && !url.search) return "new";
+      if (req.method === "POST" && query.length === 2 && url.searchParams.get("upgrade_provider") === "true" &&
+        url.searchParams.get("expected_generation_digest")) return "new";
+      if (req.method === "GET" && query.length === 0) return "new";
+      if (req.method === "POST" && (query.length === 0 || url.search === "?confirm_active_turn=true")) return "new";
+      return "refused";
+    }
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")
@@ -171,6 +182,10 @@ export async function inspect(req: Request): Promise<Destination> {
     )
       return "refused";
     const body = await payload(req);
+    if (allowLinks && kind === "create" && req.method === "POST" && record(body)) {
+      const { context_sources, ...rest } = body;
+      if (linkedIds(context_sources) && !namesNew(rest)) return "create";
+    }
     if (namesNew(body, kind === "unknown")) return "refused";
     if (kind === "create" && req.method === "POST") return "create";
     return "old";

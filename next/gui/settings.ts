@@ -11,6 +11,7 @@ const SETTINGS_KEYS = [
   "settings_security",
   "settings_experiments",
   "settings_about",
+  "settings_agents",
   "settings_capacity",
   "settings_machines",
   "settings_providers",

@@ -6,7 +6,11 @@ import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
 import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents } from "./documents.ts";
+import { SessionTools } from "./sessionTools.ts";
+import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
+import { sessionLogin } from "./sessionLogin.ts";
+import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
 import { activity } from "./activity.ts";
@@ -86,6 +90,7 @@ function signedOut(): void {
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  sessionTools = new SessionTools();
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
@@ -99,6 +104,7 @@ function publish(next: Access, finishReply = false): void {
   if (next === "signed-out") {
     uploads.close();
     uploads = new Attachments();
+    offerRead(undefined);
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -252,6 +258,16 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     if (choice === undefined) await readChoice(req.signal);
     return library.request(req, choice);
   }
+  if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
+    if (login) return login;
+  }
+  const before = choice;
+  const answer = await agentRequest(req, path, before, call, (next) => {
+    if (choice === before && state === "ready") offerRead(next);
+  });
+  if (answer) return answer;
   return form(req, path);
 }
 
@@ -411,12 +427,18 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   );
 }
 
+let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
-  switch (await inspect(req.clone())) {
+  const allowLinks = !migrating && linksOffered(choice);
+  if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
+    return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
+  if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
+    return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
+  switch (await inspect(req.clone(), allowLinks)) {
     case "old":
       return old(req);
     case "refused":
@@ -442,6 +464,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "sidebar-detach")
+        return matrix.detach(session, await req.json().catch(() => undefined));
+      if (parts[4] === "reload")
+        return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "fork") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined));
         return copied.state === "done"
@@ -659,6 +685,7 @@ class Line extends EventTarget {
       const asked = opening?.then(() => state === "ready");
       const signed = kept ? Promise.resolve(true) : (asked ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
+      this.#matrix.loginOwner = () => descriptor?.["user_id"];
       const offers = network("/v1/projects", {
         cache: "no-store",
         redirect: "error",

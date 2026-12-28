@@ -333,3 +333,20 @@ test("compact follows the commands of the worker", () => {
     next_compact: "This agent has no compact command",
   });
 });
+
+test("reload needs its offer and an explicit confirmation bound to a known turn", async () => {
+  const { it, asked } = service([stored]);
+  const line = new Matrix(it);
+  await line.connect(() => undefined, { hibernate: true });
+  expect((await line.reload(SESSION, "POST", false)).ok).toBe(false);
+  await line.connect(() => undefined, { session_reload: true });
+  expect(await (await line.reload(SESSION, "GET", false)).json()).toMatchObject({ upgrade_available: false });
+  expect((await line.reload(SESSION, "POST", true)).ok).toBe(false);
+  expect(asked).toHaveLength(0);
+  expect((await line.reload(SESSION, "POST", false)).status).toBe(202);
+  expect(asked[0]).toMatchObject({ tag: "hibernate", reload: true, session: SESSION });
+  const url = "https://fixture.invalid/api/sessions/n-one/reload";
+  expect(await inspect(new Request(url))).toBe("new");
+  expect(await inspect(new Request(url + "?confirm_active_turn=true", { method: "POST" }))).toBe("new");
+  expect(await inspect(new Request(url + "?upgrade_provider=true", { method: "POST" }))).toBe("refused");
+});

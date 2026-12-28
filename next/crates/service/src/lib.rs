@@ -5,6 +5,9 @@ mod client_form;
 #[cfg(feature = "server")]
 pub mod execution;
 pub mod generated;
+#[path = "../preferences/src/generated.rs"]
+#[allow(dead_code)]
+mod preferences;
 pub use account_client::account;
 pub use account_client::generated as account_contract;
 use generated::*;
@@ -374,6 +377,8 @@ impl Response {
                         // Provider and project are those of the source.
                         (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            login_scope: None,
+                            update: None,
                             parent: None,
                             call: None,
                             calls_open: None,

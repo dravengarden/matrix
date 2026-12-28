@@ -164,6 +164,8 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            login_scope: None,
+            update: None,
             parent: None,
             call: None,
             calls_open: None,

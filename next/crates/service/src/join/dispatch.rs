@@ -755,6 +755,7 @@ impl Joined {
                     self.fire_due().await?;
                 }
                 self.start_again().await?;
+                self.reload_ready().await?;
                 let sessions = self.pending_sessions()?;
                 let mut waiting = Vec::new();
                 for session in sessions {

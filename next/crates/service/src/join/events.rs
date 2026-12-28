@@ -20,6 +20,7 @@ impl Joined {
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;
+            agent_defaults::install(tx)?;
             steer::install(tx)?;
             obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
@@ -44,12 +45,14 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             activity::install(tx)?;
             call_visibility::install(tx)?;
             observations::install(tx)?;
+            reload::install(tx)?;
             again::install(tx)?;
             side::install(tx)?;
             pins::install(tx)?;
             library::install(tx)?;
             timers::install(tx)?;
             draft_move::install(tx)?;
+            linked::install(tx)?;
             Ok(())
         })
     }

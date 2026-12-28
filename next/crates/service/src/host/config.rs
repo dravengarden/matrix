@@ -68,10 +68,18 @@ pub struct Config {
     #[serde(default)]
     pub(super) hibernate: bool,
     #[serde(default)]
+    pub(super) session_reload: bool,
+    #[serde(default)]
+    pub(super) session_provider_update: bool,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
     pub(super) folders: bool,
+    #[serde(default)]
+    pub(super) folder_defaults: bool,
+    #[serde(default)]
+    pub(super) sidebar_detach: bool,
     #[serde(default)]
     pub(super) fork: bool,
     #[serde(default)]
@@ -87,6 +95,8 @@ pub struct Config {
     pub(super) queue_control: bool,
     #[serde(default)]
     pub(super) send_first: bool,
+    #[serde(default)]
+    pub(super) create_context: bool,
     #[serde(default)]
     pub(super) drafts: bool,
     #[serde(default)]
@@ -123,6 +133,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_about: bool,
     #[serde(default)]
+    pub(super) settings_agents: bool,
+    #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
     pub(super) settings_machines: bool,
@@ -130,6 +142,10 @@ pub struct Config {
     pub(super) settings_providers: bool,
     #[serde(default)]
     pub(super) settings_login: bool,
+    #[serde(default)]
+    pub(super) session_login: bool,
+    #[serde(default)]
+    pub(super) session_tools: bool,
     #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
@@ -218,13 +234,18 @@ impl Config {
         crate::join::manage::Offers {
             info: self.session_info,
             hibernate: self.hibernate,
+            session_reload: self.session_reload,
             mute: self.mute,
             folders: self.folders,
+            folder_defaults: self.folder_defaults,
+            sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,
             queue_control: self.queue_control,
             send_first: self.send_first,
+            create_context: self.create_context,
+            session_login: self.session_login && self.settings_login && self.settings_providers,
             drafts: self.drafts,
             schedule_draft: self.drafts && self.schedule_draft,
             clear: self.clear_conversation,
@@ -537,5 +558,14 @@ impl Plugin {
         );
         self.load(catalog, directory, approved, Some(old.digest()))
             .await
+    }
+}
+impl Config {
+    pub(super) fn tools_enabled(&self) -> bool {
+        self.session_tools
+            && self.settings_agents
+            && self
+                .agent_calls
+                .is_some_and(|p| p.mode != super::calls::Mode::List && p.limits.open > 0)
     }
 }

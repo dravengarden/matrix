@@ -1,0 +1,220 @@
+//! A person's call defaults can only narrow the installed gateway policy.
+//! Admission and the budget increment share the call receipt transaction.
+use crate::preferences::{AgentPolicy, CallDefaults};
+use anyhow::{Result, ensure};
+use rusqlite::{OptionalExtension, Transaction};
+use serde_json::{Value, json};
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    super::session_tools::install(tx)?;
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS service_agent_defaults(
+      owner TEXT NOT NULL,provider TEXT NOT NULL,policy BLOB NOT NULL,PRIMARY KEY(owner,provider)) STRICT;
+      CREATE TABLE IF NOT EXISTS service_agent_budget(
+      session TEXT PRIMARY KEY,attempt TEXT NOT NULL,used INTEGER NOT NULL) STRICT;")?;
+    Ok(())
+}
+
+fn supported(provider: &str) -> bool {
+    matches!(provider, "codex" | "antigravity")
+}
+
+fn valid(s: &CallDefaults) -> bool {
+    (1..=3).contains(&s.concurrent)
+        && matches!(s.per_turn, 4 | 8 | 16 | 32 | 64 | 128)
+        && s.targets.len() <= 2
+        && s.targets.iter().all(|v| supported(v))
+        && (s.targets.len() < 2 || s.targets[0] != s.targets[1])
+        && (s.preferred == "auto" || s.targets.contains(&s.preferred))
+}
+
+pub(crate) fn read(tx: &Transaction<'_>, owner: &str, provider: &str) -> Result<AgentPolicy> {
+    let bytes: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT policy FROM service_agent_defaults WHERE owner=? AND provider=?",
+            (owner, provider),
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(bytes) = bytes else {
+        return Ok(AgentPolicy {
+            provider: provider.into(),
+            revision: 0,
+            settings: None,
+        });
+    };
+    let row: AgentPolicy = serde_json::from_slice(&bytes)?;
+    ensure!(
+        row.provider == provider
+            && (1..=9007199254740991).contains(&row.revision)
+            && row.settings.as_ref().is_none_or(valid),
+        "invalid defaults"
+    );
+    Ok(row)
+}
+
+pub(crate) fn change(
+    tx: &Transaction<'_>,
+    owner: &str,
+    mut row: AgentPolicy,
+    open: u32,
+) -> Result<Option<AgentPolicy>> {
+    ensure!(supported(&row.provider), "invalid provider");
+    if row
+        .settings
+        .as_ref()
+        .is_some_and(|s| !valid(s) || s.concurrent > u64::from(open))
+        || row.revision >= 9007199254740991
+        || read(tx, owner, &row.provider)?.revision != row.revision
+    {
+        return Ok(None);
+    }
+    row.revision += 1;
+    tx.execute("INSERT INTO service_agent_defaults VALUES(?,?,?) ON CONFLICT(owner,provider) DO UPDATE SET policy=excluded.policy",(owner,&row.provider,serde_json::to_vec(&row)?))?;
+    Ok(Some(row))
+}
+
+pub(crate) fn effective(
+    tx: &Transaction<'_>,
+    owner: &str,
+    provider: &str,
+    open: u32,
+) -> Result<Value> {
+    let s = read(tx, owner, provider)?
+        .settings
+        .unwrap_or_else(|| CallDefaults {
+            enabled: true,
+            targets: vec!["codex".into(), "antigravity".into()],
+            preferred: "auto".into(),
+            concurrent: open.into(),
+            per_turn: 8,
+        });
+    Ok(
+        json!({"schema":1,"memory":{"tools":false,"recall":false},"calls":{
+            "enabled":s.enabled && open>0,"default":s.preferred,"max_concurrent":s.concurrent.min(open.into()),
+            "targets":s.targets.iter().map(|agent|json!({"agent":agent})).collect::<Vec<_>>(),
+            "self_calls":s.targets.iter().any(|p|p==provider),"max_per_turn":s.per_turn
+        }}),
+    )
+}
+
+pub(super) fn admit(
+    tx: &Transaction<'_>,
+    owner: &str,
+    provider: &str,
+    caller: &str,
+    target: &str,
+    open: u32,
+) -> Result<()> {
+    let mut settings = effective(tx, owner, provider, open)?;
+    super::session_tools::narrow(tx, caller, provider, &mut settings["calls"])?;
+    let calls = &settings["calls"];
+    ensure!(
+        supported(provider)
+            && supported(target)
+            && calls["enabled"] == true
+            && calls["targets"]
+                .as_array()
+                .is_some_and(|a| a.iter().any(|t| t["agent"] == target)),
+        "target disabled"
+    );
+    let active: u64 = tx.query_row(
+        "SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'",
+        [caller],
+        |r| r.get(0),
+    )?;
+    ensure!(
+        Some(active) < calls["max_concurrent"].as_u64(),
+        "call limit"
+    );
+    // Only a delivered human prompt opens another budget. A queued prompt,
+    // agent notice or restart must not replenish it.
+    let attempt:String=tx.query_row("SELECT b.attempt FROM service_begin b JOIN service_ops o USING(session,attempt)
+      WHERE b.session=? AND o.principal=? AND o.id NOT GLOB 'command:notice:*' ORDER BY b.rowid DESC LIMIT 1",
+      (caller,serde_json::to_vec(&super::Principal::Person(owner.into()))?),|r|r.get(0)).optional()?.unwrap_or_default();
+    ensure!(
+        tx.execute(
+            "INSERT INTO service_agent_budget VALUES(?,?,1) ON CONFLICT(session) DO UPDATE SET
+      attempt=excluded.attempt,used=CASE WHEN attempt=excluded.attempt THEN used+1 ELSE 1 END
+      WHERE attempt<>excluded.attempt OR used<?",
+            (caller, attempt, calls["max_per_turn"].as_u64().unwrap_or(0))
+        )? == 1,
+        "turn limit"
+    );
+    Ok(())
+}
+
+impl super::Joined {
+    // Only guidance for a caller that already has gateway access. An
+    // explicit provider is still required and rechecked at commit.
+    pub(crate) fn preferred_target(&self, session: &str) -> Result<Option<String>> {
+        self.db.read_with(|tx| {
+            let Some(reg) = Self::registration_in(tx, session)? else {
+                return Ok(None);
+            };
+            let super::Principal::Person(owner) = reg.owner else {
+                return Ok(None);
+            };
+            let mut settings = effective(tx, &owner, &reg.provider, 1)?;
+            super::session_tools::narrow(tx, session, &reg.provider, &mut settings["calls"])?;
+            let c = &settings["calls"];
+            Ok(c["default"]
+                .as_str()
+                .filter(|s| c["enabled"] == true && *s != "auto")
+                .map(str::to_owned))
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn owner_revision_and_atomic_turn_budget() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        tx.execute_batch(
+            "CREATE TABLE agent_calls(caller,state);
+            CREATE TABLE service_begin(session,attempt);
+            CREATE TABLE service_ops(session,attempt,principal,id);",
+        )?;
+        let mut row = read(&tx, "owner", "codex")?;
+        row.settings = Some(CallDefaults {
+            enabled: true,
+            targets: vec!["antigravity".into()],
+            preferred: "auto".into(),
+            concurrent: 1,
+            per_turn: 4,
+        });
+        assert!(change(&tx, "owner", row.clone(), 2)?.is_some());
+        assert!(change(&tx, "owner", row, 2)?.is_none());
+        assert_eq!(read(&tx, "other", "codex")?.revision, 0);
+        let ask = |target| admit(&tx, "owner", "codex", "s", target, 2);
+        assert!(ask("codex").is_err());
+        assert!(ask("claude-code").is_err());
+        tx.execute("INSERT INTO agent_calls VALUES('s','open')", [])?;
+        assert!(ask("antigravity").is_err());
+        tx.execute("UPDATE agent_calls SET state='finished'", [])?;
+        tx.execute("INSERT INTO service_session_tools VALUES(?,?)",("s",json!({"session":"s","provider":"codex","base":1,"revision":1,"rules":{"enabled":false}}).to_string()))?;
+        assert!(ask("antigravity").is_err());
+        tx.execute("DELETE FROM service_session_tools", [])?;
+        for _ in 0..4 {
+            ask("antigravity")?
+        }
+        assert!(ask("antigravity").is_err());
+        tx.execute(
+            "INSERT INTO service_ops VALUES('s','next',?,'command:x')",
+            [serde_json::to_vec(&super::super::Principal::Person(
+                "owner".into(),
+            ))?],
+        )?;
+        assert!(ask("antigravity").is_err());
+        tx.execute("INSERT INTO service_begin VALUES('s','next')", [])?;
+        ask("antigravity")?;
+        let mut reset = read(&tx, "owner", "codex")?;
+        reset.settings = None;
+        assert_eq!(change(&tx, "owner", reset, 2)?.unwrap().revision, 2);
+        ask("codex")?;
+        Ok(())
+    }
+}

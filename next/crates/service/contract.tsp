@@ -22,7 +22,11 @@ alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
+alias LinkedSources = List<Id, 32>;
+model LinkedSource { session: Id; before: Count; available: CallFlag; }
+alias SourceRows = List<LinkedSource, 32>;
+model LinkedView { sources: SourceRows; claimed: CallFlag; }
+model Create { tag: CreateTag; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
@@ -90,7 +94,9 @@ alias InfoTag = "info";
 model Info { tag: InfoTag; session: Id; }
 model SessionInfo { tag: InfoTag; session: Id; machine?: Id; account: Id; source?: Body; directory?: Body; }
 alias HibernateTag = "hibernate";
-model Hibernate { tag: HibernateTag; operation: Id; session: Id; }
+model UpdateWish { source: Detail; target: Detail; epoch: Count; when_idle?: CallFlag; }
+model UpdatePlan { source: Detail; target: Detail; epoch: Count; current: Detail; version: Detail; scheduled: CallFlag; }
+model Hibernate { tag: HibernateTag; update?: UpdateWish; reload?: CallFlag; operation: Id; session: Id; }
 alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
 alias ForkTag = "fork";
@@ -159,7 +165,16 @@ model FileDiff { text: FileText; limited: CallFlag; mark: Id; }
 // Folders of the session list. One person has one arrangement on all devices.
 alias FolderName = NonBlankText<320>;
 alias FolderProject = NonBlankText<255>;
-model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+enum DefaultField { project, machine, runtime_machine, default_agent_id, provider, preset, review_directory, language_servers }
+alias DefaultText = NonBlankText<1024>;
+model FolderSetting { field: DefaultField; value?: DefaultText; }
+alias FolderSettings = List<FolderSetting, 8>;
+alias InheritedFields = List<DefaultField, 8>;
+alias SidebarDetachTag = "sidebar_detach";
+model SidebarDetach { tag: SidebarDetachTag; session: Id; detached: CallFlag; }
+alias FolderDefaultsTag = "defaults";
+model FolderDefaults { tag: FolderDefaultsTag; id: Id; values: FolderSettings; inherit: InheritedFields; }
+model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderList = List<Folder, 256>;
 alias FolderIds = List<Id, 256>;
 model FolderPlace { session: Id; folder?: Id; }
@@ -167,9 +182,9 @@ alias FolderPlaces = List<FolderPlace, 4096>;
 alias RowKey = NonBlankText<512>;
 alias RowKeys = List<RowKey, 4096>;
 alias PlacedSessions = List<Id, 4096>;
-model Folders { revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+model Folders { detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
 alias FolderCreateTag = "create";
-model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderRenameTag = "rename";
 model FolderRename { tag: FolderRenameTag; id: Id; name: FolderName; }
 alias FolderMoveTag = "move";
@@ -186,7 +201,7 @@ alias SortSessionsTag = "sort_sessions";
 model SortSessions { tag: SortSessionsTag; order: RowKeys; }
 alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
-union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+union FolderChange { SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
 model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
@@ -233,7 +248,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { update?: UpdatePlan; login_scope?: Id; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

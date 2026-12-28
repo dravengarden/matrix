@@ -300,3 +300,76 @@ async fn observing_children_alone_never_authorizes_terminal_control() -> Result<
     );
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn linked_creation_uses_one_frozen_reply() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, start) = start(root.path(), "create_context").await?;
+    let id = &start["prompt_id"];
+    event(
+        &mut ws,
+        2,
+        json!({"event":"turn_started","command_id":id,"turn_id":id}),
+    )
+    .await?;
+    let chunk = |text: &str| json!({"event":"update","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":text}}});
+    event(&mut ws, 3, chunk("selected excerpt")).await?;
+    timeout(Duration::from_secs(5), async {
+        while api(&host, &json!({"tag":"history","session":"n-a"}))
+            .await
+            .unwrap()["summary"]["last"]
+            .as_u64()
+            .unwrap_or(0)
+            < 3
+        {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await?;
+    let mut linked = create("n-b");
+    linked["sources"] = json!(["n-missing"]);
+    assert!(api(&host, &linked).await.is_err());
+    linked["sources"] = json!(["n-a", "n-a"]);
+    assert!(api(&host, &linked).await.is_err());
+    linked["sources"] = json!(["n-a"]);
+    api(&host, &linked).await?;
+    api(&host, &linked).await?;
+    assert!(api(&host, &create("n-b")).await.is_err());
+    let q = json!({"session":"n-b"});
+    let read = || post(&host, "/v1/linked", q.clone());
+    assert_eq!(
+        serde_json::from_str::<Value>(&read().await?.1)?["claimed"],
+        false
+    );
+    event(&mut ws, 4, chunk("later answer")).await?;
+    event(
+        &mut ws,
+        5,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+    )
+    .await?;
+    let req = loop {
+        let frame = super::read(&mut ws).await?;
+        if frame["command"]["command"] == "adapter_request" {
+            assert_eq!(frame["command"]["payload"]["session_id"], "n-b");
+            break frame["command"]["request_id"].clone();
+        }
+        assert_eq!(frame["frame"]["type"], "ack", "{frame}");
+    };
+    reply(&mut ws, req, "/worktrees/n-b", true).await?;
+    let b = workers::next(&mut ws, "ensure_session").await?;
+    let prompt = workers::ready(&mut ws, &b, "second").await?;
+    let text = prompt["content"][0]["text"].as_str().context("no text")?;
+    assert!(
+        text.contains("selected excerpt")
+            && !text.contains("later answer")
+            && text.ends_with("keep"),
+        "{text}"
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&read().await?.1)?["claimed"],
+        true
+    );
+    host.stop().await
+}

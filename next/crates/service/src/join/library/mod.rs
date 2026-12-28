@@ -149,6 +149,7 @@ fn mutate(tx: &Transaction<'_>, owner: &str, m: DraftMutation, now: i64) -> Resu
         .prepare("SELECT id,name,parent,project FROM service_folders")?
         .query_map([], |r| {
             Ok(Folder {
+                defaults: None,
                 id: r.get(0)?,
                 name: r.get(1)?,
                 parent: r.get(2)?,

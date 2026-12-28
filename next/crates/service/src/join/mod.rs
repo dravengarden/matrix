@@ -3,17 +3,20 @@
 mod account;
 mod activity;
 mod call_visibility;
+pub(crate) mod agent_defaults;
 pub mod calls;
 mod calls_notice;
 mod direct;
 mod library;
 mod documents;
 mod observations;
+mod linked;
 mod paid_models;
 mod pins;
 mod placement;
 pub(crate) mod project;
 pub mod return_check;
+mod session_tools;
 mod side;
 mod timers;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
@@ -34,12 +37,14 @@ pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
 mod explain;
+mod folder_defaults;
 mod folders;
 mod fork;
 pub(crate) mod form;
 mod idle;
 mod obsolete;
 mod provider;
+mod sidebar;
 mod sleep;
 mod wait;
 mod waking;
@@ -48,9 +53,11 @@ mod clearing;
 mod draft_move;
 mod drafts;
 mod pausing;
+mod provider_update;
 mod queue;
 mod receipt;
 mod recovery;
+mod reload;
 mod reply;
 mod resume;
 pub use dispatch::Reservation;
@@ -103,6 +110,7 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    pub(crate) settings_agents: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
@@ -110,6 +118,7 @@ pub struct Joined {
     session_options: bool,
     access_modes: bool,
     offers: manage::Offers,
+    pub(crate) installed_update: Option<(String, String)>,
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
@@ -179,6 +188,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    sources: LinkedSources,
     more: Option<uploads::More>,
     draft: Option<DraftMark>,
     answer: Option<String>,
@@ -225,6 +235,7 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            settings_agents: false,
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
@@ -232,6 +243,7 @@ impl Joined {
             session_options: false,
             access_modes: false,
             offers: Default::default(),
+            installed_update: None,
             steering: false,
             uploads: false,
             link_owner: None,
@@ -376,6 +388,8 @@ impl Joined {
         };
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && (!command.create
+                    || self.db.read_with(|tx| linked::ids(tx, session))? == command.sources)
                 && previous.input == command.input
                 && self
                     .db
@@ -642,6 +656,16 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            sources: match request {
+                Request::Create(c) if c.sources.is_some() => {
+                    ensure!(
+                        caller.signed_in() && self.offers.create_context,
+                        "not accepted: context unavailable"
+                    );
+                    c.sources.clone().unwrap_or_default()
+                }
+                _ => vec![],
+            },
             more,
             draft: match request {
                 Request::Prompt(c) => c.draft.clone(),

@@ -249,3 +249,82 @@ async fn return_with_all_offers() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn folder_defaults_are_atomic() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    ended(&l.host, 0).await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    let create = json!({"tag":"create","id":"f1","name":"First","defaults":[{"field":"project"},{"field":"machine","value":"one"}]});
+    for enabled in [false, true] {
+        l.host.child.kill().await?;
+        cfg["folders"] = json!(true);
+        cfg["folder_defaults"] = json!(enabled);
+        fs::write(&l.cfg, cfg.to_string())?;
+        let alive = vec![worker(&l.start, 4)];
+        again(&mut l, true, alive).await?;
+        if !enabled {
+            refused(&l.host, "create", create.clone(), "unavailable").await?;
+        }
+    }
+    let saved = stored(&l.host, "create", create.clone()).await?;
+    assert_eq!(saved["folders"][0]["defaults"], create["defaults"]);
+    refused(&l.host,"bad",json!({"tag":"defaults","id":"f1","values":[{"field":"machine","value":"local"}],"inherit":["project"]}),"invalid").await?;
+    let edit = json!({"tag":"defaults","id":"f1","values":[{"field":"provider","value":"sample"}],"inherit":["machine"]});
+    let now = stored(&l.host, "edit", edit).await?;
+    assert_eq!(
+        now["folders"][0]["defaults"],
+        json!([{"field":"project"},{"field":"provider","value":"sample"}])
+    );
+    assert_eq!(stored(&l.host, "create", create).await?, now);
+    stored(&l.host, "remove", json!({"tag":"remove","id":"f1"})).await?;
+    let fresh = stored(
+        &l.host,
+        "new",
+        json!({"tag":"create","id":"f1","name":"Again"}),
+    )
+    .await?;
+    assert_eq!(fresh["folders"], json!([{"id":"f1","name":"Again"}]));
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn detached_is_a_sidebar_preference() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    ended(&l.host, 0).await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    let change = json!({"tag":"sidebar_detach","session":"n-a","detached":true});
+    for enabled in [false, true] {
+        l.host.child.kill().await?;
+        cfg["folders"] = json!(true);
+        cfg["sidebar_detach"] = json!(enabled);
+        fs::write(&l.cfg, cfg.to_string())?;
+        let alive = vec![worker(&l.start, 4)];
+        again(&mut l, true, alive).await?;
+        if !enabled {
+            refused(&l.host, "detach", change.clone(), "unavailable").await?;
+        }
+    }
+    let saved = stored(&l.host, "detach", change.clone()).await?;
+    assert_eq!(saved["detached"], json!(["n-a"]));
+    refused(
+        &l.host,
+        "missing",
+        json!({"tag":"sidebar_detach","session":"n-none","detached":true}),
+        "exist",
+    )
+    .await?;
+    let restored = stored(
+        &l.host,
+        "attach",
+        json!({"tag":"sidebar_detach","session":"n-a","detached":false}),
+    )
+    .await?;
+    assert_eq!(stored(&l.host, "detach", change).await?, restored);
+    assert_eq!(restored["detached"], json!([]));
+    Ok(())
+}

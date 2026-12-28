@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agents;
 mod dashboard;
 #[path = "login.rs"]
 pub(crate) mod login;
@@ -341,6 +342,10 @@ fn choices(
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if cfg.offers().session_login {
+                row["version"] = json!(a.provider_version);
+                row["digest"] = json!(a.provider_generation_digest);
+            }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
             {
@@ -382,6 +387,10 @@ fn choices(
     if cfg.settings_experiments {
         list["settings_experiments"] = json!(true);
     }
+    let agent_settings = agents::settings(cfg, routes);
+    if cfg.tools_enabled() {
+        list["session_tools"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
@@ -390,6 +399,9 @@ fn choices(
     }
     if cfg.settings_machines {
         list["settings_machines"] = json!(true);
+    }
+    if cfg.offers().session_login {
+        list["session_login"] = json!(true);
     }
     if cfg.settings_providers {
         list["settings_providers"] = json!(true);
@@ -447,6 +459,12 @@ fn choices(
     if cfg.session_info {
         list["info"] = json!(true);
     }
+    if cfg.session_reload {
+        list["session_reload"] = json!(true);
+        if cfg.session_provider_update {
+            list["session_provider_update"] = json!(true);
+        }
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }
@@ -455,6 +473,12 @@ fn choices(
     }
     if cfg.folders {
         list["folders"] = json!(true);
+        if cfg.sidebar_detach {
+            list["sidebar_detach"] = json!(true);
+        }
+        if cfg.folder_defaults {
+            list["folder_defaults"] = json!(true);
+        }
     }
     if cfg.fork && cfg.review_explain {
         list["review_explain"] = json!(true);
@@ -473,6 +497,9 @@ fn choices(
     }
     if cfg.queue_control {
         list["queue_control"] = json!(true);
+    }
+    if cfg.create_context {
+        list["create_context"] = json!(true);
     }
     if cfg.send_first {
         list["send_first"] = json!(true);
@@ -544,6 +571,14 @@ fn choices(
                             row["models"] = models.clone().unwrap_or_default();
                         }
                     }
+                }
+                if let Some(settings) = agent_settings
+                    && let crate::http::Caller::Person { subject } = caller
+                {
+                    list["settings_agents"] = json!(true);
+                    list["agent_catalog"] = settings
+                        .catalog(&db, &subject)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
             },
@@ -709,6 +744,17 @@ pub(super) fn connect(
         }
         if cfg.link.is_some() {
             service = service.with_link(&cfg.signin.owner)?;
+    }
+        if cfg.session_provider_update && cfg.session_reload {
+            service.installed_update = account
+                .as_ref()
+                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                .map(|a| {
+                    (
+                        a.provider_version.clone(),
+                        a.provider_generation_digest.clone(),
+                    )
+                });
         }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
@@ -758,6 +804,7 @@ pub(super) fn connect(
         service = service.with_link(&cfg.signin.owner)?;
     }
     service.notices = notices;
+    service.settings_agents = cfg.settings_agents;
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),
@@ -775,6 +822,7 @@ pub(super) fn connect(
     }
     let mut controls = choices(cfg, db.clone(), &routes);
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
+    controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

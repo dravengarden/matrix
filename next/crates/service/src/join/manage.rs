@@ -9,8 +9,11 @@ use std::collections::BTreeSet;
 pub(crate) struct Offers {
     pub info: bool,
     pub hibernate: bool,
+    pub session_reload: bool,
     pub mute: bool,
     pub folders: bool,
+    pub folder_defaults: bool,
+    pub sidebar_detach: bool,
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,
@@ -18,6 +21,8 @@ pub(crate) struct Offers {
     pub queue_control: bool,
     /// A new prompt before the waiting ones.
     pub send_first: bool,
+    pub create_context: bool,
+    pub session_login: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
     pub schedule_draft: bool,
@@ -75,6 +80,11 @@ pub(super) fn muted(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 
 /// A newer command of anyone takes the wish to hibernate back.
 pub(super) fn wanted(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM service_provider_updates WHERE session=? AND started=1",
+        [session],
+    )?;
+    tx.execute("DELETE FROM service_reloads WHERE session=?", [session])?;
     tx.execute("DELETE FROM service_rest WHERE session=?", [session])?;
     Ok(())
 }
@@ -311,18 +321,31 @@ impl Joined {
     /// Only marks this worker. The dispatcher ends it the way it ends one that
     /// was idle for long enough, so the next prompt starts it again.
     pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        if let Some(wish) = &q.update {
+            return self.request_update(caller, q, wish);
+        }
         let s = &q.session;
         self.check_person(caller, s)?;
         ensure!(
-            self.offers.hibernate,
+            if q.reload == Some(true) {
+                self.offers.session_reload
+            } else {
+                self.offers.hibernate
+            },
             "not accepted: hibernation is not available"
         );
         let reg = self.registration(s)?;
         let (revision, state) = self.latest(s)?;
         let cursor = &state["cursor"];
+        let admitted = q.reload != Some(true) || matches!((self.gate)(s), StartGate::Open);
         self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
+            ensure!(
+                q.reload != Some(true) || self.update_plan(tx, s, &reg)?.is_none(),
+                "not accepted: confirm the installed release"
+            );
             self.check_rest(tx, s, cursor)?;
+            ensure!(!resting(tx, s)?, "not accepted: session unavailable");
             let epoch = machine::view(tx, s)?
                 .filter(|v| !v.exited && v.binding.worker.is_some() && v.ready.is_some())
                 .map(|v| v.binding.epoch)
@@ -336,6 +359,16 @@ impl Joined {
                 self.host_idle(&reg),
                 "not accepted: this agent cannot continue after hibernation"
             );
+            if q.reload == Some(true) {
+                ensure!(
+                    admitted && !leaving(tx, s)?,
+                    "not accepted: cannot restart now"
+                );
+                tx.execute(
+                    "INSERT INTO service_reloads VALUES(?,?,?,?)",
+                    (s, epoch, &q.operation, serde_json::to_vec(caller)?),
+                )?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO service_rest VALUES(?,?)",
                 (s, epoch),
@@ -370,6 +403,8 @@ impl Joined {
                 self.check_rest(tx, s, &state["cursor"])?;
             }
             again::drop_wish(tx, s)?;
+            tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
+            tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
             tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
                 (s, (self.now)()),
