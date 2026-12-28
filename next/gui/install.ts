@@ -76,7 +76,11 @@ if (!migrating) watchMute((id, muted) => {
 const notices = new Subscription((path, init) => network(path, init));
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 const waiting = new Waiting();
-const earlier = new EarlierText();
+const earlier = new EarlierText({
+  keep: ({ session, text, content }, operation) =>
+    active?.connected()?.keepText(session, operation, text, content),
+  tell: (message) => active?.tell(message),
+});
 const library = new Library(call);
 let origins = new Origins();
 Object.assign(globalThis, {

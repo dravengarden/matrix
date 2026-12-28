@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { carryDrafts, earlierTexts, follow, overwritten, replaced } from "./earlierText.ts";
+import { carryDrafts, earlierTexts, follow, operationOf, overwritten, replaced } from "./earlierText.ts";
 
 const OLD = "matrix:joined-draft:n-a";
 const NEW = "matrix:composer-draft:n-a";
@@ -35,12 +35,12 @@ test("a newer text wins, and the earlier one stays and is shown", () => {
     const { store, values } = device({ [OLD]: draft("old"), [place]: draft("new") });
     carryDrafts(store);
     expect(values.get(place)).toBe(draft("new"));
-    expect(earlierTexts(store)).toMatchObject([{ session: "n-a", text: "old", newer: true }]);
+    expect(earlierTexts(store)).toMatchObject([{ session: "n-a", text: "old" }]);
     // Sent or emptied since: the place was written to.
     values.delete(place);
     carryDrafts(store);
     expect(values.has(NEW)).toBe(false);
-    expect(earlierTexts(store)).toMatchObject([{ text: "old", newer: false }]);
+    expect(earlierTexts(store)).toMatchObject([{ text: "old" }]);
   }
 });
 
@@ -56,7 +56,7 @@ for (const [name, spare] of [["full", 0], ["partly free", 8192]] as const)
     carryDrafts(store);
     carryDrafts(store);
     expect(values.get(NEW)).toBe(draft("short"));
-    expect(earlierTexts(store)).toMatchObject([{ text: "o".repeat(32768), newer: true }]);
+    expect(earlierTexts(store)).toMatchObject([{ text: "o".repeat(32768) }]);
   });
 
 test("another tab that writes over a moved text does not end it", () => {
@@ -65,7 +65,7 @@ test("another tab that writes over a moved text does not end it", () => {
   values.set(NEW, draft("tab"));
   expect(overwritten(store, moved, { key: NEW, oldValue: draft("old"), newValue: draft("tab") })).toBe(true);
   expect(values.get(NEW)).toBe(draft("tab"));
-  expect(earlierTexts(store)).toMatchObject([{ text: "old", newer: true }]);
+  expect(earlierTexts(store)).toMatchObject([{ text: "old" }]);
 });
 
 test("the text of another tab wins when both wrote at once", () => {
@@ -102,9 +102,26 @@ test("a page that was open already brings back the text it wrote over", () => {
   values.set(NEW, draft("mine"));
   expect(replaced(store, others)).toBe(true);
   expect(values.get(NEW)).toBe(draft("mine"));
-  expect(earlierTexts(store)).toMatchObject([{ text: "old", newer: true }]);
+  expect(earlierTexts(store)).toMatchObject([{ text: "old" }]);
   // The other tab went on with it: that is its own text now.
   follow(store, others, { key: "matrix:joined-draft:n-a", oldValue: draft("mine"), newValue: null });
   follow(store, others, { key: NEW, oldValue: draft("mine"), newValue: draft("mine and more") });
   expect(replaced(store, others)).toBe(false);
+});
+
+test("one draft for one text, with what it carries", async () => {
+  const block = { type: "image", data: "AA==", mimeType: "image/png" };
+  const picture = "![a](matrix-att:1)";
+  const { store } = device({
+    [OLD]: JSON.stringify({ text: "x " + picture, attachments: [{ id: "1", block }] }),
+    [NEW]: draft("new"),
+    "matrix:joined-draft:n-b": JSON.stringify({ text: "y" + picture, attachments: [], attachmentsInDatabase: true }),
+    "matrix:composer-draft:n-b": draft("new"),
+  });
+  const before = await Promise.all(earlierTexts(store).map(operationOf));
+  carryDrafts(store);
+  const rows = earlierTexts(store);
+  expect(rows).toMatchObject([{ text: "x " + picture, content: [block] }, { text: "y", content: [] }]);
+  expect(await Promise.all(rows.map(operationOf))).toEqual(before);
+  expect(new Set(before).size).toBe(2);
 });

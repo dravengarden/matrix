@@ -1,7 +1,7 @@
 // Earlier releases kept the text typed for a session under a name of their own.
 // The page of today does not look there. Such a text goes to the editor only
-// where nothing was written since. Any other one stays stored and is shown
-// beside the page until a person deletes it.
+// where nothing was written since. Any other one stays stored here until the
+// service has it as a draft of that session.
 import { array, record } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
@@ -12,14 +12,10 @@ type Store = Pick<Storage, "getItem" | "setItem" | "removeItem" | "length" | "ke
 
 export interface Text {
   readonly session: string;
+  readonly raw: string;
   readonly text: string;
-  readonly attachments: number;
-  /** The editor's place holds another text. */
-  readonly newer: boolean;
-  /** Goes to the editor at the next start, if nothing is there. */
-  readonly next: boolean;
+  readonly content: readonly unknown[];
 }
-
 function parsed(raw: string | null): Json | undefined {
   try {
     const row: unknown = JSON.parse(raw ?? "null");
@@ -36,14 +32,14 @@ const empty = (row: Json): boolean =>
 // later: by then the place may have been used and emptied. The order of the
 // members says so, because the same length can be stored on a full device too.
 const isHeld = (raw: string): boolean => !raw.startsWith('{"text":');
-function hold(storage: Store, key: string, held = true): void {
+function hold(storage: Store, key: string): void {
   const row = parsed(storage.getItem(key));
   if (row === undefined) return;
   const { text, ...rest } = row;
   try {
-    storage.setItem(key, JSON.stringify(held ? { ...rest, text } : { text, ...rest }));
+    storage.setItem(key, JSON.stringify({ ...rest, text }));
   } catch {
-    // It stays as it is, and is shown all the same.
+    // It stays as it is, and becomes a draft all the same.
   }
 }
 const keysOf = (storage: Store): string[] =>
@@ -127,40 +123,49 @@ export function replaced(storage: Store, others: Map<string, string>): boolean {
   return found;
 }
 
-export function earlierTexts(storage: Store): Text[] {
-  return keysOf(storage).flatMap((key) => {
-    const raw = storage.getItem(key);
-    const row = parsed(raw);
-    if (raw === null || row === undefined || empty(row)) return [];
-    const session = key.slice(EARLIER.length);
-    return [{
-      session,
-      text: String(row["text"]),
-      attachments: array(row["attachments"]) ? row["attachments"].length : 0,
-      newer: present(storage, session) !== null,
-      next: !isHeld(raw),
-    }];
-  });
+const PICTURE = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)/g;
+function textOf(session: string, raw: string | null): Text[] {
+  const row = parsed(raw);
+  if (raw === null || row === undefined || empty(row)) return [];
+  const files = array(row["attachments"]) ? row["attachments"] : [];
+  const content = files.flatMap((file) => (record(file) && record(file["block"]) ? [file["block"]] : []));
+  // Pictures kept in the database return to the editor of the page by themselves.
+  const text = String(row["text"]);
+  return [{ session, raw, text: content.length > 0 ? text : text.replace(PICTURE, ""), content }];
+}
+export const earlierTexts = (storage: Store): Text[] =>
+  keysOf(storage).flatMap((key) => textOf(key.slice(EARLIER.length), storage.getItem(key)));
+
+/** The same text always asks for the same draft, from every tab and start. */
+export async function operationOf({ session, raw }: Text): Promise<string> {
+  const { text, ...rest } = parsed(raw) ?? {};
+  const bytes = new TextEncoder().encode(JSON.stringify([session, rest, text]));
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+  return "c-earlier-" + Array.from(digest, (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-const css = (el: HTMLElement, style: Partial<CSSStyleDeclaration>): void => void Object.assign(el.style, style);
-function element(tag: string, text: string, style: Partial<CSSStyleDeclaration> = {}): HTMLElement {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  css(el, style);
-  return el;
+interface Page {
+  /** Undefined without a connection. True only once the service has the draft. */
+  keep(text: Text, operation: string): Promise<boolean> | undefined;
+  tell(message: string): void;
 }
+
+const RETRY_MS = 5000;
 
 export class EarlierText {
-  /** Sessions this person has, with their titles. No other text is shown. */
+  /** Sessions this person has, with their titles. No other text is touched. */
   readonly #titles = new Map<string, string>();
   /** Texts kept only by this tab, because no storage was left for them. */
   readonly #unsaved = new Map<string, string>();
   readonly #others = new Map<string, string>();
+  readonly #told = new Set<string>();
+  readonly #page: Page;
   #moved = new Map<string, string>();
-  #card: HTMLElement | undefined;
-  #shown = "";
-  #closed = false;
+  #running = false;
+  readonly #started = Date.now();
+  constructor(page: Page) {
+    this.#page = page;
+  }
 
   start(): void {
     try {
@@ -173,13 +178,11 @@ export class EarlierText {
       const raw = session === undefined ? undefined : this.#moved.get(session);
       try {
         follow(localStorage, this.#others, event);
-        if (overwritten(localStorage, this.#moved, event)) this.#closed = false;
-        else if (!event.key?.startsWith(EARLIER)) return;
+        if (!overwritten(localStorage, this.#moved, event)) return;
       } catch {
         if (session !== undefined && raw !== undefined) this.#unsaved.set(session, raw);
-        this.#closed = false;
       }
-      this.#show();
+      this.#save();
     });
     for (const type of ["visibilitychange", "pagehide", "focusout"])
       globalThis.addEventListener(type, () => this.#check());
@@ -194,112 +197,64 @@ export class EarlierText {
       for (const [session, raw] of this.#others) this.#unsaved.set(session, raw);
       this.#others.clear();
     }
-    this.#closed = false;
-    this.#show();
+    this.#save();
   }
 
-  take({ type, sessions, session }: Json): void {
-    const rows = type === "sessions" && array(sessions) ? sessions : type === "session_updated" ? [session] : [];
-    if (rows.length === 0) return;
-    for (const row of rows)
+  take({ type, sessions }: Json): void {
+    if (type !== "sessions" || !array(sessions)) return;
+    for (const row of sessions)
       if (record(row) && typeof row["id"] === "string")
         this.#titles.set(row["id"], typeof row["title"] === "string" ? row["title"] : "");
-    this.#show();
+    this.#save();
   }
 
   signedOut(): void {
     this.#titles.clear();
     this.#unsaved.clear();
-    this.#show();
   }
 
-  #texts(): (Text & { readonly unsaved?: true })[] {
-    let stored: Text[] = [];
-    try {
-      stored = earlierTexts(localStorage);
-    } catch {
-      // Without a storage nothing was kept there.
+  #save(): void {
+    if (this.#running) return;
+    this.#running = true;
+    this.#saveAll()
+      .catch(() => true)
+      .then((left) => {
+        this.#running = false;
+        if (left) setTimeout(() => this.#save(), RETRY_MS);
+      })
+      .catch(() => undefined);
+  }
+
+  /** Whether a text of this person is still without a draft. */
+  async #saveAll(): Promise<boolean> {
+    let left = false;
+    const own = [...this.#unsaved].flatMap(([session, raw]) => textOf(session, raw));
+    for (const row of [...own, ...earlierTexts(localStorage)]) {
+      const title = this.#titles.get(row.session);
+      if (title === undefined) continue;
+      const operation = await operationOf(row);
+      const stored = await this.#page.keep(row, operation)?.catch(() => false);
+      if (stored !== true) left = true;
+      // The connection of a page that just opened is on its way.
+      if (stored === undefined && Date.now() - this.#started < 2 * RETRY_MS) continue;
+      const where = title === "" ? "" : " in “" + title + "”";
+      if (stored === true) {
+        if (own.includes(row)) this.#unsaved.delete(row.session);
+        // Only the text that was saved. An older tab may have written since.
+        else if (localStorage.getItem(EARLIER + row.session) === row.raw)
+          localStorage.removeItem(EARLIER + row.session);
+        this.#page.tell("Earlier unsent text saved as a draft" + where + ".");
+      } else if (!this.#told.has(operation)) {
+        this.#told.add(operation);
+        const full = present(localStorage, row.session) === null || own.includes(row);
+        this.#page.tell(
+          (full ? "Storage on this device was full. " : "") +
+            (own.includes(row)
+              ? "Keep this page open: earlier unsent text" + where + " is not saved yet."
+              : "Earlier unsent text" + where + " stays on this device until it can be saved as a draft."),
+        );
+      }
     }
-    const own = [...this.#unsaved].map(([session, raw]) => ({
-      session, text: String(parsed(raw)?.["text"]), attachments: 0, newer: true, next: false, unsaved: true as const,
-    }));
-    return [...own, ...stored].filter(({ session }) => this.#titles.has(session));
-  }
-
-  #show(): void {
-    const texts = this.#closed ? [] : this.#texts();
-    const shown = JSON.stringify(texts.map((row) => [row, this.#titles.get(row.session)]));
-    if (shown === this.#shown) return;
-    this.#shown = shown;
-    this.#card?.remove();
-    this.#card = undefined;
-    if (texts.length === 0) return;
-    const card = element("section", "", {
-      position: "fixed", zIndex: "2147483000", left: "12px", right: "12px", margin: "0 auto", maxWidth: "480px",
-      top: "calc(env(safe-area-inset-top, 0px) + 60px)", maxHeight: "50vh", overflow: "auto", padding: "12px",
-      borderRadius: "12px", border: "1px solid #8886", background: "Canvas", color: "CanvasText",
-      colorScheme: "light dark", font: "14px/1.4 system-ui, sans-serif", boxShadow: "0 4px 24px #0004",
-    });
-    card.dataset["earlierText"] = "";
-    card.setAttribute("aria-label", "Earlier unsent text");
-    card.append(element("strong", "Earlier unsent text"));
-    for (const row of texts) card.append(this.#row(row));
-    card.append(this.#button("Later", () => {
-      this.#closed = true;
-      this.#show();
-    }));
-    this.#card = card;
-    document.body.append(card);
-  }
-
-  #row(row: Text & { readonly unsaved?: true }): HTMLElement {
-    const { session, text, attachments, newer, next, unsaved } = row;
-    const box = element("div", "", { margin: "8px 0 12px" });
-    const title = this.#titles.get(session);
-    if (title) box.append(element("div", title, { opacity: "0.7" }));
-    const words = element("pre", text, {
-      margin: "6px 0", maxHeight: "20vh", overflow: "auto", whiteSpace: "pre-wrap", overflowWrap: "anywhere",
-      font: "inherit", userSelect: "text", webkitUserSelect: "text",
-    });
-    const state = unsaved
-      ? "This device’s storage is full. Copy this text now, it is not saved."
-      : next
-        ? "Goes into the editor when Matrix opens again, if the editor is empty."
-        : newer
-          ? "The editor has a newer text. This one is still saved on this device."
-          : "This text is still saved on this device. It was not put into the editor, because the storage was full or a newer text was there.";
-    const more = attachments === 0 ? "" : ` It has ${attachments} attachment${attachments === 1 ? "" : "s"}.`;
-    box.append(words, element("div", state + more, { opacity: "0.7" }));
-    const copy = this.#button("Copy", () => {
-      const done = (): void => void (copy.textContent = "Copied");
-      const select = (): void => {
-        getSelection()?.selectAllChildren(words);
-        copy.textContent = "Selected, copy it by hand";
-      };
-      if (navigator.clipboard === undefined) select();
-      else navigator.clipboard.writeText(text).then(done, select);
-    });
-    box.append(copy);
-    if (!newer && !next)
-      box.append(this.#button("Put in editor next time", () => {
-        hold(localStorage, EARLIER + session, false);
-        this.#show();
-      }));
-    box.append(this.#button("Delete", () => {
-      if (unsaved) this.#unsaved.delete(session);
-      else localStorage.removeItem(EARLIER + session);
-      this.#show();
-    }));
-    return box;
-  }
-
-  #button(name: string, press: () => void): HTMLElement {
-    const button = element("button", name, {
-      font: "inherit", minHeight: "40px", margin: "6px 8px 0 0", padding: "0 12px", borderRadius: "8px",
-      border: "1px solid #8886", background: "transparent", color: "inherit", cursor: "pointer",
-    });
-    button.setAttribute("type", "button");
-    button.addEventListener("click", press);
-    return button;
+    return left;
   }
 }

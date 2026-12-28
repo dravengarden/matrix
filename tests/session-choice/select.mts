@@ -90,6 +90,9 @@ let retention = { revision: 0, days: 30 };
 let loseErase = false;
 const asleep = new Set<string>();
 const muted = new Set<string>();
+/** Drafts by session. A repeated operation stores nothing new. */
+const drafted = new Map<string, Map<string, string>>();
+const draftTexts = (id: string): string[] => [...(drafted.get(id)?.values() ?? [])];
 let pushChoices: Json = {};
 let sideRequest: Json | undefined;
 let pushRefuses = false;
@@ -155,6 +158,7 @@ function summary(id: string): Json {
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
+    ...(drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
@@ -333,6 +337,14 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       trashed.delete(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
+    case "save_draft": {
+      const rows = drafted.get(id) ?? new Map<string, string>();
+      if (!rows.has(operation)) drafted.set(id, rows.set(operation, String(asked["text"])));
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
+    }
+    case "drafts":
+      return [200, { tag: "drafts", session: id, items: [...(drafted.get(id) ?? [])].map(([id, text]) => ({ id, revision: 1, text })) }];
     case "history":
       return [200, page(id)];
     case "create":
@@ -540,6 +552,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("folder_trash") ? { folder_trash: true } : {}),
       ...(offers.has("options") ? { session_options: true } : {}),
       ...(offers.has("uploads") ? { uploads: true } : {}),
+      ...(offers.has("drafts") ? { drafts: true } : {}),
     });
   if (path === "/v1/watch") {
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
@@ -3393,8 +3406,8 @@ const cases: Readonly<
     await until("the typed text", async () => (await read(page, phone)) === "still typing");
     unreachable = false;
   },
-  // A device without room for a copy. The text of the earlier release stays, is
-  // shown, and never takes the place of what was typed since.
+  // A device without room for a copy. The text of the earlier release stays, then
+  // becomes a draft, and never takes the place of what was typed since.
   async updateFull(context, url, phone) {
     await fullDevice(context, url, phone, 0);
   },
@@ -3404,6 +3417,7 @@ const cases: Readonly<
   // Two tabs: the text moved by one is written over by the other.
   async updateTabs(context, url, phone) {
     const page = await old(context, url, phone);
+    offers.add("drafts");
     await page.evaluate(() => localStorage.setItem("matrix:joined-draft:n-second", JSON.stringify({ text: "in between", attachments: [] })));
     dist = newest;
     const other = await context.newPage();
@@ -3415,10 +3429,11 @@ const cases: Readonly<
     }
     await until("the moved text", async () => (await read(other, phone)) === "in between");
     await page.evaluate(() => localStorage.setItem("matrix:composer-draft:n-second", JSON.stringify({ text: "newer", attachments: [] })));
-    await earlierCard(other).getByText("in between").waitFor();
+    await other.getByText(/Earlier unsent text saved as a draft/).first().waitFor();
+    assert.deepEqual(draftTexts("n-second"), ["in between"]);
+    if (results) await other.screenshot({ path: join(results, "earlier-text.png") });
     await other.reload();
     await until("the newer text", async () => (await read(other, phone)) === "newer");
-    await earlierCard(other).getByText("in between").waitFor();
     assert.deepEqual(prompts(), []);
   },
   // The stored old page asks for a part that is gone, and recovers by itself.
@@ -3504,7 +3519,6 @@ const runs = async (page: Page, dist: string): Promise<boolean> => {
   return (await page.content().then(build, () => "")) === wanted;
 };
 /** The earlier page, stored as after some days of use. */
-const earlierCard = (page: Page) => page.locator("[data-earlier-text]");
 async function fullDevice(context: BrowserContext, url: string, phone: boolean, free: number): Promise<void> {
   const page = await old(context, url, phone);
   const typed = "earlier " + "o".repeat(32_768);
@@ -3527,23 +3541,33 @@ async function fullDevice(context: BrowserContext, url: string, phone: boolean, 
   await updateButton(page).click();
   await until("the new page", () => runs(page, newest));
   await editorOf(page, phone).waitFor();
-  const card = earlierCard(page);
-  await card.getByText("storage was full").waitFor();
-  assert.equal(await card.locator("pre").textContent(), typed);
+  const kept = (): Promise<string | null> => page.evaluate(() => {
+    const raw = localStorage.getItem("matrix:joined-draft:n-second");
+    return raw === null ? null : String(JSON.parse(raw).text);
+  });
+  // The service takes no draft yet: the text stays here, and the page says so.
+  await page.getByText(/Storage on this device was full\. Earlier unsent text in “.*” stays on this device/).first().waitFor();
+  assert.equal(await kept(), typed);
   assert.notEqual(await read(page, phone), typed);
-  await card.getByRole("button", { name: "Later" }).click();
   await page.evaluate(() => localStorage.removeItem("fill"));
   await type(page, phone, "newer");
   await until("the newer text", () => page.evaluate(() => (localStorage.getItem("matrix:composer-draft:n-second") ?? "").includes("newer")));
   for (let load = 0; load < 2; load++) {
     await page.reload();
     await until("the newer text", async () => (await read(page, phone)) === "newer");
-    await card.getByText("newer text").waitFor();
-    assert.equal(await card.locator("pre").textContent(), typed);
+    await page.getByText(/^Earlier unsent text in “.*” stays on this device/).first().waitFor();
+    assert.equal(await kept(), typed);
   }
-  await card.getByRole("button", { name: "Delete" }).click();
-  await card.waitFor({ state: "detached" });
-  assert.equal(await read(page, phone), "newer");
+  offers.add("drafts");
+  for (let load = 0; load < 2; load++) {
+    await page.reload();
+    await until("the draft", () => draftTexts("n-second").length > 0);
+    await until("nothing left here", async () => (await kept()) === null);
+    await until("the newer text", async () => (await read(page, phone)) === "newer");
+  }
+  await pause(1500);
+  if (results) await page.screenshot({ path: join(results, "earlier-text.png") });
+  assert.deepEqual(draftTexts("n-second"), [typed]);
   assert.deepEqual(prompts(), []);
 }
 async function old(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
@@ -3867,6 +3891,7 @@ function start(offered: readonly string[]): void {
   asleep.clear();
   pushRefuses = false;
   muted.clear();
+  drafted.clear();
   arranged = new Arrangement();
   copies.clear();
   forkReceipts.clear();
