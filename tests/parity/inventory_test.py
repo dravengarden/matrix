@@ -11,6 +11,11 @@ class Inventory(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "obsolete"):
             verify(set(), rows, 1)
 
+    def test_total(self):
+        paths = {f"file{i}.ts" for i in range(26)}
+        with self.assertRaisesRegex(SystemExit, "25 Web exceptions"):
+            verify(paths, paths, 1)
+
     def test_growth_with_reasons(self):
         paths = {"A.tsx", "B.test.tsx", "C.ts"}
         verify(paths, paths, 2)
