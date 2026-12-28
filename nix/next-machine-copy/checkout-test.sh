@@ -41,3 +41,15 @@ status=0
 timeout 29 "$checkout" status || status=$?
 test "$status" = 124
 test "$SECONDS" -lt 29
+
+# Match git_transport's -C invocation. Block before Git reads any remote.
+# The parent must see a retryable diagnostic before its own deadline.
+start=$SECONDS
+status=0
+timeout 49 "$checkout" -C "$PWD" fetch --no-recurse-submodules origin HEAD 2>reason || status=$?
+elapsed=$((SECONDS - start))
+echo "fetch status $status after ${elapsed}s: $(cat reason)"
+test "$status" = 124
+test "$elapsed" -gt 30
+test "$elapsed" -lt 49
+grep -F 'git timed out in' reason
