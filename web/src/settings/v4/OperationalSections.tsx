@@ -216,7 +216,7 @@ export function AccountDiagnostics({ experiments }: { experiments: boolean }) {
           title="Runtime metrics and About"
           shortcut="A"
           held={heldReason("settings.about")}
-          description={newServiceOnly() ? "Page and service versions" : "Service and client storage, synchronization"}
+          description={newServiceOnly() && !heldReason("settings.about") ? "Page and service versions" : "Service and client storage, synchronization"}
           icon={<StorageOutlined />}
         >
           {newServiceOnly() ? <ServiceAbout /> : <>

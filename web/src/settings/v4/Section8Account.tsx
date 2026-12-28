@@ -440,7 +440,7 @@ export function Section8Account(): React.JSX.Element {
           title="Session capacity"
           shortcut="S"
           held={heldReason("settings.capacity")}
-          description={held ? "Places in use by session" : "Manage signed-in browsers and limits"}
+          description={held && !heldReason("settings.capacity") ? "Places in use by session" : "Manage signed-in browsers and limits"}
           icon={<LockClockOutlined />}
         >
           {held ? <ServiceCapacity /> : <ProductSessionCapacityPanel />}
