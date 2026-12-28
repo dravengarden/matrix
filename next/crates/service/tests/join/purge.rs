@@ -276,6 +276,24 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     rest(&mut l, 7).await?;
     let next = workers::next(&mut l.ws, "ensure_session").await?;
     assert_eq!(next["session"]["session_id"], "n-b");
+    // A free place does not prove the old exit is in the transcript.
+    // Read the confirmation only after that final content change.
+    confirmed_sleep(l.root()).await?;
+    // Finish the other worker's start before comparing all its rows. Its
+    // own startup writes service_activity independently of deletion.
+    let mut worker = snapshot(&next);
+    worker["worker_epoch"] = json!("other");
+    worker["generation"] = next["session"]["generation"].clone();
+    send(&mut l.ws, json!({"type":"snapshot","worker":worker})).await?;
+    send(&mut l.ws, json!({"type":"worker_event","session_id":"n-b","worker_epoch":"other","runtime_seq":1,"event":{"event":"status","state":"running"}})).await?;
+    timeout(Duration::from_secs(5), async {
+        while history(&l.host, "n-b").await?["summary"]["last"] != 1 {
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .context("waiting for the second worker's status")??;
     let at = version(&l.host, "n-a").await?;
     let ask = plan("one", "n-a", &at).to_string();
     for headers in [agent.as_str(), ""] {
@@ -294,7 +312,11 @@ async fn a_deleted_session_leaves_only_its_reserved_id() -> Result<()> {
     let before = others(l.root(), "n-a")?;
 
     let answer = erase(&l.host, "n-a", &at).await?;
-    assert_eq!(answer["gone"], json!([{"session":"n-a","archived":false}]));
+    assert_eq!(
+        answer["gone"],
+        json!([{"session":"n-a","archived":false}]),
+        "{answer}"
+    );
     assert_eq!(answer["kept"], json!([]));
     assert_eq!(answer["retention"], json!({"revision":0,"days":30}));
     // The same question again gives the same answer, another one finds nothing.
