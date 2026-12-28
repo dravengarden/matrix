@@ -76,7 +76,8 @@ function BrowserGrants({ inventory, loading, error }: {
   error: string | null;
 }): React.JSX.Element {
   return (
-    <Stack sx={CARD_SX} spacing={1.5}>
+    // Reserve a single browser row while loading. Longer lists grow naturally.
+    <Stack sx={{ ...CARD_SX, minHeight: 152 }} spacing={1.5}>
       <Typography variant="subtitle2">Signed-in browsers</Typography>
       {loading && <CircularProgress size={desktopSize(18)} />}
       {error && <Alert severity="warning">{error}</Alert>}
