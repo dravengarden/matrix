@@ -207,6 +207,18 @@ impl Records {
             })
             .map_or(0, |r| r.generation))
     }
+    pub fn check_identity(&self, hash: &str) -> Result<()> {
+        self.db.read_with(|tx| {
+            let same: bool = tx.query_row(
+                "SELECT NOT EXISTS(SELECT 1 FROM native_logins
+                 WHERE scope=? AND state='completed' AND identity_hash IS NOT ?)",
+                params![self.scope, hash],
+                |row| row.get(0),
+            )?;
+            ensure!(same, "subscription identity changed");
+            Ok(())
+        })
+    }
     pub fn reserve(
         &self,
         id: &str,

@@ -25,6 +25,7 @@ struct Live {
     recipient: Option<[u8; 32]>,
     line: u64,
     applying: Option<String>,
+    device_identity: Option<String>,
     device: Option<String>,
     finalizing: Option<(String, machine_wire::SealedProviderAuth)>,
     installed: bool,
