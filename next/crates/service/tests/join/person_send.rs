@@ -312,6 +312,36 @@ async fn a_cut_during_the_turn_is_never_sent_again() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn unclear_work_is_never_given_back() -> Result<()> {
+    let lab = Lab::new().await?;
+    assert!(!lab.s.unproven_work()?);
+    let first = lab.running().await?;
+    assert!(lab.s.unproven_work()?);
+    // The worker is gone, but nobody knows what became of its turn.
+    let exited = |lab: &Lab| {
+        lab.db.write_with(|tx| {
+            tx.execute("UPDATE service_runs SET exited=1", [])?;
+            tx.execute(
+                "UPDATE attempts SET outcome=x'00' WHERE outcome IS NULL",
+                [],
+            )?;
+            Ok(())
+        })
+    };
+    exited(&lab)?;
+    assert!(lab.s.unproven_work()?);
+    let lab = Lab::new().await?;
+    drop(first);
+    let first = lab.running().await?;
+    lab.finish(2, &first).await;
+    lab.work(300).await;
+    exited(&lab)?;
+    assert!(!lab.s.unproven_work()?, "a known end is no doubt");
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn a_second_session_waits_for_a_person_not_for_a_free_place() -> Result<()> {
     let lab = Lab::new().await?;
     lab.running().await?;

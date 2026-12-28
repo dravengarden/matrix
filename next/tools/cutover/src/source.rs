@@ -30,6 +30,14 @@ fn open(path: &Path) -> Result<Connection> {
     Ok(db)
 }
 
+/// In the order of the receipt's own fields.
+#[derive(serde::Serialize)]
+struct Identity {
+    authority: Value,
+    subject: Value,
+    tenant: Value,
+}
+
 // A projection, never SELECT * or a serialized login, identity or registry.
 fn rows(db: &Connection, sql: &str, args: impl Params) -> Result<Vec<Value>> {
     let mut stmt = db.prepare(sql)?;
@@ -237,11 +245,26 @@ pub fn read(main: &Path, ledger: &Path, target: Target) -> Result<Export> {
  json_extract(value,'$.native_completion.machine_id') IS NOT json_extract(value,'$.input.machine_id') OR
  coalesce(json_extract(value,'$.native_completion.profile.generation'),0)<=0)))",
  rusqlite::params![owner,account,provider])?.is_empty(),"native receipt mismatch");
-    let logins = rows(
+    let mut logins = rows(
         &db,
-        "SELECT request_id,json_extract(value,'$.input.machine_id') machine_id,json_extract(value,'$.input.method') method,json_extract(value,'$.native_generation') requested_generation,json_extract(value,'$.native_completion.profile.generation') generation,json_extract(value,'$.native_logout') IS NOT NULL AS logout_recorded,json_extract(value,'$.cancel_requested') cancel_requested FROM provider_login_operations WHERE owner_user_id=? AND json_extract(value,'$.input.account_id')=? ORDER BY request_id",
+        "SELECT request_id,json_extract(value,'$.input.machine_id') machine_id,json_extract(value,'$.input.method') method,json_extract(value,'$.native_generation') requested_generation,json_extract(value,'$.native_completion.profile.generation') generation,json_extract(value,'$.native_completion.profile.provider_version') version,json_extract(value,'$.native_completion.profile.generation_digest') package,json_extract(value,'$.native_completion.profile.identity.authority') authority,json_extract(value,'$.native_completion.profile.identity.subject') subject,json_extract(value,'$.native_completion.profile.identity.tenant') tenant,json_extract(value,'$.native_logout') IS NOT NULL AS logout_recorded,json_extract(value,'$.cancel_requested') cancel_requested FROM provider_login_operations WHERE owner_user_id=? AND json_extract(value,'$.input.account_id')=? ORDER BY request_id",
         [owner, account],
     )?;
+    for login in &mut logins {
+        let login = login.as_object_mut().unwrap();
+        let mut take = |key: &str| login.remove(key).unwrap_or_default();
+        let who = Identity {
+            authority: take("authority"),
+            subject: take("subject"),
+            tenant: take("tenant"),
+        };
+        // Only its digest leaves the copy, computed as the service does.
+        let known = who.authority.is_string() && who.subject.is_string();
+        let digest = known
+            .then(|| serde_json::to_vec(&who).map(|bytes| crate::digest(&bytes)))
+            .transpose()?;
+        login.insert("identity".into(), digest.into());
+    }
     let global = rows(
         &db,
         "SELECT json_extract(value,'$.reason') reason, json_extract(value,'$.state') state FROM settings WHERE key='session_ledger:hold' AND value<>'null'",

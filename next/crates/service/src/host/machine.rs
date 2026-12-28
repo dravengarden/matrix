@@ -194,6 +194,12 @@ impl Machines {
             active.is_some_and(|id| peer.link.login(id, c).is_ok())
         })
     }
+    /// No line. The proof that nothing runs there is somebody's look at the host.
+    pub fn stopped(&self, machine: &str) -> bool {
+        self.peers
+            .get(machine)
+            .is_some_and(|p| p.presence.lock().unwrap().active.is_none())
+    }
     pub fn away(&self) -> BTreeMap<String, Option<u64>> {
         self.peers
             .iter()

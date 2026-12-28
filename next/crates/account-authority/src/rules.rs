@@ -412,6 +412,7 @@ fn open(
 fn lose(state: &mut State, now: &Now, number: u64) {
     state.owner = Owner::Unknown;
     state.steps.clear();
+    state.imported = None;
     state.handover = state.handover.max(number);
     state.floor = state.floor.max(number);
     state.lost = state.lost.max(number);
@@ -1195,6 +1196,7 @@ fn handover(
         Step::GivenBack => {
             state.owner = Owner::Old;
             state.steps.clear();
+            state.imported = None;
             // Two owners never use the same sign-in.
             for login in state.logins.values_mut() {
                 login.usable = false;

@@ -375,13 +375,21 @@ fn lost_login_completion_uses_only_lookup() {
     let completed =
         json!({"type":"event","event":{"event":"native_profile_completed","profile":profile}})
             .to_string();
-    assert!(pending.evidence("fixture", completed.as_bytes()).is_ok());
+    assert!(
+        pending
+            .evidence("fixture", completed.as_bytes(), None)
+            .is_ok()
+    );
     let frame = pending.query("query".into()).unwrap();
     assert_eq!(frame["command"]["command"], "query_native_profile");
     assert_eq!(frame["command"]["login_request_id"], "request");
-    assert!(pending.evidence("fixture", completed.as_bytes()).is_err());
+    assert!(
+        pending
+            .evidence("fixture", completed.as_bytes(), None)
+            .is_err()
+    );
     let mut reply = json!({"type":"event","event":{"event":"native_profile_observed","request_id":"query","profile":profile}});
-    let read = |source: &str, v: &Value| pending.evidence(source, v.to_string().as_bytes());
+    let read = |source: &str, v: &Value| pending.evidence(source, v.to_string().as_bytes(), None);
     assert_eq!(read("fixture", &reply).unwrap().subject, "subject");
     assert!(read("other", &reply).is_err());
     reply["event"]["profile"]["generation"] = json!(2);

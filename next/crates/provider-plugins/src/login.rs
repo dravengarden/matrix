@@ -182,7 +182,14 @@ impl ProfileCheck {
         Ok(frame)
     }
     /// Return evidence to the authority. This is never admission by itself.
-    pub fn evidence(&self, machine: &str, bytes: &[u8]) -> Result<NativeIdentity> {
+    /// `package` names the version and digest of an adopted sign-in, if they
+    /// are known from its own record. Otherwise they are those of this package.
+    pub fn evidence(
+        &self,
+        machine: &str,
+        bytes: &[u8],
+        package: Option<(&str, &str)>,
+    ) -> Result<NativeIdentity> {
         if self.machine != machine {
             return Err("unexpected profile source");
         }
@@ -197,6 +204,8 @@ impl ProfileCheck {
             _ => return Err("profile unconfirmed"),
         };
         let l = &self.login;
+        let (version, digest) =
+            package.unwrap_or((&l.spec.provider_version, &l.spec.generation_digest));
         let valid = |v: &str| {
             !v.is_empty() && v.len() <= 512 && v.trim() == v && !v.chars().any(char::is_control)
         };
@@ -205,8 +214,8 @@ impl ProfileCheck {
             || p.request_id != l.request_id
             || p.generation != l.spec.generation
             || p.method != l.spec.method
-            || p.provider_version != l.spec.provider_version
-            || p.generation_digest != l.spec.generation_digest
+            || p.provider_version != version
+            || p.generation_digest != digest
             || p.auth_contract_fingerprint != self.fingerprint
             || !valid(&p.identity.authority)
             || !valid(&p.identity.subject)

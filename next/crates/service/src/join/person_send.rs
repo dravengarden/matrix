@@ -80,6 +80,48 @@ impl Joined {
         Ok(())
     }
 
+    /// A worker without a recorded end, or something sent without a known one.
+    /// Only for the accounts that move between two services.
+    ///
+    /// # Errors
+    /// The ledger cannot be read.
+    pub fn unproven_work(&self) -> Result<bool> {
+        let (names, open) = self.db.read_with(|tx| {
+            let mut rows = tx.prepare("SELECT session FROM service_sessions")?;
+            let all = rows
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            let (mut names, mut open) = (Vec::new(), false);
+            for name in all {
+                if !Self::registration_in(tx, &name)?.is_some_and(|r| self.only_person(&r)) {
+                    continue;
+                }
+                open |= tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=?1 AND exited=0)
+                     OR EXISTS(SELECT 1 FROM attempts a JOIN effects e ON e.effect_id=a.attempt_id
+                      JOIN log l USING(receipt) WHERE l.actor=?2 AND a.outcome IS NULL)",
+                    (&name, key(&name)),
+                    |r| r.get::<_, bool>(0),
+                )?;
+                names.push(name);
+            }
+            Ok((names, open))
+        })?;
+        for name in names {
+            let Some(turn) = self.db.read(&key(&name), None)? else {
+                continue;
+            };
+            let state: Value = serde_json::from_str(&turn.proposal.state)?;
+            if matches!(
+                state["cursor"]["phase"].as_str(),
+                Some("uncertain" | "running" | "writing" | "recovering")
+            ) {
+                return Ok(true);
+            }
+        }
+        Ok(open)
+    }
+
     /// Before anything is stored. A refused send leaves nothing behind.
     pub(super) fn check_person_send(
         &self,

@@ -230,6 +230,19 @@ impl Login {
                     q.account_id == self.binding.account_id.as_str() && q.generation > 0,
                     "wrong account"
                 );
+                if protected::covers(&self.binding.provider) {
+                    let state = route
+                        .authority
+                        .state(&route.scope)
+                        .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+                    let account = route.account.as_ref().context("no placement")?;
+                    ensure!(
+                        protected::imported(account, &state).is_some_and(|it| {
+                            it.generation == q.generation && it.request == q.request_id
+                        }),
+                        "not the imported login"
+                    );
+                }
                 if let Some(row) = self.records.read(Some(&q.request_id))? {
                     ensure!(
                         row.binding.adopted && row.generation == q.generation && row.who == who,
@@ -481,10 +494,27 @@ impl Login {
                         &direct
                     }
                 };
+                let state = route
+                    .authority
+                    .state(&route.scope)
+                    .map_err(|_| anyhow::anyhow!("account unavailable"))?;
+                let account = route.account.as_ref().context("no placement")?;
+                let old = protected::imported(account, &state).filter(|_| row.binding.adopted);
+                // The package of the sign-in is the one the export names. Later
+                // packages keep the sign-in, its receipt keeps the old name.
                 let identity = check
-                    .evidence(&route.machine, raw.as_bytes())
+                    .evidence(
+                        &route.machine,
+                        raw.as_bytes(),
+                        old.map(|it| (it.version.as_str(), it.package.as_str())),
+                    )
                     .map_err(anyhow::Error::msg)?;
                 let hash = format!("{:x}", Sha256::digest(serde_json::to_vec(&identity)?));
+                ensure!(
+                    !protected::covers(&row.binding.provider)
+                        || old.is_some_and(|it| it.identity == hash),
+                    "another identity"
+                );
                 self.records.complete(&route.authority, &row, hash)?;
                 #[cfg(test)]
                 tests::cut("recorded");

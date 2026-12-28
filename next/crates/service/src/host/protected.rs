@@ -1,6 +1,6 @@
 //! The provider whose account moves from another service. Its own rules hold
 //! in every build. A build without `claude-open` admits it nowhere.
-use super::ac;
+use super::{Account, ac};
 use anyhow::{Result, ensure};
 
 pub(super) fn covers(provider: &str) -> bool {
@@ -22,12 +22,29 @@ pub(super) fn policy(policy: &ac::Policy) -> Result<()> {
     Ok(())
 }
 
-/// Two services never use one account. Only the recorded end of the first one
-/// opens the second. A sign-in of its own cannot replace that record.
-pub(super) fn moved(provider: &str, state: &ac::State) -> bool {
+/// What the import tool took over, if that is exactly this account on this
+/// Machine, from the evidence the first step names. Steps alone are only words.
+pub(super) fn imported<'a>(a: &Account, state: &'a ac::State) -> Option<&'a ac::Import> {
+    let Some(ac::Step::Disabled { proof }) = state.steps.first() else {
+        return None;
+    };
+    state.imported.as_ref().filter(|it| {
+        proof.strip_prefix("cutover:") == Some(it.evidence.as_str())
+            && it.number == state.handover
+            && it.provider == a.provider
+            && it.account == a.uuid()
+            && it.machine == a.place.machine
+            && it.generation > 0
+    })
+}
+
+/// Two services never use one account. Only the recorded and imported end of
+/// the first one opens the second, with the sign-in that came with it. A
+/// sign-in of its own cannot replace that record.
+pub(super) fn moved(a: &Account, state: &ac::State) -> bool {
     use ac::Step::*;
-    !covers(provider)
-        || matches!(
+    !covers(&a.provider)
+        || (matches!(
             state.steps.as_slice(),
             [
                 Disabled { .. },
@@ -36,13 +53,18 @@ pub(super) fn moved(provider: &str, state: &ac::State) -> bool {
                 Recorded { .. },
                 Enabled
             ]
-        )
+        ) && imported(a, state).is_some_and(|it| {
+            state
+                .logins
+                .get(&it.machine)
+                .is_none_or(|login| login.generation == it.generation)
+        }))
 }
 
 /// The first step names the reviewed evidence by its digest. What the first
 /// service knew is never told by hand, so each restriction starts at its
 /// strictest and a person lifts it.
-pub(super) fn step(step: &ac::Step) -> bool {
+pub(super) fn step(a: &Account, state: &ac::State, step: &ac::Step) -> bool {
     match step {
         ac::Step::Disabled { proof } => proof.strip_prefix("cutover:").is_some_and(|hash| {
             hash.len() == 64
@@ -50,7 +72,10 @@ pub(super) fn step(step: &ac::Step) -> bool {
                     .bytes()
                     .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
         }),
-        ac::Step::Recorded { carried } => *carried == ac::Carried::default(),
+        ac::Step::Recorded { carried } => {
+            *carried == ac::Carried::default() && imported(a, state).is_some()
+        }
+        ac::Step::Enabled => imported(a, state).is_some(),
         ac::Step::OwnLogin { .. } => false,
         _ => true,
     }
@@ -76,42 +101,116 @@ mod tests {
         ]
     }
 
-    fn state(steps: Vec<ac::Step>) -> ac::State {
+    fn account(provider: &str) -> Account {
+        use super::super::settings;
+        serde_json::from_value(serde_json::json!({
+            "policy":settings::policy(),"place":settings::place(),"plugin":{},
+            "provider_directory":"/test","provider_policy":"/policy",
+            "auth_contract_fingerprint":"contract","admitted":true,"provider":provider,
+            "provider_account_id":"11111111-2222-3333-4444-555555555555",
+            "provider_version":"1","provider_generation_digest":"digest",
+            "generation":"build","cwd":"/"}))
+        .unwrap()
+    }
+
+    fn import(a: &Account) -> ac::Import {
+        ac::Import {
+            evidence: "a".repeat(64),
+            number: 1,
+            provider: a.provider.clone(),
+            account: a.uuid().into(),
+            machine: a.place.machine.clone(),
+            generation: 4,
+            request: "old".into(),
+            version: "1".into(),
+            package: "package".into(),
+            identity: "b".repeat(64),
+        }
+    }
+
+    fn state(steps: Vec<ac::Step>, imported: Option<ac::Import>) -> ac::State {
         ac::State {
+            handover: 1,
             steps,
+            imported,
             ..Default::default()
         }
     }
 
+    /// Every part of the binding, each with another value.
+    fn others(good: &ac::Import) -> Vec<Option<ac::Import>> {
+        let mut all = vec![None];
+        for change in [
+            |it: &mut ac::Import| it.evidence = "c".repeat(64),
+            |it: &mut ac::Import| it.number = 2,
+            |it: &mut ac::Import| it.provider = "codex".into(),
+            |it: &mut ac::Import| it.account = "another".into(),
+            |it: &mut ac::Import| it.machine = "elsewhere".into(),
+            |it: &mut ac::Import| it.generation = 0,
+        ] {
+            let mut it = good.clone();
+            change(&mut it);
+            all.push(Some(it));
+        }
+        all
+    }
+
     #[test]
     fn only_the_whole_record_of_the_first_service_counts() {
+        let a = account("claude-code");
+        let codex = account("codex");
+        let good = import(&a);
         for count in 0..5 {
-            let part = state(steps()[..count].to_vec());
-            assert!(!moved("claude-code", &part), "{count}");
-            assert!(moved("codex", &part));
+            let part = state(steps()[..count].to_vec(), Some(good.clone()));
+            assert!(!moved(&a, &part), "{count}");
+            assert!(moved(&codex, &part));
         }
-        assert!(moved("claude-code", &state(steps())));
+        assert!(moved(&a, &state(steps(), Some(good.clone()))));
+        for other in others(&good) {
+            assert!(!moved(&a, &state(steps(), other.clone())), "{other:?}");
+        }
+        let mut signed = state(steps(), Some(good.clone()));
+        for generation in [3, 4, 5] {
+            signed.logins.insert(
+                a.place.machine.clone(),
+                ac::SignedIn {
+                    generation,
+                    usable: true,
+                },
+            );
+            assert_eq!(moved(&a, &signed), generation == 4);
+        }
         let own = ac::Step::OwnLogin {
             approval: "yes".into(),
         };
-        assert!(!moved("claude-code", &state(vec![own.clone()])));
-        assert!(!step(&own));
+        let own_state = state(vec![own.clone()], Some(good));
+        assert!(!moved(&a, &own_state));
+        assert!(!step(&a, &own_state, &own));
     }
 
     #[test]
     fn a_step_names_the_evidence_and_tells_no_restriction_away() {
-        for good in steps() {
-            assert!(step(&good), "{good:?}");
+        let a = account("claude-code");
+        let good = import(&a);
+        let now = state(steps()[..3].to_vec(), Some(good.clone()));
+        for one in steps() {
+            assert!(step(&a, &now, &one), "{one:?}");
+        }
+        for other in others(&good) {
+            let now = state(steps()[..3].to_vec(), other.clone());
+            for one in &steps()[3..] {
+                assert!(!step(&a, &now, one), "{other:?}");
+            }
         }
         for proof in ["", "done", "cutover:", "cutover:abc"] {
             let proof = proof.to_owned();
-            assert!(!step(&ac::Step::Disabled { proof }));
+            assert!(!step(&a, &now, &ac::Step::Disabled { proof }));
         }
         let carried = ac::Carried {
             holds: Some(vec![]),
             ..Default::default()
         };
-        assert!(!step(&ac::Step::Recorded { carried }));
+        assert!(!step(&a, &now, &ac::Step::Recorded { carried }));
     }
 
     #[test]

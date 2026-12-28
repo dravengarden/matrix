@@ -107,7 +107,12 @@ fn policy() -> Policy {
         },
         admission_needed: true,
         confirm_needed: false,
-        places: Default::default(),
+        places: std::iter::once(account_authority::Place {
+            machine: "node".into(),
+            exit: "exit".into(),
+            network: "network".into(),
+        })
+        .collect(),
         signals: Default::default(),
         unlisted_signal_holds: true,
         longest_hold_ms: 10000,
@@ -206,6 +211,19 @@ fn hold_only() {
     assert_ne!(wrong[2], hash);
     assert!(!run(path, &wrong).status.success());
     assert_eq!(snapshot(path), before);
+    // The policy of another Machine takes nothing over.
+    let mut elsewhere = policy();
+    elsewhere.places = std::iter::once(account_authority::Place {
+        machine: "elsewhere".into(),
+        exit: "exit".into(),
+        network: "network".into(),
+    })
+    .collect();
+    fs::write(path.join("other"), serde_json::to_vec(&elsewhere).unwrap()).unwrap();
+    let mut wrong = args;
+    wrong[7] = "other";
+    assert!(!run(path, &wrong).status.success());
+    assert_eq!(snapshot(path), before);
     let result = run(path, &args);
     assert!(
         result.status.success(),
@@ -229,7 +247,29 @@ fn hold_only() {
                 .any(|h| h.reason == reason && h.lift == Lift::Person && h.group.is_none())
         );
     }
+    let imported = after.imported.clone().unwrap();
+    assert_eq!(
+        (imported.evidence.as_str(), imported.number),
+        (hash.as_str(), 8)
+    );
+    assert_eq!(
+        [
+            &imported.provider,
+            &imported.account,
+            &imported.machine,
+            &imported.request,
+            &imported.version,
+            &imported.package
+        ],
+        ["fixture", "key", "node", "login-id", "1.0.0", "sha256:old"]
+    );
+    assert_eq!(imported.generation, 2);
+    // The digest that the service computes from the receipt of the Machine.
+    use sha2::{Digest, Sha256};
+    let who = br#"{"authority":"excluded","subject":"excluded","tenant":null}"#;
+    assert_eq!(imported.identity, format!("{:x}", Sha256::digest(who)));
     let mut diff = after.clone();
+    diff.imported = None;
     diff.holds = before.holds.clone();
     diff.next_hold = before.next_hold;
     assert_eq!(diff, before);
@@ -334,4 +374,77 @@ fn revocation_and_legacy_queue() {
     assert!(run(root, &args).status.success());
     let text = fs::read_to_string(&file).unwrap();
     assert!(text.contains("possibly sent") && text.contains("account controls unknown"));
+}
+
+/// Without one completed sign-in on that Machine there is nothing to adopt.
+#[test]
+fn only_the_current_login_is_imported() {
+    for (change, good) in [
+        ("SELECT 1", true),
+        ("UPDATE provider_native_generations SET generation=3", false),
+        (
+            "UPDATE provider_native_generations SET machine_id='elsewhere'",
+            false,
+        ),
+        ("DELETE FROM provider_native_generations", false),
+        ("DELETE FROM provider_login_operations", false),
+        (
+            "UPDATE provider_login_operations SET value=json_set(value,'$.native_logout',json('{}'))",
+            false,
+        ),
+        (
+            "UPDATE provider_login_operations SET value=json_set(value,'$.cancel_requested',json('true'))",
+            false,
+        ),
+        (
+            "UPDATE provider_login_operations SET value=json_remove(value,'$.native_completion')",
+            false,
+        ),
+        (
+            "UPDATE provider_login_operations SET value=json_remove(value,'$.native_completion.profile.identity')",
+            false,
+        ),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path();
+        let db = Connection::open(path.join("main")).unwrap();
+        db.execute_batch(include_str!("old.sql")).unwrap();
+        db.execute_batch(change).unwrap();
+        drop(db);
+        fs::copy(path.join("main"), path.join("actors")).unwrap();
+        let out = run(
+            path,
+            &[
+                "export", "main", "actors", "owner", "key", "node", "scope", "8", "review",
+            ],
+        );
+        assert!(out.status.success(), "{change}");
+        let hash = String::from_utf8(out.stdout).unwrap();
+        let hash = hash.split_whitespace().next().unwrap();
+        let doc: Value = serde_json::from_slice(&fs::read(path.join("review")).unwrap()).unwrap();
+        fs::write(path.join("policy"), serde_json::to_vec(&policy()).unwrap()).unwrap();
+        {
+            let journal = Journal::create(&path.join("journal"), &path.join("witness")).unwrap();
+            let auth = Authority::new(journal, Time);
+            auth.open("scope", policy(), &[], None).unwrap();
+            for step in [
+                Step::Disabled {
+                    proof: format!("cutover:{hash}"),
+                },
+                Step::TurnsEnded {
+                    proof: "checked".into(),
+                },
+                Step::Uncertain {
+                    items: serde_json::from_value(doc["uncertain"].clone()).unwrap(),
+                },
+            ] {
+                auth.handover("scope", 8, step).unwrap();
+            }
+        }
+        let args = [
+            "import", "review", hash, "scope", "8", "journal", "witness", "policy",
+        ];
+        assert_eq!(run(path, &args).status.success(), good, "{change}");
+        assert_eq!(snapshot(path).imported.is_some(), good, "{change}");
+    }
 }

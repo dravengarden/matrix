@@ -246,7 +246,7 @@ impl MachineRoute for Route {
                 state
                     .hold_for(self.groups(a, &r.attempt.session).as_ref())
                     .is_some()
-                    || !protected::moved(&a.provider, &state)
+                    || !protected::moved(a, &state)
             })
             && !self.service.is_denial(r).unwrap_or(false)
         {
@@ -464,7 +464,7 @@ pub(super) fn connect(
                     || !a.admitted
                     || state.admitted != Some(true)
                     || state.owner != ac::Owner::New
-                    || !protected::moved(&a.provider, &state)
+                    || !protected::moved(a, &state)
                 {
                     return StartGate::Held;
                 }
@@ -787,7 +787,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
             .unwrap()
         };
         assert!(matches!(
-            claude.operate("local", release(), |_| unreachable!()),
+            claude.operate("local", release(), false, |_| unreachable!()),
             Err(axum::http::StatusCode::FORBIDDEN)
         ));
         assert!(
@@ -806,7 +806,7 @@ fn person_release_reopens_the_same_route_without_sending() -> Result<()> {
                 .is_err()
         );
         claude
-            .operate("person:owner", release(), |_| unreachable!())
+            .operate("person:owner", release(), false, |_| unreachable!())
             .unwrap();
     }
     assert!(allowed(&route, Action::Start));

@@ -224,10 +224,15 @@ class World:
         identity = dict(authority="claude-ai", subject="fixture", tenant="fixture")
         write(home / "home/.claude/.credentials.json", b"{}")
         write(native / "identity.json", identity)
+        # The sign-in is older than this package, so its receipt names another.
+        self.receipt = dict(
+            account_id=ACCOUNT, provider_id="claude-code", request_id=LOGIN, generation=1, identity=identity,
+            method="claude-subscription", provider_version="3.0.0", generation_digest="sha256:" + "0" * 64,
+            auth_contract_fingerprint=contract["compatibility"]["auth_contract_fingerprint"])
         write(home / "profile.json", dict(
             schema=1, account=ACCOUNT, provider="claude-code", generation=1, request=LOGIN, identity=identity,
-            contract=contract["compatibility"]["auth_contract_fingerprint"], version=contract["version"],
-            digest=self.release["artifact_digest"], method="claude-subscription", leader_exited=True,
+            contract=self.receipt["auth_contract_fingerprint"], version=self.receipt["provider_version"],
+            digest=self.receipt["generation_digest"], method="claude-subscription", leader_exited=True,
             process_tree_exited=True, login_succeeded=True))
         user("chmod", "-R", "go-rwx", state / "provider-auth")
 
@@ -400,13 +405,22 @@ def export(world):
     """The real transfer tool on copies of a synthetic first service."""
     place = directory(root / "cutover")
     old = sqlite3.connect(place / "main")
-    old.executescript(Path("/etc/old.sql").read_text())
+    # The fixture of the tool, told for this account, this Machine and the
+    # sign-in that the Machine really has.
+    text = Path("/etc/old.sql").read_text()
+    for name, value in dict(key=ACCOUNT, fixture="claude-code", node="worker").items():
+        text = text.replace(f"'{name}'", f"'{value}'").replace(f'"{name}"', f'"{value}"')
+    text = text.replace("login-id", LOGIN).replace("VALUES('owner','%s','worker',2)" % ACCOUNT,
+                                                   "VALUES('owner','%s','worker',1)" % ACCOUNT)
+    old.executescript(text)
+    old.execute("UPDATE provider_login_operations SET value=json_set(value,'$.native_completion.profile',json(?))",
+                [json.dumps(world.receipt)])
+    old.commit()
     old.close()
     write(place / "actors", (place / "main").read_bytes())
     write(place / "main", (place / "main").read_bytes())
-    # The tool names the account of its own fixture. Only holds and doubts of
-    # that record reach this service.
-    out = user(paths["cutover"], "export", place / "main", place / "actors", "owner", "key", "node",
+    # The scope of the service, not a name of the account.
+    out = user(paths["cutover"], "export", place / "main", place / "actors", "owner", ACCOUNT, "worker",
                "fixture", 1, place / "review", cwd=place)
     hash = out.split()[0]
     user(paths["cutover"], "check", place / "review", hash, cwd=place)
@@ -434,6 +448,8 @@ def handover(world):
         done("T11 the import refuses a running service")
     else:
         raise AssertionError("two owners of one ledger")
+    assert step(step="recorded", carried={})[0], "recorded without an import"
+    done("T11 nothing is recorded without the import")
     world.stop()
     run()
     world.start()
@@ -474,6 +490,8 @@ def release(world):
 def adopt(world):
     world.refused("/v1/account", dict(tag="begin_login", operation="another"))
     assert not world.account()["login_confirmed"]
+    for generation, request in ((2, LOGIN), (1, "another")):
+        world.refused("/v1/account", dict(tag="adopt", account_id=ACCOUNT, generation=generation, request_id=request))
     world.account(tag="adopt", account_id=ACCOUNT, generation=1, request_id=LOGIN)
     until(lambda: world.account(tag="login_status")["login_confirmed"], 20, lambda: world.account(tag="login_status"))
     done("T11 the existing login adopted by its receipt, no program of the account ran")
@@ -526,7 +544,8 @@ def launch(world):
     assert env["COWBOY_CLAUDE_ACP_V2"] == "1" and row["argv"] == []
     names = {n for n in env if n.startswith(("ANTHROPIC_", "CLAUDE_"))}
     # The worker counts requests through the official telemetry, on this host.
-    assert names == {"CLAUDE_CODE_EXECUTABLE", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_ENABLE_TELEMETRY"}, names
+    assert env["CLAUDE_CODE_DISABLE_BACKGROUND_TASKS"] == "1"
+    assert names == {"CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "CLAUDE_CODE_EXECUTABLE", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "CLAUDE_CODE_ENABLE_TELEMETRY"}, names
     targets = [v for n, v in env.items() if n.startswith("OTEL_") and "ENDPOINT" in n]
     assert targets and all(v.startswith("http://127.0.0.1:") for v in targets), targets
     assert not {n for n in env if n.upper().endswith("_PROXY")}
@@ -700,8 +719,20 @@ def floor(world):
 def back(world, count):
     """T12. Way back to the first service, then the previous release."""
     assert not world.units()
-    code, text = world.local("handover", 1, json.dumps(dict(step="given_back")))
+    give = lambda: world.local("handover", 1, json.dumps(dict(step="given_back")))
+    assert give()[0], "given back while open"
+    world.config["account"]["admitted"] = False
+    world.save()
+    world.restart()
+    assert give()[0], "given back while its Machine runs"
+    machine = world.machines.pop("worker")
+    os.killpg(machine.pid, signal.SIGTERM)
+    machine.wait(20)
+    until(lambda: world.request("/healthz")["machine_away_since_ms"]["worker"], 20, "Machine still connected")
+    assert not world.units() and not subprocess.run(["pgrep", "-f", str(content)]).stdout
+    code, text = give()
     assert not code, text
+    done("T12 back only after the close, the stop of the Machine and the end of each worker")
     assert world.account()["owner"] == "old"
     world.restart(FRESH)
     world.refused("/v1/commands", world.command("create", "n-back", **NEW, first="x"))

@@ -15,7 +15,7 @@ INSERT INTO provider_account_reset_schedules VALUES('owner','key',500,600,1,'exc
 CREATE TABLE provider_native_generations(owner_user_id,account_id,machine_id,generation);
 INSERT INTO provider_native_generations VALUES('owner','key','node',2);
 CREATE TABLE provider_login_operations(owner_user_id,request_id,value);
-INSERT INTO provider_login_operations VALUES('owner','login-id','{"provider_id":"fixture","request_id":"login-id","input":{"account_id":"key","machine_id":"node","method":"native"},"native_completion":{"machine_id":"node","profile":{"account_id":"key","provider_id":"fixture","request_id":"login-id","method":"native","generation":2,"identity":"excluded"}}}');
+INSERT INTO provider_login_operations VALUES('owner','login-id','{"provider_id":"fixture","request_id":"login-id","input":{"account_id":"key","machine_id":"node","method":"native"},"native_completion":{"machine_id":"node","profile":{"account_id":"key","provider_id":"fixture","request_id":"login-id","method":"native","generation":2,"provider_version":"1.0.0","generation_digest":"sha256:old","identity":{"authority":"excluded","subject":"excluded","tenant":null}}}}');
 CREATE TABLE sessions(id,provider,provider_account_id,machine_id,owner_user_id,status,provider_auth_generation,queue,drafts,deleted_at_ms,updated_at_ms);
 INSERT INTO sessions VALUES('s','fixture','key','node','owner','exited',2,'[{"id":"q","text":"queued text"}]','[{"id":"d","text":"draft text"}]',NULL,20),
  ('other','fixture','another','node','owner','exited',1,'[{"id":"x","text":"excluded"}]','[]',NULL,1);

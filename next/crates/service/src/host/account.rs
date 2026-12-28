@@ -30,6 +30,7 @@ impl Route {
         &self,
         who: &str,
         cmd: Command,
+        stopped: bool,
         login_command: impl FnOnce(Command) -> anyhow::Result<Option<LoginView>>,
     ) -> Result<AccountView, Code> {
         let a = self.account.as_ref().ok_or(Code::SERVICE_UNAVAILABLE)?;
@@ -90,8 +91,22 @@ impl Route {
                 {
                     return Err(Code::BAD_REQUEST);
                 }
-                if protected::covers(&a.provider) && !protected::step(&step) {
-                    return Err(Code::BAD_REQUEST);
+                if protected::covers(&a.provider) {
+                    if !protected::step(a, &read()?, &step) {
+                        return Err(Code::BAD_REQUEST);
+                    }
+                    // Back only after the close, the stop of the Machine and the
+                    // recorded end of every worker. Unclear work stays here.
+                    if matches!(step, ac::Step::GivenBack)
+                        && (a.admitted
+                            || !stopped
+                            || self
+                                .service
+                                .unproven_work()
+                                .map_err(|_| Code::SERVICE_UNAVAILABLE)?)
+                    {
+                        return Err(Code::CONFLICT);
+                    }
                 }
                 checked(auth.handover(key, q.number, step))?;
             }
@@ -137,7 +152,8 @@ impl Route {
         cmd: Command,
     ) -> Result<AccountView, Code> {
         tokio::task::spawn_blocking(move || {
-            self.operate(&who, cmd, |cmd| machines.login(&self, cmd, &who))
+            let stopped = machines.stopped(&self.machine);
+            self.operate(&who, cmd, stopped, |cmd| machines.login(&self, cmd, &who))
         })
         .await
         .map_err(|_| Code::SERVICE_UNAVAILABLE)?
