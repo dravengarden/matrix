@@ -36,6 +36,7 @@ import { useDesktopLeaderOptional } from "../desktop/commands/leaderContext";
 import { workspaceCommandKey } from "../desktop/commands/workspaceCommandKey";
 import { moveMenuHalfPage } from "../desktop/commands/menuNavigation";
 import { inputPickerMotionKey } from "../desktop/commands/inputPickerNavigation";
+import { joinedSession } from "../joinedSession";
 import { isManagedChild } from "../managedCalls";
 import { requestPickSession } from "../sessionPickRequest";
 import { openSessionSettings, requestNewFrom } from "../sessionSettingsOpen";
@@ -230,7 +231,9 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
             secondary={
               menuHibernate === "busy"
                 ? "Available after the current turn"
-                : "Free its memory; resumes when opened"
+                : joinedSession(row.id)
+                  ? "Free its memory; resumes with your next message"
+                  : "Free its memory; resumes when opened"
             }
           />
         </MenuItem>

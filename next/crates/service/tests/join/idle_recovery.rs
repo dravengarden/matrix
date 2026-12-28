@@ -71,6 +71,7 @@ pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab>
             settings["agent_calls"] = json!({"mode":"tasks"});
         }
         settings["trash"] = json!(trash);
+        settings["hibernate"] = json!(trash);
         fs::write(&cfg, settings.to_string())?;
     }
     let host = Process::start(&cfg).await?;

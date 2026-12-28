@@ -7,6 +7,7 @@ use rusqlite::{OptionalExtension, Transaction};
 #[derive(Clone, Default)]
 pub(crate) struct Offers {
     pub info: bool,
+    pub hibernate: bool,
     pub rename: bool,
     pub trash: bool,
     /// The commands a worker names.
@@ -22,7 +23,8 @@ pub(crate) struct Place {
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_trash(session TEXT PRIMARY KEY,since INTEGER NOT NULL) STRICT;",
+        "CREATE TABLE IF NOT EXISTS service_trash(session TEXT PRIMARY KEY,since INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS service_rest(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL) STRICT;",
     )?;
     Ok(())
 }
@@ -35,6 +37,22 @@ pub(super) fn trashed(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// A newer command of anyone takes the wish to hibernate back.
+pub(super) fn wanted(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    tx.execute("DELETE FROM service_rest WHERE session=?", [session])?;
+    Ok(())
+}
+
+/// Whether a person asked for the end of this worker while it rests.
+pub(super) fn leaving(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(trashed(tx, session)?.is_some()
+        || tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_rest JOIN service_runs USING(session,epoch) WHERE session=?)",
+            [session],
+            |r| r.get::<_, bool>(0),
+        )?)
 }
 
 /// Joiners inside a word or an emoji stay allowed.
@@ -184,23 +202,71 @@ impl Joined {
         })
     }
 
+    /// Only marks this worker. The dispatcher ends it the way it ends one that
+    /// was idle for long enough, so the next prompt starts it again.
+    pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        let s = &q.session;
+        self.check_person(caller, s)?;
+        ensure!(
+            self.offers.hibernate,
+            "not accepted: hibernation is not available"
+        );
+        let reg = self.registration(s)?;
+        let (revision, state) = self.latest(s)?;
+        let cursor = &state["cursor"];
+        self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
+            Self::check_revision(tx, s, revision)?;
+            self.check_rest(tx, s, cursor)?;
+            let epoch = machine::view(tx, s)?
+                .filter(|v| !v.exited && v.binding.worker.is_some() && v.ready.is_some())
+                .map(|v| v.binding.epoch)
+                .filter(|_| cursor["phase"] == "ready")
+                .context("not accepted: the session is not running")?;
+            ensure!(
+                cursor["queue"] == json!([]),
+                "not accepted: prompts are waiting"
+            );
+            ensure!(
+                self.host_idle(&reg),
+                "not accepted: this agent cannot continue after hibernation"
+            );
+            tx.execute(
+                "INSERT OR REPLACE INTO service_rest VALUES(?,?)",
+                (s, epoch),
+            )?;
+            Ok(())
+        })
+    }
+
+    fn latest(&self, s: &str) -> Result<(u64, Value)> {
+        let prior = self.db.read(&key(s), None)?.context("unknown session")?;
+        Ok((
+            prior.expected_rev + 1,
+            serde_json::from_str(&prior.proposal.state)?,
+        ))
+    }
+
+    fn check_revision(tx: &Transaction<'_>, s: &str, revision: u64) -> Result<()> {
+        ensure!(
+            tx.query_row(
+                "SELECT max(revision)=? FROM log WHERE actor=?",
+                (revision, key(s)),
+                |r| r.get::<_, bool>(0)
+            )?,
+            BUSY
+        );
+        Ok(())
+    }
+
     /// Only marks the session. The dispatcher then ends its idle worker the
     /// way automatic hibernation does, so a prompt can start it again.
     pub(super) fn trash(&self, caller: &Principal, q: &Trash) -> Result<Response> {
         let s = &q.session;
         self.check_person(caller, s)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
-        let prior = self.db.read(&key(s), None)?.context("unknown session")?;
-        let state: Value = serde_json::from_str(&prior.proposal.state)?;
+        let (revision, state) = self.latest(s)?;
         self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
-            ensure!(
-                tx.query_row(
-                    "SELECT max(revision)=? FROM log WHERE actor=?",
-                    (prior.expected_rev + 1, key(s)),
-                    |r| r.get::<_, bool>(0)
-                )?,
-                BUSY
-            );
+            Self::check_revision(tx, s, revision)?;
             self.check_rest(tx, s, &state["cursor"])?;
             tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
@@ -273,12 +339,14 @@ impl Joined {
         Ok(())
     }
 
-    /// Sessions in Trash whose worker still holds a place.
-    pub(super) fn trashed_workers(&self) -> Result<Vec<String>> {
+    /// Sessions whose worker still holds a place after a person sent it away.
+    pub(super) fn leaving_workers(&self) -> Result<Vec<String>> {
         self.db.read_with(|tx| {
             let mut q = tx.prepare(
-                "SELECT session FROM service_trash JOIN service_runs r USING(session)
- WHERE r.exited=0 AND NOT EXISTS(
+                "SELECT session FROM service_runs r
+ WHERE (EXISTS(SELECT 1 FROM service_trash t WHERE t.session=r.session)
+ OR EXISTS(SELECT 1 FROM service_rest q WHERE q.session=r.session AND q.epoch=r.epoch))
+ AND r.exited=0 AND NOT EXISTS(
  SELECT 1 FROM service_ends e WHERE e.session=r.session AND e.epoch=r.epoch)",
             )?;
             Ok(q.query_map([], |r| r.get(0))?

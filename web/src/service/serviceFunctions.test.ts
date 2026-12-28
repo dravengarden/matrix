@@ -104,6 +104,8 @@ describe("in the page of the new service", () => {
     expect(heldRow("rename", undefined)).toBe(SERVICE_LATER);
     offer({ info: true });
     expect(heldReason("session.info", "n-1")).toBeUndefined();
+    offer({ hibernate: true });
+    expect(heldReason("session.hibernate", "n-1")).toBeUndefined();
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();

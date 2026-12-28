@@ -43,10 +43,11 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info"];
+const wide = ["info", "hibernate"];
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
+const asleep = new Set<string>();
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
 /** Sessions whose worker has named its commands. */
@@ -76,6 +77,7 @@ function summary(id: string): Json {
     questions: 0,
     queued: 0,
     start: { tag: "ready" },
+    ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -168,6 +170,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, { tag: "stored", session: id, operation }];
     case "info":
       return [200, { tag: "info", session: id, account: "main", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
+    case "hibernate":
+      asleep.add(id);
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
     case "rename":
       titles.set(id, String(asked["title"]));
       changed();
@@ -442,6 +448,28 @@ const cases: Readonly<
     await row.click();
     for (const text of ["/tree/n-second", "/src/demo", "main", "fixture"])
       await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+  },
+  async hibernate(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const item = async (id: string) =>
+      (await rowMenu(page, phone, id)).getByRole("menuitem", { name: /^Hibernate/ });
+    assert.equal(await (await item("n-second")).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["hibernate"]);
+    commands = [];
+    if (phone) await (await item("n-second")).click();
+    else {
+      await rowMenu(page, phone, "n-second");
+      await page.keyboard.press("h");
+    }
+    await page.getByText("Title n-second is hibernating; it resumes with your next message.").waitFor();
+    assert.equal(commands.filter((one) => one["tag"] === "hibernate").length, 1);
+    // A resting session has nothing to free, a working one waits for its turn.
+    assert.equal(await (await item("n-second")).count(), 0);
+    await page.keyboard.press("Escape");
+    running = "n-third";
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: running }) + "\n");
+    await pause(500);
+    assert.equal(await (await item("n-third")).getAttribute("aria-disabled"), "true");
   },
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);
@@ -730,6 +758,7 @@ async function opened(
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  asleep.clear();
   named.clear();
   searches = [];
   machine = "here";

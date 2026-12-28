@@ -29,7 +29,7 @@ import {
   unboundProjectLabels,
 } from "../sessionFolders";
 import { useCollapsedSessionFolders, withFoldersCollapsed } from "../SessionFolderUi";
-import { hibernateAvailability, hibernateSession } from "../sessionHibernate";
+import { hibernateAvailability, hibernateSession, resumesWith } from "../sessionHibernate";
 import { useHistorySession, useHistorySessionIds } from "../sessionHistory";
 import { sessionProjectLabel } from "../sessionProject";
 import { useMinuteClock, useTrashExpanded, useTrashRetention, useTrashTree } from "../SessionTrash";
@@ -86,7 +86,7 @@ function useSessionMenuState(
     void hibernateSession(session.id)
       .then(() =>
         documentNotice(
-          `${session.title || "Session"} is hibernating; it resumes when you open it.`,
+          `${session.title || "Session"} is hibernating; it ${resumesWith(session.id)}.`,
         ),
       )
       .catch((error: Error) => documentNotice(error.message));

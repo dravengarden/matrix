@@ -208,6 +208,17 @@ The optional top-level `session_info` flag defaults to false and is reported as
 the project folder and the worktree of a session. It changes nothing. A session
 without a project names no folder.
 
+## Hibernation by hand
+
+The optional top-level `hibernate` flag defaults to false and is reported by
+`GET /v1/projects`. A person's `hibernate` marks the running worker of an idle
+session. The dispatcher ends it with the control of automatic hibernation, and
+the next prompt starts it again on the same conversation. The refusals are those
+of Trash. A waiting prompt and a worker that the service may not start again by
+itself are refused too. Any later command of the session removes the mark, so
+an old wish never ends a worker that works again. An earlier release ignores
+the mark.
+
 ## Renaming
 
 The optional top-level `rename` flag defaults to false and is reported by

@@ -35,6 +35,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_info: bool,
     #[serde(default)]
+    pub(super) hibernate: bool,
+    #[serde(default)]
     pub(super) rename: bool,
     #[serde(default)]
     pub(super) trash: bool,
@@ -101,6 +103,7 @@ impl Config {
     pub(super) fn offers(&self) -> crate::join::manage::Offers {
         crate::join::manage::Offers {
             info: self.session_info,
+            hibernate: self.hibernate,
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,

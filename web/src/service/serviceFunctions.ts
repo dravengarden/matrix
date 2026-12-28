@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-const PAGE_OFFERS = ["info", "rename", "trash"] as const;
+const PAGE_OFFERS = ["info", "hibernate", "rename", "trash"] as const;
 type PageOffer = (typeof PAGE_OFFERS)[number];
 const pageOffer = (offer: Offer | undefined): offer is PageOffer =>
   PAGE_OFFERS.some((name) => name === offer);
@@ -82,7 +82,7 @@ export const SERVICE_RULES = {
   "session.rename": { scope: "session", offer: "rename" },
   "session.move": session,
   "session.mute": session,
-  "session.hibernate": session,
+  "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
   "session.deletePermanently": session,
   // The rest of the page

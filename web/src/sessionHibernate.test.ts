@@ -24,6 +24,12 @@ test("hibernation is offered only for a live session on a capable Machine", () =
   );
 });
 
+test("a session of the new Matrix needs no Machine row", () => {
+  assertEquals(hibernateAvailability({ id: "n-1", status: "running", machine_id: "local" }, []), "ready");
+  assertEquals(hibernateAvailability({ id: "n-1", status: "exited", machine_id: "local" }, []), null);
+  assertEquals(hibernateAvailability({ id: "s-1", status: "running", machine_id: "local" }, []), null);
+});
+
 test("hibernation posts to the encoded session endpoint", async () => {
   let request: { input: string; init: RequestInit } | undefined;
   const fetcher: SessionHibernateFetch = (input, init) => {

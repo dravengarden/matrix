@@ -684,6 +684,30 @@ export function decodeCallView(raw: unknown): T_CallView | Refusal {
   return { id: v_id, purpose: v_purpose, state: v_state, notice: v_notice };
 }
 
+export type T_HibernateTag = "hibernate";
+
+export function decodeHibernateTag(raw: unknown): T_HibernateTag | Refusal {
+  return raw === "hibernate" ? raw : refusal;
+}
+
+export type T_Hibernate = { readonly tag: T_HibernateTag; readonly operation: T_Id; readonly session: T_Id };
+
+export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "session"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeHibernateTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  return { tag: v_tag, operation: v_operation, session: v_session };
+}
+
 export type T_InfoTag = "info";
 
 export function decodeInfoTag(raw: unknown): T_InfoTag | Refusal {
@@ -757,17 +781,4 @@ export type T_RenameTag = "rename";
 
 export function decodeRenameTag(raw: unknown): T_RenameTag | Refusal {
   return raw === "rename" ? raw : refusal;
-}
-
-export type T_Title = string & { readonly [brand]: "Service.Title" };
-
-export function isTitle(raw: unknown): raw is T_Title {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 160;
-}
-export function makeTitle(raw: unknown): T_Title | Refusal {
-  return isTitle(raw) ? raw : new Refusal("", "Title", raw);
-}
-
-export function decodeTitle(raw: unknown): T_Title | Refusal {
-  return makeTitle(raw);
 }

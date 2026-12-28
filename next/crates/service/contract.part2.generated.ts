@@ -1,7 +1,20 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, newer, type T_RenameTag, decodeRenameTag, type T_Id, decodeId, type T_Title, decodeTitle, array, type T_Body, decodeBody, type T_Detail, decodeDetail, type T_Count, decodeCount, brand, type T_Attachments, decodeAttachments, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag } from "./contract.part1.generated.ts";
+import { Refusal, brand, record, refusal, newer, type T_RenameTag, decodeRenameTag, type T_Id, decodeId, array, type T_Body, decodeBody, type T_Detail, decodeDetail, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag } from "./contract.part1.generated.ts";
 
+
+export type T_Title = string & { readonly [brand]: "Service.Title" };
+
+export function isTitle(raw: unknown): raw is T_Title {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 160;
+}
+export function makeTitle(raw: unknown): T_Title | Refusal {
+  return isTitle(raw) ? raw : new Refusal("", "Title", raw);
+}
+
+export function decodeTitle(raw: unknown): T_Title | Refusal {
+  return makeTitle(raw);
+}
 
 export type T_Rename = { readonly tag: T_RenameTag; readonly operation: T_Id; readonly session: T_Id; readonly title: T_Title };
 
@@ -601,11 +614,12 @@ export function decodeReasons(raw: unknown): T_Reasons | Refusal {
   return { tag: v_tag, session: v_session, ...(v_after === undefined ? {} : { after: v_after }) };
 }
 
-export type T_Request = T_Info | T_Trash | T_Restore | T_Rename | T_SetOption | T_Steer | T_EndAnyway | T_EndWorker | T_Dismiss | T_Reevaluate | T_ReadReply | T_Resume | T_Create | T_Prompt | T_Withdraw | T_Replace | T_Reorder | T_Stop | T_Approve | T_Lookup | T_ListSessions | T_History | T_Reasons;
+export type T_Request = T_Hibernate | T_Info | T_Trash | T_Restore | T_Rename | T_SetOption | T_Steer | T_EndAnyway | T_EndWorker | T_Dismiss | T_Reevaluate | T_ReadReply | T_Resume | T_Create | T_Prompt | T_Withdraw | T_Replace | T_Reorder | T_Stop | T_Approve | T_Lookup | T_ListSessions | T_History | T_Reasons;
 
 export function decodeRequest(raw: unknown): T_Request | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
+    case "hibernate": return decodeHibernate(raw);
     case "info": return decodeInfo(raw);
     case "trash": return decodeTrash(raw);
     case "restore": return decodeRestore(raw);
