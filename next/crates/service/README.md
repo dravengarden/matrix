@@ -264,6 +264,23 @@ holds four such questions, two of one session and twenty in a second, apart
 from the searches, and has nine seconds. The answer is JSON for the page and
 never a document. Its content is neither stored nor logged.
 
+## Changes of a checkout
+
+The optional top-level `change_view` list names the Machines whose program also
+shows changes. The summary then has `changes`. `POST /v1/changes` lists up to
+500 changed files against the last commit, or against the start of the session
+with `base`. The start is the commit the Machine recorded when it made the
+checkout, `base` in the answer says whether there is one. `POST /v1/diff` gives
+the diff of one listed file, up to 256 KiB. The rules, limits and persons are
+those of the files above. Changed files which the search hides are only
+counted in `hidden`.
+
+The program needs `git` in its path. It runs under a private directory with an
+empty configuration, so hooks, filters, text conversion, external diffs,
+monitors and transports a repository names never start. It writes nothing, not
+even a refreshed index, reads only the repository that knows the checkout, and
+ends after six seconds. A checkout with a split index cannot be shown.
+
 ## Commands of the worker
 
 The optional top-level `slash_commands` flag defaults to false. With it the

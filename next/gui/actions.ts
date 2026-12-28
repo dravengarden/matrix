@@ -33,6 +33,7 @@ export class Actions {
       ...this.#mode(row),
       ...(row.files === true ? { next_files: true } : {}),
       ...(row.tree === true ? { next_tree: true } : {}),
+      ...(row.changes === true ? { next_changes: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
@@ -43,7 +44,8 @@ export class Actions {
   }
   /** What of its checkout the service shows for this session. */
   checkout(session: string): Offered {
-    return { tree: this.#rows.get(session)?.tree === true };
+    const row = this.#rows.get(session);
+    return { tree: row?.tree === true, changes: row?.changes === true };
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {

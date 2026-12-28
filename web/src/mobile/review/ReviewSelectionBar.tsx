@@ -1,3 +1,5 @@
+import { useActiveSessionId } from "../../controlPlane";
+import { serviceMark } from "../../service/serviceFunctions";
 import { Close } from "@mui/icons-material";
 import { Button, IconButton, Stack, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
@@ -11,6 +13,7 @@ export function ReviewSelectionBar({ selection, onClear, onSend, onExplain }: {
   /** Ask a fork of the Agent; absent where a session cannot be forked. */
   onExplain?: ((kind: ReviewQuestion) => Promise<void>) | undefined;
 }): React.JSX.Element {
+  const held = serviceMark("session.review", useActiveSessionId());
   const count = selection.to - selection.from + 1;
   const [asking, setAsking] = useState<ReviewQuestion>();
   const [error, setError] = useState<string>();
@@ -70,6 +73,7 @@ export function ReviewSelectionBar({ selection, onClear, onSend, onExplain }: {
         <>
           <Button
             data-review-explain
+            {...held}
             disabled={asking !== undefined}
             onClick={() => void ask("explain")}
             sx={{ minHeight: 44, px: 1.25, textTransform: "none" }}
@@ -78,6 +82,7 @@ export function ReviewSelectionBar({ selection, onClear, onSend, onExplain }: {
           </Button>
           <Button
             data-review-ask-review
+            {...held}
             disabled={asking !== undefined}
             onClick={() => void ask("review")}
             sx={{ minHeight: 44, px: 1.25, textTransform: "none" }}

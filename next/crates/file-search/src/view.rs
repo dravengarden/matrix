@@ -17,7 +17,7 @@ const ENTRIES: usize = 500;
 const PIECE: usize = 256 * 1024;
 const TEXT_BYTES: usize = 2 * 1024 * 1024;
 const IMAGE_BYTES: usize = 4 * 1024 * 1024;
-const CHANGED: &str = "the file has changed";
+pub const CHANGED: &str = "the file has changed";
 const LARGE: &str = "the file is too large";
 
 pub fn tree(root: &Path, path: &str) -> Result<Value> {

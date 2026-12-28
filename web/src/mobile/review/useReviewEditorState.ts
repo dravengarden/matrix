@@ -215,6 +215,7 @@ export function useReviewSyncedStateEffects(
   const syncedReviewRef = useRef(binding.syncedReview);
   syncedReviewRef.current = binding.syncedReview;
   const { workspaceIdentity, workspace, syncedReview, currentSession } = binding;
+  const filesHeld = heldReason("session.files", currentSession?.id, currentSession) !== undefined;
   const changesHeld = heldReason("session.changes", currentSession?.id, currentSession) !== undefined;
 
   useEffect(() => {
@@ -240,10 +241,10 @@ export function useReviewSyncedStateEffects(
   }, [workspaceIdentity]);
 
   useEffect(() => {
-    const mode = changesHeld ? "files" : syncedReview.mode;
+    const mode = changesHeld ? "files" : filesHeld ? "git" : syncedReview.mode;
     state.setMode(mode);
     if (mode === "files") state.setCommitTarget(undefined);
-  }, [changesHeld, syncedReview.mode, workspace?.sessionId]);
+  }, [changesHeld, filesHeld, syncedReview.mode, workspace?.sessionId]);
 
   useEffect(() => {
     state.setTabs(syncedReview.tabs.map((tab) => ({ kind: "source", ...tab })));

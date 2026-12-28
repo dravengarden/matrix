@@ -27,8 +27,9 @@ pub(in crate::host) enum Refusal {
 }
 type Answer = Result<Value, Refusal>;
 
-const SAID: [(u16, &str); 5] = [
+const SAID: [(u16, &str); 6] = [
     (404, "no such file here"),
+    (404, "no repository here"),
     (403, "a file named like a secret stays closed"),
     (409, "the file has changed"),
     (413, "the file is too large"),

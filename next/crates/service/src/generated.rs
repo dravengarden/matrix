@@ -1045,6 +1045,225 @@ impl<'de> serde::Deserialize<'de> for CallView {
 pub type Calls = Vec<Call>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Change {
+    pub path: FileName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<FileName>,
+    pub status: ChangeStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub added: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub removed: Option<Count>,
+    pub mark: Id,
+}
+impl<'de> serde::Deserialize<'de> for Change {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: FileName,
+            #[serde(default, deserialize_with = "present")]
+            old: Option<FileName>,
+            status: ChangeStatus,
+            #[serde(default, deserialize_with = "present")]
+            added: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            removed: Option<Count>,
+            mark: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "Change.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "Change.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        for value in wire.old.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "Change.old: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "Change.old: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
+        for value in wire.added.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Change.added: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.removed.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Change.removed: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.mark.len() > 128
+            || !wire.mark.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.mark.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Change.mark: expected Id token up to 128, got {:?}",
+                wire.mark
+            )));
+        }
+        Ok(Self {
+            path: wire.path,
+            old: wire.old,
+            status: wire.status,
+            added: wire.added,
+            removed: wire.removed,
+            mark: wire.mark,
+        })
+    }
+}
+
+pub type ChangeEntries = Vec<Change>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ChangeStatus {
+    #[serde(rename = "modified")]
+    Modified,
+    #[serde(rename = "added")]
+    Added,
+    #[serde(rename = "deleted")]
+    Deleted,
+    #[serde(rename = "renamed")]
+    Renamed,
+    #[serde(rename = "untracked")]
+    Untracked,
+    #[serde(rename = "conflicted")]
+    Conflicted,
+}
+impl TryFrom<String> for ChangeStatus {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "modified" => Ok(Self::Modified),
+            "added" => Ok(Self::Added),
+            "deleted" => Ok(Self::Deleted),
+            "renamed" => Ok(Self::Renamed),
+            "untracked" => Ok(Self::Untracked),
+            "conflicted" => Ok(Self::Conflicted),
+            _ => Err(format!("expected ChangeStatus, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Changes {
+    pub entries: ChangeEntries,
+    pub truncated: CallFlag,
+    pub hidden: Count,
+    pub base: CallFlag,
+    pub revision: Id,
+}
+impl<'de> serde::Deserialize<'de> for Changes {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            entries: ChangeEntries,
+            truncated: CallFlag,
+            hidden: Count,
+            base: CallFlag,
+            revision: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.entries.len() > 500 {
+            return Err(serde::de::Error::custom(format!(
+                "Changes.entries: expected length <= 500, got {:?}",
+                wire.entries.len()
+            )));
+        }
+
+        if !(0..=9007199254740991).contains(&wire.hidden) {
+            return Err(serde::de::Error::custom(format!(
+                "Changes.hidden: expected 0..=9007199254740991, got {:?}",
+                wire.hidden
+            )));
+        }
+
+        if wire.revision.len() > 128
+            || !wire.revision.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.revision.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Changes.revision: expected Id token up to 128, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            entries: wire.entries,
+            truncated: wire.truncated,
+            hidden: wire.hidden,
+            base: wire.base,
+            revision: wire.revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChangesAsk {
+    pub session: Id,
+    pub base: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for ChangesAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            base: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ChangesAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            base: wire.base,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Contract {
     pub command: Request,
     pub state: Response,
@@ -1288,6 +1507,87 @@ impl TryFrom<String> for DeliveredTag {
 }
 
 pub type Detail = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DiffAsk {
+    pub session: Id,
+    pub path: FileName,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub old: Option<FileName>,
+    pub base: CallFlag,
+    pub context: Count,
+    pub whitespace: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for DiffAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            path: FileName,
+            #[serde(default, deserialize_with = "present")]
+            old: Option<FileName>,
+            base: CallFlag,
+            context: Count,
+            whitespace: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "DiffAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "DiffAsk.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "DiffAsk.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        for value in wire.old.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "DiffAsk.old: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "DiffAsk.old: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+
+        if !(0..=9007199254740991).contains(&wire.context) {
+            return Err(serde::de::Error::custom(format!(
+                "DiffAsk.context: expected 0..=9007199254740991, got {:?}",
+                wire.context
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            path: wire.path,
+            old: wire.old,
+            base: wire.base,
+            context: wire.context,
+            whitespace: wire.whitespace,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Dismiss {
@@ -1797,6 +2097,50 @@ impl<'de> serde::Deserialize<'de> for FileAsk {
             path: wire.path,
             offset: wire.offset,
             revision: wire.revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileDiff {
+    pub text: FileText,
+    pub limited: CallFlag,
+    pub mark: Id,
+}
+impl<'de> serde::Deserialize<'de> for FileDiff {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            text: FileText,
+            limited: CallFlag,
+            mark: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.text.chars().count() > 524288 {
+            return Err(serde::de::Error::custom(format!(
+                "FileDiff.text: expected length <= 524288, got {:?}",
+                wire.text.chars().count()
+            )));
+        }
+
+        if wire.mark.len() > 128
+            || !wire.mark.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.mark.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FileDiff.mark: expected Id token up to 128, got {:?}",
+                wire.mark
+            )));
+        }
+        Ok(Self {
+            text: wire.text,
+            limited: wire.limited,
+            mark: wire.mark,
         })
     }
 }
@@ -4324,6 +4668,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub tree: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub changes: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Count>,
     pub title: Detail,
     pub created_ms: Count,
@@ -4368,6 +4714,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             files: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             tree: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            changes: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             commands: Option<Count>,
             title: Detail,
@@ -4554,6 +4902,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trashed_ms: wire.trashed_ms,
             files: wire.files,
             tree: wire.tree,
+            changes: wire.changes,
             commands: wire.commands,
             title: wire.title,
             created_ms: wire.created_ms,

@@ -2,7 +2,7 @@
 //! Every answer comes from the Machine and is kept nowhere.
 use super::machine::{Machines, Refusal};
 use crate::{
-    generated::{FileAsk, FilePart, Tree, TreeAsk},
+    generated::{Changes, ChangesAsk, DiffAsk, FileAsk, FileDiff, FilePart, Tree, TreeAsk},
     http::Caller,
     join::{Joined, manage::Offers},
 };
@@ -15,7 +15,11 @@ use axum::{
 };
 use machine_wire::CheckoutView;
 use serde::{Serialize, de::DeserializeOwned};
-use std::{collections::BTreeSet, sync::Arc};
+use std::{
+    collections::BTreeSet,
+    path::{Component, Path},
+    sync::Arc,
+};
 
 type Refused = (StatusCode, &'static str);
 
@@ -68,10 +72,56 @@ impl Ask for FileAsk {
     }
 }
 
+impl Ask for ChangesAsk {
+    type Shown = Changes;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        let base = self.base;
+        CheckoutView::Changes { root, base }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.changes
+    }
+    fn sound(changes: &Changes) -> bool {
+        (changes.entries.iter())
+            .flat_map(|entry| [Some(&entry.path), entry.old.as_ref()])
+            .flatten()
+            .all(|name| {
+                !name.contains(char::is_control)
+                    && (Path::new(name).components())
+                        .all(|part| matches!(part, Component::Normal(_)))
+            })
+    }
+}
+
+impl Ask for DiffAsk {
+    type Shown = FileDiff;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Diff {
+            root,
+            path: self.path,
+            old: self.old,
+            base: self.base,
+            context: self.context.min(100),
+            whitespace: self.whitespace,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.changes
+    }
+}
+
 pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
     Router::new()
         .route("/v1/tree", route::<TreeAsk>(&service, &machines))
         .route("/v1/file", route::<FileAsk>(&service, &machines))
+        .route("/v1/changes", route::<ChangesAsk>(&service, &machines))
+        .route("/v1/diff", route::<DiffAsk>(&service, &machines))
 }
 
 fn route<A: Ask>(service: &Joined, machines: &Arc<Machines>) -> axum::routing::MethodRouter {

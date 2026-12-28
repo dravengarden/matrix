@@ -322,6 +322,20 @@ pub enum CheckoutView {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         revision: Option<String>,
     },
+    /// Against the start of the session with `base`, else its last commit.
+    Changes {
+        root: String,
+        base: bool,
+    },
+    Diff {
+        root: String,
+        path: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        old: Option<String>,
+        base: bool,
+        context: u64,
+        whitespace: bool,
+    },
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

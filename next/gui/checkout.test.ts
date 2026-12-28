@@ -6,10 +6,10 @@ import type { Json } from "./wire.ts";
 
 const SESSION = "n-one";
 type Answer = (path: string, asked: Json) => Response | Promise<Response>;
-function reader(answer: Answer, tree = true) {
+function reader(answer: Answer, offered = true) {
   const checkout = new Checkout(
     new Service(async (path, init) => answer(path, JSON.parse(String(init.body)))),
-    () => ({ tree }),
+    () => ({ tree: offered, changes: offered }),
     (_, query) => Promise.resolve({ files: [query + ".rs"] }),
   );
   return async (what: string, query: Record<string, string> = {}, signal?: AbortSignal) =>
@@ -115,9 +115,9 @@ test("an older service is never asked", async () => {
   const read = reader(() => {
     throw new Error("asked");
   }, false);
-  for (const what of ["tree", "file", "file-raw", "search", "artifacts/tree", "artifacts/file"])
+  for (const what of ["tree", "file", "file-raw", "search", "artifacts/tree", "artifacts/file", "changes", "diff"])
     expect((await read(what, { path: "a", root: "" })).status).toBe(409);
-  for (const what of ["manifest", "changes", "checks", "repository", "specs"])
+  for (const what of ["manifest", "checks", "repository", "specs"])
     expect((await read(what)).status).toBe(200);
 });
 
@@ -136,4 +136,43 @@ test("two questions at a time, and a page that left asks no more", async () => {
   expect(open).toHaveLength(2);
   open[1]?.(Response.json({ entries: [], truncated: false }));
   await all[1];
+});
+
+test("changes since the last commit or the start, and the diff of one", async () => {
+  const start = "refs/matrix/session-bases/" + SESSION;
+  const asked: [string, Json][] = [];
+  const read = reader((path, ask) => {
+    asked.push([path, ask]);
+    if (path === "/v1/diff")
+      return Response.json({ text: "--- a/old\n+++ b/new.rs\n@@ -1 +1,2 @@\n-a\n+b\n+c\n", limited: false, mark: "m1" });
+    const entry = { path: "new.rs", old: "old.rs", status: "renamed", added: 2, removed: 1, mark: "m1" };
+    return Response.json({ entries: [entry], truncated: false, hidden: 1, base: true, revision: "v1" });
+  });
+  const [list, manifest] = await Promise.all([read("changes"), read("manifest")]);
+  expect(await list?.json()).toMatchObject({
+    changes: [{ path: "new.rs", oldPath: "old.rs", fingerprint: "m1", additions: 2, staged: false }],
+    comparisons: [{ reference: start }],
+    defaultComparison: start,
+    hiddenCount: 1,
+  });
+  expect(await manifest?.json()).toMatchObject({ changeCount: 1, revision: "v1" });
+  // One answer served both.
+  expect(asked).toEqual([["/v1/changes", { session: SESSION, base: false }]]);
+  expect(await (await read("changes", { comparison: start })).json()).toMatchObject({ comparison: start });
+  expect(asked[1]?.[1]).toEqual({ session: SESSION, base: true });
+  const query = { path: "new.rs", comparison: start, context: "5", showWhitespace: "false" };
+  expect(await (await read("diff", query)).json()).toMatchObject({
+    added: 2,
+    removed: 1,
+    changeFingerprint: "m1",
+    truncated: false,
+  });
+  expect(asked[2]?.[1]).toEqual({
+    session: SESSION, path: "new.rs", old: "old.rs", base: true, context: 5, whitespace: false,
+  });
+  for (const comparison of ["refs/heads/main", "refs/matrix/session-bases/n-two", "committed:" + start]) {
+    expect((await read("changes", { comparison })).status).toBe(404);
+    expect((await read("diff", { path: "new.rs", comparison })).status).toBe(404);
+  }
+  expect(asked).toHaveLength(3);
 });

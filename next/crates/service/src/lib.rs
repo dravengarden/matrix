@@ -314,6 +314,7 @@ impl Response {
                             trashed_ms: None,
                             files: None,
                             tree: None,
+                            changes: None,
                             commands: None,
                             title: String::new(),
                             created_ms: 0,

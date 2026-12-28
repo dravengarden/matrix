@@ -1,3 +1,4 @@
+import { formatSessionBaseReference } from "../../review/reviewCompareModel";
 import { FolderOpenOutlined } from "@mui/icons-material";
 import { Box, Button, Stack, Typography } from "@mui/material";
 import type { PullSummary } from "../../extensions/api";
@@ -228,7 +229,7 @@ export function ReviewDocumentPane(props: ReviewDocumentPaneProps): React.JSX.El
                 ? `Commit · ${commitTarget.commit.oid.slice(0, 8)}`
                 : target.kind === "diff" &&
                   (target.comparison
-                    ? `Compared with ${target.comparison.replace(/^refs\/(heads|remotes)\//, "")}`
+                    ? `Compared with ${formatSessionBaseReference(target.comparison).replace(/^refs\/(heads|remotes)\//, "")}`
                     : target.scope === "staged"
                       ? "Staged"
                       : target.scope === "unstaged"

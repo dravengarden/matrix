@@ -102,6 +102,13 @@ model Tree { entries: TreeEntries; truncated: CallFlag; }
 model FileAsk { session: Id; path: FileName; offset?: Count; revision?: Detail; }
 alias FileText = Text<524288>;
 model FilePart { size: Count; revision: Detail; text: FileText; media?: Detail; binary?: CallFlag; limited?: CallFlag; next?: Count; }
+model ChangesAsk { session: Id; base: CallFlag; }
+enum ChangeStatus { modified, added, deleted, renamed, untracked, conflicted }
+model Change { path: FileName; old?: FileName; status: ChangeStatus; added?: Count; removed?: Count; mark: Id; }
+alias ChangeEntries = List<Change, 500>;
+model Changes { entries: ChangeEntries; truncated: CallFlag; hidden: Count; base: CallFlag; revision: Id; }
+model DiffAsk { session: Id; path: FileName; old?: FileName; base: CallFlag; context: Count; whitespace: CallFlag; }
+model FileDiff { text: FileText; limited: CallFlag; mark: Id; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
@@ -130,7 +137,7 @@ model SteerTarget { prompt: Id; }
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; commands?: Count; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; changes?: CallFlag; commands?: Count; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

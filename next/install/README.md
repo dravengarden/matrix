@@ -282,10 +282,11 @@ effective environment in a disposable worker before increasing capacity.
 `NEXT_FILES` names the file search program, an absolute path to
 `matrix-next-files` in the pinned Machine unit closure. The resident starts it
 with a private socket at its next start. It finds file names in a session's
-checkout. The same program lists directories and reads files of a checkout for
-the `file_view` list. Name this Machine in `file_search` and `file_view` of the
-service only after that. An earlier program refuses what it does not know. Pin a Machine built with the file socket
-first: an older one refuses to start with it. Without the variable the resident
+checkout. The same program lists directories, reads files and shows changes of a
+checkout for the `file_view` and `change_view` lists. Changes need `git` in the
+path of the Machine. Name this Machine in `file_search`, `file_view` and
+`change_view` of the service only after that. An earlier program refuses what
+it does not know. Pin a Machine built with the file socket first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
 
 For first enrollment only, provision `config/enroll.once` (0600). The launcher

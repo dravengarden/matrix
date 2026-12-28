@@ -140,6 +140,15 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
         );
     }
 
+    // Changes have an offer of their own.
+    let changes = json!({"session":"n-a","base":true});
+    let diff = json!({"session":"n-a","path":"new.rs","old":"old.rs","base":true,"context":3,"whitespace":false});
+    for (path, question) in [("/v1/changes", &changes), ("/v1/diff", &diff)] {
+        let text = question.to_string();
+        let (status, _) = host.request(path, Some(&text), &person()).await?;
+        assert_eq!(status, 409, "not offered");
+    }
+
     // The answer is a value for the page, also when somebody opens it.
     let mut stream = TcpStream::connect(host.addr).await?;
     let text = next.to_string();
@@ -174,5 +183,66 @@ async fn a_checkout_is_shown_to_its_person_only() -> Result<()> {
             );
         }
     }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn changes_are_shown_when_offered() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["change_view"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+    let summary = json!({"tag":"history","session":"n-a"});
+    let shown = api(&host, &summary).await?;
+    assert_eq!(shown["summary"]["changes"], true);
+    assert!(shown["summary"]["tree"].is_null());
+
+    let question = json!({"session":"n-a","base":true});
+    let ask = ("/v1/changes", &question);
+    let asked = json!({"type":"changes","root":"/worktrees/n-a","base":true});
+    let entry = json!({"path":"new.rs","old":"old.rs","status":"renamed","added":1,"removed":0,"mark":"a1"});
+    let list = json!({"entries":[entry],"truncated":false,"hidden":2,"base":true,"revision":"f0"});
+    let answer = (true, list.clone());
+    let (status, body) = exchange(&host, &mut ws, ask, asked.clone(), answer).await?;
+    assert_eq!(
+        (status, serde_json::from_str::<Value>(&body)?),
+        (200, list.clone())
+    );
+    for (field, name) in [
+        ("path", "../x"),
+        ("path", "/etc/x"),
+        ("old", "a/../../x"),
+        ("old", "a\nb"),
+    ] {
+        let mut wrong = list.clone();
+        wrong["entries"][0][field] = json!(name);
+        let (status, _) = exchange(&host, &mut ws, ask, asked.clone(), (true, wrong)).await?;
+        assert_eq!(status, 502, "{name}");
+    }
+    let (status, _) = exchange(
+        &host,
+        &mut ws,
+        ask,
+        asked,
+        (false, json!("no repository here")),
+    )
+    .await?;
+    assert_eq!(status, 404);
+
+    let question = json!({"session":"n-a","path":"new.rs","old":"old.rs","base":false,"context":900,"whitespace":false});
+    let asked = json!({"type":"diff","root":"/worktrees/n-a","path":"new.rs","old":"old.rs","base":false,"context":100,"whitespace":false});
+    let diff = json!({"text":"+new\n","limited":false,"mark":"a1"});
+    let ask = ("/v1/diff", &question);
+    let (status, body) = exchange(&host, &mut ws, ask, asked, (true, diff.clone())).await?;
+    assert_eq!((status, serde_json::from_str::<Value>(&body)?), (200, diff));
     Ok(())
 }

@@ -10,9 +10,9 @@ export const SERVICE_LATER = "Not available in the new Matrix yet";
 
 type SessionOffers = Pick<
   SessionMeta,
-  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_tree" | "next_commands"
+  "next_options" | "next_mode" | "next_uploads" | "next_steer_prompt" | "next_queue" | "next_files" | "next_tree" | "next_changes" | "next_commands"
 >;
-type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "workTabs" | "commands";
+type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "workTabs" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type PageOffer = "rename" | "trash";
 type Offer = RowOffer | PageOffer;
@@ -66,10 +66,10 @@ export const SERVICE_RULES = {
   "session.signIn": session,
   "session.providerUpdate": session,
   "session.subagents": session,
-  // Beside the conversation: files work, the other kinds of tab are held.
+  // Beside the conversation: files and changes, the other kinds of tab are held.
   "session.workTabs": { scope: "session", offer: "workTabs" },
   "session.files": { scope: "session", offer: "tree" },
-  "session.changes": session,
+  "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
   "session.review": session,
   "session.extensions": session,
@@ -139,7 +139,8 @@ const offered: Record<RowOffer, (row: SessionOffers) => boolean> = {
   queue: (row) => row.next_queue !== undefined,
   files: (row) => row.next_files === true,
   tree: (row) => row.next_tree === true,
-  workTabs: (row) => row.next_tree === true,
+  changes: (row) => row.next_changes === true,
+  workTabs: (row) => row.next_tree === true || row.next_changes === true,
   commands: (row) => Array.isArray(row.next_commands),
 };
 

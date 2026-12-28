@@ -15,6 +15,8 @@ pub(crate) struct Offers {
     pub files: BTreeSet<String>,
     /// Machines which can show directories and files.
     pub tree: BTreeSet<String>,
+    /// Machines which can show what a checkout changed.
+    pub changes: BTreeSet<String>,
 }
 
 pub(crate) struct Place {

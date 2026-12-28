@@ -154,6 +154,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("tree") {
             row.tree = None;
         }
+        if !reads("changes") {
+            row.changes = None;
+        }
         if !reads("commands") {
             row.commands = None;
         }

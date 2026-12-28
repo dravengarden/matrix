@@ -77,6 +77,7 @@ function summary(id: string): Json {
     last: 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
@@ -249,6 +250,17 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return machine === "silent"
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
+  }
+  if (path === "/v1/changes" || path === "/v1/diff") {
+    looks.push([path, asked["base"] === true ? "base" : "head"]);
+    if (machine === "away") return json({ reason: "The Machine is away" }, 503);
+    const text = "diff --git a/src/main.rs b/src/main.rs\nindex 1111111..2222222 100644\n--- a/src/main.rs\n+++ b/src/main.rs\n@@ -1,2 +1,2 @@ fn main()\n fn main() {\n-    let answer = 41;\n+    let answer = 42;\n";
+    if (path === "/v1/diff") return json({ text, limited: false, mark: "m-1" });
+    const entries = [
+      { path: "fresh.txt", status: "untracked", mark: "m-2" },
+      { path: "src/main.rs", status: "modified", added: 1, removed: 1, mark: "m-1" },
+    ];
+    return json({ entries, truncated: false, hidden: 1, base: true, revision: "v-1" });
   }
   if (path === "/v1/tree" || path === "/v1/file") {
     const name = String(asked["path"]);
@@ -538,6 +550,37 @@ const cases: Readonly<
     machine = "away";
     await entry("LICENSE");
     await shown(phone ? "Couldn’t load this file" : "The Machine is away").waitFor();
+    if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
+    await fresh(page, phone, "still here");
+    await said(page, phone, "still here");
+  },
+  // What the session changed, against its start and its last commit.
+  async changes(context, url, phone) {
+    let page = await opened(context, url, phone, ["tree"]);
+    const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
+    const kind = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    const row = (name: string) => page.locator("[role=option],[role^=menuitem]").filter({ hasText: name }).filter({ visible: true }).first();
+    await door().click();
+    assert.equal(await (phone ? kind("Git changes") : row("Code")).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["tree", "changes"]);
+    // The phone opens where it was left.
+    if (!phone) await until("offered", async () => (await door().getAttribute("aria-disabled")) !== "true");
+    if (phone) await kind("Git changes").click();
+    else {
+      await door().click();
+      await row("Code").click();
+      await kind("Show the Navigator").click();
+    }
+    const shown = (text: string | RegExp) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    await shown(/1 hidden file changed/).waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `changes-${phone ? "phone" : "desktop"}.png`) });
+    assert.equal(looks.filter(([path]) => path === "/v1/changes").at(-1)?.[1], "base");
+    await shown("main.rs").click();
+    await shown("let answer = 42;").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `diff-${phone ? "phone" : "desktop"}.png`) });
+    if (!phone) assert.equal(await kind(/^Explain/).getAttribute("aria-disabled"), "true");
+    machine = "away";
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
     await fresh(page, phone, "still here");
     await said(page, phone, "still here");

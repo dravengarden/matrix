@@ -1,6 +1,8 @@
 //! Shows one session checkout: finds file names, lists a directory and reads a
-//! file. The Machine starts it with a private socket and its own directories.
+//! file or a change. The Machine starts it with a private socket and its own directories.
 //! It changes nothing.
+mod changes;
+mod git;
 mod place;
 mod search;
 mod view;
@@ -41,6 +43,18 @@ enum Request {
         path: String,
         offset: usize,
         revision: Option<String>,
+    },
+    Changes {
+        root: PathBuf,
+        base: bool,
+    },
+    Diff {
+        root: PathBuf,
+        path: String,
+        old: Option<String>,
+        base: bool,
+        context: u32,
+        whitespace: bool,
     },
 }
 
@@ -101,8 +115,11 @@ fn converse(mut stream: &UnixStream, roots: &[PathBuf], busy: bool) -> Result<()
 
 fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
     let request = serde_json::from_str(line).context("not a file search")?;
-    let (Request::Search { root, .. } | Request::Tree { root, .. } | Request::File { root, .. }) =
-        &request;
+    let (Request::Search { root, .. }
+    | Request::Tree { root, .. }
+    | Request::File { root, .. }
+    | Request::Changes { root, .. }
+    | Request::Diff { root, .. }) = &request;
     checkout(root, roots)?;
     Ok(match &request {
         Request::Search { query, limit, .. } => {
@@ -115,6 +132,24 @@ fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
             revision,
             ..
         } => view::file(root, path, *offset, revision.as_deref())?,
+        Request::Changes { base, .. } => changes::changes(root, roots, *base)?,
+        Request::Diff {
+            path,
+            old,
+            base,
+            context,
+            whitespace,
+            ..
+        } => {
+            let wanted = changes::Wanted {
+                path,
+                old: old.as_deref(),
+                base: *base,
+                context: *context,
+                whitespace: *whitespace,
+            };
+            changes::diff(root, roots, &wanted)?
+        }
     })
 }
 

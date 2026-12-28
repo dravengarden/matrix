@@ -59,7 +59,7 @@ export function reviewCompareScenarios(
   const label = (reference: string): string | undefined =>
     comparisons.find((item) => item.reference === reference)?.label;
   const base = defaultComparison ? label(defaultComparison) : undefined;
-  if (defaultComparison && base) {
+  if (defaultComparison && base && defaultComparison !== sessionBase?.reference) {
     scenarios.push({
       key: "merge",
       title: "Ready to merge",

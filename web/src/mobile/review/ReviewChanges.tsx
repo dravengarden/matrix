@@ -25,6 +25,7 @@ import {
 import {
   type GitReviewEntry,
   groupGitChanges,
+  hiddenChanges,
   limitGitSections,
   reviewQueue,
 } from "../../review/gitReviewModel";
@@ -46,6 +47,18 @@ import {
 import { GitTreeRows } from "./ReviewChangeRows";
 const REVIEW_WINDOW_SIZE = 80;
 const NO_CHANGES: CodeChanges["changes"] = [];
+
+/** What the list leaves out. */
+function ListLimits({ result }: { result: CodeChanges | undefined }): React.JSX.Element | null {
+  const hidden = result ? hiddenChanges(result).slice(3) : "";
+  if (!result?.truncated && !hidden) return null;
+  return (
+    <Alert severity="info" sx={{ mx: 1.5, mb: 1, py: 0 }}>
+      {result?.truncated ? `Showing the first ${result.changes.length.toLocaleString("en")} changes. ` : ""}
+      {hidden}
+    </Alert>
+  );
+}
 
 export function ReviewChanges({
   sessionId,
@@ -106,7 +119,6 @@ export function ReviewChanges({
       : undefined;
   const changes = result?.changes ?? NO_CHANGES;
   const head = result?.head;
-  const truncated = result?.truncated ?? false;
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(() => new Set());
@@ -359,11 +371,7 @@ export function ReviewChanges({
           />
         </Stack>
       )}
-      {truncated && (
-        <Alert severity="info" sx={{ mx: 1.5, mb: 1, py: 0 }}>
-          Showing the first 1,000 changes
-        </Alert>
-      )}
+      <ListLimits result={result} />
       <Box
         ref={scrollRoot}
         data-mobile-overflow-layer="true"

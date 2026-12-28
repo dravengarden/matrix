@@ -2,11 +2,17 @@
 // Nothing here writes, and nothing is a page of this origin: a picture becomes
 // a value in memory, everything else is text.
 import {
+  decodeChanges,
+  decodeChangesAsk,
+  decodeDiffAsk,
   decodeFileAsk,
+  decodeFileDiff,
   decodeFilePart,
   decodeTree,
   decodeTreeAsk,
   Refusal,
+  type T_Changes,
+  type T_FileDiff,
   type T_FilePart,
   type T_Tree,
 } from "../crates/service/contract.generated.ts";
@@ -15,8 +21,12 @@ import type { Found, Read, Service } from "./service.ts";
 /** What the service offers for one session. */
 export interface Offered {
   readonly tree: boolean;
+  readonly changes: boolean;
 }
 const PARALLEL = 2;
+/** The list and the count beside it are asked for together. */
+const SAME_MS = 1500;
+const BASE = "refs/matrix/session-bases/";
 const ARTIFACT_BYTES = 512 * 1024;
 /** The present views ask for these too. The new service has none of them. */
 const EMPTY: Readonly<Record<string, object>> = {
@@ -52,6 +62,11 @@ export interface Question {
   readonly query: URLSearchParams;
   readonly signal: AbortSignal;
 }
+interface List {
+  readonly key: string;
+  readonly at: number;
+  readonly value: Promise<T_Changes>;
+}
 interface Picture {
   readonly key: string;
   readonly revision: string;
@@ -61,7 +76,7 @@ interface Picture {
 /** The addresses above, for a new session. Every other one stays refused. */
 export function checkoutRead(path: string): { session: string; what: string } | undefined {
   const found =
-    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|checks|repository)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
+    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
       path,
     );
   const session = found?.[1] ?? found?.[3];
@@ -77,6 +92,8 @@ export class Checkout {
   readonly #waiting: (() => void)[] = [];
   /** The last picture. A view asks for it again every few seconds. */
   #picture: Picture | undefined;
+  /** The last lists, also for the old name of a renamed file. */
+  #lists: List[] = [];
   constructor(
     service: Service,
     offered: (session: string) => Offered,
@@ -92,16 +109,11 @@ export class Checkout {
     const empty = EMPTY[what];
     if (empty !== undefined) return Response.json(empty);
     try {
-      if (what === "manifest") return this.#manifest();
-      if (what === "changes")
-        return Response.json({
-          apiVersion: 1,
-          revision: "",
-          changes: [],
-          truncated: false,
-          comparisons: [],
-          fetchAvailable: false,
-        });
+      if (what === "manifest") return await this.#manifest(question);
+      if (what === "changes" || what === "diff") {
+        if (!this.#offered(session).changes) return refuse(409, "Changes are not available here");
+        return await (what === "diff" ? this.#diff(question) : this.#changes(question));
+      }
       if (!this.#offered(session).tree) return refuse(409, "Files are not available here");
       if (what === "search") return await this.#search(question);
       if (what.endsWith("tree")) return await this.#tree(question);
@@ -113,13 +125,19 @@ export class Checkout {
     }
   }
 
-  #manifest(): Response {
+  async #manifest({ session }: Question): Promise<Response> {
+    // Of the comparison the page shows, or of the last commit at first.
+    let list: T_Changes | undefined;
+    if (this.#offered(session).changes) {
+      const shown = this.#lists.findLast((one) => one.key.endsWith(" " + session));
+      list = await this.#list(session, shown?.key.startsWith("base") === true).catch(() => undefined);
+    }
     return Response.json({
       apiVersion: 1,
       provider: "worktree",
-      revision: "files",
+      revision: list?.revision ?? "files",
       project: "",
-      changeCount: 0,
+      changeCount: list?.entries.length ?? 0,
       bufferMode: "unavailable",
       language: {
         provider: "",
@@ -131,6 +149,85 @@ export class Checkout {
         navigation: false,
         outline: false,
       },
+    });
+  }
+
+  #list(session: string, base: boolean): Promise<T_Changes> {
+    const key = (base ? "base " : "head ") + session;
+    const known = this.#lists.find((one) => one.key === key);
+    if (known !== undefined && Date.now() - known.at < SAME_MS) return known.value;
+    const ask = decodeChangesAsk({ session, base });
+    if (ask instanceof Refusal) return Promise.reject(new Refused(404, "Not available"));
+    // Several views wait for it, so no single one of them can end it.
+    const signal = new AbortController().signal;
+    const value = this.#ask<T_Changes>("/v1/changes", ask, decodeChanges, signal);
+    const list: List = { key, at: Date.now(), value };
+    this.#lists = [...this.#lists.filter((one) => one.key !== key), list].slice(-4);
+    value.catch(() => {
+      this.#lists = this.#lists.filter((one) => one !== list);
+    });
+    return value;
+  }
+
+  async #changes({ session, query }: Question): Promise<Response> {
+    const comparison = query.get("comparison");
+    const start = BASE + session;
+    if (comparison !== null && comparison !== start) return refuse(404, "Unknown comparison");
+    const list = await this.#list(session, comparison !== null);
+    if (comparison !== null && !list.base) return refuse(404, "Unknown comparison");
+    return Response.json({
+      apiVersion: 1,
+      revision: list.revision,
+      changes: list.entries.map(({ path, old, status, added, removed, mark }) => ({
+        path,
+        ...(old === undefined ? {} : { oldPath: old }),
+        status,
+        staged: false,
+        unstaged: false,
+        fingerprint: mark,
+        ...(added === undefined ? {} : { additions: added }),
+        ...(removed === undefined ? {} : { deletions: removed }),
+      })),
+      truncated: list.truncated,
+      hiddenCount: list.hidden,
+      ...(comparison === null ? {} : { comparison }),
+      ...(list.base
+        ? { defaultComparison: start, comparisons: [{ reference: start, label: "Start of this session" }] }
+        : { comparisons: [] }),
+      fetchAvailable: false,
+    });
+  }
+
+  async #diff({ session, query, signal }: Question): Promise<Response> {
+    const path = query.get("path") ?? "";
+    const comparison = query.get("comparison");
+    const base = comparison !== null;
+    if (base && comparison !== BASE + session) return refuse(404, "Unknown comparison");
+    const key = (base ? "base " : "head ") + session;
+    const list = await this.#lists.find((one) => one.key === key)?.value.catch(() => undefined);
+    const old = list?.entries.find((entry) => entry.path === path)?.old;
+    const ask = decodeDiffAsk({
+      session,
+      path,
+      ...(old === undefined ? {} : { old }),
+      base,
+      context: Number(query.get("context") ?? "3"),
+      whitespace: query.get("showWhitespace") !== "false",
+    });
+    if (ask instanceof Refusal) return refuse(404, "This change cannot be shown");
+    const diff = await this.#ask<T_FileDiff>("/v1/diff", ask, decodeFileDiff, signal);
+    // Lines before the first hunk are its header.
+    const lines = diff.text.slice(Math.max(0, diff.text.indexOf("\n@@"))).split("\n");
+    return Response.json({
+      apiVersion: 1,
+      path,
+      revision: diff.mark,
+      changeFingerprint: diff.mark,
+      text: diff.text,
+      added: lines.filter((line) => line.startsWith("+")).length,
+      removed: lines.filter((line) => line.startsWith("-")).length,
+      truncated: diff.limited,
+      limited: diff.limited,
     });
   }
 

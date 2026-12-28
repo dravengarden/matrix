@@ -1,3 +1,6 @@
+import { serviceMark } from "../../service/serviceFunctions";
+import { ServiceGate } from "../../service/ServiceGate";
+import { useSessionMeta } from "../../service/sessionOffers";
 import { ReviewFocusFrame } from "./v4/ReviewFocusFrame";
 import { KeyClaim } from "../../ui";
 import { imeOwnsKey, isBrowserChord, isBareKey } from "../commands/desktopKeyOwnership";
@@ -41,8 +44,11 @@ export const REVIEW_FILTER_FOCUS_EVENT = "cowboy:review-filter-focus";
  * from the shared list grammar; `L`/`H`/`[`/`]`/`/` are its own commands.
  */
 /** The Navigator's tabs; each names its leader key (focus stays on rows). */
-function NavigatorTabs({ tab, onTab }: { tab: ReviewNavigatorTab; onTab: (tab: ReviewNavigatorTab) => void }): React.JSX.Element {
+function NavigatorTabs({ session, tab, onTab }: { session: string; tab: ReviewNavigatorTab; onTab: (tab: ReviewNavigatorTab) => void }): React.JSX.Element {
   const leader = useDesktopLeaderOptional();
+  const row = useSessionMeta(session);
+  const held = (value: ReviewNavigatorTab) =>
+    value === "changes" ? {} : serviceMark(value === "files" ? "session.files" : "session.review", session, row);
   const showLeader = leader?.armed === true && (leader.layer === "root" || leader.layer === "group:v");
   return (
     <Tabs
@@ -68,6 +74,7 @@ function NavigatorTabs({ tab, onTab }: { tab: ReviewNavigatorTab; onTab: (tab: R
           tabIndex={-1}
           aria-label={`${fullLabel} (Space ${leaderKey})`}
           data-review-navigator-tab={value}
+          {...held(value)}
           data-review-navigator-armed={showLeader ? "true" : undefined}
           disableRipple
           label={
@@ -181,8 +188,8 @@ export function DesktopReviewNavigator({
       sx={{ display: "flex", flexDirection: "column", minHeight: 0, height: "100%", overflow: "hidden", outline: "none" }}
     >
       <ReviewFocusFrame region={REVIEW_NAVIGATOR_REGION}>
-      <ReviewContextMenu context={context} openRequest={contextRequest} onChoose={onReviewContext} />
-      <NavigatorTabs tab={tab} onTab={onTab} />
+      <ServiceGate fn="session.review" session={sessionId}><ReviewContextMenu context={context} openRequest={contextRequest} onChoose={onReviewContext} /></ServiceGate>
+      <NavigatorTabs session={sessionId} tab={tab} onTab={onTab} />
       {(tab === "changes" || tab === "files") && <KeyClaim keys={["Esc"]} active={filterFocused}><InputBase
         inputRef={field}
         onFocus={() => setFilterFocused(true)}
