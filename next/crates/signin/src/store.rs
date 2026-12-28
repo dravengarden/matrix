@@ -244,3 +244,34 @@ impl Dir {
         File::open(&self.0)?.sync_all()
     }
 }
+
+impl Persons {
+    pub fn exclusive(&self) -> io::Result<File> {
+        let dir = File::open(&self.0.0)?;
+        dir.lock()?;
+        Ok(dir)
+    }
+
+    // Keep the requesting session until all other removals are durable.
+    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<()> {
+        for entry in fs::read_dir(&self.0.0)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            if name == keep || name.as_encoded_bytes().starts_with(b".") {
+                continue;
+            }
+            let text = match fs::read_to_string(entry.path()) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            let person: Person = serde_json::from_str(&text)?;
+            if person.issuer == issuer && person.subject == subject {
+                match fs::remove_file(entry.path()) {
+                    Err(e) if e.kind() == ErrorKind::NotFound => {}
+                    result => result?,
+                }
+            }
+        }
+        self.0.sync()
+    }
+}

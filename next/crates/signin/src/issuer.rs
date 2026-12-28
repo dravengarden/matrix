@@ -177,7 +177,7 @@ impl Issuer {
         code: String,
         started: Started,
         clock: impl Fn() -> u64,
-    ) -> Result<String, Refusal> {
+    ) -> Result<(String, u64), Refusal> {
         let now = || i64::try_from(clock()).map_err(|_| Refusal::Unavailable("clock"));
         let fields = vec![
             ("client_id", self.client_id.clone()),
@@ -221,7 +221,8 @@ impl Issuer {
         if claims.sub != self.owner {
             return Err(Refusal::SignIn("not the owner"));
         }
-        Ok(claims.sub)
+        let approved = u64::try_from(claims.auth_time).map_err(|_| Refusal::SignIn("ID token"))?;
+        Ok((claims.sub, approved))
     }
 
     async fn post<T: DeserializeOwned>(

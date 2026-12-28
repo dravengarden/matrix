@@ -366,6 +366,9 @@ fn choices(
     if super::skills::enabled(cfg) {
         list["settings_integration"] = json!(true);
     }
+    if cfg.settings_sign_out_all {
+        list["settings_sign_out_all"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }

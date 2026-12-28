@@ -334,6 +334,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         .end('<meta http-equiv=refresh content="0;url=/?sign-in=cancelled">');
     return;
   }
+  if (path === "/auth/sign-out-all" && offers.has("endAll")) {
+    signedIn = false;
+    reply.writeHead(204).end();
+    return;
+  }
   if (path === "/auth/sign-out") {
     signedIn = false;
     reply.writeHead(204).end();
@@ -365,6 +370,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -576,6 +582,18 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async endAll(context, url, phone) {
+    const page = await opened(context, url, phone, ["endAll"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    if (!phone) await page.getByText(/^Sign out$/).filter({ visible: true }).first().click();
+    await page.getByText(/^Sign out all Matrix sessions/).filter({ visible: true }).first().click();
+    if (!phone) await page.getByRole("button", { name: "Sign out everywhere" }).click();
+    await until("all sessions", () => requests.includes("/auth/sign-out-all"));
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).first().waitFor();
+    assert.equal(requests.filter(path => path.startsWith("/auth/sign-out")).length, 1);
+  },
   async settings(context, url, phone) {
     const page = await opened(context, url, phone, ["settings"]);
     const visit = async (tab: string) => {

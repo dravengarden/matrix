@@ -89,6 +89,18 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let hosts = auth.clone();
+    let mut browser_end = Router::new();
+    if cfg.settings_sign_out_all && !db.needs_review() {
+        let journal = db.clone();
+        browser_end = auth.all_browsers(move || {
+            journal.write_with(|tx| {
+                if tx.table_exists(None, "push_devices")? {
+                    tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
+                }
+                Ok(())
+            }).is_ok()
+        });
+    }
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
@@ -126,6 +138,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let router = access::protect(auth, api)
+        .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(
