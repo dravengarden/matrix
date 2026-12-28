@@ -7,12 +7,3 @@ export function heldAction(path: readonly EventTarget[]): boolean {
     'button[aria-label="New Browser"],button[aria-label^="Open browser for "],input[type="file"][aria-label="Automation folder"]',
   ));
 }
-
-export function confirmLeave(title:string, text:string, signal:AbortSignal, ask:(message:string)=>boolean): boolean {
-  if (signal.aborted) return false;
-  try {
-    return ask(title + "\n\n" + text) && !signal.aborted;
-  } catch {
-    return false;
-  }
-}
