@@ -9,7 +9,7 @@ import type { Saved } from "./shelf.ts";
 interface Placement extends Choice {
   readonly provider: string;
 }
-const providers = ["codex", "antigravity", "codex-deepseek", "deepseek-harness"];
+const providers = ["codex", "antigravity", "grok", "codex-deepseek", "deepseek-harness"];
 export const supported = (provider: string): boolean => providers.includes(provider);
 export function placements(raw: unknown): Placement[] {
   return providers.flatMap((provider) =>

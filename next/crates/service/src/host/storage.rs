@@ -96,7 +96,7 @@ impl Account {
                 && !self.provider_account_id.is_default()
                 && matches!(
                     self.provider.as_str(),
-                    "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity"
+                    "codex-deepseek" | "deepseek-harness" | "grok" | "codex" | "antigravity"
                 )
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
@@ -280,6 +280,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if cfg.access_modes && a.provider == "grok" {
+                row["access_modes"] = crate::join::modes::device_offer();
+            }
             if cfg.access_modes && matches!(a.provider.as_str(), "codex" | "codex-deepseek") {
                 row["access_modes"] = crate::join::modes::offer();
             }
@@ -615,6 +618,8 @@ fn prepare(
     let pin = catalog.pin(&a.provider)?;
     let kind = if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
         join::ProviderKind::DeepSeek
+    } else if matches!(a.provider.as_str(), "grok") {
+        join::ProviderKind::Grok
     } else if a.provider == "codex" {
         join::ProviderKind::Codex
     } else {

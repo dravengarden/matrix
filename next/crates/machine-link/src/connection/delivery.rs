@@ -531,10 +531,26 @@ impl<L: Ledger> Link<L> {
                     && !account_id.is_default()
                     && *generation > 0
             }
+            BeginLogin {
+                provider,
+                account_id,
+                auth_method,
+                ..
+            } => {
+                provider == "grok"
+                    && auth_method.as_deref() == Some("xai-account")
+                    && !account_id.is_default()
+            }
+            FinalizeProviderAuthCandidate {
+                provider_id,
+                account_id,
+                auth_method,
+                ..
+            } => provider_id == "grok" && auth_method == "xai-account" && !account_id.is_default(),
             ApplyProviderAuth { envelope, .. } => {
                 matches!(
                     envelope.provider_id.as_str(),
-                    "codex-deepseek" | "deepseek-harness"
+                    "codex-deepseek" | "deepseek-harness" | "grok"
                 ) && !envelope.account_id.is_default()
                     && envelope.auth_generation > 0
                     && envelope.action == machine_wire::ProviderAuthAction::Apply

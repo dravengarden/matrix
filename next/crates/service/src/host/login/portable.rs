@@ -108,9 +108,16 @@ impl Login {
         &self,
         row: &Row,
         live: &mut Live,
-        _send: &SendFrame,
+        send: &SendFrame,
     ) -> Result<()> {
-        self.pending(row, live)?;
+        let (begin, _) = self.pending(row, live)?;
+        if self.binding.method == "xai-account" {
+            if send(begin) {
+                live.device = Some(row.id.clone());
+                self.records.mark(row, "sent")?;
+            }
+            return Ok(());
+        }
         live.challenge = Some((
             row.id.clone(),
             "https://platform.deepseek.com/api_keys".into(),
@@ -220,6 +227,138 @@ impl Login {
             )
             .map_err(|_| anyhow::anyhow!("admission unavailable"))?;
         self.generation.store(row.generation, Ordering::Release);
+        Ok(())
+    }
+}
+
+impl Login {
+    // The device challenge, candidate and cleanup must all belong to this
+    // connection. Neither a candidate nor its encrypted contents enter SQLite.
+    pub(super) fn device_event(
+        &self,
+        row: &Row,
+        live: &mut Live,
+        event: &Event,
+        raw: &str,
+        send: &SendFrame,
+    ) -> Result<()> {
+        ensure!(row.binding == self.binding, "changed binding");
+        let active = live.device.as_ref() == Some(&row.id);
+        match event {
+            Event::CommandResult {
+                request_id,
+                accepted,
+                ..
+            } if live.cancel.as_ref() == Some(&(request_id.clone(), row.id.clone())) => {
+                live.cancel = None;
+                if *accepted {
+                    live.device = None;
+                    self.records.mark(row, "cancelled")?;
+                }
+            }
+            Event::CommandResult {
+                request_id,
+                accepted,
+                ..
+            } if live
+                .finalizing
+                .as_ref()
+                .is_some_and(|(id, _)| id == request_id) =>
+            {
+                let (_, sealed) = live.finalizing.take().context("missing candidate")?;
+                if !accepted {
+                    return self.fail(row, live, None);
+                }
+                self.apply_envelope(live, sealed, send)?;
+            }
+            Event::CommandResult {
+                request_id,
+                accepted: false,
+                ..
+            } if live.applying.as_ref() == Some(request_id)
+                || (active && request_id == &row.id) =>
+            {
+                self.fail(row, live, None)?;
+            }
+            Event::LoginState {
+                request_id,
+                provider,
+                state: AuthState::Error | AuthState::Expired,
+                ..
+            } if active && request_id == &row.id && provider == &self.binding.provider => {
+                self.fail(row, live, None)?;
+            }
+            Event::LoginChallenge {
+                request_id,
+                provider,
+                verification_url,
+                user_code: Some(code),
+                input_required: false,
+                secret_input: false,
+                expires_at_ms,
+                ..
+            } if active
+                && request_id == &row.id
+                && provider == &self.binding.provider
+                && live.cancel.is_none()
+                && (1..=64).contains(&code.len())
+                && code.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-') =>
+            {
+                let base = "https://accounts.x.ai/oauth2/device";
+                ensure!(
+                    verification_url == base
+                        || verification_url == &format!("{base}?user_code={code}"),
+                    "unexpected device address"
+                );
+                live.challenge = Some((
+                    row.id.clone(),
+                    base.into(),
+                    Some(code.clone()),
+                    (*expires_at_ms).max(0) as u64,
+                ));
+            }
+            Event::ServiceAuthCandidate {
+                request_id,
+                provider_id,
+                account_id,
+                bundle,
+                ..
+            } if active
+                && request_id == &row.id
+                && provider_id == &self.binding.provider
+                && account_id == &self.binding.account_id
+                && live.cancel.is_none() =>
+            {
+                let shown = view(row, live, now());
+                ensure!(
+                    shown.user_code.is_some()
+                        && bundle.len() == 1
+                        && bundle.contains_key("auth_json"),
+                    "invalid device reply"
+                );
+                let MachineFrame::Event { event } =
+                    machine_wire::decode(raw).map_err(|_| anyhow::anyhow!("invalid candidate"))?
+                else {
+                    anyhow::bail!("invalid candidate")
+                };
+                let sealed = self.seal(row, live, event)?;
+                live.device = None;
+                live.challenge = None;
+                let id = nonce()?;
+                live.finalizing = Some((id.clone(), sealed));
+                ensure!(
+                    send(Out::FinalizeProviderAuthCandidate {
+                        request_id: id,
+                        provider_id: provider_id.clone(),
+                        account_id: account_id.clone(),
+                        auth_method: self.binding.method.clone(),
+                        candidate_request_id: request_id.clone()
+                    }),
+                    "cleanup unconfirmed"
+                );
+            }
+            _ => {}
+        }
         Ok(())
     }
 }

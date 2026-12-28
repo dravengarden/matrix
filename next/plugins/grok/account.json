@@ -1,0 +1,19 @@
+{
+  "limits": {
+    "sessions_at_once": 1,
+    "turns_at_once": 1,
+    "starts_per_hour": 12,
+    "sessions_kept": 200
+  },
+  "admission_needed": true,
+  "unlisted_signal_holds": true,
+  "signals": {
+    "unknown_refusal": {
+      "reason": "unknown_refusal",
+      "lift": "person",
+      "least_ms": 0,
+      "untold_ms": 0,
+      "by_group": false
+    }
+  }
+}

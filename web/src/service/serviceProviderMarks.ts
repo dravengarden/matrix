@@ -2,6 +2,7 @@ import { display as antigravity } from "../../../plugins/antigravity/provider.js
 import { display as codex } from "../../../plugins/codex/provider.json";
 import { display as codexDeepSeek } from "../../../plugins/codex-deepseek/provider.json";
 import { display as harness } from "../../../plugins/deepseek-harness/provider.json";
+import { display as grok } from "../../../plugins/grok/provider.json";
 import type { cachedProviderPresentationEntry } from "../providerCatalog";
 import { newServiceOnly } from "./serviceFunctions";
 
@@ -30,6 +31,7 @@ function mark({ name, mark_view_box, mark_path, mark_gradient }: Display): UiAss
 }
 const MARKS: ReadonlyMap<string, UiAsset> = new Map([
   ["codex", mark(codex)],
+  ["grok", mark(grok)],
   ["codex-deepseek", mark(codexDeepSeek)],
   ["deepseek-harness", mark(harness)],
   ["antigravity", mark(antigravity)],

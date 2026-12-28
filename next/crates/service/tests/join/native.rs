@@ -27,6 +27,11 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
             include_bytes!("../../../../plugins/deepseek-harness/manifest.json"),
             include_bytes!("../../../../plugins/deepseek-harness/program.json"),
         )
+    } else if provider == "grok" {
+        (
+            include_bytes!("../../../../plugins/grok/manifest.json"),
+            include_bytes!("../../../../plugins/grok/program.json"),
+        )
     } else if provider == "antigravity" {
         (
             include_bytes!("../../../../plugins/antigravity/manifest.json"),

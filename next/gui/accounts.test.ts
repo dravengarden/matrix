@@ -108,7 +108,8 @@ test("only a complete answer is believed", async () => {
   expect(await at(200, "text")).toEqual({ tag: "unknown" });
   expect(await at(401, view)).toEqual({ tag: "signed_out" });
   expect(await at(409, {})).toEqual({ tag: "refused" });
-  for (const status of [403, 404, 500, 503]) expect(await at(status, view)).toEqual({ tag: "unknown" });
+  for (const status of [403, 404, 500, 503])
+    expect(await at(status, view)).toEqual({ tag: "unknown" });
   expect(await operate(async () => Response.json(view), "second", { tag: "login" })).toEqual({
     tag: "refused",
   });
@@ -133,4 +134,16 @@ test("API key input requires the exact provider challenge and no returned code",
     expect(challenge(provider, login(sent), 1)).toBeUndefined();
     expect(challenge(provider, login({ ...key, user_code: "echo" }), 1)).toBeUndefined();
   }
+});
+
+test("Grok accepts only a device code at its subscription address", () => {
+  const device = {
+    ...sent,
+    verification_url: "https://accounts.x.ai/oauth2/device",
+    user_code: "FAKE",
+    input_required: false,
+  };
+  expect(challenge("grok", login(device), 1)?.code).toBe("FAKE");
+  expect(challenge("grok", login(sent), 1)).toBeUndefined();
+  expect(challenge("grok", login(device), 5000)).toBeUndefined();
 });

@@ -74,6 +74,7 @@ pub(super) struct FloorPolicy {
 enum ConfiguredKind {
     Codex,
     DeepSeek,
+    Grok,
     Antigravity,
 }
 
@@ -246,6 +247,7 @@ impl Config {
             let kind = match kind {
                 ConfiguredKind::Codex => ProviderKind::Codex,
                 ConfiguredKind::DeepSeek => ProviderKind::DeepSeek,
+                ConfiguredKind::Grok => ProviderKind::Grok,
                 ConfiguredKind::Antigravity => ProviderKind::Antigravity,
             };
             (digest.clone(), kind)

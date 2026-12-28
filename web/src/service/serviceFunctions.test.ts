@@ -63,6 +63,7 @@ describe("in the page of the new service", () => {
   test("provider marks come from the page, only where no catalog exists", () => {
     expect(bundledMark("codex")).toBeUndefined();
     alone(true);
+    expect(bundledMark("grok")?.accessible_label).toBe("Grok Build");
     expect(bundledMark("codex-deepseek")?.accessible_label).toBe("Codex · DeepSeek");
     expect(bundledMark("deepseek-harness")?.accessible_label).toBe("DeepSeek Harness");
     for (const [provider, name] of [["codex", "Codex"], ["antigravity", "Antigravity"]] as const)

@@ -106,7 +106,11 @@ impl Joined {
                 row.context = serde_json::from_value(json!({"used":v["used"],"size":v["size"]})).ok();
             }
             if let Some(mut v) = latest(tx, session, "config_options")? {
-                let options = v["options"].take();
+                let mut options = v["options"].take();
+                if reg.provider=="grok" && let Some(items)=options.as_array_mut() {
+                    items.retain(|o|o["id"]!="mode");
+                    for item in items { if item["id"]=="permission_mode"{item["id"]=json!("mode");} }
+                }
                 if !options.is_null() && crate::generated::valid_json(&options, 0)
                     && serde_json::to_vec(&options)?.len() <= 8192 {
                     row.options = Some(options);

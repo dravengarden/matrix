@@ -330,7 +330,7 @@ impl Machines {
                                         return Ok(())
                                     }
                                     for route in &peer.routes {
-                                        if let Some(login)=route.login(){let _=login.event(route,event,&text);}
+                                        if let Some(login)=route.login(){let _=login.receive(route,event,&text,&|c|peer.link.login(id,c).is_ok());}
                                     }
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{

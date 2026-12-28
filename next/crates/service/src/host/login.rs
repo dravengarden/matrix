@@ -24,6 +24,8 @@ struct Live {
     recipient: Option<[u8; 32]>,
     line: u64,
     applying: Option<String>,
+    device: Option<String>,
+    finalizing: Option<(String, machine_wire::SealedProviderAuth)>,
     installed: bool,
     challenge: Option<(String, String, Option<String>, u64)>,
     // A browser challenge belongs only to the line that sent the begin.
@@ -63,7 +65,7 @@ impl Login {
         ensure!(
             matches!(
                 r.plugin_id.as_str(),
-                "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity"
+                "codex-deepseek" | "deepseek-harness" | "grok" | "codex" | "antigravity"
             ) && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
@@ -83,7 +85,7 @@ impl Login {
             matches!(command(frame)?, Out::BeginNativeLogin{spec,..} if spec.method==b.method),
             "wrong login method"
         );
-        let signer = if b.method == "api-key" {
+        let signer = if matches!(b.method.as_str(), "api-key" | "xai-account") {
             ensure!(
                 package.allows("service_login"),
                 "service custody unavailable"
@@ -236,6 +238,13 @@ impl Login {
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
         let mut live = self.live.lock().unwrap();
+        if self.binding.method == "xai-account" {
+            ensure!(
+                who.strip_prefix("person:")
+                    .is_some_and(|s| !s.trim().is_empty()),
+                "person required"
+            );
+        }
         let adoption_only =
             self.google() && !who.strip_prefix("person:").is_some_and(|s| !s.is_empty());
         if adoption_only {
@@ -365,7 +374,11 @@ impl Login {
         }
         Ok(Some(view(&row, &mut live, now())))
     }
+    #[cfg(test)]
     pub fn event(&self, route: &Route, event: &Event, raw: &str) -> Result<()> {
+        self.receive(route, event, raw, &|_| false)
+    }
+    pub fn receive(&self, route: &Route, event: &Event, raw: &str, send: &SendFrame) -> Result<()> {
         if let Event::PluginInventory { plugins, .. } = event {
             self.inventory(plugins);
             return Ok(());
@@ -378,6 +391,11 @@ impl Login {
             return Ok(());
         };
         if self.signer.is_some() {
+            if self.binding.method == "xai-account"
+                && !matches!(event, Event::ProviderAuthReceipt { .. })
+            {
+                return self.device_event(&row, &mut live, event, raw, send);
+            }
             return self.receipt(route, &row, &mut live, event);
         }
         if row.binding.adopted && !matches!(event, Event::NativeProfileObserved { .. }) {

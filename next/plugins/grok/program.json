@@ -1,0 +1,7 @@
+{
+  "publisher": "cowboy-first-party",
+  "release": "release.json",
+  "method": "xai-account",
+  "portable_schema": "grok-auth-v1",
+  "projection_schema": "grok-home-v1"
+}

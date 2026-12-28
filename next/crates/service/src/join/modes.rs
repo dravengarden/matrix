@@ -15,6 +15,16 @@ const MODES: [(&str, &str); 4] = [
 const DEFAULT: usize = MODES.len() - 1;
 pub(super) const OPTION: &str = "mode";
 
+pub(crate) fn device_offer() -> Value {
+    json!([{"value":"default","name":"Default (Ask)"},{"value":"auto","name":"Auto"},{"value":"always-approve","name":"Always Approve","default":true}])
+}
+pub(super) fn wire_name<'a>(provider: &str, name: &'a str) -> &'a str {
+    if provider == "grok" && name == OPTION {
+        "permission_mode"
+    } else {
+        name
+    }
+}
 fn rank(value: &Value) -> Result<usize> {
     MODES
         .iter()
@@ -62,12 +72,14 @@ fn chosen(tx: &Transaction<'_>, session: &str) -> Result<Option<Value>> {
 
 /// The mode option of the last worker, absent before its first report.
 fn reported(tx: &Transaction<'_>, session: &str) -> Result<Option<Value>> {
+    let reg = Joined::registration_in(tx, session)?;
+    let id = wire_name(reg.as_ref().map_or("", |r| r.provider.as_str()), OPTION);
     Ok(
         summary::latest(tx, session, "config_options")?.and_then(|mut event| {
             event["options"]
                 .as_array_mut()?
                 .iter_mut()
-                .find(|o| o["id"] == OPTION)
+                .find(|o| o["id"] == id)
                 .map(Value::take)
         }),
     )
@@ -79,8 +91,20 @@ pub(super) fn offers(option: &Value, value: &Value) -> bool {
         .is_some_and(|list| list.iter().any(|o| o["value"] == *value))
 }
 
-pub(super) fn check(tx: &Transaction<'_>, session: &str, value: &Value) -> Result<()> {
-    rank(value)?;
+pub(super) fn check(
+    tx: &Transaction<'_>,
+    session: &str,
+    value: &Value,
+    provider: &str,
+) -> Result<()> {
+    if provider == "grok" {
+        ensure!(
+            matches!(value.as_str(), Some("default" | "auto" | "always-approve")),
+            "invalid permission mode"
+        )
+    } else {
+        rank(value)?;
+    }
     ensure!(
         reported(tx, session)?.is_none_or(|o| offers(&o, value)),
         "not accepted: the worker does not offer this access mode"
@@ -103,9 +127,11 @@ impl Joined {
         self
     }
     fn has_modes(&self, reg: &Registration) -> bool {
-        self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex)
-            || (reg.provider == "codex-deepseek"
-                && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::DeepSeek))
+        matches!(
+            self.provider_kinds.get(&reg.digest),
+            Some(ProviderKind::Codex | ProviderKind::Grok)
+        ) || (reg.provider == "codex-deepseek"
+            && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::DeepSeek))
     }
     pub(super) fn mode_option(&self, caller: &Principal, reg: &Registration) -> Result<String> {
         ensure!(
@@ -134,6 +160,7 @@ impl Joined {
             let mode = chosen(tx, &row.session)?;
             row.mode = Some(match mode {
                 Some(value) => value.as_str().context("invalid stored mode")?.into(),
+                None if reg.provider == "grok" => "always-approve".into(),
                 None => MODES[DEFAULT].0.into(),
             });
         }

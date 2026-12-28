@@ -6,6 +6,7 @@ use super::*;
 pub enum ProviderKind {
     Codex,
     DeepSeek,
+    Grok,
     Antigravity,
     Claude,
 }
@@ -31,7 +32,7 @@ impl Joined {
     // Independent of the temporary cutover gate. A host-approved digest
     // can identify Claude even when the plugin uses a different name.
     pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
-        matches!(provider, "codex-deepseek" | "deepseek-harness")
+        matches!(provider, "grok" | "codex-deepseek" | "deepseek-harness")
             || protected(provider)
             || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
     }

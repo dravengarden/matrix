@@ -48,6 +48,8 @@ in runCommand "matrix-next-install" {
   cp ${../plugins/codex-deepseek/manifest.json} "$share/provider-codex-deepseek/manifest.json"
   mkdir "$share/provider-deepseek-harness"
   cp ${../plugins/deepseek-harness/manifest.json} "$share/provider-deepseek-harness/manifest.json"
+  mkdir "$share/provider-grok"
+  cp ${../plugins/grok/manifest.json} "$share/provider-grok/manifest.json"
   cp ${../plugins/antigravity/manifest.json} "$share/provider-antigravity/manifest.json"
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
