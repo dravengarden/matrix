@@ -1195,6 +1195,7 @@ async function opened(
   slow = undefined;
   lost = false;
   requests = [];
+  commands = [];
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
   const page = context.pages()[0] ?? (await context.newPage());
