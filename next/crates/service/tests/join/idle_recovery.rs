@@ -387,6 +387,8 @@ async fn a_held_prompt_keeps_no_place_and_runs_after_the_release() -> Result<()>
     api(&l.host, &more("later")).await?;
     let page = history(&l.host, "n-a").await?;
     assert_eq!(page["items"][1]["state"]["tag"], "waiting", "{page}");
+    let reason = page["items"][1]["state"]["reason"]["reason"].as_str();
+    assert!(reason.is_some_and(|r| r.contains("on hold")), "{page}");
     // No prompt command comes before the end of the idle worker.
     let seen = frames(&mut l.ws, 2500).await?;
     assert_eq!(kinds(&seen), ["hibernate_session"]);
