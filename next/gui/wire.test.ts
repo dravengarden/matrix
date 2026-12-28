@@ -893,3 +893,28 @@ test("a prompt refused while the worker reports is asked again under its own ID,
     ]);
   }
 });
+
+test("reopening mid-reply restores its leading chunks within a bounded snapshot", async () => {
+  for (const count of [700, 3000]) {
+    const frames = Array.from({ length: count }, (_, i) => frame(i + 1, {
+      event: "update",
+      update: { ...update.update, messageId: "same", content: {type: "text", text: String(i)} },
+    }));
+    let reads = 0;
+    const line = client((body) => {
+      if (body["tag"] === "history") return history;
+      const end = Number(body["before"] ?? count + 1) - 1;
+      reads++;
+      return page(frames.slice(Math.max(0, end - 128), end), count);
+    });
+    const messages = (await line.bootstrap(session))?.["messages"];
+    if (!Array.isArray(messages)) throw new Error("missing snapshot");
+    const events = object(messages[0])["events"];
+    if (!Array.isArray(events)) throw new Error("missing events");
+    expect(events.map((event) => object(event)["seq"])).toEqual(
+      frames.slice(-1024).map((event) => event.position),
+    );
+    expect(reads).toBeLessThanOrEqual(8);
+    expect(object(messages[0])["reached_start"]).toBe(count <= 1024);
+  }
+});

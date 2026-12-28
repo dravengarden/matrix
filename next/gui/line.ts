@@ -513,6 +513,9 @@ export class Matrix {
   // A metadata-only page must not make earlier rows unreachable.
   async #window(session: string, before?: number) {
     const pages: Page[] = [];
+    const opening = before === undefined;
+    let prefix: Envelope | undefined;
+    let budget = 4 * 1024 * 1024;
     for (;;) {
       const read = await this.#service.transcript(session, before === undefined ? {} : { before });
       // Nothing before a clear is shown again, here as on a page that saw it happen.
@@ -529,6 +532,23 @@ export class Matrix {
         return result.tag === "envelope" ? [result.envelope] : [];
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
+      // A tail can start in the middle of the reply. Its first fragment
+      // may already fill the phone, so viewport paging cannot be relied on
+      // to fetch the rest. Walk back only across that reply, within budget.
+      if (opening && rows.length > 0 && pages.length < 8) {
+        budget -= page.events.reduce((n, event) => n + event.frame.length, 0);
+        const head = rows[0];
+        if (head?.kind === "update" && updateOf(head) === "agent_message_chunk" && budget > 0) {
+          const id = head.update["messageId"];
+          if (!prefix || (prefix.kind === "update" && prefix.update["messageId"] === id &&
+            rows.every((row) => row.kind === "update" && updateOf(row) === "agent_message_chunk" &&
+              row.update["messageId"] === id))) {
+            prefix = head;
+            before = from;
+            continue;
+          }
+        }
+      }
       if (rows.length > 0) {
         const projection = await this.#prior(session, from, priorEdges(rows));
         const check = projection.copy();
