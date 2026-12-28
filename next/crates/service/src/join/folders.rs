@@ -19,6 +19,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          CREATE TABLE IF NOT EXISTS service_orders(name TEXT PRIMARY KEY,keys TEXT NOT NULL) STRICT;
          CREATE TABLE IF NOT EXISTS service_folder_ops(revision INTEGER PRIMARY KEY AUTOINCREMENT,operation TEXT NOT NULL UNIQUE,intent TEXT NOT NULL) STRICT;",
     )?;
+    folder_trash::install(tx)?;
     folder_defaults::install(tx)?;
     sidebar::install(tx)?;
     Ok(())
@@ -37,10 +38,10 @@ fn order(tx: &Transaction<'_>, name: &str) -> Result<Vec<String>> {
 
 fn read(tx: &Transaction<'_>, offers: &manage::Offers) -> Result<Folders> {
     let mut folders: Vec<Folder> = tx
-        .prepare("SELECT id,name,parent,project FROM service_folders ORDER BY position,id")?
+        .prepare("SELECT id,name,parent,project,t.since,t.batch FROM service_folders f LEFT JOIN service_folder_trash t ON t.folder=f.id ORDER BY position,id")?
         .query_map([], |r| {
             Ok(Folder {
-                defaults: None,
+                trashed_ms:r.get(4)?,trash_batch:r.get(5)?,defaults: None,
                 id: r.get(0)?,
                 name: r.get(1)?,
                 parent: r.get(2)?,
@@ -63,6 +64,7 @@ fn read(tx: &Transaction<'_>, offers: &manage::Offers) -> Result<Folders> {
         })?
         .collect::<rusqlite::Result<_>>()?;
     Ok(Folders {
+        lifted_drafts: None,
         detached: if offers.sidebar_detach {
             Some(sidebar::list(tx)?)
         } else {
@@ -97,7 +99,7 @@ fn exists(tx: &Transaction<'_>, folder: Option<&Id>) -> Result<()> {
     if let Some(id) = folder {
         ensure!(
             tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM service_folders WHERE id=?)",
+                "SELECT EXISTS(SELECT 1 FROM service_folders WHERE id=? AND id NOT IN (SELECT folder FROM service_folder_trash))",
                 [id],
                 |r| r.get::<_, bool>(0)
             )?,
@@ -128,9 +130,20 @@ fn unbound(tx: &Transaction<'_>, id: &str, project: Option<&str>) -> Result<()> 
     Ok(())
 }
 
-fn apply(tx: &Transaction<'_>, change: &FolderChange, offers: &manage::Offers) -> Result<()> {
+fn apply(tx: &Transaction<'_>, ask: &FolderAsk, service: &Joined, caller: &Caller) -> Result<()> {
+    let offers = &service.offers;
+    let change = &ask.change;
     let trimmed = |project: &Option<String>| project.as_deref().map(|p| p.trim().to_owned());
     match change {
+        FolderChange::FolderTrash(q) => {
+            folder_trash::check(tx, offers, q.revision)?;
+            exists(tx, Some(&q.id))?;
+            folder_trash::take(tx, service, caller, q, &ask.operation)?;
+        }
+        FolderChange::FolderRestore(q) => {
+            folder_trash::check(tx, offers, q.revision)?;
+            folder_trash::back(tx, caller, q)?;
+        }
         FolderChange::SidebarDetach(q) => {
             ensure!(offers.sidebar_detach, "not accepted: detach unavailable");
             sidebar::detach(tx, q)?;
@@ -226,6 +239,10 @@ fn apply(tx: &Transaction<'_>, change: &FolderChange, offers: &manage::Offers) -
         FolderChange::FolderFile(q) => {
             exists(tx, q.folder.as_ref())?;
             for session in &q.sessions {
+                ensure!(
+                    manage::trashed(tx, session)?.is_none(),
+                    "not accepted: restore the session first"
+                );
                 ensure!(
                     tx.query_row(
                         "SELECT EXISTS(SELECT 1 FROM service_sessions WHERE session=?)",
@@ -338,22 +355,34 @@ impl Joined {
                     "not accepted: this operation was another change"
                 );
             } else {
-                apply(tx, &q.change, &self.offers)?;
+                apply(tx, q, self, caller)?;
                 tx.execute(
                     "INSERT INTO service_folder_ops(operation,intent) VALUES(?,?)",
                     (&q.operation, &intent),
                 )?;
             }
-            read(tx, &self.offers)
+            let mut result = read(tx, &self.offers)?;
+            if matches!(&q.change,FolderChange::FolderTrash(t) if t.only==Some(true)) {
+                result.lifted_drafts = Some(folder_trash::lifted(tx, &q.operation, caller)?);
+            }
+            Ok(result)
         };
         // Removing a shared folder rewrites the drafts filed under it.
-        let now = if matches!(q.change, FolderChange::FolderRemove(_)) {
+        let now = if matches!(
+            q.change,
+            FolderChange::FolderRemove(_)
+                | FolderChange::FolderTrash(_)
+                | FolderChange::FolderRestore(_)
+        ) {
             self.db.secure_write_with(change)?
         } else {
             self.db.write_with(change)?
         };
         // Names no session: every open page reads its list again.
         self.changed("");
+        if matches!(q.change, FolderChange::FolderTrash(_)) {
+            self.wake_dispatch();
+        }
         Ok(now)
     }
 }

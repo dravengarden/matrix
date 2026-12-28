@@ -112,6 +112,8 @@ const TABLES: &[(&str, Rule)] = &[
     ("execution_sessions", SESSION),
     ("link_views", SESSION),
     ("message_pins", SESSION),
+    ("queue_edit_wakes", SESSION),
+    ("queue_leases", SESSION),
     ("service_activity", SESSION),
     ("service_again", SESSION),
     ("service_agent_bindings", SESSION),
@@ -126,8 +128,11 @@ const TABLES: &[(&str, Rule)] = &[
     ("service_closed_questions", SESSION),
     ("service_colocated", SESSION),
     ("service_cursor", SESSION),
+    ("service_delivery_policy", SESSION),
     ("service_detached", SESSION),
     ("service_dispatch_errors", SESSION),
+    ("service_draft_order", SESSION),
+    ("service_draft_positions", SESSION),
     ("service_drafts", SESSION),
     ("service_dropped", SESSION),
     ("service_duplicates", SESSION),
@@ -170,6 +175,7 @@ const TABLES: &[(&str, Rule)] = &[
     ("service_wrap_pending", SESSION),
     ("side_questions", SESSION),
     ("steer_live", SESSION),
+    ("steer_sources", SESSION),
     ("work_events", SESSION),
     ("work_scan", SESSION),
     ("work_stops", SESSION),
@@ -217,6 +223,10 @@ const TABLES: &[(&str, Rule)] = &[
     ("service_folder_defaults", Not),
     // Receipts of the folders name sessions by their ID.
     ("service_folder_ops", Not),
+    // Which drafts moved with a folder. They belong to a person.
+    ("service_folder_lifts", Not),
+    ("service_folder_trash", Not),
+    ("service_folder_trash_items", SESSION),
     ("service_folders", Not),
     ("service_identity", Not),
     ("service_routes", Not),
@@ -714,6 +724,14 @@ impl Joined {
             )?
         {
             return stop(true, "an outcome is unknown, review it first");
+        }
+        // The folder and what is in it come back together.
+        if exists(
+            tx,
+            "SELECT 1 FROM service_folder_trash_items WHERE session=? AND lifted=0",
+            s,
+        )? {
+            return stop(true, "it is in Trash with its folder, restore it first");
         }
         if crate::execution::reserved_in(tx, s)? {
             return stop(
@@ -1360,30 +1378,35 @@ impl Joined {
         })
     }
 
-    /// Whether something keeps it there, the number of its move, and how long it
+    /// Why it stays there, if so, the number of its move, and how long it
     /// waited. The last one of all that are tied to it counts, as in `expire_trash`.
     pub(super) fn describe_trash(
         &self,
         tx: &Transaction<'_>,
         s: &str,
         cursor: &Value,
-    ) -> Result<(bool, Option<u64>, Option<u64>)> {
+    ) -> Result<(Option<String>, Option<u64>, Option<u64>)> {
         if !self.erases() {
-            return Ok((false, version(tx, s)?, None));
+            return Ok((None, version(tx, s)?, None));
         }
         let mut kept = self
             .obstacle(tx, s, cursor, &BTreeSet::new())?
-            .is_some_and(|o| o.lasting);
+            .filter(|o| o.lasting)
+            .map(|o| o.reason);
         let mut least = None;
         for one in circle(tx, s)? {
             if let Some(ms) = waited(tx, &one)? {
                 least = Some(least.map_or(ms, |l: u64| l.min(ms)));
             }
-            kept |= exists(
-                tx,
-                "SELECT 1 FROM agent_calls WHERE caller=? AND child NOT IN (SELECT session FROM service_trash_moves)",
-                &one,
-            )?;
+            if kept.is_none()
+                && exists(
+                    tx,
+                    "SELECT 1 FROM agent_calls WHERE caller=? AND child NOT IN (SELECT session FROM service_trash_moves)",
+                    &one,
+                )?
+            {
+                kept = Some("a session it started is not in Trash, move that one first".into());
+            }
         }
         Ok((
             kept,
@@ -1980,7 +2003,8 @@ pub(crate) mod tests {
             "backup_history",
         ];
         // They mean something else in these tables.
-        const OTHER: [(&str, &str); 9] = [
+        const OTHER: [(&str, &str); 10] = [
+            ("steer_sources", "source"),
             ("service_reloads", "caller"),
             ("service_again", "caller"),
             ("service_provider_updates", "caller"),
@@ -2236,6 +2260,34 @@ pub(crate) mod tests {
             assert!(shelf.look()?.is_empty());
         }
         assert_eq!(shelf.left()?, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn what_went_with_its_folder_waits_for_the_folder() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "child", "lifted"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+            shelf.waited(s, 365)?;
+        }
+        shelf.call("a", "child", "dropped")?;
+        shelf.run(
+            "INSERT INTO service_folder_trash_items VALUES('child','one','f',0,0),('lifted','two','g',0,1);",
+        )?;
+        let error = shelf.erase(&["a", "child"]).unwrap_err().to_string();
+        assert!(error.contains("with its folder"), "{error}");
+        let mut gone = Vec::new();
+        for _ in 0..4 {
+            gone.extend(shelf.look()?);
+        }
+        assert_eq!(gone, ["lifted"]);
+        assert_eq!(shelf.count("service_folder_trash_items")?, 1);
+        let cursor = json!({"phase":"idle","queue":[],"current":null});
+        let (kept, ..) = shelf
+            .joined
+            .db
+            .read_with(|tx| shelf.joined.describe_trash(tx, "child", &cursor))?;
+        assert!(kept.context("a reason")?.contains("with its folder"));
         Ok(())
     }
 

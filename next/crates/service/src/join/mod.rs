@@ -7,6 +7,7 @@ mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
+mod delivery_policy;
 mod direct;
 mod documents;
 mod handoff;
@@ -44,6 +45,7 @@ mod end;
 mod events;
 mod explain;
 mod folder_defaults;
+mod folder_trash;
 mod folders;
 mod fork;
 pub(crate) mod form;
@@ -62,16 +64,19 @@ pub use provider::ProviderKind;
 mod automatic;
 mod clearing;
 mod draft_move;
+mod draft_order;
 mod drafts;
 pub(crate) mod memory;
 mod pausing;
 mod provider_update;
 mod queue;
+mod queue_lease;
 mod receipt;
 mod recovery;
 mod reload;
 mod reply;
 mod resume;
+mod steer_source;
 pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
@@ -625,11 +630,10 @@ impl Joined {
                                 || self.latest(session)?.1["cursor"]["stopped"] != true,
                             clearing::WAIT
                         );
-                        if self
-                            .db
-                            .read_with(|tx| pausing::mark(tx, session))?
-                            .is_some()
-                        {
+                        if self.db.read_with(|tx| {
+                            Ok(pausing::mark(tx, session)?.is_some()
+                                || queue_lease::current(tx, session, (self.now)())?.is_some())
+                        })? {
                             None
                         } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));

@@ -16,7 +16,10 @@ use signin::Who;
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-pub(super) struct Deadline(pub Duration);
+pub(super) struct Deadline {
+    total: Duration,
+    idle: Duration,
+}
 
 // Keep the total allowance for large, progressing uploads, but drop
 // stalled bodies promptly even when the client remains connected.
@@ -25,16 +28,16 @@ pub(super) async fn read(
     max: usize,
     deadline: Option<Deadline>,
 ) -> Result<axum::body::Bytes, StatusCode> {
-    let total = deadline.map_or(super::BODY, |d| d.0);
+    let total = deadline.map_or(super::BODY, |d| d.total);
     tokio::time::timeout(total, async {
-        if deadline.is_none() {
+        let Some(deadline) = deadline else {
             return axum::body::to_bytes(body, max)
                 .await
                 .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE);
-        }
+        };
         let mut stream = body.into_data_stream();
         let mut data = Vec::new();
-        while let Some(chunk) = tokio::time::timeout(Duration::from_secs(3), stream.next())
+        while let Some(chunk) = tokio::time::timeout(deadline.idle, stream.next())
             .await
             .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
         {
@@ -71,12 +74,21 @@ pub(super) fn limit(
         }
         .map(|person| {
             // The ordinary guard checks again after buffering, including revocation.
-            let (pool, total, reserve) = match identify(&req) {
+            let identity = identify(&req);
+            let (pool, total, reserve) = match identity {
                 Some(Who::Person { .. }) => (person, super::BODY, Some(receipts.clone())),
                 Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3), None),
                 None => (&unsigned, Duration::from_secs(3), None),
             };
-            req.extensions_mut().insert(Deadline(total));
+            let idle = if matches!(identity, Some(Who::Person { .. }))
+                && req.method() == axum::http::Method::PUT
+                && req.uri().path().starts_with("/v1/uploads/")
+            {
+                Duration::from_secs(15)
+            } else {
+                Duration::from_secs(3)
+            };
+            req.extensions_mut().insert(Deadline { total, idle });
             (pool.clone(), reserve)
         });
         async move {
@@ -284,5 +296,46 @@ mod tests {
         assert_eq!(call(lookup).await.unwrap().status(), 429);
         held.pop();
         assert_eq!(call(lookup).await.unwrap().status(), 409);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_a_person_upload_gets_fifteen_seconds_between_chunks() {
+        let router =
+            super::super::requests(Router::new().fallback(|| async { "ok" }), true, |_| true);
+        let app = limit(router, |req| {
+            match req.headers()["role"].to_str().unwrap() {
+                "person" => person(req),
+                "agent" => Some(Who::AgentSession {
+                    session: "n-a".into(),
+                }),
+                _ => None,
+            }
+        });
+        let upload = "/v1/uploads/a";
+        for (role, method, path, delays, status) in [
+            ("person", "PUT", upload, vec![0, 14, 14], 200),
+            ("person", "PUT", upload, vec![0, 16], 408),
+            ("person", "PUT", upload, vec![0, 11, 11, 11], 408),
+            ("unsigned", "PUT", upload, vec![0, 4], 408),
+            ("agent", "PUT", upload, vec![0, 4], 408),
+            ("person", "GET", upload, vec![0, 4], 408),
+            ("person", "POST", crate::PATH, vec![0, 4], 408),
+        ] {
+            let chunks = futures_util::stream::iter(delays).then(|secs| async move {
+                tokio::time::sleep(Duration::from_secs(secs)).await;
+                Ok::<_, std::io::Error>("x")
+            });
+            let req = Request::builder()
+                .uri(path)
+                .method(method)
+                .header("role", role)
+                .body(Body::from_stream(chunks))
+                .unwrap();
+            assert_eq!(
+                app.clone().oneshot(req).await.unwrap().status(),
+                status,
+                "{role} {method} {path}"
+            );
+        }
     }
 }

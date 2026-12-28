@@ -95,6 +95,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) folder_defaults: bool,
     #[serde(default)]
+    pub(super) folder_trash: bool,
+    #[serde(default)]
     pub(super) sidebar_detach: bool,
     #[serde(default)]
     pub(super) fork: bool,
@@ -121,11 +123,19 @@ pub struct Config {
     #[serde(default)]
     pub(super) queue_control: bool,
     #[serde(default)]
+    pub(super) queue_lease: bool,
+    #[serde(default)]
+    pub(super) steer_source: bool,
+    #[serde(default)]
     pub(super) send_first: bool,
     #[serde(default)]
     pub(super) create_context: bool,
     #[serde(default)]
     pub(super) drafts: bool,
+    #[serde(default)]
+    pub(super) draft_order: bool,
+    #[serde(default)]
+    pub(super) delivery_policy: bool,
     #[serde(default)]
     pub(super) move_draft: bool,
     #[serde(default)]
@@ -296,6 +306,7 @@ impl Config {
             mute: self.mute,
             folders: self.folders,
             folder_defaults: self.folder_defaults,
+            folder_trash: self.folders && self.trash && self.folder_trash,
             sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,
@@ -303,10 +314,13 @@ impl Config {
             delete_permanently: self.trash && self.delete_permanently,
             empty_trash: self.trash && self.empty_trash,
             queue_control: self.queue_control,
+            queue_lease: self.queue_lease,
+            steer_source: self.steer && self.delivery_steer && self.steer_source,
             send_first: self.send_first,
             create_context: self.create_context,
             session_login: self.session_login && self.settings_login && self.settings_providers,
             drafts: self.drafts,
+            delivery_policy: self.delivery_policy,
             schedule_draft: self.drafts && self.schedule_draft,
             clear: self.clear_conversation,
             commands: self.slash_commands,

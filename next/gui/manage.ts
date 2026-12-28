@@ -56,6 +56,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...(alone && on("session_provider_update") && on("session_reload") ? { session_provider_update:true } : {}),
     ...(alone && on("create_context") ? { create_context: true } : {}),
     fork: alone && on("fork"),
+    ...(alone && on("trash") && on("folders") && on("folder_trash") ? { folder_trash: true } : {}),
     folder_defaults: alone && on("folders") && on("folder_defaults"),
     sidebar_detach: alone && on("folders") && on("sidebar_detach"),
     session_reload: on("session_reload"),

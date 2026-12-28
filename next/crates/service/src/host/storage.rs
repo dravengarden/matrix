@@ -520,6 +520,9 @@ fn choices(
         if cfg.sidebar_detach {
             list["sidebar_detach"] = json!(true);
         }
+        if cfg.folder_trash && cfg.trash {
+            list["folder_trash"] = json!(true);
+        }
         if cfg.folder_defaults {
             list["folder_defaults"] = json!(true);
         }
@@ -551,6 +554,12 @@ fn choices(
     if cfg.undo {
         list["undo"] = json!(true);
     }
+    if cfg.queue_lease {
+        list["queue_lease"] = json!(true);
+    }
+    if cfg.steer && cfg.delivery_steer && cfg.steer_source {
+        list["steer_source"] = json!(true);
+    }
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }
@@ -566,8 +575,14 @@ fn choices(
     if cfg.draft_library {
         list["draft_library"] = json!(true);
     }
+    if cfg.delivery_policy {
+        list["delivery_policy"] = json!(true);
+    }
     if cfg.drafts {
         list["drafts"] = json!(true);
+        if cfg.draft_order {
+            list["draft_order"] = json!(true);
+        }
         if cfg.schedule_draft {
             list["schedule_draft"] = json!(true);
         }

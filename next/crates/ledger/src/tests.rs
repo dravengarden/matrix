@@ -665,3 +665,42 @@ fn one_destination_keeps_its_scope() {
         2
     );
 }
+
+#[test]
+fn paired_command_does_not_publish_an_effect_without_the_other_actor() {
+    let (_dir, _, mut db) = fixture();
+    let mut effect = turn();
+    effect.proposal.answer = Some(decode(br#"{"tag":"accepted"}"#).unwrap());
+    effect.proposal.messages.clear();
+    effect.proposal.timers.clear();
+    let mut removal = effect.clone();
+    removal.actor = "b".into();
+    removal.proposal.effects.clear();
+    let mut stale = removal.clone();
+    stale.expected_rev = 1;
+    stale.source_pos = 2;
+    let body = input();
+    let first = (effect, &body);
+    let second = (removal, &body);
+    assert!(
+        db.command_pair_with(first.clone(), (stale, &body), |_| panic!("stale"))
+            .is_err()
+    );
+    assert!(db.item("a", "i").unwrap().is_none());
+    assert!(
+        db.command_pair_with(first.clone(), second.clone(), |_| anyhow::bail!(
+            "target changed"
+        ))
+        .is_err()
+    );
+    for actor in ["a", "b"] {
+        assert!(db.item(actor, "i").unwrap().is_none());
+    }
+    assert_eq!(
+        db.command_pair_with(first, second, |_| Ok(())).unwrap(),
+        Commit::Committed
+    );
+    for actor in ["a", "b"] {
+        assert_eq!(db.item(actor, "i").unwrap().unwrap().input, body);
+    }
+}

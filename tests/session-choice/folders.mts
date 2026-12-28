@@ -5,6 +5,7 @@ interface Folder {
   readonly id: string;
   readonly name: string;
   readonly parent?: string;
+  readonly trashed_ms?: number;
 }
 
 export class Arrangement {
@@ -46,6 +47,8 @@ export class Arrangement {
     };
     const inside = typeof parent === "string" ? { parent } : {};
     if (tag === "create") put({ id: String(id), name: String(name), ...inside });
+    if (tag === "folder_trash") put({ ...one(), trashed_ms: Date.now() });
+    if (tag === "folder_restore") put({ id: one().id, name: one().name });
     if (tag === "rename") {
       const renamed = { ...one(), name: String(name) };
       this.folders = this.folders.map((it) => (it.id === id ? renamed : it));

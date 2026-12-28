@@ -1,5 +1,5 @@
 //! Existing Drafts wire model and revision rules from the original store.
-//! The shared folder list contains only live folders here.
+//! Shared folders retain Trash state so a restore can find the nearest live parent.
 use super::Folder;
 use serde::{Deserialize, Serialize};
 
@@ -296,6 +296,10 @@ fn nearest_live_parent(
             return None;
         }
         if let Some(folder) = shared.iter().find(|f| f.id == id) {
+            if folder.trashed_ms.is_some() {
+                cursor = folder.parent.as_deref();
+                continue;
+            }
             return Some(folder.id.clone());
         }
         if let Some(folder) = entries
@@ -349,6 +353,13 @@ fn validate_next(
             return DraftResult::Invalid("A folder cannot be moved inside itself".to_owned());
         }
         if let Some(folder) = shared.iter().find(|folder| folder.id == id) {
+            if folder.trashed_ms.is_some()
+                && !entries
+                    .iter()
+                    .any(|old| old.id == next.id && old.parent_id == next.parent_id)
+            {
+                return DraftResult::Invalid("Restore the folder first".to_owned());
+            }
             parent = folder.parent.as_deref();
             continue;
         }

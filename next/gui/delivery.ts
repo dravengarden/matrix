@@ -1,6 +1,6 @@
 // Legacy delivery endpoints. A POST accepts an instruction. Only the
 // worker's receipt can say it was injected into the target turn.
-import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
+import { array, record, type T_Draft, type T_Editing, type T_RecordPage, type T_SteerSource, type T_Summary } from "../crates/service/contract.generated.ts";
 import { status } from "./actions.ts";
 import type { Service } from "./service.ts";
 
@@ -25,33 +25,65 @@ async function receipt(service: Service, session: string, operation: string): Pr
   }
 }
 
+interface Saved {
+  readonly history: T_RecordPage | undefined;
+  readonly drafts: readonly T_Draft[];
+}
+
+function sourceOf(saved: Saved | undefined, raw: unknown, text: unknown): T_SteerSource | undefined {
+  if (!saved || !record(raw) || typeof raw["id"] !== "string") return;
+  const id = raw["id"];
+  if (raw["kind"] === "queued") {
+    const row = saved.history?.items.find((item) => item.prompt === id);
+    if (row && row.text === text && !row.origin && !row.content?.length && saved.history?.queue?.prompts.includes(row.prompt))
+      return { kind: "queued", id: row.prompt };
+  }
+  if (raw["kind"] === "draft") {
+    const row = saved.drafts.find((item) => item.id === id);
+    if (row && row.text === text && !row.content?.length)
+      return { kind: "draft", id: row.id, revision: row.revision };
+  }
+  return;
+}
+
 export async function delivery(
   service: Service, row: T_Summary | undefined, path: string,
   id: string | undefined, req: Request, posted: Set<string>,
   receipts?: Pick<Storage, "getItem" | "setItem">,
+  saved?: Saved, editing?: T_Editing,
+  shared = false,
 ): Promise<Response> {
   if (row === undefined) return new Response(null, { status: 404 });
   if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
   const target = row.steer?.target;
   const hold = row.holds?.[0] ?? row.issue?.reason ?? null;
+  if (path === "delivery-policy") {
+    if (!shared || req.method !== "PUT") return new Response(null, {status: 404});
+    const saved = await service.deliveryPolicy(row.session, await req.json().catch(() => null));
+    return saved instanceof Response ? saved : Response.json(saved);
+  }
   if (path === "delivery-options") {
+    const saved = shared ? await service.deliveryPolicy(row.session) : undefined;
+    if (saved instanceof Response) return saved;
     return Response.json({
       target: target ?? row.wrap ?? null, wrap_up_steering: Boolean(row.wrap), steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
+      editing: !!editing, editing_id: editing?.id ?? null, editing_token: editing?.token ?? null,
       status: status(row), paused: row.paused === true, hold,
-      policy: { mode: "next_turn", revision: 0 },
+      policy: saved ?? { mode: "next_turn", revision: 0 },
     });
   }
   const body: unknown = await req.json().catch(() => undefined);
   const reject = () => Response.json({ status: "not_delivered" });
   if (!record(body) || typeof body["operation"] !== "string" || body["operation"] === "") return reject();
   const { text, operation, content } = body;
+  const consume = sourceOf(saved, body["consume_source"], text);
   const key = "matrix.steer." + JSON.stringify([row.session, operation]);
   try {
     const storage = receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     // Check before checking the current turn. A replay can arrive after it ended.
     if (posted.has(key) || storage?.getItem(key) === "1") return receipt(service, row.session, operation);
     if (hold !== null || typeof text !== "string" || text.trim() === "" || text.trimStart().startsWith("/") ||
-        body["consume_source"] !== undefined || !array(content) || content.length > 1 ||
+        (body["consume_source"] !== undefined && !consume) || !array(content) || content.length > 1 ||
         content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
       return reject();
     if (row.steer === undefined || target === undefined || !record(body["target"]) ||
@@ -66,7 +98,7 @@ export async function delivery(
   }
   const checkpoint = body["delivery"] === "next_checkpoint";
   const answer = await service.command({
-    tag: "steer", ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
+    tag: "steer", ...(consume ? { consume_source: consume } : {}), ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
   });
   if (answer.tag === "refused") return Response.json({ status: "not_delivered" });
   return answer.tag === "ok" && answer.response.tag === "accepted" &&

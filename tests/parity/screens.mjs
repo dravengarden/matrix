@@ -76,6 +76,10 @@ async function capture(browser, phone, theme, i, screen) {
       })));
     }
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
+    if (phone && name === "create") {
+      const left = await page.locator("[data-mobile-product]").evaluate((el) => el.scrollLeft);
+      if (left !== 0) throw Error("Create shifted by " + left + "px");
+    }
     if (phone && name === "settings-account") {
       // Both recordings have zero CLI clients. Only the new browser grant
       // panel precedes the original Sign out card.
@@ -167,7 +171,16 @@ async function capture(browser, phone, theme, i, screen) {
     if (screen === "notices") await page.getByText("Workspace changed").first().waitFor();
     if (screen === "running") await page.getByText("Running the checks").first().waitFor();
     if (!ids.has(screen)) await page.getByText("I read the file first.").first().waitFor();
-    if (screen === "long") await page.getByText("Finished step 119").first().waitFor();
+    if (screen === "long") {
+      await page.getByText("Finished step 119").first().waitFor();
+      if (!phone) {
+        // This recording has four envelopes and two messages per turn.
+        // The following reader releases all but 120 envelopes on its idle timer.
+        const jump = page.locator("[data-message-jump-trigger]:visible");
+        console.log(prefix, i, "before release", await jump.getAttribute("aria-description"));
+        await page.locator('[data-message-jump-trigger][aria-description$=" of 60 loaded messages"]:visible').waitFor();
+      }
+    }
     if (screen === "running" && !phone) {
       await shot("queue-closed");
       await btn(/^Queue · messages waiting/).click();
@@ -226,7 +239,21 @@ async function capture(browser, phone, theme, i, screen) {
         await page.getByRole("menu").first().waitFor();
       }
       if (screen === "create") {
-        await btn(phone ? "Create" : /^New session/i).click();
+        if (phone) {
+          // WebKit can scroll the shell horizontally before a locator click
+          // sends pointerdown. Touch the visible drawer button where it is.
+          await page.locator("[data-mobile-drawer-open]:not([data-mobile-drawer-moving])").first().waitFor();
+          await wait(900); // Same drawer-open interval as the session menu.
+          const create = await btn("Create").elementHandle();
+          const point = await page.waitForFunction((el) => {
+            const box = el.getBoundingClientRect();
+            const x = box.left + box.width / 2;
+            const y = box.top + box.height / 2;
+            return el.contains(document.elementFromPoint(x, y)) ? { x, y } : false;
+          }, create);
+          const { x, y } = await point.jsonValue();
+          await page.touchscreen.tap(x, y);
+        } else await btn(/^New session/i).click();
         await btn(/^Start/).waitFor();
         // The phone sheet slides in after the drawer has closed.
         if (phone) await wait(900);

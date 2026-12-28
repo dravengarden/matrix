@@ -174,12 +174,19 @@ test("drafts count as they were when the confirmation opened", async () => {
 test("what keeps one of them keeps all that go with it, also for the page", async () => {
   const rows = [
     trashed("n-a", 1, { trash_waited_ms: 9 }),
-    trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9, trash_kept: true }),
+    trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9, trash_kept: true, trash_kept_reason: "an outcome is unknown" }),
     trashed("n-b", 3, { trash_waited_ms: 9 }),
   ];
   const { line, shown, connect } = world(rows);
   await connect();
-  expect([shown("n-a")?.["trash_kept"], shown("n-b")?.["trash_kept"]]).toEqual([true, undefined]);
+  expect(shown("n-a")).toMatchObject({ trash_kept: true, trash_kept_reason: "Kept in Trash: an outcome is unknown." });
+  expect(shown("n-b")).not.toHaveProperty("trash_kept");
+  // Without its offer nothing is deleted, so nothing counts down.
+  const off = world(rows, [], { trash: true });
+  await off.connect();
+  expect(off.shown("n-b")).toMatchObject({ trash_kept: true, trash_kept_reason: expect.stringContaining("switched off") });
+  expect((await off.purge(off.plan("n-b"))).status).toBe(409);
+  expect(off.asked).toEqual([]);
   rows.splice(1, 1, trashed("n-child", 2, { parent: "n-a", trash_waited_ms: 9 }));
   await line.changed("n-child");
   expect(shown("n-a")).not.toHaveProperty("trash_kept");

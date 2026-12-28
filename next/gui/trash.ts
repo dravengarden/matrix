@@ -57,7 +57,8 @@ interface Told {
   readonly at: number;
   /** The session that took it along, as the page names it. */
   readonly root: string | undefined;
-  readonly kept: boolean;
+  /** Why it stays, for all that go together. */
+  readonly kept: string | undefined;
 }
 interface Move {
   readonly session: string;
@@ -67,13 +68,14 @@ interface Move {
 /** A session, whose Trash, and the service's word on how long it waited. */
 type Row = Pick<
   T_Summary,
-  "session" | "parent" | "login_scope" | "trashed_ms" | "trash_version" | "trash_waited_ms" | "trash_kept"
+  "session" | "parent" | "login_scope" | "trashed_ms" | "trash_version" | "trash_waited_ms" | "trash_kept" | "trash_kept_reason"
 >;
 
 const MOVES = "matrix.trashMoves.v1";
 const HISTORY = ["matrix.undoHistory.v1", "cowboy.undoHistory.v1"];
 /** The page keeps its history this long. */
 const DAY_MS = 86_400_000;
+const OFF = "Kept in Trash. Deleting permanently is switched off here.";
 const DRIFT_MS = 300_000;
 const UNSURE = "It is not certain which move to Trash this takes back. Restore it from Trash.";
 
@@ -105,6 +107,8 @@ export class TrashView {
   readonly #titles = new Map<string, string>();
   readonly #store: () => Kept | undefined;
   readonly #question: Question;
+  /** Whether the service deletes at all. The page counts down otherwise too. */
+  deletes = false;
 
   constructor(store: () => Kept | undefined, question: Question = asked) {
     this.#store = store;
@@ -114,7 +118,7 @@ export class TrashView {
         new Map(
           [...this.#told].map(([session, { version, root, kept }]) => [
             session,
-            JSON.stringify([version ?? null, root ?? null, kept]),
+            JSON.stringify([version ?? null, root ?? null, kept ?? null]),
           ]),
         ),
       undoing: () => this.#undoing().map(({ id }) => id),
@@ -143,7 +147,7 @@ export class TrashView {
     return {
       trashed_at_ms: now.at,
       ...(now.root === undefined ? {} : { trashed_with: now.root }),
-      ...(now.kept ? { trash_kept: true } : {}),
+      ...(now.kept === undefined ? {} : { trash_kept: true, trash_kept_reason: now.kept }),
     };
   }
   /** Rows that say something else now, because the session above them changed. */
@@ -168,10 +172,11 @@ export class TrashView {
     }
   }
   /** What keeps one of them keeps all that go with it. */
-  #kept(): ReadonlySet<string> {
-    const roots = new Set<string>();
+  #kept(): ReadonlyMap<string, string> {
+    const roots = new Map<string, string>();
     for (const row of this.#rows.values())
-      if (row.trashed_ms !== undefined && row.trash_kept === true) roots.add(this.#root(row).session);
+      if (row.trashed_ms !== undefined && row.trash_kept === true)
+        roots.set(this.#root(row).session, `Kept in Trash: ${row.trash_kept_reason ?? "it needs a person"}.`);
     return roots;
   }
   #now(row: Row, kept = this.#kept()): Told | undefined {
@@ -183,7 +188,7 @@ export class TrashView {
       version: row.trash_version,
       at: this.#at(along ? root : row),
       root: along ? root.session : undefined,
-      kept: kept.has(root.session),
+      kept: this.deletes ? kept.get(root.session) : OFF,
     };
   }
   /** The page counts down from here. The service counts only what it saw itself. */
@@ -313,7 +318,7 @@ async function erase(service: Service, ask: T_TrashAsk, operation: string): Prom
 /** `POST /api/trash/purge-plan`. All of it goes, or nothing and the page hears why. */
 export async function purge(service: Service, body: unknown, rows: Rows): Promise<Response> {
   if (!record(body) || !array(body["sessions"])) return no("Invalid Trash change.", 400);
-  // A folder of this service is removed at once and never in Trash.
+  // A folder comes back as a whole. Nothing deletes it yet.
   const [folders, wishes] = [body["folders"] ?? [], body["drafts"] ?? []];
   if (!array(folders) || folders.length > 0 || !array(wishes)) return no(CANNOT("folders"), 409);
   if (wishes.length > 0 && !rows.library) return no(CANNOT("drafts"), 409);

@@ -17,7 +17,7 @@ test("task list keeps unrelated work and stop binds the displayed assignment to 
   children.remember("n-a", { sessionUpdate: "cowboy_subagent", sessionId: "a" }, { worker: "epoch", position: 8, sequence: 3 });
   const root = "https://fixture.invalid/api/sessions/n-a/tasks";
   expect(await inspect(new Request(root))).toBe("new");
-  const list = await (await tasks(new Request(root), call, children)).json();
+  const list = await (await tasks(new Request(root), call, children, () => true)).json();
   expect(list).toMatchObject({ complete: false, active_count: 2, items: [
     { stop_capability: "supported" }, { stop_capability: "none" },
   ] });

@@ -17,7 +17,7 @@ for (const operation of ["op-one", "different"]) {
     });
     await side.probe("n-a", () => {});
     expect(posts).toHaveLength(0);
-    side.reset(true);
+    side.reset(true, () => true);
     await side.probe("n-a", () => {});
     expect(side.capabilities("n-a")).toMatchObject({ supported: true, multi_turn: false });
     await Promise.all([1, 2].map(() => side.ask("n-a", request, (e) => events.push(e))));
@@ -32,7 +32,7 @@ test("a disconnect settles the matching panel once and the later reply cannot ch
   const events: Json[] = [];
   const side = new SideQuestions(async (path) =>
     path === "/v1/side" ? new Response(null, { status: 202 }) : Response.json({ state: "ready", worker: "one" }));
-  side.reset(true);
+  side.reset(true, () => true);
   await side.probe("n-a", () => {});
   const sent = side.ask("n-a", request, (event) => events.push(event));
   side.reset(false);
@@ -44,7 +44,7 @@ test("a worker arriving during the probe cooldown is discovered without another 
   let reads = 0;
   const side = new SideQuestions(async () =>
     Response.json(++reads === 1 ? { state: "ready" } : { state: "ready", worker: "two" }), 25);
-  side.reset(true);
+  side.reset(true, () => true);
   const ready = Promise.withResolvers<void>();
   await side.probe("n-a", ready.resolve);
   await side.probe("n-a", ready.resolve);

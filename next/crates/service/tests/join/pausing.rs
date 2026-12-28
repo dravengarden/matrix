@@ -424,3 +424,91 @@ async fn sending_first_belongs_to_a_person_and_an_offer() -> Result<()> {
     refused(&l.host, &first("a"), "not available").await?;
     l.host.stop().await
 }
+
+async fn lease(l: &Lab, action: &str, id: &str, token: &str, owner: &str) -> Result<u16> {
+    let body =
+        json!({"session":"n-a","editing":{"id":id,"token":token},"owner":owner,"action":action});
+    Ok(l.host
+        .request(
+            "/v1/queue/lease",
+            Some(&body.to_string()),
+            &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+        )
+        .await?
+        .0)
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn editing_lease_holds_automatic_drain_without_pausing() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &more("third")).await?;
+    assert_eq!(lease(&l, "acquire", "first", "a", "one").await?, 409);
+    assert_eq!(lease(&l, "acquire", "third", "a", "one").await?, 204);
+    assert_eq!(lease(&l, "acquire", "third", "b", "two").await?, 204);
+    assert_eq!(lease(&l, "release", "third", "a", "one").await?, 204);
+    assert_eq!(lease(&l, "renew", "third", "a", "one").await?, 409);
+    assert_eq!(lease(&l, "renew", "third", "b", "two").await?, 204);
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    assert!(!paused(&l).await?);
+    assert_eq!(queue(&l).await?, json!(["second", "third"]));
+    let page = api_reading(
+        &l.host,
+        &json!({"tag":"history","session":"n-a"}),
+        "queue_lease",
+    )
+    .await?;
+    assert_eq!(page["queue"]["editing"], json!({"id":"third","token":"b"}));
+    assert!(history(&l.host, "n-a").await?["queue"]["editing"].is_null());
+    assert_eq!(lease(&l, "release", "third", "b", "two").await?, 204);
+    sent(&mut l.ws, "second").await?;
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn editing_lease_is_independent_of_pause_and_replacement() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("pause", true)).await?;
+    assert_eq!(lease(&l, "acquire", "second", "a", "one").await?, 204);
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    soon(&l.host, &pause("unpause", false)).await?;
+    assert!(!paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    api(&l.host,&json!({"tag":"replace","operation":"save","session":"n-a","prompt":"second","text":"edited"})).await?;
+    assert_eq!(lease(&l, "release", "second", "a", "one").await?, 204);
+    sent(&mut l.ws, "edited").await?;
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn editing_lease_release_never_releases_stop() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    assert_eq!(lease(&l, "acquire", "second", "a", "one").await?, 204);
+    soon(
+        &l.host,
+        &json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"}),
+    )
+    .await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    assert_eq!(lease(&l, "release", "second", "a", "one").await?, 204);
+    quiet(&mut l.ws).await?;
+    assert_eq!(
+        history(&l.host, "n-a").await?["stopped_queue"]["prompts"],
+        json!(["second"])
+    );
+    l.host.stop().await
+}

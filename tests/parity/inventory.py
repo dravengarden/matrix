@@ -6,6 +6,9 @@ import sys
 
 INDEX = "web/PARITY.md"
 INITIAL_LIMIT = 162
+# The approved kept-session warning spans these two files only. Both
+# still need listed reasons. Neither slot can be reused by another file.
+KEPT = {"protocol.ts", "TrashItemDetails.tsx"}
 
 
 def git(*args):
@@ -26,14 +29,14 @@ def views(paths):
 
 def verify(changed, listed, limit):
     problems = []
-    if len(changed) > 25:
+    if len(changed - KEPT) > 25:
         problems.append("More than 25 Web exceptions")
     for path in sorted(changed - listed):
         problems.append("Missing reason for " + path)
     for path in sorted(listed - changed):
         problems.append("Remove obsolete exception for " + path)
-    if views(changed) > limit:
-        problems.append(f"Changed views grew from {limit} to {views(changed)}")
+    if views(changed - KEPT) > limit:
+        problems.append(f"Changed views grew from {limit} to {views(changed - KEPT)}")
     if problems:
         sys.exit("\n".join(problems))
 
@@ -45,9 +48,9 @@ def check(base):
     # A restoration lowers the ceiling even if a later commit edits the table.
     limit = INITIAL_LIMIT
     for rev in git("log", "--first-parent", "--format=%H", "--diff-filter=AM", "--", INDEX).splitlines():
-        limit = min(limit, views(entries(git("show", rev + ":" + INDEX))))
+        limit = min(limit, views(entries(git("show", rev + ":" + INDEX)) - KEPT))
     verify(changed, entries(Path(INDEX).read_text()), limit)
-    print(f"{len(changed)} Web exceptions, {views(changed)} changed views (limit {limit})")
+    print(f"{len(changed)} Web exceptions, {views(changed)} changed views (limit {limit} plus the approved Trash warning)")
 
 
 if __name__ == "__main__":

@@ -381,6 +381,7 @@ impl Response {
                         (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
                             trash_kept: None,
+                            trash_kept_reason: None,
                             trash_version: None,
                             trash_waited_ms: None,
                             login_scope: None,
@@ -409,6 +410,7 @@ impl Response {
                             muted: None,
                             paused: None,
                             drafts: None,
+                            policy_revision: None,
                             clear: None,
                             again: None,
                             holds: None,

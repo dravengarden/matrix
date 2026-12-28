@@ -56,9 +56,16 @@ impl Journal {
 
     /// The latest revision and turn, or a particular revision for replay.
     pub fn read(&self, actor: &str, revision: Option<u64>) -> Result<Option<Turn>> {
-        let row = self
-            .lock()?
-            .db
+        Self::read_in(&self.lock()?.db, actor, revision)
+    }
+
+    /// Read the same validated receipt inside a larger atomic change.
+    pub fn read_in(
+        db: &rusqlite::Connection,
+        actor: &str,
+        revision: Option<u64>,
+    ) -> Result<Option<Turn>> {
+        let row = db
             .query_row(
                 "SELECT body,revision,input_id,source_pos FROM log WHERE actor=?1
              AND (?2 IS NULL OR revision=?2) ORDER BY revision DESC LIMIT 1",

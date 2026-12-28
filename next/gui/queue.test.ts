@@ -452,3 +452,47 @@ test("a held account cannot send or promote from the original page", async () =>
   expect(sent).toEqual([]);
   expect(messages.filter(m => m["outcome"] === "rejected")).toHaveLength(2);
 });
+
+test("a competing draft reorder refreshes the winning order and never edits or sends text", async () => {
+  let changes=2;
+  const messages:Json[]=[];
+  const writes:Json[]=[];
+  const line=new Matrix(new Service(async(path,init)=>{
+    const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
+    if (!record(body)) throw new Error("body");
+    const row={...summary,drafts:changes};
+    if(body["tag"]==="list")return Response.json({tag:"listing",sessions:[row]});
+    if(body["tag"]==="history")return Response.json({tag:"record",summary:row,items:[]});
+    if(body["tag"]==="drafts"){
+      expect(body["expected"]).toBe(changes);
+      const order=changes===2?["a","b"]:["b","a"];
+      return Response.json({tag:"drafts",session,items:order.map(id=>({id,text:id,revision:1}))});
+    }
+    writes.push(body);
+    expect(path).toBe("/v1/drafts/order");
+    changes++;
+    return new Response(null,{status:409});
+  }));
+  const msg={type:"reorder_drafts",session_id:session,order:["b","a"]};
+  await line.connect(m=>messages.push(m),{drafts:true,draft_order:true});
+  await line.changed(session);
+  await line.receive({...msg,order:["a","a"]});
+  expect(writes).toHaveLength(0);
+  messages.length = 0;
+  await line.receive(msg);
+  expect(writes).toEqual([{session,expected:2,order:["b","a"]}]);
+  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({drafts:[{id:"b"},{id:"a"}]});
+  expect(messages.some(m=>m["type"]==="error")).toBe(true);
+});
+
+
+test("a lost draft order reply is unconfirmed and never resubmitted", async () => {
+  let writes = 0;
+  const service = new Service(async () => {
+    writes++;
+    throw new Error("connection lost after commit");
+  });
+  const result = await service.reorderDrafts({ session, expected: 2, order: ["b", "a"] });
+  expect(result).toBe("unknown");
+  expect(writes).toBe(1);
+});

@@ -30,7 +30,10 @@ model LinkedView { sources: SourceRows; claimed: CallFlag; }
 model Create { tag: CreateTag; agent?: AgentRef; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
-model QueueView { prompts: StoppedQueue; }
+model Editing { id: Id; token: Id; }
+enum LeaseAction { acquire, renew, release }
+model QueueLease { session: Id; editing: Editing; owner: Id; action: LeaseAction; }
+model QueueView { prompts: StoppedQueue; editing?: Editing; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
 model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; }
 alias WithdrawTag = "withdraw";
@@ -58,7 +61,7 @@ model SaveDraft { tag: SaveDraftTag; operation: Id; session: Id; text: PromptTex
 alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
-model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; }
+model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; expected?: Count; }
 model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
@@ -196,7 +199,7 @@ alias SidebarDetachTag = "sidebar_detach";
 model SidebarDetach { tag: SidebarDetachTag; session: Id; detached: CallFlag; }
 alias FolderDefaultsTag = "defaults";
 model FolderDefaults { tag: FolderDefaultsTag; id: Id; values: FolderSettings; inherit: InheritedFields; }
-model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
+model Folder { trashed_ms?: Count; trash_batch?: Id; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderList = List<Folder, 256>;
 alias FolderIds = List<Id, 256>;
 model FolderPlace { session: Id; folder?: Id; }
@@ -204,7 +207,10 @@ alias FolderPlaces = List<FolderPlace, 4096>;
 alias RowKey = NonBlankText<512>;
 alias RowKeys = List<RowKey, 4096>;
 alias PlacedSessions = List<Id, 4096>;
-model Folders { detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+alias LibraryDraftId = Token<"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-", 128>;
+model LiftedDraft { id: LibraryDraftId; revision: Count; metadata_revision: Count; }
+alias LiftedDrafts = List<LiftedDraft, 4096>;
+model Folders { lifted_drafts?: LiftedDrafts; detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
 alias FolderCreateTag = "create";
 model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderRenameTag = "rename";
@@ -223,7 +229,11 @@ alias SortSessionsTag = "sort_sessions";
 model SortSessions { tag: SortSessionsTag; order: RowKeys; }
 alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
-union FolderChange { SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+alias FolderTrashTag = "folder_trash";
+model FolderTrash { tag: FolderTrashTag; id: Id; revision: Count; only?: CallFlag; }
+alias FolderRestoreTag = "folder_restore";
+model FolderRestore { tag: FolderRestoreTag; id: Id; revision: Count; receipt?: Id; }
+union FolderChange { FolderTrash, FolderRestore, SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
 // Permanent deletion from Trash, for the signed-in person only. The plan names every
 // session, also those that another one started, each with the number of the move to
@@ -303,7 +313,9 @@ model CallView { selection?: ReviewSelection; id: Id; purpose: CallPurpose; stat
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }
-model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; checkpoint?: CallFlag; target?: DeliveryTarget; }
+enum SourceKind { queued, draft }
+model SteerSource { kind: SourceKind; id: Id; revision?: Count; }
+model Steer { tag: SteerTag; consume_source?: SteerSource; operation: Id; session: Id; prompt: Id; text: Body; checkpoint?: CallFlag; target?: DeliveryTarget; }
 model SteerTarget { prompt: Id; checkpoint?: CallFlag; target?: DeliveryTarget; }
 /** A person can start the session again: now, after the release of its account, or it is under way. */
 enum Again { offered, held, going }
@@ -312,7 +324,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { trash_kept?: CallFlag; trash_version?: Count; trash_waited_ms?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { trash_kept?: CallFlag; trash_kept_reason?: Detail; trash_version?: Count; trash_waited_ms?: Count; policy_revision?: Count; memory_notice?: Detail; automatic?: AutoPolicy; agent?: AgentRef; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
@@ -384,3 +396,9 @@ alias VisibilityIds = List<Id, 100>;
 model VisibilityRead { session: Id; call_ids: VisibilityIds; }
 model PersonDismiss { session: Id; operation: Id; call_ids: VisibilityIds; dismissed: CallFlag; }
 model VisibilityResult { call_ids: VisibilityIds; }
+
+enum DeliveryMode { steer, tool_boundary, next_turn }
+model DeliveryPolicy { mode: DeliveryMode; revision: Count; }
+model PolicyRequest { session: Id; policy?: DeliveryPolicy; }
+alias DraftIds = List<Id, 100>;
+model DraftOrder { session: Id; expected: Count; order: DraftIds; }

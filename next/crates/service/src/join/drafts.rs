@@ -65,13 +65,21 @@ pub(super) fn change(
 
 /// The draft leaves in the write that takes its prompt in.
 pub(super) fn take(tx: &Transaction<'_>, session: &str, mark: &DraftMark) -> Result<()> {
-    change(tx, session, mark, None)
+    change(tx, session, mark, None)?;
+    // A later move back appends the draft to the destination.
+    tx.execute(
+        "DELETE FROM service_draft_positions WHERE session=? AND id=?",
+        (session, &mark.id),
+    )?;
+    Ok(())
 }
 
 /// Grows with every change, so a page reads the drafts again only then.
 pub(super) fn changes(tx: &Transaction<'_>, session: &str) -> Result<u64> {
     Ok(tx.query_row(
-        "SELECT coalesce(sum(revision),0) FROM service_drafts WHERE session=?",
+        "SELECT coalesce(sum(revision),0) +
+          coalesce((SELECT revision FROM service_draft_order WHERE session=?1),0)
+          FROM service_drafts WHERE session=?1",
         [session],
         |r| r.get(0),
     )?)
@@ -156,9 +164,20 @@ impl Joined {
         self.draft_person(caller, &q.session)?;
         let after = q.after.as_ref().map_or(0, |c| c.position);
         let rows = self.db.read_with(|tx| {
+            if let Some(expected)=q.expected {
+                ensure!(changes(tx,&q.session)?==expected, STALE);
+            }
+            // Rank only the small IDs. New drafts follow the ordered ones in
+            // creation order. Pin every page to the revision the caller saw.
             let mut stmt = tx.prepare(
-                "SELECT d.rowid,id,revision,body,t.schedule FROM service_drafts d LEFT JOIN draft_timers t USING(session,id,revision)
- WHERE session=? AND d.rowid>? AND body IS NOT NULL ORDER BY d.rowid LIMIT 33",
+                "WITH ranked AS (
+                  SELECT d.id,row_number() OVER (ORDER BY p.rank IS NULL,p.rank,d.rowid) AS position
+                  FROM service_drafts d LEFT JOIN service_draft_positions p USING(session,id)
+                  WHERE d.session=?1 AND d.body IS NOT NULL)
+                 SELECT r.position,d.id,d.revision,d.body,t.schedule FROM ranked r
+                 JOIN service_drafts d ON d.session=?1 AND d.id=r.id
+                 LEFT JOIN draft_timers t ON t.session=d.session AND t.id=d.id AND t.revision=d.revision
+                 WHERE r.position>?2 ORDER BY r.position LIMIT 33",
             )?;
             Ok(stmt
                 .query_map((&q.session, after), |r| {

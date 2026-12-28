@@ -6,6 +6,10 @@ import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
   decodeMoveDraft,
+  decodeQueueLease,
+  decodeDraftOrder,
+  decodePolicyRequest,
+  decodeDeliveryPolicy,
   decodeTimeDraft,
   decodeStored,
   decodeNotice,
@@ -21,6 +25,7 @@ import {
   Refusal,
   type T_FolderAsk,
   type T_Folders,
+  type T_DeliveryPolicy,
   type T_Response,
   type T_Summary,
   type T_TrashAsk,
@@ -49,7 +54,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,login_scope,update,handoff,delivery,agent,automatic,memory_notice";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -97,6 +102,13 @@ export class Service {
     this.#call = call;
   }
 
+  async lease(query: unknown): Promise<boolean> {
+    const q = decodeQueueLease(query);
+    if (q instanceof Refusal) return false;
+    const response = await this.#call("/v1/queue/lease", post(q, 5000));
+    return response.status === 204;
+  }
+
   // Only reads feed the estimator. No command can be retried here.
   async #readBody(path: string, request: unknown): Promise<{ reply: Response; text: string }> {
     const link = this.#link;
@@ -113,6 +125,18 @@ export class Service {
     }
   }
 
+  async deliveryPolicy(session: string, change?: unknown): Promise<T_DeliveryPolicy | Response> {
+    const q = decodePolicyRequest({ session, ...(change === undefined ? {} : { policy: change }) });
+    if (q instanceof Refusal) return new Response(null, { status: 400 });
+    const reply = await this.#call("/v1/delivery-policy", post(q, 5000));
+    if (reply.status !== 200 && reply.status !== 409) return new Response(null, { status: 503 });
+    const policy = decodeDeliveryPolicy(strictJson(await reply.text(), 1024, 4));
+    if (policy instanceof Refusal || (reply.ok && q.policy !== undefined &&
+        (q.policy.mode !== policy.mode || q.policy.revision + 1 !== policy.revision)))
+      return new Response(null, { status: 503 });
+    return reply.ok ? policy : Response.json(policy, { status: 409 });
+  }
+
   async timeDraft(raw: unknown): Promise<Answer> {
     const q = decodeTimeDraft(raw);
     if (q instanceof Refusal) return { tag: "refused", reason: "Invalid draft or time." };
@@ -122,6 +146,22 @@ export class Service {
     const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation
       ? { tag: "ok", response: receipt } : { tag: "unknown" };
+  }
+
+  async reorderDrafts(raw: unknown): Promise<"saved" | "changed" | "unknown"> {
+    const q = decodeDraftOrder(raw);
+    if (q instanceof Refusal) return "changed";
+    try {
+      const reply = await this.#call("/v1/drafts/order", post(q));
+      if (reply.status === 409) return "changed";
+      if (!reply.ok) return "unknown";
+      const receipt = decodeDraftOrder(strictJson(await reply.text(), 16384, 8));
+      return !(receipt instanceof Refusal) && receipt.session === q.session &&
+        receipt.expected === q.expected && receipt.order.length === q.order.length &&
+        receipt.order.every((id, i) => q.order[i] === id) ? "saved" : "unknown";
+    } catch {
+      return "unknown";
+    }
   }
 
   async moveDraft(raw: unknown): Promise<boolean> {

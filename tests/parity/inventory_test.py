@@ -16,6 +16,17 @@ class Inventory(unittest.TestCase):
         with self.assertRaisesRegex(SystemExit, "25 Web exceptions"):
             verify(paths, paths, 1)
 
+    def test_kept_exception_is_not_transferable(self):
+        paths = {f"file{i}.ts" for i in range(25)}
+        approved = paths | {"protocol.ts", "TrashItemDetails.tsx"}
+        verify(approved, approved, 0)
+        with self.assertRaisesRegex(SystemExit, "Missing reason"):
+            verify(approved, paths, 0)
+        with self.assertRaisesRegex(SystemExit, "grew"):
+            verify({"Other.tsx"}, {"Other.tsx"}, 0)
+        with self.assertRaisesRegex(SystemExit, "25 Web exceptions"):
+            verify(paths | {"Other.ts"}, paths | {"Other.ts"}, 0)
+
     def test_growth_with_reasons(self):
         paths = {"A.tsx", "B.test.tsx", "C.ts"}
         verify(paths, paths, 2)

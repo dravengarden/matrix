@@ -40,7 +40,7 @@ test("a lost side question can only be read back by its operation", async () => 
     return Promise.resolve(
       Response.json({ operation: "side1", state: "unclear" }),
     );
-  });
+  }, () => false);
   await expect(
     client.ask({
       session: "n-a",
@@ -51,6 +51,20 @@ test("a lost side question can only be read back by its operation", async () => 
   ).rejects.toThrow();
   expect((await client.read("n-a", "side1")).state).toBe("unclear");
   expect(paths).toEqual(["/v1/side", "/v1/side/read"]);
+});
+
+test("side polls only reach a known Codex session", async () => {
+  const sessions: string[] = [];
+  const client = side(
+    (_, init) => {
+      sessions.push(JSON.parse(String(init.body)).session);
+      return Promise.resolve(Response.json({ state: "ready" }));
+    },
+    (session) => session === "n-codex",
+  );
+  await expect(client.read("n-other")).rejects.toThrow("No side question provider");
+  expect((await client.read("n-codex")).state).toBe("ready");
+  expect(sessions).toEqual(["n-codex"]);
 });
 
 test("a service has to offer each action separately", () => {

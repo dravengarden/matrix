@@ -163,6 +163,8 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
     }
     if (/^\/api\/sessions\/n-[^/]+\/(delivery-options|delivery\/[^/]+)$/.test(path))
       return req.method === "GET" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/delivery-policy$/.test(path))
+      return req.method === "PUT" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (/^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/duplicate\/options$/.test(path))

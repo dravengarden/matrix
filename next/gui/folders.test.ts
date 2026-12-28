@@ -182,3 +182,31 @@ test("detach is a separate preference on the shared list", async () => {
   expect((await it.detach("n-one", { detached: true })).ok).toBe(true);
   expect(asked[0]?.["change"]).toEqual({ tag: "sidebar_detach", session: "n-one", detached: true });
 });
+
+test("folder Trash requires its own offer, sends one revision and exposes the old timestamp", async () => {
+  const live = now(4, { folders: [{ id: "f", name: "Work" }] });
+  const gone = now(5, { folders: [{ id: "f", name: "Work", trashed_ms: 100, trash_batch: "batch" }] });
+  const message = { type: "trash_items", folder_ids: ["f"], session_ids: [] };
+  const off = await line(() => live, [], { folders: true, trash: true });
+  await off.it.receive(message);
+  expect(off.asked).toEqual([]);
+  const { it, sent, asked } = await line(() => live, [() => Response.json(gone)], { folders: true, trash: true, folder_trash: true });
+  await it.receive({ ...message, session_ids: ["n-a"] });
+  expect(asked).toEqual([]);
+  await it.receive(message);
+  expect(asked[0]?.["change"]).toEqual({ tag: "folder_trash", id: "f", revision: 4, only: false });
+  expect(sent.some((m) => JSON.stringify(m).includes('"trashed_at_ms":100'))).toBe(true);
+  expect(asked).toHaveLength(1);
+});
+
+test("folder-only undo requires the original receipt and never replays a lost answer", async () => {
+  const live = now(4, { folders: [{ id: "f", name: "Work" }], places: [{ session: "n-a", folder: "f" }] });
+  const gone = now(5, { folders: [{ id: "f", name: "Work", trashed_ms: 100 }], places: [{ session: "n-a" }] });
+  const { it, asked } = await line(() => live, [() => Response.json(gone), cut], { folders: true, trash: true, folder_trash: true });
+  const result = await (await it.folderOnly("f", false)).json();
+  expect(result.moved_sessions).toEqual([{ session_id: "n-a", was_implicit: false }]);
+  expect((await it.folderOnly("f", true)).ok).toBe(false);
+  expect((await it.folderOnly("f", true, result.receipt_id)).ok).toBe(false);
+  expect(asked).toHaveLength(2);
+  expect(asked[1]?.["change"]).toEqual({ tag: "folder_restore", id: "f", revision: 5, receipt: asked[0]?.["operation"] });
+});

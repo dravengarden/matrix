@@ -96,6 +96,9 @@ impl Joined {
             row.trashed_ms = manage::trashed(tx, &row.session)?;
             row.muted = manage::muted(tx, &row.session)?.then_some(true);
             row.paused = pausing::mark(tx, &row.session)?.map(|_| true);
+            if self.offers.delivery_policy {
+                row.policy_revision = Some(delivery_policy::read(tx, &row.session)?.revision);
+            }
             if self.offers.drafts {
                 row.drafts = Some(drafts::changes(tx, &row.session)?);
             }
@@ -178,7 +181,8 @@ impl Joined {
             let (kept, version, waited) = self
                 .db
                 .read_with(|tx| self.describe_trash(tx, session, cursor))?;
-            row.trash_kept = kept.then_some(true);
+            row.trash_kept = kept.is_some().then_some(true);
+            row.trash_kept_reason = kept;
             row.trash_version = version;
             row.trash_waited_ms = waited;
         }
