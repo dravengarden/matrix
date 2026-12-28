@@ -594,9 +594,11 @@ export class Matrix {
 
   async #prior(session: string, from: number, missing: Set<string>) {
     const projection = new Projection();
+    let previous: Page | undefined;
     let before = from;
     while (missing.size !== 0) {
       const page = await this.#service.transcript(session, { before });
+      previous ??= page;
       for (const frame of page.events.toReversed()) {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
@@ -607,11 +609,30 @@ export class Matrix {
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
     }
-    return projection;
+    return { projection, previous };
+  }
+
+  // The reader sizes its controls before trimming long histories. Reuse
+  // complete text turns from the boundary read, with no extra request.
+  // Stop at any clear, permission, tool or other stateful frame.
+  #textTail(session: string, previous: Page): Page | undefined {
+    let start = previous.events.length;
+    for (let i = start - 1; i >= 0; --i) {
+      const frame = previous.events[i];
+      if (!frame) break;
+      const result = shown(session, frame);
+      if (result.tag !== "envelope" || result.notice !== undefined) break;
+      const row = result.envelope;
+      if (row.kind === "turn_end") start = i + 1;
+      else if (row.kind !== "lifecycle" && updateOf(row) !== "user_message_chunk" &&
+        updateOf(row) !== "agent_message_chunk") break;
+    }
+    if (start === previous.events.length) return;
+    return { ...previous, events: previous.events.slice(start) };
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number) {
+  async #window(session: string, before?: number, bootstrap = false) {
     const pages: Page[] = [];
     for (;;) {
       const read = await this.#service.transcript(session, before === undefined ? {} : { before });
@@ -630,7 +651,15 @@ export class Matrix {
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
       if (rows.length > 0) {
-        const projection = await this.#prior(session, from, priorEdges(rows));
+        const missing = priorEdges(rows);
+        const phaseOnly = missing.size === 1 && missing.has("phase");
+        const { projection, previous } = await this.#prior(session, from, missing);
+        if (bootstrap && phaseOnly && before === undefined && page.events.length === 128 && previous) {
+          const tail = this.#textTail(session, previous);
+          const first = tail?.events[0];
+          if (tail && first && tail.events.length + rows.length > 200)
+            return { pages: [tail, ...pages], from: first.position, reached, projection: new Projection() };
+        }
         const check = projection.copy();
         if (rows.some((row) => check.keep(row))) return { pages, from, reached, projection };
       }
@@ -709,29 +738,10 @@ export class Matrix {
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
-      const { pages, reached, projection } = await this.#window(session);
+      const { pages, reached, projection } = await this.#window(session, undefined, true);
       await this.#noticeHistory(session, pages);
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
-      // Match the followed reader's 120-event tail on long conversations.
-      // Keep the whole window for tool-heavy turns and retained state such
-      // as plans, approvals or commands. Older turns remain cursor-readable.
-      const tail = events.slice(-120);
-      const trim = !reached && events.length > tail.length &&
-        events.at(-121)?.["kind"] === "turn_end" &&
-        tail.filter((event, index) => {
-          const update = event["update"];
-          const previous = tail[index - 1]?.["update"];
-          return record(update) && (update["sessionUpdate"] === "user_message_chunk" ||
-            update["sessionUpdate"] === "agent_message_chunk") &&
-            (!record(previous) || previous["sessionUpdate"] !== update["sessionUpdate"]);
-        }).length >= 48 &&
-        events.slice(0, -120).every((event) => {
-          const update = event["update"];
-          return event["kind"] === "turn_end" || event["kind"] === "lifecycle" ||
-            (record(update) && (update["sessionUpdate"] === "user_message_chunk" ||
-              update["sessionUpdate"] === "agent_message_chunk"));
-        });
       this.#opened.add(session);
       this.#probeSide(session);
       const known = this.#known(session);
@@ -749,7 +759,7 @@ export class Matrix {
           },
         } : {}),
         messages: [
-          { type: "snapshot", session_id: session, events: trim ? tail : events, reached_start: reached },
+          { type: "snapshot", session_id: session, events, reached_start: reached },
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
