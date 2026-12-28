@@ -2839,6 +2839,8 @@ impl TryFrom<String> for DraftDelivery {
     }
 }
 
+pub type DraftIds = Vec<Id>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct DraftMark {
     pub id: Id,
@@ -2875,6 +2877,70 @@ impl<'de> serde::Deserialize<'de> for DraftMark {
         Ok(Self {
             id: wire.id,
             revision: wire.revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DraftOrder {
+    pub session: Id,
+    pub expected: Count,
+    pub order: DraftIds,
+}
+impl<'de> serde::Deserialize<'de> for DraftOrder {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            expected: Count,
+            order: DraftIds,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "DraftOrder.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.expected) {
+            return Err(serde::de::Error::custom(format!(
+                "DraftOrder.expected: expected 0..=9007199254740991, got {:?}",
+                wire.expected
+            )));
+        }
+        if wire.order.len() > 100 {
+            return Err(serde::de::Error::custom(format!(
+                "DraftOrder.order: expected length <= 100, got {:?}",
+                wire.order.len()
+            )));
+        }
+        for item in &wire.order {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "DraftOrder.order[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            expected: wire.expected,
+            order: wire.order,
         })
     }
 }
@@ -2963,6 +3029,8 @@ pub struct Drafts {
     pub session: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after: Option<PageCursor>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub expected: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for Drafts {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2973,6 +3041,8 @@ impl<'de> serde::Deserialize<'de> for Drafts {
             session: Id,
             #[serde(default, deserialize_with = "present")]
             after: Option<PageCursor>,
+            #[serde(default, deserialize_with = "present")]
+            expected: Option<Count>,
         }
         let wire: Wire = object(d)?;
 
@@ -2989,10 +3059,20 @@ impl<'de> serde::Deserialize<'de> for Drafts {
                 wire.session
             )));
         }
+
+        for value in wire.expected.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Drafts.expected: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             tag: wire.tag,
             session: wire.session,
             after: wire.after,
+            expected: wire.expected,
         })
     }
 }

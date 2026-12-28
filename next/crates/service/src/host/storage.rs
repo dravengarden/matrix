@@ -562,6 +562,9 @@ fn choices(
     }
     if cfg.drafts {
         list["drafts"] = json!(true);
+        if cfg.draft_order {
+            list["draft_order"] = json!(true);
+        }
         if cfg.schedule_draft {
             list["schedule_draft"] = json!(true);
         }

@@ -6,6 +6,7 @@ import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
   decodeMoveDraft,
+  decodeDraftOrder,
   decodePolicyRequest,
   decodeDeliveryPolicy,
   decodeTimeDraft,
@@ -133,6 +134,22 @@ export class Service {
     const receipt = decodeStored(strictJson(await response.text(), 4096, 8));
     return !(receipt instanceof Refusal) && receipt.session === q.session && receipt.operation === q.operation
       ? { tag: "ok", response: receipt } : { tag: "unknown" };
+  }
+
+  async reorderDrafts(raw: unknown): Promise<"saved" | "changed" | "unknown"> {
+    const q = decodeDraftOrder(raw);
+    if (q instanceof Refusal) return "changed";
+    try {
+      const reply = await this.#call("/v1/drafts/order", post(q));
+      if (reply.status === 409) return "changed";
+      if (!reply.ok) return "unknown";
+      const receipt = decodeDraftOrder(strictJson(await reply.text(), 16384, 8));
+      return !(receipt instanceof Refusal) && receipt.session === q.session &&
+        receipt.expected === q.expected && receipt.order.length === q.order.length &&
+        receipt.order.every((id, i) => q.order[i] === id) ? "saved" : "unknown";
+    } catch {
+      return "unknown";
+    }
   }
 
   async moveDraft(raw: unknown): Promise<boolean> {

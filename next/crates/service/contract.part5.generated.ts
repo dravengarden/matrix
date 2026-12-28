@@ -101,6 +101,38 @@ export function decodeDocumentRead(raw: unknown): T_DocumentRead | Refusal {
   return { trashed: v_trashed, ...(v_before === undefined ? {} : { before: v_before }) };
 }
 
+export type T_DraftIds = readonly T_Id[];
+
+export function decodeDraftIds(raw: unknown): T_DraftIds | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 100) return new Refusal("", "length <= 100", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_DraftOrder = { readonly session: T_Id; readonly expected: T_Count; readonly order: T_DraftIds };
+
+export function decodeDraftOrder(raw: unknown): T_DraftOrder | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "expected", "order"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "expected")) return new Refusal("expected", "required");
+  const v_expected = decodeCount(raw["expected"]);
+  if (v_expected instanceof Refusal) return v_expected.at("expected");
+  if (!Object.hasOwn(raw, "order")) return new Refusal("order", "required");
+  const v_order = decodeDraftIds(raw["order"]);
+  if (v_order instanceof Refusal) return v_order.at("order");
+  return { session: v_session, expected: v_expected, order: v_order };
+}
+
 export type T_Event = { readonly position: T_Count; readonly prompt?: T_Id; readonly answer?: T_AnswerInput; readonly frame: T_FrameText };
 
 export function decodeEvent(raw: unknown): T_Event | Refusal {
@@ -757,31 +789,4 @@ export type T_SortSessionsTag = "sort_sessions";
 
 export function decodeSortSessionsTag(raw: unknown): T_SortSessionsTag | Refusal {
   return raw === "sort_sessions" ? raw : refusal;
-}
-
-export type T_RowKey = string & { readonly [brand]: "Service.RowKey" };
-
-export function isRowKey(raw: unknown): raw is T_RowKey {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 512;
-}
-export function makeRowKey(raw: unknown): T_RowKey | Refusal {
-  return isRowKey(raw) ? raw : new Refusal("", "RowKey", raw);
-}
-
-export function decodeRowKey(raw: unknown): T_RowKey | Refusal {
-  return makeRowKey(raw);
-}
-
-export type T_RowKeys = readonly T_RowKey[];
-
-export function decodeRowKeys(raw: unknown): T_RowKeys | Refusal {
-  if (!array(raw)) return new Refusal("", "array", raw);
-  if (raw.length > 4096) return new Refusal("", "length <= 4096", raw.length);
-  const values = new Array<T_RowKey>();
-  for (const item of raw) {
-    const value = decodeRowKey(item);
-    if (value instanceof Refusal) return value.at(String(values.length));
-    values.push(value);
-  }
-  return values;
 }

@@ -59,6 +59,7 @@ pub use provider::ProviderKind;
 mod automatic;
 mod clearing;
 mod draft_move;
+mod draft_order;
 mod drafts;
 pub(crate) mod memory;
 mod pausing;

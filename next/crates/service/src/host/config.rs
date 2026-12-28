@@ -118,6 +118,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) drafts: bool,
     #[serde(default)]
+    pub(super) draft_order: bool,
+    #[serde(default)]
     pub(super) delivery_policy: bool,
     #[serde(default)]
     pub(super) move_draft: bool,

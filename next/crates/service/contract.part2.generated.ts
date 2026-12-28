@@ -561,11 +561,11 @@ export function decodePageCursor(raw: unknown): T_PageCursor | Refusal {
   return { position: v_position };
 }
 
-export type T_Drafts = { readonly tag: T_DraftsTag; readonly session: T_Id; readonly after?: T_PageCursor };
+export type T_Drafts = { readonly tag: T_DraftsTag; readonly session: T_Id; readonly after?: T_PageCursor; readonly expected?: T_Count };
 
 export function decodeDrafts(raw: unknown): T_Drafts | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "session", "after"];
+  const keys: readonly string[] = ["tag", "session", "after", "expected"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeDraftsTag(raw["tag"]);
@@ -575,7 +575,9 @@ export function decodeDrafts(raw: unknown): T_Drafts | Refusal {
   if (v_session instanceof Refusal) return v_session.at("session");
   const v_after = Object.hasOwn(raw, "after") ? decodePageCursor(raw["after"]) : undefined;
   if (v_after instanceof Refusal) return v_after.at("after");
-  return { tag: v_tag, session: v_session, ...(v_after === undefined ? {} : { after: v_after }) };
+  const v_expected = Object.hasOwn(raw, "expected") ? decodeCount(raw["expected"]) : undefined;
+  if (v_expected instanceof Refusal) return v_expected.at("expected");
+  return { tag: v_tag, session: v_session, ...(v_after === undefined ? {} : { after: v_after }), ...(v_expected === undefined ? {} : { expected: v_expected }) };
 }
 
 export type T_SendNowTag = "send_now";

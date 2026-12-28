@@ -58,7 +58,7 @@ model SaveDraft { tag: SaveDraftTag; operation: Id; session: Id; text: PromptTex
 alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
-model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; }
+model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; expected?: Count; }
 model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
@@ -359,3 +359,5 @@ model VisibilityResult { call_ids: VisibilityIds; }
 enum DeliveryMode { steer, tool_boundary, next_turn }
 model DeliveryPolicy { mode: DeliveryMode; revision: Count; }
 model PolicyRequest { session: Id; policy?: DeliveryPolicy; }
+alias DraftIds = List<Id, 100>;
+model DraftOrder { session: Id; expected: Count; order: DraftIds; }
