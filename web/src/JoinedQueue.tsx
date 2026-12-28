@@ -6,11 +6,11 @@ import { useContext, useEffect, useState } from "react";
 import { copyText } from "./clipboard";
 import type { QueuedMessage } from "./store/types";
 import { useStoreSelector } from "./store";
+import { SurfaceContext } from "./surface/SurfaceProfile";
 
 const NONE: readonly QueuedMessage[] = [];
 const useQueuedMessages = (session: string): readonly QueuedMessage[] =>
   useStoreSelector((snapshot) => snapshot.queues.get(session)) ?? NONE;
-import { SurfaceContext } from "./surface/SurfaceProfile";
 
 export const delivery = {
   committing: "Saving on this device",
