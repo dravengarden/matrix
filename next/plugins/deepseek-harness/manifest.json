@@ -1,0 +1,13 @@
+{
+  "id": "deepseek-harness",
+  "version": "1.0.153",
+  "actors": [],
+  "contract_version": "1",
+  "requested_rights": [
+    "start_worker",
+    "login",
+    "service_login"
+  ],
+  "settings_schema": "{}",
+  "machine_program": "program.json"
+}

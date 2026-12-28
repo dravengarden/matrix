@@ -73,6 +73,7 @@ pub(super) struct FloorPolicy {
 #[serde(rename_all = "lowercase")]
 enum ConfiguredKind {
     Codex,
+    DeepSeek,
     Antigravity,
 }
 
@@ -244,6 +245,7 @@ impl Config {
         self.provider_kinds.iter().map(|(digest, kind)| {
             let kind = match kind {
                 ConfiguredKind::Codex => ProviderKind::Codex,
+                ConfiguredKind::DeepSeek => ProviderKind::DeepSeek,
                 ConfiguredKind::Antigravity => ProviderKind::Antigravity,
             };
             (digest.clone(), kind)

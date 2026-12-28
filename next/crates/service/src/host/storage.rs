@@ -23,6 +23,7 @@ pub(super) struct Account {
     plugin: ac::Extra,
     place: ac::Place,
     provider_directory: std::path::PathBuf,
+    service_signer: Option<std::path::PathBuf>,
     provider_policy: std::path::PathBuf,
     auth_contract_fingerprint: String,
     #[serde(skip)]
@@ -93,7 +94,10 @@ impl Account {
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
-                && matches!(self.provider.as_str(), "codex" | "antigravity")
+                && matches!(
+                    self.provider.as_str(),
+                    "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity"
+                )
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
                 && !self.auth_contract_fingerprint.trim().is_empty()
@@ -270,13 +274,17 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         .iter()
         .map(|p| json!({"name":p.name,"machine":p.machine}))
         .collect();
+    let mut portable = Vec::new();
     let accounts: Vec<_> = routes
         .values()
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
-            if cfg.access_modes && a.provider == "codex" {
+            if cfg.access_modes && matches!(a.provider.as_str(), "codex" | "codex-deepseek") {
                 row["access_modes"] = crate::join::modes::offer();
+            }
+            if let Some(login) = a.native.as_ref().filter(|l| l.portable()) {
+                portable.push((r.scope.clone(), login.clone()));
             }
             Some(row)
         })
@@ -299,7 +307,17 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         get(
             move |Extension(caller): Extension<crate::http::Caller>| async move {
                 match caller {
-                    crate::http::Caller::Person { .. } => Ok(Json(list)),
+                    crate::http::Caller::Person { .. } => {
+                        for (scope, login) in portable {
+                            if let Some(row) = list["accounts"]
+                                .as_array_mut()
+                                .and_then(|rows| rows.iter_mut().find(|row| row["scope"] == scope))
+                            {
+                                row["ready"] = json!(login.ready());
+                            }
+                        }
+                        Ok(Json(list))
+                    }
                     _ => Err(StatusCode::FORBIDDEN),
                 }
             },
@@ -595,7 +613,9 @@ fn prepare(
     db: &Journal,
 ) -> Result<login::Login> {
     let pin = catalog.pin(&a.provider)?;
-    let kind = if a.provider == "codex" {
+    let kind = if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
+        join::ProviderKind::DeepSeek
+    } else if a.provider == "codex" {
         join::ProviderKind::Codex
     } else {
         join::ProviderKind::Antigravity

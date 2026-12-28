@@ -66,3 +66,9 @@ test("a project moved after the dialog opened never gets reassigned at submissio
   expect(response.ok).toBe(false);
   expect(calls).toEqual(["/v1/projects"]);
 });
+
+test("unconfirmed accounts remain available only to account settings", () => {
+  const item = { provider: "deepseek-harness", machine: "two", scope: "new" };
+  expect(placements({ projects, accounts: [{ ...item, ready: false }] })).toEqual([]);
+  expect(placements({ projects, accounts: [{ ...item, ready: true }] })).toHaveLength(1);
+});

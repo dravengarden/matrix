@@ -288,6 +288,7 @@ impl Machines {
             for login in peer.routes.iter().filter_map(Route::login) {
                 login.disconnected();
                 login.inventory(&hello.plugins);
+                login.recipient(hello.encryption_public_key.as_deref());
             }
             state.preparing.clear();
             state.searches.disconnected();

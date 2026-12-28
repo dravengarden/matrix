@@ -17,9 +17,19 @@ fn provider_fixture(root: &Path, provider: &str) -> Result<(Route, Journal)> {
     };
     let mut policy = settings::policy();
     policy.own_login_allowed = true;
+    let signer = root.join("signer");
+    if !matches!(provider, "codex" | "antigravity") && !signer.exists() {
+        assert!(
+            Child::new("ssh-keygen")
+                .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+                .arg(&signer)
+                .status()?
+                .success()
+        );
+    }
     let mut a: Account = serde_json::from_value(
         json!({"policy":policy,"place":settings::place(),"plugin":{},
-        "provider_policy":root.join("grant"),"provider_directory":root,"auth_contract_fingerprint":"native",
+        "service_signer":signer,"provider_policy":root.join("grant"),"provider_directory":root,"auth_contract_fingerprint":"native",
         "admitted":true,"provider":provider,"provider_account_id":UUID,"provider_version":version,
         "provider_generation_digest":digest,"generation":"build","cwd":"/"}),
     )?;
@@ -929,5 +939,52 @@ fn relay_worker_also_accepts_antigravity() -> Result<()> {
         adapter.plugin_vendor("n-google").unwrap(),
         Some(machine_link::Vendor::Google)
     );
+    Ok(())
+}
+#[test]
+fn portable_key_requires_one_current_receipt() -> Result<()> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    for provider in ["codex-deepseek", "deepseek-harness"] {
+        let root = tempfile::tempdir()?;
+        let (route, _db) = provider_fixture(root.path(), provider)?;
+        let login = route.login().unwrap();
+        assert!(route.service.person_only_account(provider));
+        assert!(op(&route, begin(), &|_| panic!()).is_err());
+        login.recipient(Some(&STANDARD.encode([7; 32])));
+        assert_eq!(
+            op(&route, begin(), &|_| panic!())?.input_required,
+            Some(true)
+        );
+        let frames = RefCell::new(Vec::new());
+        let send = |f| {
+            frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+            true
+        };
+        let v = op(&route, code(), &send)?;
+        assert!(v.input_required.is_none());
+        assert!(op(&route, code(), &send).is_err());
+        assert_eq!(frames.borrow().len(), 1);
+        let frame = &frames.borrow()[0];
+        assert_eq!(frame["command"], "apply_provider_auth");
+        assert!(!frame.to_string().contains("synthetic-answer"));
+        let mut receipt = json!({"event":"provider_auth_receipt","request_id":frame["request_id"],"provider_id":provider,"account_id":UUID,"auth_generation":2,"replica_state":"current","materialization_state":"current"});
+        assert!(event(&route, receipt.clone()).is_err());
+        assert_eq!(login.current(), None);
+        receipt["auth_generation"] = json!(1);
+        event(&route, receipt)?;
+        assert_eq!(login.current(), Some(1));
+        for entry in fs::read_dir(root.path())? {
+            let path = entry?.path();
+            if path.is_file() {
+                let data = fs::read(path)?;
+                for s in [
+                    "synthetic-answer".to_string(),
+                    STANDARD.encode("synthetic-answer"),
+                ] {
+                    assert!(!data.windows(s.len()).any(|w| w == s.as_bytes()));
+                }
+            }
+        }
+    }
     Ok(())
 }

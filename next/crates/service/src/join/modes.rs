@@ -104,6 +104,8 @@ impl Joined {
     }
     fn has_modes(&self, reg: &Registration) -> bool {
         self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex)
+            || (reg.provider == "codex-deepseek"
+                && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::DeepSeek))
     }
     pub(super) fn mode_option(&self, caller: &Principal, reg: &Registration) -> Result<String> {
         ensure!(

@@ -531,6 +531,14 @@ impl<L: Ledger> Link<L> {
                     && !account_id.is_default()
                     && *generation > 0
             }
+            ApplyProviderAuth { envelope, .. } => {
+                matches!(
+                    envelope.provider_id.as_str(),
+                    "codex-deepseek" | "deepseek-harness"
+                ) && !envelope.account_id.is_default()
+                    && envelope.auth_generation > 0
+                    && envelope.action == machine_wire::ProviderAuthAction::Apply
+            }
             SubmitLoginCode { code, .. } => {
                 code.len() <= 4096 && !code.trim().is_empty() && !code.contains(['\r', '\n', '\0'])
             }

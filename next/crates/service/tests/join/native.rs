@@ -17,7 +17,17 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
         fs::write(root.join(name), text).unwrap();
         hash(text)
     };
-    let (manifest, program): (&[u8], &[u8]) = if provider == "antigravity" {
+    let (manifest, program): (&[u8], &[u8]) = if provider == "codex-deepseek" {
+        (
+            include_bytes!("../../../../plugins/codex-deepseek/manifest.json"),
+            include_bytes!("../../../../plugins/codex-deepseek/program.json"),
+        )
+    } else if provider == "deepseek-harness" {
+        (
+            include_bytes!("../../../../plugins/deepseek-harness/manifest.json"),
+            include_bytes!("../../../../plugins/deepseek-harness/program.json"),
+        )
+    } else if provider == "antigravity" {
         (
             include_bytes!("../../../../plugins/antigravity/manifest.json"),
             include_bytes!("../../../../plugins/antigravity/program.json"),
@@ -39,7 +49,7 @@ pub fn named(root: &Path, provider: &str) -> Result<(Value, String)> {
             "kind":"agent_cli","slot":"cli","dependency":"runtime","version":"1","command":"sample","artifact_url":"",
             "artifact_digest":hash(b"runtime"),"artifact_format":"raw","probe":{"args":[],"timeout_ms":100}
         }]}]},"package_base64":STANDARD.encode(b"package"),"publisher_public_key":key});
-    let grant = json!({"id":provider,"publisher":"cowboy-first-party","public_key":key,"rights":["start_worker","login"],
+    let grant = json!({"id":provider,"publisher":"cowboy-first-party","public_key":key,"rights":["start_worker","login","service_login"],
         "manifest_sha256":write("manifest.json",manifest),"program_sha256":write("program.json",program),
         "release_sha256":write("release.json",release.to_string().as_bytes())});
     write("grant", grant.to_string().as_bytes());

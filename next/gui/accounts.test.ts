@@ -125,3 +125,12 @@ test("the state of a sign-in and of a hold reads as a sentence", () => {
     expect(reason(hold(name))).toContain("everywhere else");
   expect(reason(hold("older_copy"))).toBe("Held: older copy.");
 });
+
+test("API key input requires the exact provider challenge and no returned code", () => {
+  for (const provider of ["codex-deepseek", "deepseek-harness"] as const) {
+    const key = { ...sent, verification_url: "https://platform.deepseek.com/api_keys" };
+    expect(challenge(provider, login(key), 1)?.url).toBe(key.verification_url);
+    expect(challenge(provider, login(sent), 1)).toBeUndefined();
+    expect(challenge(provider, login({ ...key, user_code: "echo" }), 1)).toBeUndefined();
+  }
+});

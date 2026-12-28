@@ -50,6 +50,7 @@ export function choices(raw: unknown, provider: string): Choice[] {
     )
       return [];
     scopes.add(account);
+    if (a["ready"] === false) continue;
     const offered = modes(a["access_modes"]);
     if (a["provider"] === provider)
       for (const p of projects)

@@ -9,7 +9,7 @@ import type { Saved } from "./shelf.ts";
 interface Placement extends Choice {
   readonly provider: string;
 }
-const providers = ["codex", "antigravity"];
+const providers = ["codex", "antigravity", "codex-deepseek", "deepseek-harness"];
 export const supported = (provider: string): boolean => providers.includes(provider);
 export function placements(raw: unknown): Placement[] {
   return providers.flatMap((provider) =>
@@ -133,7 +133,9 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
     missed = true;
     online = false;
     wait("Loading choices…");
-    const response = await ports.call("/v1/projects", { signal: AbortSignal.timeout(30_000) });
+    const response = await ports.call("/v1/projects", {
+      signal: AbortSignal.timeout(30_000),
+    });
     if (!response.ok) {
       ready("Cannot load choices. Check your sign-in and connection.");
       // The line can have completed while this answer was on its way.
