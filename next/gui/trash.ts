@@ -367,7 +367,7 @@ function folderPlan(
       if (used.has(id) || row?.trashed_ms === undefined || row.trash_batch === undefined) return undefined;
       if (id === root["id"] && row.trashed_ms !== root["expected_trashed_at_ms"]) return undefined;
       used.add(id);
-      items.push({ id, batch: row.trash_batch, trashed_ms: row.trashed_ms });
+      items.push({ id: row.id, batch: row.trash_batch, trashed_ms: row.trashed_ms });
     }
   }
   return { revision: snapshot.revision, items };
