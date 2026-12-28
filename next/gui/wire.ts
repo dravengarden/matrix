@@ -2,6 +2,7 @@ import { questionFields } from "./questions.ts";
 // The part of the present GUI's own message format that this adapter speaks.
 // It stays inside the page. No server ever sends or receives it.
 import {
+  array,
   record,
   type T_Entry,
   type T_Event,
@@ -155,6 +156,20 @@ export function shown(session: string, stored: Frame, notice?: Notice): Shown {
           tag: "envelope",
           notice: id,
           envelope: { ...base, kind: "update", update: noticeUpdate(id, notice) },
+        };
+      }
+      // ACP v2 sends a complete checklist, including an empty list to
+      // clear it. The original page reads ACP v1 plan entries directly.
+      const plan = rawUpdate["plan"];
+      if (rawUpdate["sessionUpdate"] === "plan_update" && record(plan) && plan["type"] === "items") {
+        const entries = plan["entries"];
+        if (!array(entries) || !entries.every((entry) =>
+          record(entry) && typeof entry["content"] === "string" &&
+          typeof entry["status"] === "string" && typeof entry["priority"] === "string"
+        )) return nothing;
+        return {
+          tag: "envelope",
+          envelope: { ...base, kind: "update", update: { sessionUpdate: "plan", entries } },
         };
       }
       const update = { ...rawUpdate };
