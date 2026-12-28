@@ -37,9 +37,10 @@ def enable(page, remote):
     html = html.replace("</body>", f'<script type="application/json" id="bundle-hashes">{manifest}</script></body>')
     if html.count('id="bundle-hashes"') != 1 or html.count('id="bundle-entry"') != 1:
         raise ValueError("missing bundle entry or manifest")
+    mime = {suffix[1:]: values for suffix, values in TYPES.items()}
     setup = (HERE / "worker.js").read_text()
     worker = (f"// bundle {remote}\n{setup}\n"
-              f"self.matrixBundle = verifiedBundle({json.dumps(remote)},{manifest},{json.dumps(TYPES)});\n"
+              f"self.matrixBundle = verifiedBundle({json.dumps(remote)},{manifest},{json.dumps(mime)});\n"
               + worker)
     (page / "index.html").write_text(html)
     (page / "sw.js").write_text(worker)
