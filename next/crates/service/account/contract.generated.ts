@@ -212,6 +212,41 @@ export function decodeCancelTag(raw: unknown): T_CancelTag | Refusal {
   return raw === "cancel_login" ? raw : refusal;
 }
 
+export type T_CapacityRow = { readonly label: T_Id; readonly machine: T_Id; readonly maximum: T_Count; readonly holders: T_Holders };
+
+export function decodeCapacityRow(raw: unknown): T_CapacityRow | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["label", "machine", "maximum", "holders"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
+  const v_label = decodeId(raw["label"]);
+  if (v_label instanceof Refusal) return v_label.at("label");
+  if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
+  const v_machine = decodeId(raw["machine"]);
+  if (v_machine instanceof Refusal) return v_machine.at("machine");
+  if (!Object.hasOwn(raw, "maximum")) return new Refusal("maximum", "required");
+  const v_maximum = decodeCount(raw["maximum"]);
+  if (v_maximum instanceof Refusal) return v_maximum.at("maximum");
+  if (!Object.hasOwn(raw, "holders")) return new Refusal("holders", "required");
+  const v_holders = decodeHolders(raw["holders"]);
+  if (v_holders instanceof Refusal) return v_holders.at("holders");
+  return { label: v_label, machine: v_machine, maximum: v_maximum, holders: v_holders };
+}
+
+export type T_CapacityRows = readonly T_CapacityRow[];
+
+export function decodeCapacityRows(raw: unknown): T_CapacityRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_CapacityRow>();
+  for (const item of raw) {
+    const value = decodeCapacityRow(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_CodeTag = "submit_login_code";
 
 export function decodeCodeTag(raw: unknown): T_CodeTag | Refusal {
@@ -287,6 +322,20 @@ export type T_HandoverTag = "handover";
 
 export function decodeHandoverTag(raw: unknown): T_HandoverTag | Refusal {
   return raw === "handover" ? raw : refusal;
+}
+
+export type T_Holders = readonly T_Id[];
+
+export function decodeHolders(raw: unknown): T_Holders | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 65536) return new Refusal("", "length <= 65536", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
 }
 
 export type T_Holds = readonly T_AccountHold[];
@@ -570,19 +619,21 @@ export function decodeReleaseTag(raw: unknown): T_ReleaseTag | Refusal {
   return raw === "release" ? raw : refusal;
 }
 
-export type T_SettingsSnapshot = { readonly machines?: T_MachineRows; readonly providers?: T_ProviderRows; readonly usage?: T_Readings };
+export type T_SettingsSnapshot = { readonly capacity?: T_CapacityRows; readonly machines?: T_MachineRows; readonly providers?: T_ProviderRows; readonly usage?: T_Readings };
 
 export function decodeSettingsSnapshot(raw: unknown): T_SettingsSnapshot | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["machines", "providers", "usage"];
+  const keys: readonly string[] = ["capacity", "machines", "providers", "usage"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_capacity = Object.hasOwn(raw, "capacity") ? decodeCapacityRows(raw["capacity"]) : undefined;
+  if (v_capacity instanceof Refusal) return v_capacity.at("capacity");
   const v_machines = Object.hasOwn(raw, "machines") ? decodeMachineRows(raw["machines"]) : undefined;
   if (v_machines instanceof Refusal) return v_machines.at("machines");
   const v_providers = Object.hasOwn(raw, "providers") ? decodeProviderRows(raw["providers"]) : undefined;
   if (v_providers instanceof Refusal) return v_providers.at("providers");
   const v_usage = Object.hasOwn(raw, "usage") ? decodeReadings(raw["usage"]) : undefined;
   if (v_usage instanceof Refusal) return v_usage.at("usage");
-  return { ...(v_machines === undefined ? {} : { machines: v_machines }), ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
+  return { ...(v_capacity === undefined ? {} : { capacity: v_capacity }), ...(v_machines === undefined ? {} : { machines: v_machines }), ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
 }
 
 export type T_StatusTag = "status";

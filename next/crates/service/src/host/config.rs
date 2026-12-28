@@ -41,6 +41,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) slash_commands: bool,
     #[serde(default)]
+    pub(super) settings_capacity: bool,
+    #[serde(default)]
     pub(super) settings_machines: bool,
     #[serde(default)]
     pub(super) settings_providers: bool,

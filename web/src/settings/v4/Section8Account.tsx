@@ -1,3 +1,4 @@
+import { ServiceCapacity } from "../ServiceCapacity";
 import { ServiceGate } from "../../service/ServiceGate";
 import { heldReason } from "../../service/serviceFunctions";
 import {
@@ -438,11 +439,11 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="Session capacity"
           shortcut="S"
-          held={held}
-          description="Manage signed-in browsers and limits"
+          held={heldReason("settings.capacity")}
+          description={held ? "Places in use by session" : "Manage signed-in browsers and limits"}
           icon={<LockClockOutlined />}
         >
-          <ProductSessionCapacityPanel />
+          {held ? <ServiceCapacity /> : <ProductSessionCapacityPanel />}
         </SettingsCard>
         <SettingsCard
           title="CLI & ACP devices"

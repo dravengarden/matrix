@@ -10,6 +10,7 @@ interface Turn {
   reasoning?: number;
 }
 interface Settings {
+  capacity: { label: string; machine: string; maximum: number; holders: string[] }[];
   machines: {
     machine: string;
     connected: boolean;

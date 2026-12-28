@@ -411,6 +411,88 @@ impl TryFrom<String> for CancelTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CapacityRow {
+    pub label: Id,
+    pub machine: Id,
+    pub maximum: Count,
+    pub holders: Holders,
+}
+impl<'de> serde::Deserialize<'de> for CapacityRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            label: Id,
+            machine: Id,
+            maximum: Count,
+            holders: Holders,
+        }
+        let wire: Wire = object(d)?;
+        if wire.label.len() > 128
+            || !wire.label.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.label.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CapacityRow.label: expected Id token up to 128, got {:?}",
+                wire.label
+            )));
+        }
+        if wire.machine.len() > 128
+            || !wire.machine.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.machine.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CapacityRow.machine: expected Id token up to 128, got {:?}",
+                wire.machine
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.maximum) {
+            return Err(serde::de::Error::custom(format!(
+                "CapacityRow.maximum: expected 0..=9007199254740991, got {:?}",
+                wire.maximum
+            )));
+        }
+        if wire.holders.len() > 65536 {
+            return Err(serde::de::Error::custom(format!(
+                "CapacityRow.holders: expected length <= 65536, got {:?}",
+                wire.holders.len()
+            )));
+        }
+        for item in &wire.holders {
+            if item.len() > 128
+                || !item.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !item.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CapacityRow.holders[]: expected Id token up to 128, got {:?}",
+                    item
+                )));
+            }
+        }
+        Ok(Self {
+            label: wire.label,
+            machine: wire.machine,
+            maximum: wire.maximum,
+            holders: wire.holders,
+        })
+    }
+}
+
+pub type CapacityRows = Vec<CapacityRow>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum CodeTag {
@@ -513,6 +595,8 @@ impl TryFrom<String> for HandoverTag {
         }
     }
 }
+
+pub type Holders = Vec<Id>;
 
 pub type Holds = Vec<AccountHold>;
 
@@ -1041,6 +1125,8 @@ impl TryFrom<String> for ReleaseTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SettingsSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub capacity: Option<CapacityRows>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub machines: Option<MachineRows>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub providers: Option<ProviderRows>,
@@ -1053,6 +1139,8 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            capacity: Option<CapacityRows>,
+            #[serde(default, deserialize_with = "present")]
             machines: Option<MachineRows>,
             #[serde(default, deserialize_with = "present")]
             providers: Option<ProviderRows>,
@@ -1060,6 +1148,14 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             usage: Option<Readings>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.capacity.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SettingsSnapshot.capacity: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         for value in wire.machines.as_slice() {
             if value.len() > 1024 {
                 return Err(serde::de::Error::custom(format!(
@@ -1085,6 +1181,7 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             }
         }
         Ok(Self {
+            capacity: wire.capacity,
             machines: wire.machines,
             providers: wire.providers,
             usage: wire.usage,

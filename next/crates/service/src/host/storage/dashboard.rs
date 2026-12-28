@@ -58,6 +58,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 });
             }
             Ok(SettingsSnapshot {
+                capacity: None,
                 machines: None,
                 providers: None,
                 usage: Some(usage),
@@ -79,6 +80,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 .map(|r| provider(r, &primary, sign_in))
                 .collect::<Result<Vec<_>>>()?;
             Ok(SettingsSnapshot {
+                capacity: None,
                 machines: None,
                 providers: Some(providers),
                 usage: None,
@@ -95,7 +97,29 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 }
             }
             Ok(SettingsSnapshot {
+                capacity: None,
                 machines: Some(rows),
+                providers: None,
+                usage: None,
+            })
+        }));
+    }
+    if cfg.settings_capacity {
+        let accounts = all.clone();
+        api = api.merge(read("/v1/settings/capacity", move || {
+            let mut rows = Vec::new();
+            for (label, route) in &accounts {
+                let Some(a) = &route.account else { continue };
+                rows.push(CapacityRow {
+                    label: label.clone(),
+                    machine: route.machine.clone(),
+                    maximum: a.policy.limits.sessions_at_once.into(),
+                    holders: holders(route)?,
+                });
+            }
+            Ok(SettingsSnapshot {
+                capacity: Some(rows),
+                machines: None,
                 providers: None,
                 usage: None,
             })
@@ -207,6 +231,7 @@ mod tests {
         ] {
             let response = read("/test", || {
                 Ok(SettingsSnapshot {
+                    capacity: None,
                     machines: None,
                     providers: None,
                     usage: Some(Vec::new()),

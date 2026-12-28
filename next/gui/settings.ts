@@ -2,6 +2,7 @@ import { record } from "../crates/service/contract.generated.ts";
 import { decodeSettingsSnapshot, Refusal, type T_SettingsSnapshot } from "../crates/service/account/contract.generated.ts";
 
 const SETTINGS_KEYS = [
+  "settings_capacity",
   "settings_machines",
   "settings_providers",
   "settings_usage",

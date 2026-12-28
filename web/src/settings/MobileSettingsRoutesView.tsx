@@ -1,3 +1,4 @@
+import { ServiceCapacity } from "./ServiceCapacity";
 import { heldReason, heldSettings, serviceMark } from "../service/serviceFunctions";
 import {CardAccess,resources} from "./ResourceCards";
 import {useContext as useAccessContext} from "react";
@@ -344,6 +345,9 @@ function HeldAccountRows(): React.JSX.Element {
   return (
     <Stack>
       {["Session capacity", "Passkeys & verification", "Connected devices"].map((label) => (
+        label === "Session capacity" && !heldReason("settings.capacity") ? (
+          <Stack key={label} spacing={1}><Typography variant="subtitle2">{label}</Typography><ServiceCapacity /></Stack>
+        ) :
         <Button
           key={label}
           color="inherit"

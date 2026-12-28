@@ -15,6 +15,7 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
   | "settings_usage"
@@ -109,6 +110,7 @@ export const SERVICE_RULES = {
   "settings.experiments": page,
   "settings.about": page,
   "settings.security": page,
+  "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
