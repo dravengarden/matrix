@@ -79,4 +79,10 @@ if files:
     link.unlink(missing_ok=True)
     link.symlink_to(files)
     args.append(f"--code-adapter-socket={runtime}/matrix-next-01/files.sock")
+execution = os.environ.get("NEXT_EXECUTION")
+if execution is not None:
+    # The pinned executor of a Machine that serves files for a worker elsewhere.
+    if Path(execution).parent != Path("/nix/store") or not Path(execution).is_file():
+        refuse("missing execution configuration")
+    args.append("--execution-config=" + execution)
 os.execve(resident, args + enrollment(machine), env)

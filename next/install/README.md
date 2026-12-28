@@ -293,6 +293,10 @@ list of the service only after that. Pin a Machine built with the file socket
 first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
 
+`NEXT_EXECUTION` names the execution configuration in the store. Set it only on
+the Machine that serves files and commands for a worker on another Machine. The
+service names the digest of its executor in `execution.executor_digest`.
+
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident
 writes `state/machine-id` and removes the file. Subsequent starts require the

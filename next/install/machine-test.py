@@ -86,6 +86,17 @@ with tempfile.TemporaryDirectory() as tmp:
         launch(NEXT_FILES=str(resident))
         assert f"--code-adapter-socket={tmp}/matrix-next-01/files.sock" in launched[-1]
         assert link.readlink() == resident
+    assert not any("--execution-config" in arg for args in launched for arg in args)
+    stored = next(p for p in Path("/nix/store").iterdir() if p.is_file() and not p.is_symlink())
+    launch(NEXT_EXECUTION=str(stored))
+    assert launched[-1].count(f"--execution-config={stored}") == 1
+    for wrong in ("", str(resident), str(stored) + "-missing"):
+        try:
+            launch(NEXT_EXECUTION=wrong)
+        except SystemExit as error:
+            assert error.code == 78
+        else:
+            raise AssertionError(wrong)
     for invalid in (dict(NEXT_MAX_SESSIONS="7"), dict(NEXT_TMPDIR="relative"),
                     dict(NEXT_CARGO_BUILD_JOBS="0"), dict(NEXT_FILES="relative"),
                     dict(NEXT_FILES=tmp + "/missing")):
