@@ -236,7 +236,10 @@ impl<L: Ledger> Link<L> {
     }
 }
 
+type MemoryAnswer = Box<dyn FnOnce() -> machine_wire::MemoryResponse + Send>;
+
 pub(super) enum Control {
+    Memory(String, MemoryAnswer),
     Protocol(String),
     Request(Request, String),
 }
@@ -274,6 +277,7 @@ impl<L: Ledger> Inner<L> {
     fn flush(&mut self) -> Result<(), Error> {
         while let Some(control) = self.controls.pop_front() {
             match control {
+                Control::Memory(id, answer) => self.answer_memory(id, answer())?,
                 Control::Protocol(frame) => self.write(&frame)?,
                 Control::Request(req, expected) => {
                     // Revalidate the exact target after waiting, including turn and epoch.
@@ -731,16 +735,58 @@ impl<L: Ledger> Link<L> {
 }
 
 impl<L: Ledger> Link<L> {
-    /// A memory response is private to one authenticated connection.
+    /// Resolve the answer only at the head of the queue so the service can
+    /// recheck the worker grant after a partial write. Closing drops controls.
+    /// The resolver runs under the connection lock and must not call the link.
+    pub fn memory_reply(
+        &self,
+        conn: Connection,
+        id: String,
+        answer: impl FnOnce() -> machine_wire::MemoryResponse + Send + 'static,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online {
+                return Err(Error::Closed);
+            }
+            if i.pending.is_some() {
+                // Keep space for protocol traffic. At most one relay window
+                // of full answers may wait. Overflow gets a small 503.
+                if i.controls.len() >= MAX_WAITING - 1 {
+                    return Err(Error::Limit);
+                }
+                if i.controls
+                    .iter()
+                    .filter(|c| matches!(c, Control::Memory(..)))
+                    .nth(31)
+                    .is_some()
+                {
+                    return i.answer_memory(id, machine_wire::MemoryResponse::unavailable());
+                }
+                return i.wait(Control::Memory(id, Box::new(answer)));
+            }
+            i.answer_memory(id, answer())
+        })
+    }
+
+    /// Requests start immediately or report unavailability. Use memory_reply
+    /// for answers that require a fresh authorization check at delivery.
     pub fn memory(
         &self,
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
-        match &command {
-            MemoryRelay { request, .. } if request.valid() => {}
-            MemoryRelayReply { response, .. } if response.body.len() <= 1048576 => {}
+        match command {
+            MemoryRelay { ref request, .. } if request.valid() => {}
+            MemoryRelayReply {
+                request_id,
+                response,
+            } if response.body.len() <= 1048576 => {
+                return self.memory_reply(conn, request_id, move || response);
+            }
             _ => return Err(Error::Protocol),
         }
         self.with(|i| {
@@ -751,6 +797,26 @@ impl<L: Ledger> Link<L> {
                 return Err(Error::Busy);
             }
             i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+}
+
+impl<L: Ledger> Inner<L> {
+    fn answer_memory(
+        &mut self,
+        request_id: String,
+        response: machine_wire::MemoryResponse,
+    ) -> Result<(), Error> {
+        let response = if response.body.len() <= 1048576 {
+            response
+        } else {
+            machine_wire::MemoryResponse::unavailable()
+        };
+        self.send(machine_wire::MachineFrame::Command {
+            command: machine_wire::MachineCommand::MemoryRelayReply {
+                request_id,
+                response,
+            },
         })
     }
 }
