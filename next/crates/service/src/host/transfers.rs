@@ -16,41 +16,63 @@ use signin::Who;
 use std::time::Duration;
 
 #[derive(Clone, Copy)]
-pub(super) struct Deadline {
-    total: Duration,
-    idle: Duration,
+pub(super) enum Deadline {
+    Upload,
+    Fixed(Duration),
 }
 
-// Keep the total allowance for large, progressing uploads, but drop
-// stalled bodies promptly even when the client remains connected.
+impl Deadline {
+    fn total(self, received: usize) -> Duration {
+        match self {
+            // Count only bytes that arrived. A chunked upload gets the same
+            // allowance and a claimed Content-Length cannot buy time.
+            Self::Upload => Duration::from_millis(30_000 + (received as u64).div_ceil(25))
+                .min(Duration::from_secs(360)),
+            Self::Fixed(total) => total,
+        }
+    }
+}
+
 pub(super) async fn read(
     body: Body,
     max: usize,
     deadline: Option<Deadline>,
 ) -> Result<axum::body::Bytes, StatusCode> {
-    let total = deadline.map_or(super::BODY, |d| d.total);
-    tokio::time::timeout(total, async {
-        let Some(deadline) = deadline else {
-            return axum::body::to_bytes(body, max)
-                .await
-                .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE);
-        };
-        let mut stream = body.into_data_stream();
-        let mut data = Vec::new();
-        while let Some(chunk) = tokio::time::timeout(deadline.idle, stream.next())
+    let Some(deadline) = deadline else {
+        return tokio::time::timeout(super::BODY, axum::body::to_bytes(body, max))
             .await
             .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
-        {
-            let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
-            if chunk.len() > max - data.len() {
-                return Err(StatusCode::PAYLOAD_TOO_LARGE);
-            }
-            data.extend_from_slice(&chunk);
+            .map_err(|_| StatusCode::PAYLOAD_TOO_LARGE);
+    };
+    let start = tokio::time::Instant::now();
+    let idle = Duration::from_secs(if matches!(deadline, Deadline::Upload) {
+        15
+    } else {
+        3
+    });
+    let mut stream = body.into_data_stream();
+    let mut data = Vec::new();
+    let mut progress = start;
+    loop {
+        let end = (start + deadline.total(data.len())).min(progress + idle);
+        if tokio::time::Instant::now() >= end {
+            return Err(StatusCode::REQUEST_TIMEOUT);
         }
-        Ok(data.into())
-    })
-    .await
-    .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        let Some(chunk) = tokio::time::timeout_at(end, stream.next())
+            .await
+            .map_err(|_| StatusCode::REQUEST_TIMEOUT)?
+        else {
+            return Ok(data.into());
+        };
+        let chunk = chunk.map_err(|_| StatusCode::BAD_REQUEST)?;
+        if chunk.len() > max - data.len() {
+            return Err(StatusCode::PAYLOAD_TOO_LARGE);
+        }
+        if !chunk.is_empty() {
+            data.extend_from_slice(&chunk);
+            progress = tokio::time::Instant::now();
+        }
+    }
 }
 
 pub(super) fn limit(
@@ -59,16 +81,22 @@ pub(super) fn limit(
 ) -> Router {
     let unsigned = Arc::new(Semaphore::new(2));
     let agents = Arc::new(Semaphore::new(4));
-    let objects = Arc::new(Semaphore::new(8));
-    let pages = Arc::new(Semaphore::new(8));
+    // SignIn accepts only the configured owner. All tabs and sessions of
+    // that person share these slots. Reads cannot exhaust the PUT pool.
+    let uploads = Arc::new(Semaphore::new(4));
+    let objects = Arc::new(Semaphore::new(4));
+    let pages = Arc::new(Semaphore::new(4));
     let watches = Arc::new(Semaphore::new(32));
     let commands = Arc::new(Semaphore::new(16));
     let receipts = Arc::new(Semaphore::new(2));
     router.layer(middleware::from_fn(move |mut req: Request, next: Next| {
+        let upload =
+            req.method() == axum::http::Method::PUT && req.uri().path().starts_with("/v1/uploads/");
         let pool = match req.uri().path() {
             "/v1/transcript" => Some(&pages),
             "/v1/watch" => Some(&watches),
             crate::PATH => Some(&commands),
+            _ if upload => Some(&uploads),
             path if path.starts_with("/v1/uploads/") => Some(&objects),
             _ => None,
         }
@@ -80,15 +108,12 @@ pub(super) fn limit(
                 Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3), None),
                 None => (&unsigned, Duration::from_secs(3), None),
             };
-            let idle = if matches!(identity, Some(Who::Person { .. }))
-                && req.method() == axum::http::Method::PUT
-                && req.uri().path().starts_with("/v1/uploads/")
-            {
-                Duration::from_secs(15)
+            let deadline = if upload && matches!(identity, Some(Who::Person { .. })) {
+                Deadline::Upload
             } else {
-                Duration::from_secs(3)
+                Deadline::Fixed(total)
             };
-            req.extensions_mut().insert(Deadline { total, idle });
+            req.extensions_mut().insert(deadline);
             (pool.clone(), reserve)
         });
         async move {
@@ -139,8 +164,8 @@ mod tests {
     async fn independent_limits_are_held_until_the_body_drops() {
         let app = limit(Router::new().fallback(|| async { "body" }), person);
         for (path, count) in [
-            ("/v1/uploads/a", 8),
-            ("/v1/transcript", 8),
+            ("/v1/uploads/a", 4),
+            ("/v1/transcript", 4),
             ("/v1/watch", 32),
             (crate::PATH, 16),
         ] {
@@ -337,5 +362,73 @@ mod tests {
                 "{role} {method} {path}"
             );
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn full_upload_at_fifty_kb_per_second_arrives_in_one_request() {
+        use crate::join::uploads::LIMIT;
+        let app = limit(
+            super::super::requests(
+                Router::new()
+                    .fallback(|bytes: axum::body::Bytes| async move {
+                        assert_eq!(bytes.len(), LIMIT);
+                        assert!(bytes.iter().all(|b| *b == 42));
+                        "stored"
+                    })
+                    .layer(axum::extract::DefaultBodyLimit::max(LIMIT)),
+                true,
+                |_| true,
+            ),
+            person,
+        );
+        for declared in [true, false] {
+            let start = tokio::time::Instant::now();
+            let chunks =
+                futures_util::stream::iter((0..LIMIT).step_by(50_000)).then(|offset| async move {
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    Ok::<_, std::io::Error>(vec![42u8; (LIMIT - offset).min(50_000)])
+                });
+            let mut req = Request::put("/v1/uploads/a");
+            if declared {
+                req = req.header(header::CONTENT_LENGTH, LIMIT);
+            }
+            let response = app
+                .clone()
+                .oneshot(req.body(Body::from_stream(chunks)).unwrap())
+                .await
+                .unwrap();
+            assert_eq!(response.status(), 200);
+            assert_eq!(start.elapsed().as_secs(), 168);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_fifth_upload_is_refused_without_blocking_reads_or_commands() {
+        let app = limit(Router::new().fallback(|| async { "ok" }), person);
+        let put = || {
+            app.clone()
+                .oneshot(Request::put("/v1/uploads/a").body(Body::empty()).unwrap())
+        };
+        let mut held = Vec::new();
+        for _ in 0..4 {
+            let r = put().await.unwrap();
+            assert_eq!(r.status(), 200);
+            held.push(r);
+        }
+        assert_eq!(put().await.unwrap().status(), 429);
+        for path in [crate::PATH, "/v1/uploads/a", "/v1/transcript"] {
+            let req = Request::get(path).body(Body::empty()).unwrap();
+            assert_eq!(app.clone().oneshot(req).await.unwrap().status(), 200);
+        }
+        held.pop();
+        assert_eq!(put().await.unwrap().status(), 200);
+    }
+
+    #[test]
+    fn transfer_budget_is_size_based_and_capped() {
+        let total = |n| Deadline::Upload.total(n).as_millis();
+        assert_eq!(total(0), 30_000);
+        assert_eq!(total(1_000_000), 70_000);
+        assert_eq!(total(crate::join::uploads::LIMIT), 360_000);
     }
 }
