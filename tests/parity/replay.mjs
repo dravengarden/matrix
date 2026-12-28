@@ -229,7 +229,27 @@ const studio = {
   capacity: { max_sessions: 4, draining: false },
   active_sessions: 1,
 };
+const dataset = { dataset_id: "dataset-" + "0".repeat(64), user_id: "demo" };
 const answers = {
+  "/api/metrics": {
+    db_bytes: 0, events_rows: all.reduce((n, s) => n + s.transcript.length, 0),
+    sessions_live: all.length, sessions_deleted: 0, daemon_rss_bytes: 0,
+    observability_pending: 0, observability_accepted_batches: 0, observability_dropped_batches: 0,
+    observability_failed_log_batches: 0, observability_failed_metric_batches: 0,
+    observability_failed_trace_batches: 0,
+  },
+  "/api/preferences/about": {
+    dataset,
+    choices: { usage_order: [{id:"codex",name:"Codex"}], machine_order: [{id:"studio",name:"studio"}] },
+    preferences: { scope:"about", revision:1, values:{usage_order:["codex"],machine_order:["studio"],usage_top_bar_hidden:[]} },
+  },
+  "/api/provider-accounts": {
+    dataset, session_admission: "not_enabled",
+    registry: {revision:1, defaults:{codex:"personal"}, accounts:[{id:"personal",label:"personal",enabled:true,provider_id:"codex"}]},
+  },
+  "/api/provider-accounts/usage": { accounts: [] },
+  "/api/usage": { refreshed_at_ms: 1796277000000, next_refresh_at_ms: 1796280600000, refresh_interval_ms: 3600000, providers: [] },
+  "/api/usage/executors": { providers: {}, machines:[{id:"studio",name:"studio",status:"online"}] },
   "/api/agents": {
     agents: [
       {

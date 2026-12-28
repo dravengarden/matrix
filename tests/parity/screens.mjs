@@ -248,6 +248,7 @@ async function capture(browser, phone, theme, i, screen) {
     );
     await page.screenshot({ path: base + "-failed.png" }).catch(() => {});
   } finally {
+    if (screen === "slow") await page.unrouteAll({ behavior: "wait" });
     await context.close();
   }
 }
