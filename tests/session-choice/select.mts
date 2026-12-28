@@ -3,6 +3,7 @@
 // be held back. Only commands that arrive at the stand-in count as sent.
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createServer } from "node:https";
 import type { ServerResponse } from "node:http";
@@ -312,6 +313,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     .writeHead(200, {
       "content-type": types[extname(file)] ?? "application/octet-stream",
       "cache-control": "no-cache",
+      ...(extname(file) === ".html" && dist === newest
+        ? { "content-security-policy": policy(bytes.toString()) }
+        : {}),
     })
     .end(bytes);
 }
@@ -371,6 +375,19 @@ const port = (): number => {
   assert(record(bound));
   return Number(bound["port"]);
 };
+/** The policy of `next/crates/service/src/host/page.rs`. */
+function policy(html: string): string {
+  const inline = html.replaceAll(/<!--.*?-->/gs, "").matchAll(/<script(?![^>]*\ssrc=)[^>]*>(.*?)<\/script/gs);
+  const hashes = [...inline].map(
+    ([, text]) => `'sha256-${createHash("sha256").update(text ?? "").digest("base64")}'`,
+  );
+  return (
+    `default-src 'self'; script-src 'self' 'wasm-unsafe-eval' ${hashes.join(" ")}; ` +
+    "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; " +
+    "media-src 'self' data: blob:; connect-src 'self' ipc: http://ipc.localhost; " +
+    "worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+  );
+}
 /** What a phone does when a person comes back to the app. */
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
@@ -852,6 +869,9 @@ const cases: Readonly<
     });
     await pause(5000);
     assert.equal(loads, 1, "one reload");
+    // An older page had no policy. The one reload already brings it.
+    const kept = await page.evaluate(async () => (await caches.match("/"))?.headers.get("content-security-policy"));
+    assert.match(String(kept), /sha256-/);
     assert.deepEqual(prompts(), []);
   },
   // Text in the editor holds the reload back until a person asks for it. A
@@ -1210,8 +1230,23 @@ try {
             viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
           });
           context.setDefaultTimeout(12_000);
+          const broken: string[] = [];
+          await context.exposeFunction("policyBroken", (what: string) => broken.push(what));
+          await context.addInitScript(() =>
+            addEventListener("securitypolicyviolation", (event) => {
+              (globalThis as unknown as { policyBroken: (what: string) => void }).policyBroken(
+                `${event.violatedDirective} ${event.blockedURI} ${event.sourceFile}:${String(event.lineNumber)}`,
+              );
+            }),
+          );
+          const foreign: string[] = [];
+          context.on("request", (asked) => {
+            const { protocol, host, pathname } = new URL(asked.url());
+            if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer") foreign.push(asked.url());
+          });
           try {
             await run(context, url, phone);
+            assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
             console.log("ok", label, round);
           } catch (error) {
