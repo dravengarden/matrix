@@ -233,20 +233,23 @@ async fn connection(
     // HTTP/1 runs one handler at a time. Never wait for an idle page,
     // unfinished request body or backpressured response during a release.
     let (activity, mut running) = watch::channel(false);
-    let connection = HANDLER.scope(activity, connection);
-    tokio::pin!(connection);
-    tokio::select! {
-        _=&mut connection=>{},
-        _=closing.changed()=>{
-            if *running.borrow_and_update() {
-                connection.as_mut().future_pin_mut().graceful_shutdown();
-                tokio::select! {
-                    _ = &mut connection => {},
-                    _ = running.wait_for(|active| !*active) => {},
+    HANDLER
+        .scope(activity, async move {
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = &mut connection => {},
+                _ = closing.wait_for(|stop| *stop) => {
+                    if *running.borrow_and_update() {
+                        connection.as_mut().graceful_shutdown();
+                        tokio::select! {
+                            _ = &mut connection => {},
+                            _ = running.wait_for(|active| !*active) => {},
+                        }
+                    }
                 }
             }
-        }
-    }
+        })
+        .await;
 }
 
 #[cfg(test)]

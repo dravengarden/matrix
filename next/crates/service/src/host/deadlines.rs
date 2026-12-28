@@ -61,8 +61,14 @@ async fn shutdown_drops_a_page_that_stopped_reading() {
         |_| true,
     );
     let task = tokio::spawn(connection(server, app, closing));
-    client.write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n").await.unwrap();
+    client
+        .write_all(b"GET / HTTP/1.1\r\nHost: example.test\r\n\r\n")
+        .await
+        .unwrap();
     client.read_exact(&mut [0; 1]).await.unwrap();
     shutdown.send_replace(true);
-    timeout(Duration::from_millis(100), task).await.unwrap().unwrap();
+    timeout(Duration::from_millis(100), task)
+        .await
+        .unwrap()
+        .unwrap();
 }
