@@ -10324,6 +10324,10 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub update: Option<UpdatePlan>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_scope: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_version: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub fork_account: Option<Id>,
@@ -10332,12 +10336,6 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub handoff_resumed: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub wrap: Option<DeliveryTarget>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub update: Option<UpdatePlan>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub login_scope: Option<Id>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<CallView>,
@@ -10345,6 +10343,8 @@ pub struct Summary {
     pub calls_open: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub steer: Option<SteerTarget>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub wrap: Option<DeliveryTarget>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub options: Option<SessionOptions>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -10411,6 +10411,10 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            update: Option<UpdatePlan>,
+            #[serde(default, deserialize_with = "present")]
+            login_scope: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             handoff_version: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             fork_account: Option<Id>,
@@ -10419,12 +10423,6 @@ impl<'de> serde::Deserialize<'de> for Summary {
             #[serde(default, deserialize_with = "present")]
             handoff_resumed: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
-            wrap: Option<DeliveryTarget>,
-            #[serde(default, deserialize_with = "present")]
-            update: Option<UpdatePlan>,
-            #[serde(default, deserialize_with = "present")]
-            login_scope: Option<Id>,
-            #[serde(default, deserialize_with = "present")]
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             call: Option<CallView>,
@@ -10432,6 +10430,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             calls_open: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             steer: Option<SteerTarget>,
+            #[serde(default, deserialize_with = "present")]
+            wrap: Option<DeliveryTarget>,
             #[serde(default, deserialize_with = "present")]
             options: Option<SessionOptions>,
             #[serde(default, deserialize_with = "present")]
@@ -10493,6 +10493,22 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+
+        for value in wire.login_scope.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.login_scope: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.handoff_version.as_slice() {
             if !(0..=9007199254740991).contains(value) {
                 return Err(serde::de::Error::custom(format!(
@@ -10532,21 +10548,6 @@ impl<'de> serde::Deserialize<'de> for Summary {
             }
         }
 
-        for value in wire.login_scope.as_slice() {
-            if value.len() > 128
-                || !value.starts_with(|c: char| {
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
-                })
-                || !value.chars().skip(1).all(|c| {
-                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
-                })
-            {
-                return Err(serde::de::Error::custom(format!(
-                    "Summary.login_scope: expected Id token up to 128, got {:?}",
-                    value
-                )));
-            }
-        }
         for value in wire.parent.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -10757,17 +10758,17 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            update: wire.update,
+            login_scope: wire.login_scope,
             handoff_version: wire.handoff_version,
             fork_account: wire.fork_account,
             continued_from: wire.continued_from,
             handoff_resumed: wire.handoff_resumed,
-            wrap: wire.wrap,
-            update: wire.update,
-            login_scope: wire.login_scope,
             parent: wire.parent,
             call: wire.call,
             calls_open: wire.calls_open,
             steer: wire.steer,
+            wrap: wire.wrap,
             options: wire.options,
             mode: wire.mode,
             trashed_ms: wire.trashed_ms,

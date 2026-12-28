@@ -164,6 +164,7 @@ impl Joined {
             let body: uploads::More = serde_json::from_slice(&body)?;
             let reg = self.registration(&session)?;
             let request = Request::Prompt(Prompt {
+                wrap: None,
                 tag: PromptTag::Prompt,
                 session: session.clone(),
                 operation,
@@ -171,7 +172,6 @@ impl Joined {
                 content: body.content,
                 after_stop: None,
                 draft: Some(mark.clone()),
-                wrap: None,
                 front: (plan.delivery == DraftDelivery::Front).then_some(true),
             });
             if permitted(self, &reg).is_ok()

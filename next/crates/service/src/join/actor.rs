@@ -78,7 +78,7 @@ impl TurnHost for Host {
             );
             // Worker inputs enter the inbox before taking the lane. Leave
             // their order intact and refuse before evaluating this command.
-            ensure!(db.next(actor, self.now)?.is_none(), BUSY);
+            wait::check_head(db, actor, self.now, command.restart.is_none())?;
             (command.id.clone(), command.input.clone())
         } else {
             let next = db.next(actor, self.now)?.context("no longer pending")?;

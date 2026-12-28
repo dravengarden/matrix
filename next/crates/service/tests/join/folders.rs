@@ -218,6 +218,7 @@ async fn return_with_all_offers() -> Result<()> {
         "extension_view",
         "pull_view",
         "worktree_view",
+        "selection_review",
         "settings_logout",
     ] {
         cfg[name] = json!(["fixture"]);
@@ -265,6 +266,7 @@ async fn return_with_all_offers() -> Result<()> {
             "service_link_uploads",
             "reader_dataset",
             "service_agent_defaults",
+            "selection_reviews",
         ] {
             ensure!(tables.contains(name), "fixture missing {name}");
         }

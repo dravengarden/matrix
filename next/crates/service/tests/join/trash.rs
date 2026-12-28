@@ -23,27 +23,30 @@ pub(super) async fn soon(host: &Process, request: &Value) -> Result<Value> {
     .with_context(|| request.to_string())
 }
 pub(super) fn older(root: &Path) -> Result<String> {
-    // Of a copy, the service still runs. One taken in the middle of a write
-    // has that write unfinished, so it is taken again.
-    loop {
-        let text = older_copy(root)?;
-        if !text.contains("readonly database") {
-            return Ok(text);
-        }
-    }
-}
-fn older_copy(root: &Path) -> Result<String> {
+    // The fixture is still writing. Snapshot one committed SQLite state
+    // instead of racing the creation and removal of its rollback journal.
+    use rusqlite::{Connection, OpenFlags, backup::Backup};
     let copy = tempfile::tempdir()?;
-    for file in fs::read_dir(root.join("ledger"))? {
-        let file = file?;
-        if file.file_type()?.is_file() {
-            fs::copy(file.path(), copy.path().join(file.file_name()))?;
-        }
+    {
+        let source = Connection::open_with_flags(
+            root.join("ledger/ledger.sqlite"),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )
+        .context("open fixture ledger for rollback check")?;
+        let mut target = Connection::open(copy.path().join("ledger.sqlite"))?;
+        Backup::new(&source, &mut target)?
+            .run_to_completion(128, Duration::from_millis(5), None)
+            .context("snapshot fixture ledger for rollback check")?;
     }
     let run = std::process::Command::new(env!("CARGO_BIN_EXE_service"))
         .arg("--check-call-rollback")
         .arg(copy.path())
-        .output()?;
+        .output()
+        .context("run rollback check on fixture snapshot")?;
+    ensure!(
+        run.status.success() || !run.stderr.is_empty(),
+        "rollback check failed without a reason"
+    );
     Ok(String::from_utf8(run.stderr)?)
 }
 /// Every step can be the last one before a kill. The worker's own state
