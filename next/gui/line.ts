@@ -648,8 +648,10 @@ export class Matrix {
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
       if (rows.length > 0) {
-        const { projection, previous } = await this.#prior(session, from, priorEdges(rows));
-        if (bootstrap && before === undefined && page.events.length === 128 && previous) {
+        const missing = priorEdges(rows);
+        const phaseOnly = missing.size === 1 && missing.has("phase");
+        const { projection, previous } = await this.#prior(session, from, missing);
+        if (bootstrap && phaseOnly && before === undefined && page.events.length === 128 && previous) {
           const tail = this.#textTail(session, previous);
           const first = tail?.events[0];
           if (tail && first && tail.events.length + rows.length > 200)
