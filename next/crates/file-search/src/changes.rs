@@ -388,6 +388,11 @@ mod tests {
         for format in ["--object-format=sha1", "--object-format=sha256"] {
             let place = place(format);
             let root = &place.root;
+            if format.ends_with("256") {
+                // Not recorded: then the log of the checkout has it.
+                let known = "refs/matrix/session-bases/n-one";
+                git(root, &["update-ref", "-d", known]);
+            }
             assert_eq!(place.list(true)["entries"], json!([]));
             write(root, &[("README.md", "one\n2\nthree\n")]);
             git(root, &["commit", "-q", "-am", "second"]);

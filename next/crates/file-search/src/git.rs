@@ -114,12 +114,32 @@ impl Repository {
         }
     }
 
-    /// Where the session of this checkout started, if the Machine recorded it.
+    /// Where the session of this checkout started. The Machine records it when
+    /// it fetched the commit. For any other the log of the checkout names it.
     pub fn base(&self) -> Option<String> {
         let name = self.top.file_name()?.to_str()?;
         ["matrix", "cowboy"]
             .iter()
             .find_map(|space| self.commit(&format!("refs/{space}/session-bases/{name}")))
+            .or_else(|| self.commit(&self.made()?))
+    }
+
+    /// The commit the checkout was made at: its first log line comes from none.
+    fn made(&self) -> Option<String> {
+        let log = self.own.join("logs/HEAD");
+        if self.own == self.common || !log.symlink_metadata().ok()?.is_file() {
+            return None;
+        }
+        let mut line = String::new();
+        (fs::File::open(log)
+            .ok()?
+            .take(200)
+            .read_to_string(&mut line))
+        .ok()?;
+        let mut words = line.split(' ');
+        let none = words.next()?.bytes().all(|b| b == b'0');
+        let made = words.next()?;
+        (none && made.bytes().all(|b| b.is_ascii_hexdigit())).then(|| made.to_owned())
     }
 
     fn commit(&self, name: &str) -> Option<String> {
