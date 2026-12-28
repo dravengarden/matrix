@@ -25,7 +25,7 @@ def check(root, joined):
     else:
         # The module tag is only named for update checks. It must not start here.
         assert proof not in html and html.count('<script type="module"') == 1
-        assert re.search(rf'<template(?: id="bundle-entry")?><script type="module"[^>]* src="{main}"[^>]*></script></template>', html)
+        assert re.search(rf'<template><script type="module"[^>]* src="{main}"[^>]*></script></template>', html)
         assert f'data-old="off" data-main="{main}"' in html
         assert 'navigator.serviceWorker.register("/sw.js")' in html
         assert worker.index('url.pathname.startsWith("/api/")') < worker.index("importScripts(")

@@ -66,18 +66,15 @@ export function localTransport(): void {
 }
 
 /** Starts the unchanged bundle. The shell's own recovery sees a failed load. */
-export function openMain(path: string | undefined): void {
+export function openMain(path: string | undefined, integrity?: string): void {
   if (path === undefined || path === "") throw new Error("Missing GUI entry.");
   const src = new URL(path, location.href);
   if (src.origin !== location.origin || !src.pathname.endsWith(".js"))
     throw new Error("Invalid GUI entry.");
   const script = document.createElement("script");
   script.type = "module";
-  const entry = document.querySelector<HTMLTemplateElement>("#bundle-entry")?.content.querySelector(
-    'script[type="module"]',
-  );
-  if (entry instanceof HTMLScriptElement && entry.getAttribute("src") === src.pathname && entry.integrity) {
-    script.integrity = entry.integrity;
+  if (integrity) {
+    script.integrity = integrity;
     script.crossOrigin = "anonymous";
   }
   script.src = src.href;

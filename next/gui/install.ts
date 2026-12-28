@@ -21,6 +21,7 @@ import { signedTransport } from "./proof.ts";
 import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
+const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
@@ -748,7 +749,7 @@ if (!migrating) {
     const ended = new URLSearchParams(location.search).has("sign-in");
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
-    openMain(main);
+    openMain(main, integrity);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;

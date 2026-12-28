@@ -22,8 +22,9 @@ def enable(page, remote):
     }
     manifest = json.dumps(hashes, separators=(",", ":"))
     adapter, = re.findall(r'<script data-old="off"[^>]+></script>', html)
-    html = html.replace(adapter, f'<template id="bundle-start">{adapter}</template>')
-    html = html.replace('<template><script type="module"', '<template id="bundle-entry"><script type="module"')
+    main, = re.findall(r'data-main="([^"]+)"', adapter)
+    secured = adapter.replace("></script>", f' data-integrity="sha256-{hashes[main]}"></script>')
+    html = html.replace(adapter, f'<template id="bundle-start">{secured}</template>')
 
     def integrity(match):
         tag, path = match.groups()
@@ -35,7 +36,7 @@ def enable(page, remote):
     html = html.replace("</head>", f'<meta name="matrix-bundle" content="{remote}"><script>{start}</script></head>')
     # Keep the full manifest after the splash, out of the first paint.
     html = html.replace("</body>", f'<script type="application/json" id="bundle-hashes">{manifest}</script></body>')
-    if html.count('id="bundle-hashes"') != 1 or html.count('id="bundle-entry"') != 1:
+    if html.count('id="bundle-hashes"') != 1 or html.count('id="bundle-start"') != 1:
         raise ValueError("missing bundle entry or manifest")
     mime = {suffix[1:]: values for suffix, values in TYPES.items()}
     setup = (HERE / "worker.js").read_text()
