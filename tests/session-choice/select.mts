@@ -2058,6 +2058,37 @@ const cases: Readonly<
     await said(page, phone, text);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
   },
+  async offlineSteerReload(context, url, phone) {
+    start(["liveTurn"]);
+    const id = "n-first";
+    const text = "only for this turn";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    await type(page, phone, text);
+    await sendControl(page, phone).click();
+    const choice = page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]');
+    await choice.waitFor();
+    unreachable = true;
+    try {
+      for (const line of lines) line.destroy();
+      await context.setOffline(true);
+      await pause(1200);
+      await choice.click();
+      await pause(1500);
+      titles.set(id, "Second turn");
+      await page.reload();
+      await pause(1500);
+    } finally {
+      unreachable = false;
+      await context.setOffline(false);
+    }
+    await destination(page, phone, id, "Second turn");
+    await pause(2500);
+    assert.deepEqual(commands.filter(q => q["tag"] === "prompt" || q["tag"] === "steer"), []);
+    assert.equal(await read(page, phone), text);
+  },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);
     const id = "n-first";
