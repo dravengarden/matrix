@@ -18,6 +18,7 @@ import { useThemeMode } from "./theme";
 import { ServiceHint } from "./service/ServiceHint";
 import { ServiceQuestion } from "./service/ServiceQuestion";
 import { installServiceGuard } from "./service/serviceGuard";
+import { restoreSignInReturn } from "./service/signInReturn";
 import { useAppLayoutHooks } from "./appLayoutHooks";
 import { installHaptics } from "@cowboy/app-shell";
 import {
@@ -48,6 +49,7 @@ import { installAppMessageRecovery } from "./widgets/apps/appMessages";
 import { installUiContinuity } from "./uiContinuity/install";
 
 restoreSubscriptionSignIn();
+restoreSignInReturn();
 installBrowserDevice();
 installAppMessageRecovery();
 // Only a page with the new Matrix behind it can hold a function.
