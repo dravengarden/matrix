@@ -755,9 +755,7 @@ impl<L: Ledger> Link<L> {
                     request_id,
                     adapter: if matches!(
                         &payload,
-                        machine_wire::AdapterPayload::View(
-                            machine_wire::CheckoutView::Terminal { .. }
-                        )
+                        machine_wire::AdapterPayload::Terminal { .. }
                     ) {
                         machine_wire::WorkspaceAdapter::Terminal
                     } else if matches!(

@@ -351,6 +351,13 @@ pub enum AdapterPayload {
     Workspace(WorkspaceRequest),
     Files(FileSearch),
     View(CheckoutView),
+    Terminal {
+        lease: String,
+        sequence: u64,
+        input: String,
+        end: bool,
+        expires: u64,
+    },
 }
 
 /// Only a declared id can be started. A renewal cannot create a run.
@@ -373,13 +380,6 @@ pub enum CheckAction {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum CheckoutView {
-    Terminal {
-        lease: String,
-        sequence: u64,
-        input: String,
-        end: bool,
-        expires: u64,
-    },
     Checks {
         root: String,
         session: String,

@@ -224,7 +224,7 @@ impl Machines {
             .ok_or(Refusal::Away)?;
         let now = Instant::now();
         let asked = match payload {
-            AdapterPayload::View(_) => &mut state.views,
+            AdapterPayload::View(_) | AdapterPayload::Terminal { .. } => &mut state.views,
             _ => &mut state.searches,
         };
         if !asked.admits(&session, now) {

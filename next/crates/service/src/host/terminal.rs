@@ -12,7 +12,7 @@ use axum::{
     response::{Html, IntoResponse, Response},
     routing::get,
 };
-use machine_wire::{AdapterPayload, CheckoutView};
+use machine_wire::AdapterPayload;
 use signin::SignIn;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 use tokio::{
@@ -187,13 +187,13 @@ impl Stream {
         let bound = self.binding.clone();
         let sequence = self.sequence;
         self.sequence += 1;
-        let payload = AdapterPayload::View(CheckoutView::Terminal {
+        let payload = AdapterPayload::Terminal {
             lease: self.lease.clone(),
             sequence,
             input,
             end,
             expires: now().saturating_add(5000),
-        });
+        };
         let answer = tokio::task::spawn_blocking(move || {
             // End can only release our own ephemeral lease after revocation.
             let _guard = if end {

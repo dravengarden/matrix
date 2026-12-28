@@ -14,8 +14,6 @@ use tokio::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Exchange {
-    #[serde(rename = "type")]
-    kind: String,
     lease: String,
     sequence: u64,
     input: String,
@@ -84,7 +82,6 @@ fn current(q: &Exchange) -> bool {
 pub(super) async fn handle(payload: Value) -> Result<Value> {
     ensure!(std::env::var_os("MATRIX_TERMINAL").as_deref() == Some(std::ffi::OsStr::new("1")));
     let q: Exchange = serde_json::from_value(payload)?;
-    ensure!(q.kind == "terminal");
     ensure!(
         q.lease.len() == 32
             && q.lease.bytes().all(|b| b.is_ascii_hexdigit())

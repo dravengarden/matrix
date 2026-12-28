@@ -18,11 +18,11 @@ const find = selector => document.querySelector(selector);
 const output=find("pre"), line=find("#line"), session=find("#session"), statusText=find("#status"),
   openButton=find("#open"), end=find("#end"), interrupt=find("#interrupt"), send=find("form button");
 session.value=location.hash.slice(1);
-let socket, timer, pending=false, ending=false;
+let socket, timer, queued, pending=false, ending=false;
 function finish(message){
   clearTimeout(timer);
   const old=socket;
-  socket=undefined;
+  socket=queued=undefined;
   old?.close();
   output.textContent=line.value="";
   session.disabled=openButton.disabled=false;
@@ -30,6 +30,13 @@ function finish(message){
   statusText.textContent=message;
 }
 function unknown(){finish("Connection closed. The last result is unknown. Nothing will be resent.")}
+// Keep one gesture while a poll completes. Never retry a sent line.
+function command(value){
+  if(!socket || ending || queued!==undefined)return;
+  send.disabled=interrupt.disabled=line.readOnly=true;
+  if(pending){queued=value;return;}
+  write(value);
+}
 function write(value){
   if(!socket || socket.readyState!==1 || pending)return;
   clearTimeout(timer);
@@ -58,7 +65,15 @@ openButton.onclick=()=>{
     const text=event.data.slice(1).replace(/\x1b\[[0-?]*[ -/]*[@-~]/g,"").replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g,"");
     output.textContent=(output.textContent+text).slice(-65536);
     if(text)output.scrollTop=output.scrollHeight;
+    if(queued!==undefined){
+      const value=queued;
+      queued=undefined;
+      write(value);
+      return;
+    }
+    if(!output.textContent && line.disabled){timer=setTimeout(()=>write("poll"),300);return;}
     statusText.textContent="Connected";
+    line.readOnly=false;
     line.disabled=end.disabled=interrupt.disabled=send.disabled=false;
     timer=setTimeout(()=>write("poll"),300);
   };
@@ -69,15 +84,15 @@ openButton.onclick=()=>{
 };
 find("form").onsubmit=event=>{
   event.preventDefault();
-  if(pending){statusText.textContent="Waiting for the last reply. Press Send again when connected.";return;}
+  if(line.disabled || line.readOnly)return;
   if(new TextEncoder().encode(line.value).length>4095 || /[\x00-\x1f\x7f-\x9f]/.test(line.value)){
     statusText.textContent="Use one line of up to 4095 bytes without control characters.";return;
   }
-  write(">"+line.value);
+  command(">"+line.value);
   line.value="";
 };
-interrupt.onclick=()=>{if(!pending)write("interrupt");else statusText.textContent="Waiting for the last reply. Press Interrupt again when connected."};
-end.onclick=()=>{ending=true;line.disabled=interrupt.disabled=send.disabled=end.disabled=true;statusText.textContent="Ending…";if(!pending)write("end")};
+interrupt.onclick=()=>command("interrupt");
+end.onclick=()=>{ending=true;queued=undefined;line.disabled=interrupt.disabled=send.disabled=end.disabled=true;statusText.textContent="Ending…";if(!pending)write("end")};
 addEventListener("pagehide",()=>finish("Closed"));
 </script>
 </html>
