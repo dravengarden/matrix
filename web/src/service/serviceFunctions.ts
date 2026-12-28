@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "delivery_steer" | "session_reload" | "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "checkpoint" | "delivery_steer" | "session_reload" | "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -49,7 +49,7 @@ export const SERVICE_RULES = {
   "composer.slash": { scope: "session", offer: "commands" },
   "composer.mention": { scope: "session", offer: "files" },
   "composer.sendFirst": { scope: "session", offer: "send_first" },
-  "composer.checkpoint": session,
+  "composer.checkpoint": { scope: "session", offer: "checkpoint" },
   "composer.sendAndPause": { scope: "session", offer: "queue_control" },
   "composer.saveDraft": { scope: "session", offer: "drafts" },
   "composer.drafts": { scope: "session", offer: "drafts" },
@@ -152,7 +152,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "delivery_steer" || key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "delivery_steer" || key === "checkpoint" || key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

@@ -53,6 +53,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_reload: bool,
     #[serde(default)]
+    pub(super) checkpoint: bool,
+    #[serde(default)]
     pub(super) delivery_steer: bool,
     #[serde(default)]
     pub(super) mute: bool,
@@ -182,6 +184,7 @@ impl Config {
             info: self.session_info,
             hibernate: self.hibernate,
             session_reload: self.session_reload,
+            checkpoint: self.steer && self.delivery_steer && self.checkpoint,
             delivery_steer: self.steer && self.delivery_steer,
             mute: self.mute,
             folders: self.folders,

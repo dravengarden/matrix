@@ -245,3 +245,25 @@ test("delivery menu binds the worker and turn, then only observes the receipt", 
   expect(writes.map((w) => w["tag"])).toEqual(["steer","lookup"]);
   expect(writes[0]?.["target"]).toEqual(target);
 });
+
+test("the picker cannot silently downgrade checkpoint to immediate steering", async () => {
+  const target = { worker_epoch: "w", turn_id: "t" };
+  for (const checkpoint of [false, true]) {
+    const writes: Json[] = [];
+    const line = new Matrix(new Service(async (_path, init) => {
+      const body = parse(init.body);
+      if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [
+        { ...summary, activity: "busy", steer: { prompt: "p", target, checkpoint } },
+      ] });
+      writes.push(body);
+      return Response.json({ tag: "accepted", operation: "x", session });
+    }));
+    await line.connect(() => undefined);
+    const res = await line.delivery(session, "prompt", undefined, new Request("https://example.invalid", {
+      method: "POST", body: JSON.stringify({ target, text: "note", content: [], operation: "x", delivery: "next_checkpoint" }),
+    }));
+    expect(await res.json()).toMatchObject({ status: checkpoint ? "pending" : "not_delivered" });
+    if (checkpoint) expect(writes[0]).toMatchObject({ checkpoint, target });
+    else expect(writes).toHaveLength(0);
+  }
+});

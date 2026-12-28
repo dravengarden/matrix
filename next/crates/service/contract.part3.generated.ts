@@ -392,18 +392,20 @@ export function decodeRecordTag(raw: unknown): T_RecordTag | Refusal {
   return raw === "record" ? raw : refusal;
 }
 
-export type T_SteerTarget = { readonly prompt: T_Id; readonly target?: T_DeliveryTarget };
+export type T_SteerTarget = { readonly prompt: T_Id; readonly checkpoint?: T_CallFlag; readonly target?: T_DeliveryTarget };
 
 export function decodeSteerTarget(raw: unknown): T_SteerTarget | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["prompt", "target"];
+  const keys: readonly string[] = ["prompt", "checkpoint", "target"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
   const v_prompt = decodeId(raw["prompt"]);
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  const v_checkpoint = Object.hasOwn(raw, "checkpoint") ? decodeCallFlag(raw["checkpoint"]) : undefined;
+  if (v_checkpoint instanceof Refusal) return v_checkpoint.at("checkpoint");
   const v_target = Object.hasOwn(raw, "target") ? decodeDeliveryTarget(raw["target"]) : undefined;
   if (v_target instanceof Refusal) return v_target.at("target");
-  return { prompt: v_prompt, ...(v_target === undefined ? {} : { target: v_target }) };
+  return { prompt: v_prompt, ...(v_checkpoint === undefined ? {} : { checkpoint: v_checkpoint }), ...(v_target === undefined ? {} : { target: v_target }) };
 }
 
 export type T_SessionOptions = null | boolean | number | string | readonly T_SessionOptions[] | { readonly [key: string]: T_SessionOptions };

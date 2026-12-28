@@ -169,14 +169,21 @@ pub fn command(
                     history: vec![],
                 }
             }
-            Action::Steer { worker, turn, text }
-                if worker == &worker_epoch
-                    && stream.turn() == Some(turn)
-                    && s.current_turn_id.as_ref() == Some(turn)
-                    && s.supports_current_turn
-                    && !s.native_cycle_active
-                    && !text.trim().is_empty()
-                    && !text.trim_start().starts_with('/') =>
+            Action::Steer {
+                worker,
+                turn,
+                text,
+                checkpoint,
+            } if worker == &worker_epoch
+                && stream.turn() == Some(turn)
+                && s.current_turn_id.as_ref() == Some(turn)
+                && s.supports_current_turn
+                && (!*checkpoint
+                    || (s.delivery_controls.version > 0
+                        && s.delivery_controls.next_checkpoint))
+                && !s.native_cycle_active
+                && !text.trim().is_empty()
+                && !text.trim_start().starts_with('/') =>
             {
                 CoreCommand::Steer {
                     session_id,
@@ -185,7 +192,7 @@ pub fn command(
                     content: vec![serde_json::json!({"type":"text","text":text})],
                     cmid: command_id.clone(),
                     command_id,
-                    next_checkpoint: false,
+                    next_checkpoint: *checkpoint,
                 }
             }
             Action::Cancel => {

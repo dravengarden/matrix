@@ -400,6 +400,9 @@ fn choices(
     if cfg.steer && cfg.delivery_steer {
         list["delivery_steer"] = json!(true);
     }
+    if cfg.steer && cfg.delivery_steer && cfg.checkpoint {
+        list["checkpoint"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }

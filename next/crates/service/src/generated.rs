@@ -7241,6 +7241,8 @@ pub struct Steer {
     pub prompt: Id,
     pub text: Body,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<DeliveryTarget>,
 }
 impl<'de> serde::Deserialize<'de> for Steer {
@@ -7253,6 +7255,8 @@ impl<'de> serde::Deserialize<'de> for Steer {
             session: Id,
             prompt: Id,
             text: Body,
+            #[serde(default, deserialize_with = "present")]
+            checkpoint: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             target: Option<DeliveryTarget>,
         }
@@ -7303,12 +7307,14 @@ impl<'de> serde::Deserialize<'de> for Steer {
                 wire.text.chars().count()
             )));
         }
+
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
             session: wire.session,
             prompt: wire.prompt,
             text: wire.text,
+            checkpoint: wire.checkpoint,
             target: wire.target,
         })
     }
@@ -7362,6 +7368,8 @@ impl TryFrom<String> for SteerTag {
 pub struct SteerTarget {
     pub prompt: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub checkpoint: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub target: Option<DeliveryTarget>,
 }
 impl<'de> serde::Deserialize<'de> for SteerTarget {
@@ -7370,6 +7378,8 @@ impl<'de> serde::Deserialize<'de> for SteerTarget {
         #[serde(deny_unknown_fields)]
         struct Wire {
             prompt: Id,
+            #[serde(default, deserialize_with = "present")]
+            checkpoint: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             target: Option<DeliveryTarget>,
         }
@@ -7387,8 +7397,10 @@ impl<'de> serde::Deserialize<'de> for SteerTarget {
                 wire.prompt
             )));
         }
+
         Ok(Self {
             prompt: wire.prompt,
+            checkpoint: wire.checkpoint,
             target: wire.target,
         })
     }

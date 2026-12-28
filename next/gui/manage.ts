@@ -43,6 +43,7 @@ export function offered(offers: unknown, alone = true): Json {
     sidebar_detach: alone && on("folders") && on("sidebar_detach"),
     session_reload: on("session_reload"),
     delivery_steer: on("delivery_steer"),
+    checkpoint: on("checkpoint"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),
   };

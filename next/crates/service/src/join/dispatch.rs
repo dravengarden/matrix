@@ -31,8 +31,14 @@ impl Reservation {
             Action::Aside { worker, question } => link.aside(&attempt, worker, question).await,
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write_prompt(&attempt, text).await,
-            Action::Steer { worker, turn, text } => {
-                link.steer(&attempt, &worker, &turn, &text).await
+            Action::Steer {
+                worker,
+                turn,
+                text,
+                checkpoint,
+            } => {
+                link.deliver_steer(&attempt, &worker, &turn, &text, checkpoint)
+                    .await
             }
             Action::Hibernate if attempt.attempt_id.starts_with("end:idle:") => {
                 link.hibernate_idle(&attempt)

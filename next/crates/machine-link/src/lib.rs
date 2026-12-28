@@ -287,9 +287,20 @@ impl<L: Ledger> Link<L> {
         self.deliver(a, Action::Aside { worker, question }).await
     }
     pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
+        self.deliver_steer(a, worker, turn, text, false).await
+    }
+    pub async fn deliver_steer(
+        &self,
+        a: &Attempt,
+        worker: &str,
+        turn: &str,
+        text: &str,
+        checkpoint: bool,
+    ) -> Outcome {
         self.deliver(
             a,
             Action::Steer {
+                checkpoint,
                 worker: worker.into(),
                 turn: turn.into(),
                 text: text.into(),

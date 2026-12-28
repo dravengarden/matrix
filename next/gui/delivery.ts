@@ -32,7 +32,7 @@ export async function delivery(
   const target = row.steer?.target;
   if (path === "delivery-options") {
     return Response.json({
-      target: target ?? null, steer: Boolean(target), controls: { version: 1, next_checkpoint: false },
+      target: target ?? null, steer: Boolean(target), controls: { version: 1, next_checkpoint: row.steer?.checkpoint === true },
       status: row.activity, paused: row.paused === true, hold: row.issue?.reason ?? null,
       policy: { mode: "next_turn", revision: 0 },
     });
@@ -41,14 +41,15 @@ export async function delivery(
   if (!row.steer || !target || !record(body) || !record(body["target"]) ||
       target.worker_epoch !== body["target"]["worker_epoch"] ||
       target.turn_id !== body["target"]["turn_id"]) return unavailable();
+  const checkpoint = body["delivery"] === "next_checkpoint" && row.steer.checkpoint === true;
   const { text, operation, content } = body;
   if (typeof operation !== "string" || typeof text !== "string" ||
-      body["delivery"] !== "current_turn" || body["consume_source"] !== undefined ||
+      (!checkpoint && body["delivery"] !== "current_turn") || body["consume_source"] !== undefined ||
       !array(content) || content.length > 1 ||
       content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
     return Response.json({ status: "not_delivered" });
   const answer = await service.command({
-    tag: "steer", session: row.session, prompt: row.steer.prompt, target, operation, text,
+    tag: "steer", ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
   });
   if (answer.tag === "refused") return unavailable();
   return answer.tag === "ok" && answer.response.tag === "accepted" &&

@@ -511,11 +511,11 @@ export function decodeDeliveryTarget(raw: unknown): T_DeliveryTarget | Refusal {
   return { worker_epoch: v_worker_epoch, turn_id: v_turn_id };
 }
 
-export type T_Steer = { readonly tag: T_SteerTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly text: T_Body; readonly target?: T_DeliveryTarget };
+export type T_Steer = { readonly tag: T_SteerTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly text: T_Body; readonly checkpoint?: T_CallFlag; readonly target?: T_DeliveryTarget };
 
 export function decodeSteer(raw: unknown): T_Steer | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "prompt", "text", "target"];
+  const keys: readonly string[] = ["tag", "operation", "session", "prompt", "text", "checkpoint", "target"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSteerTag(raw["tag"]);
@@ -532,9 +532,11 @@ export function decodeSteer(raw: unknown): T_Steer | Refusal {
   if (!Object.hasOwn(raw, "text")) return new Refusal("text", "required");
   const v_text = decodeBody(raw["text"]);
   if (v_text instanceof Refusal) return v_text.at("text");
+  const v_checkpoint = Object.hasOwn(raw, "checkpoint") ? decodeCallFlag(raw["checkpoint"]) : undefined;
+  if (v_checkpoint instanceof Refusal) return v_checkpoint.at("checkpoint");
   const v_target = Object.hasOwn(raw, "target") ? decodeDeliveryTarget(raw["target"]) : undefined;
   if (v_target instanceof Refusal) return v_target.at("target");
-  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt, text: v_text, ...(v_target === undefined ? {} : { target: v_target }) };
+  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt, text: v_text, ...(v_checkpoint === undefined ? {} : { checkpoint: v_checkpoint }), ...(v_target === undefined ? {} : { target: v_target }) };
 }
 
 export type T_EndAnywayTag = "end_anyway";
