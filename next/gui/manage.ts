@@ -42,6 +42,9 @@ export function offered(offers: unknown, alone = true): Json {
     ...(alone && on("session_tools") ? { session_tools: true } : {}),
     ...(alone && on("create_context") ? { create_context: true } : {}),
     fork: alone && on("fork"),
+    folder_defaults: alone && on("folders") && on("folder_defaults"),
+    sidebar_detach: alone && on("folders") && on("sidebar_detach"),
+    session_reload: on("session_reload"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),
   };

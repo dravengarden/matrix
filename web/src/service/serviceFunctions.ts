@@ -25,7 +25,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "session_reload" | "sidebar_detach" | "folder_defaults" | "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -72,7 +72,7 @@ export const SERVICE_RULES = {
   "session.context": { scope: "session", offer: "context" },
   "session.compact": { scope: "session", offer: "compact" },
   "session.clear": { scope: "session", offer: "clear" },
-  "session.reload": session,
+  "session.reload": { scope: "session", offer: "session_reload" },
   "session.fork": { scope: "session", offer: "fork" },
   "session.replace": session,
   "session.forkTarget": {
@@ -105,7 +105,7 @@ export const SERVICE_RULES = {
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
   "session.move": { scope: "session", offer: "folders" },
-  "session.detach": session,
+  "session.detach": { scope: "session", offer: "sidebar_detach" },
   "session.mute": { scope: "session", offer: "mute" },
   "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
@@ -115,7 +115,7 @@ export const SERVICE_RULES = {
   "create.context": { scope: "page", offer: "create_context" },
   // The rest of the page
   "page.folders": { scope: "page", offer: "folders" },
-  "folder.defaults": page,
+  "folder.defaults": { scope: "page", offer: "folder_defaults" },
   "page.trash": { scope: "page", offer: "trash" },
   "page.emptyTrash": page,
   "page.browsers": page,
@@ -159,7 +159,7 @@ function isPageOffer(key: Offer): key is PageOffer {
   if (key === "session_login") return true;
   if (key === "session_tools") return true;
   if (key === "create_context") return true;
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

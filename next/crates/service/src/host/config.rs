@@ -51,10 +51,16 @@ pub struct Config {
     #[serde(default)]
     pub(super) hibernate: bool,
     #[serde(default)]
+    pub(super) session_reload: bool,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
     pub(super) folders: bool,
+    #[serde(default)]
+    pub(super) folder_defaults: bool,
+    #[serde(default)]
+    pub(super) sidebar_detach: bool,
     #[serde(default)]
     pub(super) fork: bool,
     /// Each device can choose which notifications it gets.
@@ -181,8 +187,11 @@ impl Config {
         crate::join::manage::Offers {
             info: self.session_info,
             hibernate: self.hibernate,
+            session_reload: self.session_reload,
             mute: self.mute,
             folders: self.folders,
+            folder_defaults: self.folder_defaults,
+            sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,

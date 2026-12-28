@@ -1,3 +1,4 @@
+import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
@@ -152,6 +153,7 @@ export class Matrix {
   readonly #actions: Actions;
   readonly checkout: Checkout;
   readonly #folders: Folders;
+  #reload = false;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -303,6 +305,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
       ...this.#actions.conversation(summary, commands["next_commands"]),
@@ -440,6 +443,7 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#actions.reset(offered);
+    this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
@@ -883,6 +887,21 @@ export class Matrix {
     return result;
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
+  async reload(session: string, method: string, confirm: boolean): Promise<Response> {
+    if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
+    if (method === "GET") return Response.json({ current_version: "", upgrade_available: false });
+    const running = this.#known(session).record?.items.filter(active);
+    const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
+    return reload(this.#service, session, confirm, prompt, () => this.#history(session))
+      .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
+  }
+
+  async detach(session: string, body: unknown): Promise<Response> {
+    const response = await this.#folders.detach(session, body);
+    if (response.ok) await this.changed(session).catch(() => undefined);
+    return response;
+  }
+
   async manage(session: string, wish: Change): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const result = await change(this.#service, session, wish);

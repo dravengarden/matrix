@@ -406,6 +406,9 @@ fn choices(
     if cfg.session_info {
         list["info"] = json!(true);
     }
+    if cfg.session_reload {
+        list["session_reload"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }
@@ -414,6 +417,12 @@ fn choices(
     }
     if cfg.folders {
         list["folders"] = json!(true);
+        if cfg.sidebar_detach {
+            list["sidebar_detach"] = json!(true);
+        }
+        if cfg.folder_defaults {
+            list["folder_defaults"] = json!(true);
+        }
     }
     if cfg.fork {
         list["fork"] = json!(true);

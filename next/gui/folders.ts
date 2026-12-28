@@ -24,7 +24,13 @@ const given = (fields: Json): Json =>
     Object.entries(fields).filter(([, v]) => v !== null && v !== undefined && v !== ""),
   );
 
-function ask(message: Json): T_FolderAsk | undefined {
+function settings(values: Json): Json[] {
+  return Object.entries(values).map(([field, value]) =>
+    value === null ? { field } : { field, value },
+  );
+}
+
+function ask(message: Json, enabled: boolean): T_FolderAsk | undefined {
   const { state, name, id } = message;
   const args = record(message["args"]) ? message["args"] : {};
   const { parent, project, folder, order, session_ids: sessions } = args;
@@ -36,11 +42,17 @@ function ask(message: Json): T_FolderAsk | undefined {
     switch (name) {
       case "create": {
         const defaults = args["defaults"];
-        // The service keeps none, and a folder without them would be a surprise.
-        if (record(defaults) && Object.keys(defaults).length > 0) return undefined;
-        change = { tag: "create", ...target, name: args["name"], ...given({ parent, project }) };
+        if (defaults !== undefined && !record(defaults)) return undefined;
+        const values = defaults === undefined ? [] : settings(defaults);
+        if (!enabled && values.length > 0) return undefined;
+        change = { tag: "create", ...target, name: args["name"], ...given({ parent, project }),
+          ...(values.length ? { defaults: values } : {}) };
         break;
       }
+      case "defaults":
+        if (!enabled || !record(args["values"])) return undefined;
+        change = { tag: "defaults", ...target, values: settings(args["values"]), inherit: args["inherit"] ?? [] };
+        break;
       case "rename":
         change = { tag: "rename", ...target, name: args["name"] };
         break;
@@ -71,11 +83,14 @@ function ask(message: Json): T_FolderAsk | undefined {
 function patches(now: T_Folders, confirmed?: { state: unknown; id: string }, resync = false) {
   const values: Record<(typeof STATES)[number], unknown> = {
     folders: {
-      folders: now.folders.map(({ id, name, parent, project }, position) => ({
+      folders: now.folders.map(({ id, name, parent, project, defaults }, position) => ({
         id,
         name,
         parent: parent ?? null,
         position,
+        ...(defaults === undefined ? {} : {
+          defaults: Object.fromEntries(defaults.map(({ field, value }) => [field, value ?? null])),
+        }),
         project: project ?? null,
       })),
       placement: Object.fromEntries(now.places.map((p) => [p.session, p.folder ?? ""])),
@@ -96,6 +111,8 @@ function patches(now: T_Folders, confirmed?: { state: unknown; id: string }, res
 export class Folders {
   readonly #service: Service;
   readonly #send: (message: Json) => void;
+  #detach = false;
+  #defaults = false;
   #offered = false;
   #known: T_Folders | undefined;
   #last: Promise<unknown> = Promise.resolve();
@@ -107,6 +124,8 @@ export class Folders {
 
   /** The start of a line. Without an answer the page keeps what it last knew. */
   async open(offers: unknown): Promise<readonly Json[]> {
+    this.#detach = record(offers) && offers["sidebar_detach"] === true;
+    this.#defaults = record(offers) && offers["folder_defaults"] === true;
     this.#offered = record(offers) && offers["folders"] === true;
     this.#known = undefined;
     if (!this.#offered) {
@@ -116,6 +135,28 @@ export class Folders {
     }
     this.#known = await this.#service.folders();
     return this.#known === undefined ? [] : patches(this.#known, undefined, true);
+  }
+
+  detached(session: string): boolean {
+    return this.#detach && this.#known?.detached?.some((id) => id === session) === true;
+  }
+
+  async detach(session: string, body: unknown): Promise<Response> {
+    if (!this.#offered || !this.#detach) return new Response(LATER, { status: 409 });
+    if (!record(body) || typeof body["detached"] !== "boolean" || Object.keys(body).length !== 1)
+      return new Response("Invalid sidebar change.", { status: 400 });
+    const asked = decodeFolderAsk({
+      operation: "d-" + crypto.randomUUID(),
+      change: { tag: "sidebar_detach", session, detached: body["detached"] },
+    });
+    if (asked instanceof Refusal) return new Response("Invalid session.", { status: 400 });
+    const answer = await this.#service.arrange(asked);
+    if (answer.tag !== "ok") return new Response("Sidebar change unconfirmed.", { status: 409 });
+    if (!this.#known || answer.folders.revision >= this.#known.revision) {
+      this.#known = answer.folders;
+      for (const patch of patches(answer.folders)) this.#send(patch);
+    }
+    return new Response(null, { status: 204 });
   }
 
   /** What another device changed. */
@@ -152,7 +193,7 @@ export class Folders {
     const id = message["id"];
     if (typeof id !== "string") return;
     if (!this.#offered) return this.#refuse(id, LATER);
-    const asked = ask(message);
+    const asked = ask(message, this.#defaults);
     if (asked === undefined) return this.#refuse(id, "This change is not possible here.");
     let answer = await this.#service.arrange(asked);
     // The first answer was lost. This asks for the same receipt again.

@@ -305,22 +305,24 @@ export function decodeHibernateTag(raw: unknown): T_HibernateTag | Refusal {
   return raw === "hibernate" ? raw : refusal;
 }
 
-export type T_Hibernate = { readonly tag: T_HibernateTag; readonly operation: T_Id; readonly session: T_Id };
+export type T_Hibernate = { readonly tag: T_HibernateTag; readonly reload?: T_CallFlag; readonly operation: T_Id; readonly session: T_Id };
 
 export function decodeHibernate(raw: unknown): T_Hibernate | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session"];
+  const keys: readonly string[] = ["tag", "reload", "operation", "session"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeHibernateTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_reload = Object.hasOwn(raw, "reload") ? decodeCallFlag(raw["reload"]) : undefined;
+  if (v_reload instanceof Refusal) return v_reload.at("reload");
   if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
   const v_operation = decodeId(raw["operation"]);
   if (v_operation instanceof Refusal) return v_operation.at("operation");
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return v_session.at("session");
-  return { tag: v_tag, operation: v_operation, session: v_session };
+  return { tag: v_tag, ...(v_reload === undefined ? {} : { reload: v_reload }), operation: v_operation, session: v_session };
 }
 
 export type T_InfoTag = "info";
