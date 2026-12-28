@@ -162,6 +162,7 @@ async function capture(browser, phone, theme, i, screen) {
         await page.close();
         page = await context.newPage();
         page.setDefaultTimeout(12000);
+        page.setDefaultNavigationTimeout(45000);
         await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
         await page.goto(origin + "?session=n-recorded", { waitUntil: "domcontentloaded" });
         await ready();

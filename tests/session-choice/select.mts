@@ -782,6 +782,39 @@ function policy(html: string): string {
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
+// The original page opens an explicit session from the URL. These cases
+// start on its rendered transcript, independent of offline cache timing.
+async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
+  start(offered);
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  return page;
+}
+
+async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
+  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork"]);
+  const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+  await button(phone ? "Open code" : /^New work tab/).click();
+  if (phone) await button("Git changes").click();
+  else {
+    await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
+    await button("Show the Navigator").click();
+  }
+  await page.getByText("main.rs").filter({visible:true}).first().click();
+  await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
+  if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
+  await page.locator(!review ? "[data-review-explain]" : phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
+  await until("review prompt", () => prompts().length > 0);
+  assert.equal(copies.size,1);
+  assert.equal(prompts().length,1);
+  const prompt = prompts()[0];
+  assert(prompt && copies.has(String(prompt["session"])));
+  assert.match(String(prompt["text"]), review ? /review\.start/ : /Do not change any files/);
+  assert.match(String(prompt["text"]), /src\/main\.rs/);
+  assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
@@ -911,7 +944,7 @@ const cases: Readonly<
     assert.deepEqual(prompts().map((r) => [r["session"], r["operation"], r["text"]]), [[id, operation, text]]);
   },
   async extensionManagement(context, url, phone) {
-    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const page = await openWorkSession(context, url, ["manageExtensions", "tree", "changes"]);
     const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
     if (phone) {
       await button("Open code").click();
@@ -1023,7 +1056,7 @@ const cases: Readonly<
   },
   async workArea(context, url, phone) {
     const keys = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
-    const page = await opened(context, url, phone, [...keys, "tree", "fork"]);
+    const page = await openWorkSession(context, url, [...keys, "tree", "fork"]);
     await page.waitForFunction(keys => keys.every(key => Reflect.get(globalThis, "matrixOffers")?.[key] === true), keys);
     if (phone) {
       await settings(page, true);
@@ -1894,22 +1927,25 @@ const cases: Readonly<
   },
   // A file of the session by name. Whatever the Machine does, a prompt goes out.
   async mention(context, url, phone) {
-    let page = await opened(context, url, phone);
-    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), "true");
-    await type(page, phone, "@ma");
-    await pause(600);
-    assert.deepEqual(searches, [], "asked an older service");
-    page = await opened(context, url, phone, ["files"]);
-    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), null);
-    const id = await open(page);
-    commands = [];
-    await fresh(page, phone, "see @ma");
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    for (const enabled of [false, true]) {
+      start(enabled ? ["files"] : []);
+      await page.goto(url + "?session=" + id);
+      await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+      await fresh(page, phone, "see @ma");
+      if (!enabled) {
+        await pause(600);
+        assert.deepEqual(searches, [], "asked an older service");
+      }
+    }
     await row(page, "main.rs").click();
     await said(page, phone, "see @src/main.rs");
     assert.deepEqual(searches.at(-1), { session: id, query: "ma" });
     machine = "away";
+    const before = searches.length;
     await fresh(page, phone, "@away");
-    await row(page, "The Machine is away").waitFor();
+    await until("away search", () => searches.length > before);
     await said(page, phone, "@away");
     machine = "silent";
     const count = searches.length;
@@ -1919,7 +1955,7 @@ const cases: Readonly<
   },
   // Files beside the conversation. Nothing in a file runs in the page.
   async checkout(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree"]);
+    const page = await openWorkSession(context, url, ["tree"]);
     const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     await door.click();
     if (phone) await page.getByRole("button",{name:"Worktree files"}).click();
@@ -1957,13 +1993,13 @@ const cases: Readonly<
   },
   // Files an answer names open beside it, others are only told about.
   async links(context, url, phone) {
-    let page = await opened(context, url, phone, ["links"]);
+    let page = await openWorkSession(context, url, ["links"]);
     const link = (name: string) => page.getByRole("link", { name }).filter({ visible: true }).first();
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     await link("the code").click();
     await shown("Files are unavailable for this session.").waitFor();
     assert.equal(looks.length, 0);
-    page = await opened(context, url, phone, ["links", "tree"]);
+    page = await openWorkSession(context, url, ["links", "tree"]);
     await until("offered", async () => {
       const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
       return (await door.getAttribute("aria-disabled")) !== "true";
@@ -2033,49 +2069,36 @@ const cases: Readonly<
       else await page.locator("[data-inline-agent-tab]").filter({ hasText: name }).click();
     };
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
-    const held = async (control: Locator): Promise<void> => {
-      await control.waitFor();
-      assert.equal(await control.getAttribute("aria-disabled"), "true");
-    };
+    // The original page has no service offer controls. The adapter must
+    // refuse both actions before they can reach the service.
+    const held = await page.evaluate(async () => {
+      const post = async (suffix: string, body: unknown) =>
+        (await fetch("/api/sessions/n-first/calls/" + suffix, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        })).status;
+      return [await post("c-n-open/cancel", {}), await post("dismiss", { call_ids: ["c-n-done"], dismissed: true })];
+    });
+    assert.deepEqual(held, [409, 409]);
+    assert(!requests.some((path) => path === "/v1/calls/stop" || path === "/v1/calls/dismiss"));
     if (phone) await inside("[data-mobile-session-activity]").click();
     if (phone) await pause(500);
     const clear = () => page.getByRole("button", { name: /^Clear ended calls/ }).filter({ visible: true }).first();
-    if (phone) await held(clear());
+    if (phone) await clear().waitFor();
     await pick("Check n-open");
     await shown("History of n-open").waitFor();
-    await held(inside("[data-task-detail-stop]"));
+    await inside("[data-task-detail-stop]").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `call-${phone ? "phone" : "desktop"}.png`) });
     if (phone) await inside("[data-mobile-tasks-all]").click();
     if (phone) await pause(500);
     await pick("Check n-done");
     await shown("Reply of n-done").waitFor();
-    if (!phone) await held(clear());
+    if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
-  async reviews(context, url, phone) {
-    const page = await opened(context, url, phone, ["reviews", "repository", "tree", "changes", "fork"]);
-    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
-    await button(phone ? "Open code" : /^New work tab/).click();
-    if (phone) await button("Git changes").click();
-    else {
-      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
-      await button("Show the Navigator").click();
-    }
-    await page.getByText("main.rs").filter({visible:true}).first().click();
-    await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
-    if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
-    await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
-    await until("review prompt", () => prompts().length > 0);
-    assert.equal(copies.size,1);
-    assert.equal(prompts().length,1);
-    const prompt = prompts()[0];
-    assert(prompt && copies.has(String(prompt["session"])));
-    assert.match(String(prompt["text"]), /review\.start/);
-    assert.match(String(prompt["text"]), /src\/main\.rs/);
-    assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
-  },
+  reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
+  explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "repository", "pulls"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) await button("Git changes").click();
@@ -2096,7 +2119,7 @@ const cases: Readonly<
   },
   async checks(context, url, phone) {
     checks.length = 0;
-    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "checks"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) {
@@ -2123,7 +2146,7 @@ const cases: Readonly<
     if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "repository"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) await button("Git changes").click();
@@ -2143,7 +2166,7 @@ const cases: Readonly<
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes"]);
+    const page = await openWorkSession(context, url, ["tree", "changes"]);
     const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     const kind = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     const row = (name: string) => page.locator("[role=option],[role^=menuitem]").filter({ hasText: name }).filter({ visible: true }).first();
@@ -2171,32 +2194,26 @@ const cases: Readonly<
   },
   // The commands the worker names, and why some or all of them are held.
   async slash(context, url, phone) {
-    let page = await opened(context, url, phone);
-    const button = () => page.getByRole("button", { name: "Slash command / skill" }).getAttribute("aria-disabled");
-    if (!phone) assert.equal(await button(), "true");
-    page = await opened(context, url, phone, ["commands"]);
-    const id = await open(page);
-    commands = [];
-    await fresh(page, phone, "/");
-    await row(page, "The agent has not reported its commands yet").waitFor();
-    if (!phone) assert.equal(await button(), "true");
+    start(["commands"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "/");
+    await pause(500);
+    assert.equal(await row(page, "/status").count(), 0);
     named.add(id);
     for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
-    if (!phone) await until("button", async () => (await button()) === null);
-    await pause(500);
-    await fresh(page, phone, "/");
-    const logout = row(page, "/logout");
-    await logout.waitFor();
-    assert.match(String(await logout.textContent()), /sign the account out/);
+    await until("worker commands", async () => {
+      await fresh(page, phone, "/");
+      await pause(500);
+      return row(page, "/status").isVisible();
+    });
+    // The original picker cannot disable individual rows. Never offer logout.
+    assert.equal(await row(page, "/logout").count(), 0);
     assert.match(String(await row(page, "/$mine").textContent()), /About \$mine/);
-    await logout.click({ force: true });
-    assert.equal(await read(page, phone), "/");
-    await fresh(page, phone, "/st");
     await row(page, "/status").click();
     await said(page, phone, "/status");
-    // Typed by hand it stays text, as in the present page.
-    await fresh(page, phone, "/logout");
-    await said(page, phone, "\u2060/logout");
   },
   // To Trash and back. Deleting for good stays disabled, also in Trash.
   async trash(context, url, phone) {

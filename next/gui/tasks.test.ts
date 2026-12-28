@@ -31,3 +31,12 @@ test("task list keeps unrelated work and stop binds the displayed assignment to 
   expect((await tasks(stop(1), call, children)).status).toBe(202);
   expect(writes).toEqual([{ session: "n-a", worker: "epoch", position: 3, slot: 1, operation: "op-one" }]);
 });
+
+import { noneYet } from "./none.ts";
+
+test("failure acknowledgement stays device-local without an account writer", async () => {
+  const path = "/api/sessions/n-a/tasks/acknowledge";
+  expect(await inspect(new Request("https://fixture.invalid" + path, { method: "POST" }))).toBe("refused");
+  expect(noneYet("POST", path)?.status).toBe(404);
+  expect(noneYet("POST", path.replace("n-a", "sess-a"))).toBeUndefined();
+});
