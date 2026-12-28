@@ -116,8 +116,69 @@ impl Ask for DiffAsk {
     }
 }
 
+impl Ask for crate::generated::LogAsk {
+    type Shown = crate::generated::LogPage;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Log {
+            root,
+            after: self.after,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.repository
+    }
+}
+
+impl Ask for crate::generated::CommitAsk {
+    type Shown = crate::generated::CommitInfo;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Commit {
+            root,
+            oid: self.oid,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.repository
+    }
+}
+
+impl Ask for crate::generated::PatchAsk {
+    type Shown = crate::generated::FileDiff;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Patch {
+            root,
+            oid: self.oid,
+            path: self.path,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.repository
+    }
+}
+
 pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
     Router::new()
+        .route(
+            "/v1/repository/log",
+            route::<crate::generated::LogAsk>(&service, &machines),
+        )
+        .route(
+            "/v1/repository/commit",
+            route::<crate::generated::CommitAsk>(&service, &machines),
+        )
+        .route(
+            "/v1/repository/patch",
+            route::<crate::generated::PatchAsk>(&service, &machines),
+        )
         .route("/v1/tree", route::<TreeAsk>(&service, &machines))
         .route("/v1/file", route::<FileAsk>(&service, &machines))
         .route("/v1/changes", route::<ChangesAsk>(&service, &machines))

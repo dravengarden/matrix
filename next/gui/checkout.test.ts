@@ -176,3 +176,37 @@ test("changes since the last commit or the start, and the diff of one", async ()
   }
   expect(asked).toHaveLength(3);
 });
+
+test("repository questions stay on their session and answer the old protocol", async () => {
+  const oid = "a".repeat(40);
+  const commit = { oid, parents: [], author: "A", date: "2025-01-01T00:00:00Z" };
+  const requests: string[] = [];
+  const checkout = new Checkout(
+    new Service(async (path, init) => {
+      requests.push(path);
+      const asked: Json = JSON.parse(String(init.body));
+      expect(asked["session"]).toBe(SESSION);
+      if (path.endsWith("/log")) return Response.json({
+        head: oid, branch: "main", commits: [{ ...commit, subject: "Initial" }], truncated: false,
+      });
+      expect(asked["oid"]).toBe(oid);
+      if (path.endsWith("/commit")) return Response.json({
+        ...commit, message: "Initial", email: "", files: [{ path: "a", status: "added" }], truncated: false,
+      });
+      expect(asked["path"]).toBe("a");
+      return Response.json({ text: "--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+hi", limited: false, mark: oid });
+    }),
+    (id) => ({ tree: false, changes: false, repository: id === SESSION }),
+    async () => ({ files: [] }),
+  );
+  const read = (what: string, session = SESSION) => checkout.answer({
+    session, what, signal: new AbortController().signal, query: new URLSearchParams({ oid, path: "a" }),
+  });
+  expect((await read("commit", "n-other")).status).toBe(409);
+  expect(await (await read("repository")).json()).toMatchObject({
+    commits: [{ oid, authoredAt: commit.date, decorations: ["HEAD -> main"] }], historyTruncated: false,
+  });
+  expect(await (await read("commit")).json()).toMatchObject({ oid, authorEmail: "", filesTruncated: false });
+  expect(await (await read("commit-diff")).json()).toMatchObject({ revision: oid, added: 1, removed: 0 });
+  expect(requests).toEqual(["/v1/repository/log", "/v1/repository/commit", "/v1/repository/patch"]);
+});

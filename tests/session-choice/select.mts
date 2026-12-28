@@ -117,6 +117,7 @@ function summary(id: string): Json {
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(offers.has("repository") ? { repository: true } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
@@ -419,6 +420,19 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return machine === "silent"
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
+  }
+  if (path.startsWith("/v1/repository/")) {
+    const oid = "a".repeat(40);
+    const entry = { oid, parents: [], author: "A", date: "2025-01-01T00:00:00Z" };
+    if (path.endsWith("/log")) return json({
+      commits: [{ ...entry, subject: "Initial sample" }], truncated: false, head: oid, branch: "main",
+    });
+    assert.equal(asked["oid"], oid);
+    if (path.endsWith("/commit")) return json({
+      ...entry, email: "", message: "Initial sample", files: [{ path: "history.txt", status: "added" }], truncated: false,
+    });
+    assert.equal(asked["path"], "history.txt");
+    return json({ mark: oid, text: "--- /dev/null\n+++ b/history.txt\n@@ -0,0 +1 @@\n+earlier sample\n", limited: false });
   }
   if (path === "/v1/changes" || path === "/v1/diff") {
     looks.push([path, asked["base"] === true ? "base" : "head"]);
@@ -1358,6 +1372,23 @@ const cases: Readonly<
     await shown("Reply of n-done").waitFor();
     if (!phone) await held(clear());
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
+  },
+  async repository(context, url, phone) {
+    const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) await button("Git changes").click();
+    else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+    }
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    await page.locator(phone ? '[data-segmented-tab="history"]' : '[data-review-navigator-tab="history"]').filter({ visible: true }).first().click();
+    await shown("Initial sample").click();
+    await shown("history.txt").click();
+    await shown("earlier sample").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `history-${phone ? "phone" : "desktop"}.png`) });
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {

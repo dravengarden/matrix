@@ -142,7 +142,12 @@ impl Repository {
         (none && made.bytes().all(|b| b.is_ascii_hexdigit())).then(|| made.to_owned())
     }
 
-    fn commit(&self, name: &str) -> Option<String> {
+    pub fn branch(&self) -> Result<Option<String>> {
+        let name = self.real(&["rev-parse", "--symbolic-full-name", "HEAD"])?;
+        Ok(name.strip_prefix("refs/heads/").map(str::to_owned))
+    }
+
+    pub fn commit(&self, name: &str) -> Option<String> {
         let name = format!("{name}^{{commit}}");
         self.real(&[
             "rev-parse",

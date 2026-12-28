@@ -1444,6 +1444,273 @@ impl TryFrom<String> for ClearTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitAsk {
+    pub session: Id,
+    pub oid: UploadDigest,
+}
+impl<'de> serde::Deserialize<'de> for CommitAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            oid: UploadDigest,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CommitAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.oid.len() > 64
+            || !wire
+                .oid
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .oid
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CommitAsk.oid: expected UploadDigest token up to 64, got {:?}",
+                wire.oid
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            oid: wire.oid,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitInfo {
+    pub oid: UploadDigest,
+    pub parents: GitParents,
+    pub author: FilePath,
+    pub email: FilePath,
+    pub date: Detail,
+    pub message: PromptText,
+    pub files: CommitPaths,
+    pub truncated: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for CommitInfo {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            oid: UploadDigest,
+            parents: GitParents,
+            author: FilePath,
+            email: FilePath,
+            date: Detail,
+            message: PromptText,
+            files: CommitPaths,
+            truncated: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.oid.len() > 64
+            || !wire
+                .oid
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .oid
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.oid: expected UploadDigest token up to 64, got {:?}",
+                wire.oid
+            )));
+        }
+        if wire.parents.len() > 64 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.parents: expected length <= 64, got {:?}",
+                wire.parents.len()
+            )));
+        }
+        for item in &wire.parents {
+            if item.len() > 64
+                || !item.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !item.chars().skip(1).all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CommitInfo.parents[]: expected UploadDigest token up to 64, got {:?}",
+                    item
+                )));
+            }
+        }
+        if wire.author.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.author: expected length <= 1024, got {:?}",
+                wire.author.chars().count()
+            )));
+        }
+        if wire.email.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.email: expected length <= 1024, got {:?}",
+                wire.email.chars().count()
+            )));
+        }
+        if wire.date.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.date: expected length <= 512, got {:?}",
+                wire.date.chars().count()
+            )));
+        }
+        if wire.message.chars().count() > 262144 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.message: expected length <= 262144, got {:?}",
+                wire.message.chars().count()
+            )));
+        }
+        if wire.files.len() > 500 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitInfo.files: expected length <= 500, got {:?}",
+                wire.files.len()
+            )));
+        }
+        Ok(Self {
+            oid: wire.oid,
+            parents: wire.parents,
+            author: wire.author,
+            email: wire.email,
+            date: wire.date,
+            message: wire.message,
+            files: wire.files,
+            truncated: wire.truncated,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitPath {
+    pub path: FileName,
+    pub status: ChangeStatus,
+}
+impl<'de> serde::Deserialize<'de> for CommitPath {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: FileName,
+            status: ChangeStatus,
+        }
+        let wire: Wire = object(d)?;
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitPath.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "CommitPath.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        Ok(Self {
+            path: wire.path,
+            status: wire.status,
+        })
+    }
+}
+
+pub type CommitPaths = Vec<CommitPath>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CommitRow {
+    pub oid: UploadDigest,
+    pub parents: GitParents,
+    pub author: FilePath,
+    pub date: Detail,
+    pub subject: Body,
+}
+impl<'de> serde::Deserialize<'de> for CommitRow {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            oid: UploadDigest,
+            parents: GitParents,
+            author: FilePath,
+            date: Detail,
+            subject: Body,
+        }
+        let wire: Wire = object(d)?;
+        if wire.oid.len() > 64
+            || !wire
+                .oid
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .oid
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CommitRow.oid: expected UploadDigest token up to 64, got {:?}",
+                wire.oid
+            )));
+        }
+        if wire.parents.len() > 64 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitRow.parents: expected length <= 64, got {:?}",
+                wire.parents.len()
+            )));
+        }
+        for item in &wire.parents {
+            if item.len() > 64
+                || !item.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !item.chars().skip(1).all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "CommitRow.parents[]: expected UploadDigest token up to 64, got {:?}",
+                    item
+                )));
+            }
+        }
+        if wire.author.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitRow.author: expected length <= 1024, got {:?}",
+                wire.author.chars().count()
+            )));
+        }
+        if wire.date.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitRow.date: expected length <= 512, got {:?}",
+                wire.date.chars().count()
+            )));
+        }
+        if wire.subject.chars().count() > 8192 {
+            return Err(serde::de::Error::custom(format!(
+                "CommitRow.subject: expected length <= 8192, got {:?}",
+                wire.subject.chars().count()
+            )));
+        }
+        Ok(Self {
+            oid: wire.oid,
+            parents: wire.parents,
+            author: wire.author,
+            date: wire.date,
+            subject: wire.subject,
+        })
+    }
+}
+
+pub type CommitRows = Vec<CommitRow>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Contract {
     pub command: Request,
     pub state: Response,
@@ -3729,6 +3996,8 @@ impl<'de> serde::Deserialize<'de> for Forked {
 
 pub type FrameText = String;
 
+pub type GitParents = Vec<UploadDigest>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Held {
     pub tag: HeldTag,
@@ -4155,6 +4424,121 @@ impl TryFrom<String> for ListingTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LogAsk {
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after: Option<UploadDigest>,
+}
+impl<'de> serde::Deserialize<'de> for LogAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            after: Option<UploadDigest>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "LogAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        for value in wire.after.as_slice() {
+            if value.len() > 64
+                || !value.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "LogAsk.after: expected UploadDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            after: wire.after,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LogPage {
+    pub commits: CommitRows,
+    pub truncated: CallFlag,
+    pub head: UploadDigest,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub branch: Option<FileName>,
+}
+impl<'de> serde::Deserialize<'de> for LogPage {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            commits: CommitRows,
+            truncated: CallFlag,
+            head: UploadDigest,
+            #[serde(default, deserialize_with = "present")]
+            branch: Option<FileName>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.commits.len() > 64 {
+            return Err(serde::de::Error::custom(format!(
+                "LogPage.commits: expected length <= 64, got {:?}",
+                wire.commits.len()
+            )));
+        }
+
+        if wire.head.len() > 64
+            || !wire
+                .head
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .head
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "LogPage.head: expected UploadDigest token up to 64, got {:?}",
+                wire.head
+            )));
+        }
+        for value in wire.branch.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "LogPage.branch: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "LogPage.branch: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            commits: wire.commits,
+            truncated: wire.truncated,
+            head: wire.head,
+            branch: wire.branch,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Lookup {
     pub tag: LookupTag,
     pub session: Id,
@@ -4418,6 +4802,70 @@ impl<'de> serde::Deserialize<'de> for PageCursor {
         }
         Ok(Self {
             position: wire.position,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PatchAsk {
+    pub session: Id,
+    pub oid: UploadDigest,
+    pub path: FileName,
+}
+impl<'de> serde::Deserialize<'de> for PatchAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            oid: UploadDigest,
+            path: FileName,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PatchAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.oid.len() > 64
+            || !wire
+                .oid
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .oid
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PatchAsk.oid: expected UploadDigest token up to 64, got {:?}",
+                wire.oid
+            )));
+        }
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "PatchAsk.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "PatchAsk.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            oid: wire.oid,
+            path: wire.path,
         })
     }
 }
@@ -7321,6 +7769,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub repository: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub calls: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub commands: Option<Count>,
@@ -7385,6 +7835,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             folder: Option<FileName>,
             #[serde(default, deserialize_with = "present")]
             changes: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            repository: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             calls: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
@@ -7630,6 +8082,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             tree: wire.tree,
             folder: wire.folder,
             changes: wire.changes,
+            repository: wire.repository,
             calls: wire.calls,
             commands: wire.commands,
             muted: wire.muted,

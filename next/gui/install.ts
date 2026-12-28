@@ -54,6 +54,7 @@ const waiting = new Waiting();
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
+  matrixRepository: (session: string) => active?.connected()?.checkout.repository(session) === true,
   matrixSettings: settings,
   matrixAccountAction: accountActionForPerson,
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
