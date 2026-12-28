@@ -2051,10 +2051,15 @@ const cases: Readonly<
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
     else await page.getByText("Main", { exact: true }).filter({ visible: true }).last().click();
     await link("the guide").click();
-    await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
-    // And from there on to the next file.
-    await link("the code").click();
-    await shown("fn main() {}").waitFor();
+    if (phone) {
+      await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
+      await link("the code").click();
+      await shown("fn main() {}").waitFor();
+    } else {
+      // Desktop opens a source editor. The phone renders Markdown.
+      await page.locator(".cm-line").filter({ hasText: "# Read this", visible: true }).first().waitFor();
+      assert.notEqual(await page.title(), "ran");
+    }
     assert.equal(context.pages().length, 1, "no other window");
   },
   async sideQuestion(context, url, phone) {
