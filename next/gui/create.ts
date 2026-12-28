@@ -133,7 +133,7 @@ export class Creation {
     const sources = body["context_sources"];
     if (sources !== undefined && (!array(sources) || sources.length > 0))
       return refuse(
-        "Context sources are unavailable for a new Codex session. Remove them before creating it.",
+        "Context sources are unavailable for a new session here. Remove them before creating it.",
       );
     // A navigation to sign in may interrupt even the placement read.
     // This phase proves no Create was attempted. A receipt read cannot advance it.
@@ -174,7 +174,7 @@ export class Creation {
       return refuse("Model and effort choices are unavailable.");
     const list = choices(offer, provider);
     if (list.length === 0) return refuse("No project and account are available for this provider.");
-    const placement = await choose(list, body, req.signal, enabled);
+    const placement = await choose(list, body, req.signal, enabled, provider);
     if (placement === undefined) return refuse("Creation cancelled or placement unavailable.");
     const mode = placement.mode ?? body["mode"];
     if (mode !== undefined && placement.modes?.some((m) => m.value === mode) !== true)

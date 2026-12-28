@@ -24,7 +24,7 @@ in runCommand "matrix-next-install" {
 } ''
   units=$out/lib/systemd/system
   share=$out/share/matrix-next
-  mkdir -p "$units" "$share"/{page,provider,session} "$out/lib/sysusers.d"
+  mkdir -p "$units" "$share"/{page,provider,provider-antigravity,session} "$out/lib/sysusers.d"
   ln -s ${rollback} "$share/rollback"
   ln -s "$package/bin" "$out/bin"
   ln -s ${machineUnits}/lib/systemd/user "$out/lib/systemd/user"
@@ -44,6 +44,7 @@ in runCommand "matrix-next-install" {
   cp -R "${page}/." "$share/page/"
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
   cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
+  cp ${../plugins/antigravity/manifest.json} "$share/provider-antigravity/manifest.json"
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
 ''

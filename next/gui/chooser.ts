@@ -97,9 +97,12 @@ export function preferences(form: HTMLElement) {
     },
     /** The modes of the chosen account. A change of the account starts at its default. */
     access: (list: readonly Mode[] | undefined): void => {
-      access.hidden = list === undefined;
+      access.hidden = false;
+      mode.disabled = list === undefined;
       mode.replaceChildren(
-        ...(list ?? []).map((m) => new Option(m.name, m.value, m.default, m.default)),
+        ...(list === undefined
+          ? [new Option("Set by the provider, no choice yet", "")]
+          : list.map((m) => new Option(m.name, m.value, m.default, m.default))),
       );
     },
     read: () => ({
@@ -118,6 +121,7 @@ export async function choose(
   body: Json,
   signal: AbortSignal,
   enabled = false,
+  provider = "codex",
 ): Promise<Choice | undefined> {
   if (body["project"] !== undefined)
     return options.find(
@@ -131,7 +135,8 @@ export async function choose(
   const form = document.createElement("form");
   form.method = "dialog";
   const heading = document.createElement("h2");
-  heading.textContent = "New Codex session";
+  heading.textContent =
+    provider === "antigravity" ? "New Antigravity session" : "New Codex session";
   form.append(heading);
   function select(label: string) {
     const field = document.createElement("label");

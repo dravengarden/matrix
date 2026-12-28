@@ -237,6 +237,23 @@ follow the ledger review procedure before allowing sends. A restart or
 upgrade uses the normal unit without the initialization drop-in. Recheck
 the approved paths and digests before changing the private configuration.
 
+## A second provider
+
+The output also contains the Antigravity manifest at
+`share/matrix-next/provider-antigravity`, listed in `digests`. The example
+configuration does not name it, so an installation without the provider stays
+as it was. To add it, extend the private configuration in one change.
+
+- `plugins`: the manifest directory with its digest and the same `effects` as Codex
+- `provider_kinds`: that digest as `antigravity`
+- `floors`: the network rule of its Machine, see `NEXT_FLOOR` below
+- `accounts`: a scope of its own with its own account identifier and limits
+
+The person signs in on the account page and types the code back. The sign-in
+belongs to this service and Machine only. Never copy a login from another one.
+Removing the entries is possible until the first confirmed checkout. After
+that `service --check-call-rollback` refuses.
+
 ## Second Machine user unit
 
 The install output includes a separately transferable closure at
@@ -286,6 +303,23 @@ checkout and never returns contents. Name this Machine in the `file_search`
 list of the service only after that. Pin a Machine built with the file socket
 first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
+
+`NEXT_FLOOR` names the network rule of this Machine, a file directly in the
+Nix store. A Google provider cannot start without it. Build it for the public
+key of this Machine and the local IPv4 address its outgoing route uses.
+
+```sh
+key=$(cut -d' ' -f2 state/identity_ed25519.pub | base64 -d | sha256sum | cut -d' ' -f1)
+nix-build -E 'with import <nixpkgs> {};
+  callPackage ./next/install/floor.nix { key = "'"$key"'"; address = "'"$address"'"; }'
+```
+
+The service needs the same file in a store of its own. Add it there with
+`nix-store --add` under the same name and compare both. Name its path and
+SHA-256 for this Machine under `floors` in the private configuration. Both
+sides start with the rule only after a restart. A missing file, another key or
+a changed address closes the Google accounts of this Machine and nothing else.
+Without the variable the resident runs as before.
 
 For first enrollment only, provision `config/enroll.once` (0600). The launcher
 moves it to `config/enroll.pending` before passing its path once. The resident

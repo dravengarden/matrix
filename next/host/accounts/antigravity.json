@@ -55,10 +55,10 @@
     "rate_limited": [
       {
         "reason": "rate_limited",
-        "lift": "time",
+        "lift": "person",
         "least_ms": 0,
-        "untold_ms": 3600000,
-        "by_group": true
+        "untold_ms": 0,
+        "by_group": false
       }
     ],
     "serverOverloaded": [
