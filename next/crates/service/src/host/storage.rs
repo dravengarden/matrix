@@ -390,6 +390,8 @@ fn choices(
     if cfg.settings_experiments {
         list["settings_experiments"] = json!(true);
     }
+    let routing = cfg.review_routing;
+    let agent_profiles = cfg.agent_profiles && !db.needs_review();
     let agent_settings = agents::settings(cfg, routes);
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
@@ -607,6 +609,31 @@ fn choices(
                 if let Some(settings) = agent_settings
                     && let crate::http::Caller::Person { subject } = caller
                 {
+                    if agent_profiles {
+                        list["agent_profiles"] = json!(
+                            db.read_with(|tx| crate::join::profiles::list(tx, &subject))
+                                .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+                        );
+                    }
+                    if routing {
+                        list["automatic_review"] = db
+                            .read_with(|tx| {
+                                let (_, config) = crate::join::skills::read(tx, &subject)?;
+                                let providers: Vec<_> = list["accounts"]
+                                    .as_array()
+                                    .into_iter()
+                                    .flatten()
+                                    .filter_map(|a| a["provider"].as_str())
+                                    .filter(|p| matches!(*p, "codex" | "antigravity"))
+                                    .map(str::to_owned)
+                                    .collect();
+                                Ok(crate::join::route_review::catalog(
+                                    &config.review,
+                                    &providers,
+                                ))
+                            })
+                            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+                    }
                     list["settings_agents"] = json!(true);
                     list["agent_catalog"] = settings
                         .catalog(&db, &subject)
@@ -682,6 +709,7 @@ pub(super) fn connect(
         let notices_time = time.clone();
         let clock = time.clone();
         let service = Joined::new(db.clone(), catalog, scope.clone())
+            .with_profiles(cfg.agent_profiles)
             .with_steer(cfg.steer)
             .with_push(push.clone())
             .with_projects(&cfg.projects, &machine)
@@ -836,6 +864,18 @@ pub(super) fn connect(
         service = service.with_link(&cfg.signin.owner)?;
     }
     service.notices = notices;
+    ensure!(
+        !cfg.review_routing
+            || (cfg.settings_agents
+                && cfg.settings_integration
+                && cfg.session_options
+                && cfg
+                    .agent_calls
+                    .is_some_and(|p| p.mode == super::calls::Mode::Reviews)),
+        "review routing requires settings, session options and review calls"
+    );
+    service.review_routing = cfg.review_routing;
+    service.agent_profiles = cfg.agent_profiles;
     service.settings_agents = cfg.settings_agents;
     service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
@@ -855,6 +895,7 @@ pub(super) fn connect(
     }
     let mut controls = choices(cfg, db.clone(), &routes);
     controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
+    controls = controls.merge(agents::profiles(cfg, &routes, db.clone())?);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
     if let Some(settings) = &cfg.settings_translation {

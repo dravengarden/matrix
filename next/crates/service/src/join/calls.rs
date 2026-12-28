@@ -58,6 +58,7 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    pub(super) review: Option<route_review::Selection>,
     defaults: Option<(String, String, String)>,
     caller: String,
     operation: String,
@@ -97,6 +98,9 @@ impl Record {
             self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
             "session tools require owner defaults"
         );
+        if let Some(r) = &self.review {
+            r.check(tx)?;
+        }
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
         }
@@ -411,6 +415,7 @@ async fn invoke_with(
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);
     }
+    let mut review = None;
     let (request, account, title, purpose, text, cancel) = match action {
         "calls.cancel" => {
             let row = get(&serde_json::from_value::<CallCancel>(args)?.call)?;
@@ -427,7 +432,8 @@ async fn invoke_with(
             )
         }
         "calls.start" => {
-            let q: CallStart = serde_json::from_value(args)?;
+            let mut q: CallStart = serde_json::from_value(args)?;
+            review = route_review::select(root, &reg, &mut q)?;
             let (purpose, mut text) = instruction(&q, reg.project())?;
             if let Some(plan) = &selected {
                 text = plan.prompt(&q.text)?;
@@ -440,6 +446,7 @@ async fn invoke_with(
             );
             let req = Request::Create(Create {
                 sources: None,
+                agent: None,
                 tag: CreateTag::Create,
                 operation: id.clone(),
                 session: child,
@@ -515,6 +522,7 @@ async fn invoke_with(
         false
     };
     let record = Record {
+        review,
         defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
             let Principal::Person(owner) = &reg.owner else {
                 bail!("person required")

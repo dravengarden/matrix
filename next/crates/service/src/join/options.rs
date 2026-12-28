@@ -171,6 +171,12 @@ impl Joined {
         let name = self.option_name(caller, &reg, &q.option)?;
         ensure!(valid(&q.value), "not accepted: invalid option value");
         self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {
+            if name != modes::OPTION {
+                ensure!(
+                    profiles::allows_override(tx, s)?,
+                    "not accepted: agent options are fixed"
+                );
+            }
             if name == modes::OPTION {
                 modes::check(tx, s, &reg.provider, &q.value)?;
             }

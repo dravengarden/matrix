@@ -228,6 +228,9 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             steer.target = None;
             steer.checkpoint = None;
         }
+        if !reads("agent") {
+            row.agent = None;
+        }
         if !reads("forked") {
             row.forked = None;
         }
