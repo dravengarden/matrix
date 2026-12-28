@@ -5,7 +5,7 @@ import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, sce
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createSecureServer } from "node:http2";
 import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
@@ -808,6 +808,22 @@ function policy(html: string): string {
  *  rows: a session created elsewhere is shown after it was closed. */
 const listed = (page: Page, id: string, timeout = 30_000): Promise<void> =>
   page.getByText(`Title ${id}`).first().waitFor({ state: "attached", timeout });
+/** False where the browser has no such process below this one. */
+async function endNetworkProcess(): Promise<boolean> {
+  const about = (pid: string, file: string): Promise<string> => readFile(`/proc/${pid}/${file}`, "utf8").catch(() => "");
+  const pids = (await readdir("/proc")).filter((name) => /^\d+$/.test(name));
+  const parents = new Map(await Promise.all(pids.map(async (pid) =>
+    [pid, /^PPid:\s*(\d+)/m.exec(await about(pid, "status"))?.[1] ?? "0"] as const)));
+  let ended = false;
+  for (const pid of pids) {
+    let up: string | undefined = pid;
+    while (up !== undefined && up !== String(process.pid)) up = parents.get(up);
+    if (up === undefined || !/NetworkProcess/.test(await about(pid, "cmdline"))) continue;
+    process.kill(Number(pid), "SIGKILL");
+    ended = true;
+  }
+  return ended;
+}
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
@@ -1651,6 +1667,27 @@ const cases: Readonly<
       assert(Date.now() < end, "it never opened");
       if (await button.isVisible().catch(() => false)) await button.click({ timeout: 2000 }).catch(() => undefined);
     }
+  },
+  // The process of WebKit that carries files and messages ends, during a start
+  // and later. The app opens, and still draws what a person does.
+  async lostProcess(context, url, phone) {
+    if (context.browser()?.browserType().name() === "chromium" || process.platform !== "linux") return;
+    start([]);
+    rate = 150_000;
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url, { waitUntil: "commit" });
+    await until("the large files", () => requests.some((path) => /^\/assets\/app-.*js$/.test(path)), 60_000);
+    await pause(1500);
+    if (!(await endNetworkProcess())) return;
+    await opens(page, phone);
+    rate = undefined;
+    await pause(3000);
+    await endNetworkProcess();
+    await type(page, phone, "still drawn");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    if (phone) await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    if (phone) await page.locator("[data-mobile-settings-route=account]").waitFor();
+    else await until("the typed text", async () => (await read(page, phone)) === "still drawn");
   },
   // Started without a network before the app was stored: the worker is there, the
   // page is not. An installed app has no other button than the one it shows.
