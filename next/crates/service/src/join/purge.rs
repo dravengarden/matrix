@@ -1875,6 +1875,52 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn trash_follows_visible_forks_but_not_separate_rows() -> Result<()> {
+        let mut shelf = Shelf::new()?;
+        shelf.joined.offers.trash_children = true;
+        let who = Principal::Person("owner".into());
+        let restore = |s: &str, operation: &str| {
+            let q = serde_json::from_value(
+                json!({"tag":"restore_shown","session":s,"operation":operation}),
+            )?;
+            shelf.joined.restore_shown(&who, &q)
+        };
+        for s in ["source", "copy", "deep", "apart", "filed", "older"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+            if s != "older" {
+                restore(s, "initial")?;
+            }
+            if s != "source" {
+                let parent = if s == "deep" { "copy" } else { "source" };
+                shelf.run(&format!("INSERT INTO service_forks VALUES('{s}','{parent}',x'00','thread',NULL,'tree',1)"))?;
+            }
+        }
+        shelf.run(
+            "INSERT INTO service_detached VALUES('apart');
+                   INSERT INTO service_places VALUES('filed','elsewhere')",
+        )?;
+        let q = serde_json::from_value(
+            json!({"tag":"trash","session":"source","operation":"away","children":true}),
+        )?;
+        shelf.joined.trash(&who, &q)?;
+        shelf.joined.db.read_with(|tx| {
+            let root = version(tx, "source")?.context("missing source")?;
+            for child in ["copy", "deep"] {
+                assert_eq!(trash_family::root(tx, child)?, Some(root));
+            }
+            for other in ["apart", "filed"] {
+                assert!(version(tx, other)?.is_none());
+            }
+            assert!(trash_family::root(tx, "older")?.is_none());
+            Ok(())
+        })?;
+        restore("source", "undo")?;
+        assert_eq!(shelf.count("service_trash")?, 1);
+        assert_eq!(shelf.count("service_trash_children")?, 0);
+        Ok(())
+    }
+
+    #[test]
     fn parent_trash_is_atomic_and_restores_only_its_own_moves() -> Result<()> {
         let mut shelf = Shelf::new()?;
         for s in ["parent", "child", "deep", "separate"] {

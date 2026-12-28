@@ -21,6 +21,10 @@ test("every boolean service offer has a deliberate rehearsal setting", () => {
     "delivery_policy",
     "draft_order",
     "folder_trash",
+    "trash_children",
+    "undo",
+    "delete_permanently",
+    "empty_trash",
     "session_memory",
     "automatic_updates",
     "agent_profiles",
@@ -33,14 +37,26 @@ test("every boolean service offer has a deliberate rehearsal setting", () => {
 });
 
 test("product changes in the browser scenarios use page controls", () => {
-  for (const scenario of ["person", "controls", "work", "library"]) {
+  for (const scenario of [
+    "person",
+    "controls",
+    "work",
+    "library",
+    "replace",
+    "../all-on-3/gaps",
+    "../all-on-3/lifetime",
+    "../all-on-3/tasks",
+    "../all-on-3/waiting",
+    "../all-on-3/links",
+    "../all-on-3/activity",
+  ]) {
     const source = readFileSync("tests/all-on-2/" + scenario + ".cjs", "utf8").replace(/\s+/g, " ");
     assert.doesNotMatch(
       source,
       /N\.(?:say|mk|retry|login)\(|\.request\.(?:post|patch|put|delete)\(/,
     );
     for (const [line] of source.matchAll(/N\.api\([^)]*\)/g)) {
-      assert.match(line, /tag:\s*"drafts"|\/v1\/session-tools/);
+      assert.match(line, /tag:\s*"(?:drafts|list)"|\/v1\/session-tools/);
     }
   }
 });

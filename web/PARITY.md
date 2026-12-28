@@ -24,10 +24,13 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `localStorageInventory.txt` | Register the startup and crash recovery messages and the tab restored by the adapter. |
 | `main.tsx` | Register the worker after a deferred start and detect stalled surface imports. |
 | `moduleRecovery.test.ts` | Check shell recovery after stalled and deferred imports. |
-| `readingParts.test.ts` | Check Markdown readiness before replacing readable content. |
+| `readingParts.test.ts` | Check Markdown readiness and the repeated reads of every lazy view. |
 | `readingParts.ts` | Load the Markdown renderer separately from the first screen. |
 | `serviceWorkerShell.test.ts` | Test worker cache and recovery messages. |
 | `streamFold.test.ts` | Check exact text after two overlapping reconnects. |
 | `surfaceLoad.ts` | Detect a stalled application import after cached parts are available. |
 | `protocol.ts` | Carry the optional plain-text reason for keeping a session in Trash. |
 | `TrashItemDetails.tsx` | Explain why automatic deletion is paused and retain the backup warning for legacy sessions. |
+
+Outside web/src, `web/lazyParts.ts` wraps every `import()` at build time, so the
+views that load later need no exception of their own.

@@ -1,3 +1,4 @@
+import { phoneEdit, phonePin } from "./phone.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
@@ -44,8 +45,10 @@ import type { Json } from "./wire.ts";
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
+import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
+import { EarlierText } from "./earlierText.ts";
 import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
@@ -75,6 +78,11 @@ if (!migrating) watchMute((id, muted) => {
 const notices = new Subscription((path, init) => network(path, init));
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 const waiting = new Waiting();
+const earlier = new EarlierText({
+  keep: ({ session, text, content }, operation) =>
+    active?.connected()?.keepText(session, operation, text, content),
+  tell: (message) => active?.tell(message),
+});
 const library = new Library(call);
 let origins = new Origins();
 Object.assign(globalThis, {
@@ -113,6 +121,7 @@ let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
   targetScreen?.reset(true);
+  earlier.signedOut();
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
@@ -553,7 +562,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
   if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
     const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
-    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req);
+    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req,choice);
   }
   if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
     return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
@@ -631,7 +640,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return options ? Response.json(options) : no("Check the target agent and project.", 409);
       }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
-        const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
+        if (!record(choice) || choice["fork"] !== true) return no(LATER, 409);
+        const body: unknown = await req.json().catch(() => undefined);
+        if (choice["fork_target"] !== true && (parts[4] === "duplicate" ||
+            (record(body) && [body["config"], body["overrides"]].some(v => record(v) && Object.keys(v).length > 0))))
+          return no(LATER, 409);
+        const copied = await matrix.fork(session, body, parts[4] === "duplicate");
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
@@ -678,6 +692,10 @@ let cameBack = 0;
 const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
+/** One of them, and the answers that are read for it. */
+const BEAT_MS = 15_000;
+/** What waited for the page while it slept arrives within this time. */
+const WAKE_MS = 3000;
 
 let reviewState = new ReviewState();
 class Line extends EventTarget {
@@ -708,6 +726,7 @@ class Line extends EventTarget {
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
   #heard = Date.now();
+  #silence: ReturnType<typeof setTimeout> | undefined;
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
   connected(): Matrix | undefined {
@@ -750,10 +769,18 @@ class Line extends EventTarget {
 
   /** An attempt from before the return waits for an answer the phone has cut.
    *  Its end lets the GUI open the next one at once. A line that is up is asked
-   *  by the GUI's own probe, unless it waits for such an answer itself. */
+   *  by the GUI's own probe, unless it waits for such an answer itself. That
+   *  probe does not use the stream, which can be cut without a word: it has to
+   *  say something in time. */
   returned(): void {
     const since = this.#both.open ? this.#reading : this.#begun;
-    if (since !== undefined && cameBack - since > 2000) this.#finish(1006, false);
+    if (since !== undefined && cameBack - since > 2000) return this.#finish(1006, false);
+    if (migrating || !this.#both.open) return;
+    const heard = this.#heard;
+    clearTimeout(this.#silence);
+    this.#silence = setTimeout(() => {
+      if (this.#heard === heard && this.#reading === undefined) this.#finish(1006, false);
+    }, Math.max(WAKE_MS, heard + BEAT_MS - Date.now()));
   }
 
   // Without an old side the limit is one per answer: a slow line gets through
@@ -791,6 +818,7 @@ class Line extends EventTarget {
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
     if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
+    if (!migrating && active === this) earlier.take(message);
     if (active === this && targetScreen) message = targetScreen.receive(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
@@ -936,6 +964,7 @@ class Line extends EventTarget {
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
+    clearTimeout(this.#silence);
     clearInterval(this.#alive);
     if (active === this) {
       active = undefined;
@@ -1012,7 +1041,13 @@ if (!migrating) {
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
     targetScreen?.start();
+    // Before the page reads them.
+    earlier.start();
+    const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
+    phoneEdit(() => enabled("queue_control"));
+    if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
+    watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;

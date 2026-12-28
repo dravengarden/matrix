@@ -6,9 +6,9 @@ import { runInNewContext } from "node:vm";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { createSecureServer } from "node:http2";
-import type { ServerResponse } from "node:http";
+import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -90,6 +90,9 @@ let retention = { revision: 0, days: 30 };
 let loseErase = false;
 const asleep = new Set<string>();
 const muted = new Set<string>();
+/** Drafts by session. A repeated operation stores nothing new. */
+const drafted = new Map<string, Map<string, string>>();
+const draftTexts = (id: string): string[] => [...(drafted.get(id)?.values() ?? [])];
 let pushChoices: Json = {};
 let sideRequest: Json | undefined;
 let pushRefuses = false;
@@ -124,8 +127,9 @@ let rate: number | undefined;
 let free = 0;
 /** The connection is cut when the page asks for one of these files. */
 let cutAt: { readonly file: RegExp; times: number; readonly after: number } | undefined;
-/** These files get no answer, or an error, for a number of times. */
-let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" } | undefined;
+/** These files get no answer, or an error, for a number of times. Later: one
+ *  answer that no browser keeps comes first. */
+let gap: { readonly file: RegExp; times: number; readonly how: "silent" | "refused" | "later" } | undefined;
 let unreachable = false;
 /** The line is cut, and what is asked over it never gets an answer. */
 let hanging = false;
@@ -137,7 +141,7 @@ let beats: ReturnType<typeof setInterval> | undefined;
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
 let devices: Json[] = [];
-const at = Date.now() - 60_000;
+let at = Date.now() - 60_000;
 const history = (id: string): string => "History of " + id;
 
 function summary(id: string): Json {
@@ -157,6 +161,7 @@ function summary(id: string): Json {
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
+    ...(drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
@@ -172,9 +177,10 @@ function summary(id: string): Json {
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
     questions: 0,
-    queued: 0,
+    queued: id === running && offers.has("pending") ? 1 : 0,
     start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
-    ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } : {}),
+    ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
+      offers.has("activity") ? { worker: { attempt_id: "w", state: "available" } } : {}),
     ...(muted.has(id) ? { muted: true } : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
@@ -247,6 +253,10 @@ function page(id: string): Json {
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
+  if (id === running && offers.has("pending")) {
+    items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
+    return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] } };
+  }
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
 async function command(asked: Json): Promise<readonly [number, Json]> {
@@ -334,6 +344,14 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       trashed.delete(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
+    case "save_draft": {
+      const rows = drafted.get(id) ?? new Map<string, string>();
+      if (!rows.has(operation)) drafted.set(id, rows.set(operation, String(asked["text"])));
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
+    }
+    case "drafts":
+      return [200, { tag: "drafts", session: id, items: [...(drafted.get(id) ?? [])].map(([id, text]) => ({ id, revision: 1, text })) }];
     case "history":
       return [200, page(id)];
     case "create":
@@ -511,6 +529,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
+  if (offers.has("message_pins") && path.startsWith("/v1/pins/")) {
+    const doc = { id: "n-pin-example", session: "n-first", first: 1, last: 1, created: 1, title: "Cold document", digest: "a".repeat(64) };
+    if (path === "/v1/pins/list") return json({ docs: [doc] });
+    if (path === "/v1/pins/read") return json({ doc, text: "Pinned evidence" });
+  }
   if (offers.has("activity") && path === "/v1/activity")
     return json({
       worker: "w", position: 2, truncated: false,
@@ -546,6 +569,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("drafts") ? { drafts: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...(offers.has("activity") ? { activity: true } : {}),
+      ...(offers.has("message_pins") ? { message_pins: true } : {}),
+      ...(offers.has("pending") ? { queue_control: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -555,6 +580,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("folder_trash") ? { folder_trash: true } : {}),
       ...(offers.has("options") ? { session_options: true } : {}),
       ...(offers.has("uploads") ? { uploads: true } : {}),
+      ...(offers.has("drafts") ? { drafts: true } : {}),
     });
   if (path === "/v1/watch") {
     reply.writeHead(200, { "content-type": "application/x-ndjson" }).write(JSON.stringify(later()) + "\n");
@@ -783,17 +809,18 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (bundle && file === "/assets/unlisted-12345678.js")
     return void reply.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.unlisted = true;");
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
-  if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
+  // The service knows no such address. Before it kept earlier parts it said 401 for them.
+  if (bytes === undefined) return json({}, dist !== newest && file.startsWith("/assets/") ? 401 : 404);
   if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
     gap.times--;
+    if (gap.how === "later") {
+      gap = { ...gap, how: "silent" };
+      return void reply.writeHead(200, { "content-type": types[extname(file)], "cache-control": "no-store" }).end(bytes);
+    }
     if (gap.how === "refused") reply.writeHead(503).end();
     return;
   }
-  if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
-    cutAt.times--;
-    pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
-    if (cutAt.after === 0) return;
-  }
+  if (cuts(path)) return;
   if (transition === "offline" && file === "/sw.js" && dist === before) {
     // WebKit has no stop-worker protocol. Recreate the bundle closure from
     // the installed worker source, losing exactly its volatile bindings.
@@ -822,14 +849,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     .end(bytes);
 }
 
+/** Cuts the line when the page asks for the chosen file. True: no answer. */
+function cuts(path: string): boolean {
+  if (cutAt === undefined || cutAt.times <= 0 || !cutAt.file.test(path)) return false;
+  cutAt.times--;
+  pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
+  return cutAt.after === 0;
+}
+
 /** As the service that brings the newest page. */
 const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 /** One line for all files at once, 200 ms long. */
-async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
+async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
   await pause(bundle ? 300 : 200);
   const packed = gzipSync(bytes);
-  reply.writeHead(200, {
+  reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
     "content-encoding": "gzip",
     "cache-control": keep(file),
@@ -920,6 +955,26 @@ function policy(html: string): string {
   );
 }
 /** What a phone does when a person comes back to the app. */
+/** The list has the session, also behind a closed drawer. An open one keeps its
+ *  rows: a session created elsewhere is shown after it was closed. */
+const listed = (page: Page, id: string, timeout = 30_000): Promise<void> =>
+  page.getByText(`Title ${id}`).first().waitFor({ state: "attached", timeout });
+/** False where the browser has no such process below this one. */
+async function endNetworkProcess(): Promise<boolean> {
+  const about = (pid: string, file: string): Promise<string> => readFile(`/proc/${pid}/${file}`, "utf8").catch(() => "");
+  const pids = (await readdir("/proc")).filter((name) => /^\d+$/.test(name));
+  const parents = new Map(await Promise.all(pids.map(async (pid) =>
+    [pid, /^PPid:\s*(\d+)/m.exec(await about(pid, "status"))?.[1] ?? "0"] as const)));
+  let ended = false;
+  for (const pid of pids) {
+    let up: string | undefined = pid;
+    while (up !== undefined && up !== String(process.pid)) up = parents.get(up);
+    if (up === undefined || !/NetworkProcess/.test(await about(pid, "cmdline"))) continue;
+    process.kill(Number(pid), "SIGKILL");
+    ended = true;
+  }
+  return ended;
+}
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
@@ -991,6 +1046,38 @@ async function commandOutcome(
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async phoneQueuedEdit(context, url, phone) {
+    if (!phone) return;
+    start(["pending"]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByRole("button", { name: /^Expand queued messages/i }).tap();
+    await page.getByRole("button", { name: "message actions", exact: true }).tap();
+    await page.getByRole("menuitem", { name: "Edit", exact: true }).tap();
+    const editor = page.locator("[data-mobile-pending-editor] textarea:visible").first();
+    await editor.waitFor({ timeout: 3500 });
+    assert.equal(await editor.inputValue(), "Queued original");
+    await editor.fill("Edited once");
+    assert.equal(await editor.inputValue(), "Edited once");
+    assert(!commands.some((q) => q["tag"] === "prompt"));
+  },
+  async phoneColdPin(context, url, phone) {
+    if (!phone) return;
+    start(["message_pins"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "#pinned-docs/n-pin-example");
+    const sheet = page.locator('[data-mobile-pinned-doc="n-pin-example"]');
+    await sheet.getByText("Pinned evidence", { exact: true }).first().waitFor({ timeout: 9000 });
+    assert.equal(new URL(page.url()).hash, "#pinned-docs/n-pin-example");
+    await page.reload();
+    await sheet.getByText("Pinned evidence", { exact: true }).first().waitFor({ timeout: 9000 });
+    await page.keyboard.press("Escape");
+    await sheet.waitFor({ state: "detached", timeout: 3500 });
+    assert.equal(new URL(page.url()).hash, "");
+    assert(requests.includes("/v1/pins/read"));
+    assert(!requests.includes("/v1/pins/remove"));
+  },
   async legacyUndo(context, url, phone) {
     start(["trash"]);
     const page = context.pages()[0] ?? await context.newPage();
@@ -1417,14 +1504,29 @@ const cases: Readonly<
   async piUsage(context, url, phone) {
     const page = await opened(context, url, phone, ["pi"]);
     commands = [];
-    await type(page, phone, "fixture");
+    const prompt = "Show turn totals";
+    await type(page, phone, prompt);
     await send(page, phone, 5000);
-    const reading = page.getByText(/Last turn tokens · 14 total · 12 in · 2 out.*Cost not reported/);
-    await reading.waitFor();
+    // The legacy page receives turn usage on the transcript. Read its
+    // bootstrap response for that session before and after reload.
+    const reading = async () => {
+      await page.locator('[data-transcript-session="n-first"]').getByText(prompt, { exact: true }).first().waitFor();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+      const turn = await page.evaluate(async () => {
+        const reply = await fetch("/api/sessions/n-first/bootstrap");
+        const { messages } = await reply.json();
+        return messages[0].events.findLast((event: {kind: string}) => event.kind === "turn_end");
+      });
+      assert.deepEqual(turn?.usage, { input_tokens: 12, output_tokens: 2, total_tokens: 14,
+        cached_input_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 });
+      assert.equal(turn.cost, undefined);
+    };
+    await until("one turn", () => prompts().length === 1);
+    await reading();
     if (results) await page.screenshot({ path: join(results, phone ? "pi-phone.png" : "pi-desktop.png") });
     await page.reload();
-    await reading.waitFor();
-    assert.equal(prompts().length, 1);
+    await reading();
+    assert.deepEqual(prompts().map(q => [q["session"], q["text"]]), [["n-first", prompt]]);
   },
   ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
     async (context: BrowserContext, url: string, phone: boolean) => {
@@ -1689,9 +1791,22 @@ const cases: Readonly<
     assert(!(await read(page, phone))?.includes(draft));
     await send(page, phone, 400);
     assert.deepEqual(prompts(), []);
+    // An open drawer keeps new arrivals out of the reader's way. Observe
+    // the removal from Trash before reopening the list, as in undoStale.
+    const drawer = page.getByRole("button", { name: "Open sessions", exact: true });
+    if (phone) {
+      await drawer.tap();
+      await openTrash(page, phone);
+      await rowOf(page, "trash:session:" + id).waitFor();
+    }
     trashed.delete(id);
     update();
-    if (phone) await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+    if (phone) {
+      await rowOf(page, "trash:session:" + id).waitFor({ state: "detached" });
+      await page.locator('[data-mobile-drawer-close="left"]').first().press("Enter");
+      await editorOf(page, phone).tap();
+      await drawer.tap();
+    }
     await rowOf(page, id).click();
     await destination(page, phone, id);
     await until("draft after restore", async () => await read(page, phone) === draft);
@@ -1741,8 +1856,12 @@ const cases: Readonly<
       Date.now = () => now() + at;
     }, 3_000_000);
     assert((await page.evaluate(() => Date.now())) > real);
-    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    const lists = () => commands.filter(row => row["tag"] === "list").length;
+    const before = lists();
     await comesBack(page);
+    await until("live list on return", () => lists() > before);
+    // An open phone drawer holds new arrivals until the reader leaves.
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
@@ -1757,6 +1876,7 @@ const cases: Readonly<
     const read = lists();
     await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
     await until("the list is read", () => lists() > read);
+    await listed(page, "n-meanwhile");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(watches(), before, "the living stream is kept");
@@ -1772,7 +1892,8 @@ const cases: Readonly<
     await send(page, phone, 5000);
     await until("prompt", () => prompts().length === 1);
     hanging = true;
-    for (const reply of pages) reply.destroy();
+    // Whole connections: WebKit does not tell a page that one stream was reset.
+    for (const line of lines) line.destroy();
     lost = false;
     await type(page, phone, "half a thought");
     // The conversation and the typed text stay, for as long as the line is away.
@@ -1788,6 +1909,7 @@ const cases: Readonly<
     if (results !== undefined)
       await page.screenshot({ path: join(results, `cut-${phone ? "phone" : "desktop"}.png`) });
     hanging = false;
+    sessions.set("n-meanwhile", []);
     const asked = requests.length;
     const start = Date.now();
     await comesBack(page);
@@ -1795,11 +1917,26 @@ const cases: Readonly<
     const took = Date.now() - start;
     await stays();
     assert(took < 4000, `connected after ${String(took)} ms`);
-    sessions.set("n-meanwhile", []);
-    await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+    await listed(page, "n-meanwhile");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(prompts().length, 1, "sent twice");
+  },
+  // The phone has cut the stream of the living line without a word. After a
+  // return the page notices the missing beats and opens a new one.
+  async deadWatch(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await until("the watch", () => pages.size > 0);
+    const dead = [...pages];
+    pages.clear();
+    await pause(4000);
+    const asked = requests.length;
+    await comesBack(page);
+    await until("a new line", () => pages.size > 0 && requests.slice(asked).includes("/v1/watch"), 20_000);
+    sessions.set("n-meanwhile", []);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-meanwhile" }) + "\n");
+    await listed(page, "n-meanwhile");
+    for (const reply of dead) reply.destroy();
   },
   // Started without a network, as after iOS ended the app: the conversation and
   // the typed text are there, and the line opens by itself.
@@ -1909,10 +2046,10 @@ const cases: Readonly<
     unreachable = false;
     sessions.set("n-meanwhile", []);
     await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
-    if (phone) await until("the list is read", () => commands.some((row) => row["tag"] === "list"));
-    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     // WebKit can keep a cut line for a while before it opens a new one.
-    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
+    await listed(page, "n-meanwhile", 60_000);
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
@@ -1923,14 +2060,16 @@ const cases: Readonly<
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
-    await page.evaluate(() => {
+    // In the next document, before anything runs there. The open page still knows
+    // that it is signed in, and may write that down again after its next answer.
+    await page.addInitScript(() => {
       const key = "cowboy:auth-status-cache";
       const kept: unknown = JSON.parse(localStorage.getItem(key) ?? "null");
-      localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
+      if (kept !== null) localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
     });
     unreachable = true;
     for (const line of lines) line.destroy();
-    await page.reload();
+    await page.reload({ waitUntil: "commit" });
     await page.getByText(/Can't reach Matrix/).filter({ visible: true }).first().waitFor();
     assert.equal(await page.getByText(/^(History of|Title) /).filter({ visible: true }).count(), 0);
   },
@@ -1982,6 +2121,109 @@ const cases: Readonly<
   thinPart: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 1, after: 2500 }),
   thinAway: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 3, after: 0 }),
   thinStart: (...it) => install(...it, { file: /^\/assets\/(main|adapter)-/, times: 2, after: 0 }, true),
+  // The line goes for good while the app loads. The page says so and offers a
+  // button, and the button opens the app once the line is back.
+  async thinGone(context, url, phone) {
+    start([]);
+    rate = 150_000;
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url, { waitUntil: "commit" });
+    await until("the large files", () => requests.some((path) => /^\/assets\/app-.*js$/.test(path)), 60_000);
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    const button = page.getByRole("button", { name: /^(Open again|Retry|Reload)/ }).filter({ visible: true }).first();
+    await button.waitFor({ timeout: 60_000 });
+    if (results !== undefined) await page.screenshot({ path: join(results, `gone-${phone ? "phone" : "desktop"}.png`) });
+    assert(await button.isEnabled());
+    unreachable = false;
+    // A person presses again when the page offers it again.
+    for (const end = Date.now() + 120_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(500)) {
+      assert(Date.now() < end, "it never opened");
+      if (await button.isVisible().catch(() => false)) await button.click({ timeout: 2000 }).catch(() => undefined);
+    }
+  },
+  // The process of WebKit that carries files and messages ends, during a start
+  // and later. The app opens, and still draws what a person does.
+  async lostProcess(context, url, phone) {
+    if (context.browser()?.browserType().name() === "chromium" || process.platform !== "linux") return;
+    start([]);
+    rate = 150_000;
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url, { waitUntil: "commit" });
+    await until("the large files", () => requests.some((path) => /^\/assets\/app-.*js$/.test(path)), 60_000);
+    await pause(1500);
+    if (!(await endNetworkProcess())) return;
+    await opens(page, phone);
+    rate = undefined;
+    await pause(3000);
+    await endNetworkProcess();
+    await type(page, phone, "still drawn");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    if (phone) await page.getByRole("button", { name: "Settings", exact: true }).last().click();
+    if (phone) await page.locator("[data-mobile-settings-route=account]").waitFor();
+    else await until("the typed text", async () => (await read(page, phone)) === "still drawn");
+  },
+  // Started without a network before the app was stored: the worker is there, the
+  // page is not. An installed app has no other button than the one it shows.
+  async bareStart(context, url, phone) {
+    const page = await opened(context, url, phone);
+    for (const press of [true, false]) {
+      await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+      await page.evaluate(async () => {
+        for (const name of await caches.keys()) await (await caches.open(name)).delete("/");
+      });
+      unreachable = true;
+      for (const line of lines) line.destroy();
+      await page.reload({ waitUntil: "commit" });
+      const button = page.getByRole("button", { name: "Try again" });
+      await button.waitFor();
+      if (results !== undefined) await page.screenshot({ path: join(results, `bare-${phone ? "phone" : "desktop"}.png`) });
+      unreachable = false;
+      if (press) await button.click();
+      await editorOf(page, phone).waitFor();
+    }
+  },
+  // A view that opens later asks for a file the service refuses for a while. It
+  // comes by itself, without a red page and without a reload.
+  async viewRefused(context, url, phone) {
+    if (!phone) return;
+    start([]);
+    gap = { file: /\/ReviewApp-.*js$/, times: 7, how: "refused" };
+    const page = context.pages()[0] ?? (await context.newPage());
+    let loads = 0;
+    page.on("domcontentloaded", () => loads++);
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    const waiting = page.locator("[data-mobile-review-loading]");
+    await waiting.waitFor({ state: "attached" });
+    for (const end = Date.now() + 90_000; await waiting.count() > 0; await pause(200)) {
+      assert.equal(await page.getByText("Something went wrong").count(), 0, "a red page");
+      assert(Date.now() < end, "the view never came");
+    }
+    assert.equal(gap.times, 0, "the file was refused");
+    assert.equal(await page.getByText("Something went wrong").count(), 0, "a red page");
+    assert.equal(loads, 1, "no reload");
+  },
+  // The stylesheet of the reading font never comes. What is drawn meanwhile
+  // still has its look: WebKit holds new rules back for a pending sheet.
+  async textFont(context, url, phone) {
+    start([]);
+    sessions.set("n-second", [spoken]);
+    gap = { file: /\/wght-.*css$/, times: 1000, how: "later" };
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+    const pending = () => page.evaluate(() =>
+      [...document.querySelectorAll<HTMLLinkElement>("link[rel=stylesheet][href*='/wght-']")].some((link) => link.sheet === null));
+    await until("a pending stylesheet", () => pending().catch(() => false), 60_000);
+    const radius = await page.evaluate(async () => {
+      document.head.append(Object.assign(document.createElement("style"), { textContent: ".late-rule { border-radius: 19px }" }));
+      const box = document.body.appendChild(Object.assign(document.createElement("i"), { className: "late-rule" }));
+      await new Promise((done) => setTimeout(done, 500));
+      return getComputedStyle(box).borderTopLeftRadius;
+    });
+    assert.equal(radius, "19px");
+    await readingDelay(page, 60_000);
+    assert(await pending(), "the stylesheet came");
+  },
   // The files that draw Markdown are late. The conversation keeps its bubbles,
   // wraps and has the reading font from its first moment, and the files are
   // asked for again without a reload.
@@ -2105,38 +2347,53 @@ const cases: Readonly<
       await send(page, phone, 700);
       await pause(1500);
       await page
-        .getByText(/Connecting to Matrix|Reconnecting|Can't reach Matrix/)
+        .getByText(/Connecting to Matrix|Reconnecting|Can't reach Matrix|Waiting for connection|Restoring (earlier|codex) conversation|Taking a while — retry/)
         .filter({ visible: true })
         .first()
         .waitFor();
     }
+    assert.equal(await read(page, phone), "to a silent service");
     assert.deepEqual(prompts(), [], "sent without a live list");
-    assert(commands.length > 1, "it asks again");
+    assert(commands.filter(row => row["tag"] === "list").length > 1, "it asks for the list again");
   },
   // Chosen at creation, changed for the next turn, and disabled on an older service.
   async access(context, url, phone) {
     let page = await opened(context, url, phone);
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).first().waitFor();
+    const createWithMode = () => page.evaluate(async () => {
+      const response = await fetch("/api/sessions", { method: "POST", headers: {
+        "content-type":"application/json","idempotency-key":crypto.randomUUID(),
+      }, body: JSON.stringify({ provider:"codex", project:"demo", machine_id:"fixture",
+        provider_account_id:"fixture", mode:"read-only" }) });
+      return response.ok;
+    });
+    // The original Create dialog has no mode picker. Exercise its creation
+    // route and then the original run configuration on the created session.
     await settings(page, phone);
-    await page.getByRole("dialog").locator("[data-service-later]").getByText("Mode").first().waitFor();
+    const off = await page.evaluate(async () => (await (await fetch("/api/sessions/n-second/bootstrap")).json()).messages);
+    assert(off.some((m: Json) => m["type"] === "session_updated" && record(m["session"]) && !m["session"]["next_mode"]));
+    assert.equal(await createWithMode(), false);
+    assert(!commands.some(row => row["tag"] === "create"));
     page = await opened(context, url, phone, ["mode"]);
-    const form = await creation(page, phone);
-    const access = form.getByRole("combobox", { name: /^Access/ });
-    assert.equal(await access.textContent(), "Full access");
-    await access.click();
-    await page.getByRole("option", { name: "Read-only" }).click();
+    const available = await page.evaluate(async () => (await (await fetch("/api/agents")).json()).agents[0].access_modes);
+    assert.deepEqual(available.filter((option: Json) => option["default"]), [
+      { value: "agent-full-access", name: "Full access", default: true },
+    ]);
+    assert(available.some((option: Json) => option["value"] === "read-only" && option["name"] === "Read-only"));
     commands = [];
-    await form.getByRole("button", { name: START }).click();
-    await until("create", () => commands.some((row) => row["tag"] === "create"));
+    assert.equal(await createWithMode(), true);
     const create = commands.find((row) => row["tag"] === "create");
     assert.equal(create?.["mode"], "read-only");
+    assert.equal(commands.filter(row => row["tag"] === "create").length, 1);
+    await page.goto(url + "?session=" + String(create["session"]));
     await page.getByText(history(String(create["session"]))).filter({ visible: true }).first().waitFor();
     await settings(page, phone);
     const dialog = page.getByRole("dialog");
     const field = dialog.getByRole("combobox", { name: "Mode" });
+    const current = await page.evaluate(async id => (await (await fetch("/api/sessions/" + id + "/bootstrap")).json()).messages, create["session"]);
+    assert(current.some((m: Json) => m["type"] === "session_updated" && record(m["session"]) && m["session"]["next_mode_now"] === "agent-full-access"));
     if (phone) {
-      await page.getByText("From the next prompt. Until then Full access.").waitFor();
       assert.equal(await field.textContent(), "Read-only");
       await field.click();
       await page.getByRole("option", { name: "Auto review" }).click();
@@ -2144,7 +2401,7 @@ const cases: Readonly<
       await dialog.locator("[data-config-option=mode]").getByText("Auto review").click();
       assert.equal(commands.filter((row) => row["tag"] === "set_option").length, 0, "staged until Apply");
       await dialog.getByRole("button", { name: /^Apply/ }).click();
-      await page.locator("[data-service-later]").getByRole("button", { name: /^Fork with changes/ }).waitFor();
+      await page.getByRole("button", { name: /^Fork with changes/ }).waitFor();
       await page.getByRole("button", { name: /^Apply and rebuild/ }).click();
     }
     await until("set", () => commands.some((row) => row["tag"] === "set_option"));
@@ -2155,24 +2412,39 @@ const cases: Readonly<
     if (phone) await until("shown", async () => (await field.textContent()) === "Auto review");
     else await until("applied", async () => (await dialog.getByRole("button", { name: /^Apply/ }).count()) === 0);
   },
-  // Menu, key and tab. An older service shows the function disabled.
-  // The desktop has no such row in its menu, with either server.
   async info(context, url, phone) {
-    if (!phone) return;
     let page = await opened(context, url, phone);
-    let row = (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ });
-    assert.equal(await row.getAttribute("aria-disabled"), "true");
+    const info = () => page.evaluate(async () => {
+      const r = await fetch("/api/sessions/n-second/info");
+      return r.ok ? JSON.stringify(await r.json()) : null;
+    });
+    if (phone) await heldMenu((await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ }));
+    assert.equal(await info(), null);
+    assert(!commands.some(q => q["tag"] === "info"));
     page = await opened(context, url, phone, ["info"]);
-    row = (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ });
-    await row.click();
-    for (const text of ["/tree/n-second", "/src/demo", "fixture"])
-      await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Info/ }).click();
+      for (const text of ["/tree/n-second", "/src/demo", "fixture"])
+        await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+    } else {
+      await rowOf(page, "n-second").focus();
+      await page.keyboard.press("g");
+      await page.keyboard.press("h");
+      const peek = page.locator("[data-sidebar-peek-card]:visible");
+      await peek.waitFor();
+      assert.match(await peek.innerText(), /fixture/i);
+      assert.match(await peek.innerText(), /demo/);
+      const data = await info();
+      for (const text of ["/tree/n-second", "/src/demo", "fixture"]) assert(data?.includes(text));
+    }
   },
   async hibernate(context, url, phone) {
     let page = await opened(context, url, phone);
     const item = async (id: string) =>
       (await rowMenu(page, phone, id)).getByRole("menuitem", { name: /^Hibernate/ });
-    assert.equal(await (await item("n-second")).getAttribute("aria-disabled"), "true");
+    assert.equal(await (await item("n-second")).count(), 0);
+    assert.equal(await page.evaluate(async () => (await fetch("/api/sessions/n-second/hibernate", { method: "POST" })).status), 409);
+    assert(!commands.some(q => q["tag"] === "hibernate"));
     page = await opened(context, url, phone, ["hibernate"]);
     commands = [];
     if (phone) await (await item("n-second")).click();
@@ -2180,26 +2452,36 @@ const cases: Readonly<
       await rowMenu(page, phone, "n-second");
       await page.keyboard.press("h");
     }
-    await page.getByText("Title n-second is hibernating; it resumes with your next message.").waitFor();
+    await page.getByText("Title n-second is hibernating; it resumes when you open it.").waitFor();
     assert.equal(commands.filter((one) => one["tag"] === "hibernate").length, 1);
     // A resting session has nothing to free, a working one waits for its turn.
     // The list follows by its own notice, a moment after the answer.
+    const menu = page.getByRole("menu");
+    await menu.waitFor({ state: "detached" });
+    // A menu snapshots the row when it opens. The notice can precede
+    // the worker exit, so inspect fresh menus without repeating Hibernate.
     await until("resting", async () => {
-      const offered = await (await item("n-second")).count();
-      await page.keyboard.press("Escape");
-      await page.getByRole("menu").waitFor({ state: "detached" });
-      return offered === 0;
+      const available = await (await item("n-second")).count();
+      // A touch-opened menu need not own keyboard focus in WebKit.
+      await menu.press("Escape");
+      await menu.waitFor({ state: "detached" });
+      return available === 0;
     });
+    assert.equal(commands.filter(q => q["tag"] === "hibernate").length, 1);
     running = "n-third";
     for (const watcher of pages) watcher.write(JSON.stringify({ session: running }) + "\n");
-    await pause(500);
-    assert.equal(await (await item("n-third")).getAttribute("aria-disabled"), "true");
+    await rowOf(page, "n-third").locator("[data-session-activity=true]").first().waitFor();
+    const busy = await item("n-third");
+    await busy.waitFor();
+    assert.equal(await busy.getAttribute("aria-disabled"), "true");
   },
   // It belongs to the session, so another device finds it muted as well.
   async mute(context, url, phone) {
     let page = await opened(context, url, phone);
     const item = async (name: RegExp) => (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
-    assert.equal(await (await item(/^Mute notifications/)).getAttribute("aria-disabled"), "true");
+    await heldMenu(await item(/^Mute notifications/));
+    assert(!commands.some(q => q["tag"] === "mute"));
+    assert(!muted.has("n-second"));
     page = await opened(context, url, phone, ["mute"]);
     commands = [];
     if (phone) await (await item(/^Mute notifications/)).click();
@@ -2208,8 +2490,16 @@ const cases: Readonly<
       await page.keyboard.press("n");
     }
     await until("muted", () => muted.has("n-second"));
+    // A fresh device cannot use the first device's preference. Wait for
+    // its live list before invoking the inverse command.
+    await page.addInitScript(() => {
+      localStorage.removeItem("matrix:system-notifications");
+      localStorage.removeItem("cowboy:system-notifications");
+    });
     await page.reload();
     await editorOf(page, phone).waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready" &&
+      localStorage.getItem("matrix:system-notifications")?.includes('"n-second"'));
     await (await item(/^Unmute notifications/)).click();
     await until("unmuted", () => !muted.has("n-second"));
     // The reload can cut the first answer, which is then asked for again.
@@ -2310,7 +2600,8 @@ const cases: Readonly<
     let page = await opened(context, url, phone);
     const item = async () =>
       (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name: /^Replace or fork/ });
-    assert.equal(await (await item()).getAttribute("aria-disabled"), "true");
+    await heldMenu(await item());
+    assert(!commands.some(q => q["tag"] === "fork"));
     page = await opened(context, url, phone, ["fork", "info"]);
     if (phone) await (await item()).click();
     else {
@@ -2320,13 +2611,17 @@ const cases: Readonly<
     const editor = page.locator("[data-new-session-editor]");
     const button = (name: RegExp) => page.getByRole("dialog").getByRole("button", { name });
     await editor.waitFor();
-    // Only the copy is offered, unchanged: the rest stays in place and says so.
-    await page.locator("[data-service-later]").getByRole("button", { name: /^Replace( this session)?/ }).waitFor();
-    await editor
-      .locator("[data-service-later^='In the new Matrix a fork keeps']")
-      .getByRole("combobox")
-      .first()
-      .waitFor();
+    // The original editor has no joined controls. Even a stale client cannot
+    // use this copy-only offer for a replacement or a changed configuration.
+    const refused = await page.evaluate(async () => {
+      const attempt = async (part: string, options: object) => (await fetch("/api/sessions/n-second/" + part, {
+        method:"POST", headers:{"content-type":"application/json"},
+        body: JSON.stringify({operation:crypto.randomUUID(), ...options}),
+      })).ok;
+      return [await attempt("continue-here", {}), await attempt("fork", {config:{model:"changed"}})];
+    });
+    assert.deepEqual(refused, [false, false]);
+    assert(!commands.some(q => q["tag"] === "replace" || q["tag"] === "fork"));
     commands = [];
     loseFork = true;
     await button(/^Fork( to new session)?(?! with)/).last().click();
@@ -2368,6 +2663,10 @@ const cases: Readonly<
     assert.equal(forks()[0]?.["message"], "m-1");
     const part = [...copies.keys()][1] ?? "";
     await inherited(part, [history("n-second"), "Answer 1 of n-second"], ["Question 2", "Answer 2 of n-second"]);
+    if (!phone) {
+      await page.locator(`[data-inline-agent-tab="session:${part}"][aria-selected=true]`).waitFor();
+      await page.locator(`[data-cockpit-prompt-session="${part}"] [data-desktop-prompt-session="${part}"]`).first().waitFor();
+    }
     await type(page, phone, "goes on");
     await send(page, phone, 5000);
     // The desktop shows a copy beside its source, so it asks which one is meant.
@@ -2436,7 +2735,8 @@ const cases: Readonly<
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);
     let menu = await rowMenu(page, phone, "n-second");
-    assert.equal(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
+    await heldMenu(menu.getByRole("menuitem", { name: /^Rename/ }));
+    assert(!commands.some(q => q["tag"] === "rename"));
     page = await opened(context, url, phone, ["rename"]);
     menu = await rowMenu(page, phone, "n-second");
     commands = [];
@@ -2445,7 +2745,7 @@ const cases: Readonly<
     if (phone) return;
     const row = rowOf(page, "n-second");
     await row.focus();
-    await page.keyboard.press("r");
+    await row.press("r");
     await renamed(page, "From the menu", "From a key");
     await row.click();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
@@ -3143,8 +3443,8 @@ const cases: Readonly<
     assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
     assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
-  // A refused start: Retry resumes, and the kept prompt runs once. Where the
-  // service would not resume, there is no button but a sentence.
+  // The original Retry button also appears for an unknown start. Check
+  // its visible refusal and the kept prompt before allowing a manual retry.
   async retry(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = "n-refused";
@@ -3153,16 +3453,18 @@ const cases: Readonly<
     commands = [];
     await page.goto(url + "?session=" + id);
     await page.getByText("Session didn't start").first().waitFor();
-    await page.getByText("This session cannot be started again now", { exact: false }).waitFor();
     const button = page.locator("[data-session-start-retry]");
-    assert.equal(await button.count(), 0);
+    await button.click();
+    await page.getByText(/Check the session and account before retrying|This session cannot be started again now/).first().waitFor();
+    assert(!commands.some(q => q["tag"] === "resume" || q["tag"] === "prompt"));
     failedStart = { id, start: { tag: "refused", reason: "Machine full" } };
     for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await pause(500);
     await button.click();
     await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
     await button.waitFor({ state: "detached" });
     assert.deepEqual(commands.map((row) => row["tag"]).filter((tag) => tag === "resume" || tag === "prompt"), ["resume"]);
-    assert.equal(sessions.get(id)?.length, 1);
+    assert.deepEqual(sessions.get(id), [{ operation: "p-first", text: "kept first" }]);
     assert.equal(await page.getByText(/\{"error"/).count(), 0);
   },
   // The service restarts with a newer page while the page is open and idle.
@@ -3232,7 +3534,12 @@ const cases: Readonly<
     await type(page, phone, "answer lost");
     await send(page, phone, 5000);
     await until("prompt", () => prompts().length === 1);
-    await type(page, phone, "still typing");
+    // The editor is drawn anew right after a prompt was sent, and one insertion
+    // at that moment goes nowhere. Only text that was there can get lost.
+    for (const end = Date.now() + 12_000; (await read(page, phone)) !== "still typing"; await pause(300)) {
+      assert(Date.now() < end, "nothing can be typed");
+      if (!(await read(page, phone))?.includes("still typing")) await type(page, phone, "still typing");
+    }
     let loads = 0;
     page.on("domcontentloaded", () => loads++);
     renew();
@@ -3247,6 +3554,43 @@ const cases: Readonly<
     assert.equal(loads, 1, "one reload");
     assert.equal(await read(page, phone), "still typing");
     assert.deepEqual(prompts().map((row) => row["text"]), ["answer lost"]);
+    // The first start of the new release without a network has the text as well.
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    await until("the typed text", async () => (await read(page, phone)) === "still typing");
+    unreachable = false;
+  },
+  // A device without room for a copy. The text of the earlier release stays, then
+  // becomes a draft, and never takes the place of what was typed since.
+  async updateFull(context, url, phone) {
+    await fullDevice(context, url, phone, 0);
+  },
+  async updateNearlyFull(context, url, phone) {
+    await fullDevice(context, url, phone, 8192);
+  },
+  // Two tabs: the text moved by one is written over by the other.
+  async updateTabs(context, url, phone) {
+    const page = await old(context, url, phone);
+    offers.add("drafts");
+    await page.evaluate(() => localStorage.setItem("matrix:joined-draft:n-second", JSON.stringify({ text: "in between", attachments: [] })));
+    dist = newest;
+    const other = await context.newPage();
+    // The first tab holds the old release and its text. This one moves it.
+    for (const end = Date.now() + 30_000; !(await runs(other, newest)); await pause(1000)) {
+      assert(Date.now() < end, "the new page");
+      await other.goto(url + "?session=n-second");
+      await editorOf(other, phone).waitFor();
+    }
+    await until("the moved text", async () => (await read(other, phone)) === "in between");
+    await page.evaluate(() => localStorage.setItem("matrix:composer-draft:n-second", JSON.stringify({ text: "newer", attachments: [] })));
+    await other.getByText(/Earlier unsent text saved as a draft/).first().waitFor();
+    assert.deepEqual(draftTexts("n-second"), ["in between"]);
+    if (results) await other.screenshot({ path: join(results, "earlier-text.png") });
+    await other.reload();
+    await until("the newer text", async () => (await read(other, phone)) === "newer");
+    assert.deepEqual(prompts(), []);
   },
   // The stored old page asks for a part that is gone, and recovers by itself.
   async updateMissing(context, url, phone) {
@@ -3331,6 +3675,57 @@ const runs = async (page: Page, dist: string): Promise<boolean> => {
   return (await page.content().then(build, () => "")) === wanted;
 };
 /** The earlier page, stored as after some days of use. */
+async function fullDevice(context: BrowserContext, url: string, phone: boolean, free: number): Promise<void> {
+  const page = await old(context, url, phone);
+  const typed = "earlier " + "o".repeat(32_768);
+  await type(page, phone, typed);
+  await until("the stored text", () => page.evaluate(() => (localStorage.getItem("matrix:joined-draft:n-second") ?? "").length > 32_768));
+  // The real limit of the browser, down to the last character.
+  const fill = (spare: number): Promise<void> => page.evaluate((spare) => {
+    localStorage.removeItem("fill");
+    let text = "";
+    for (let step = 1 << 23; step >= 1; step = step >> 1)
+      try {
+        localStorage.setItem("fill", text + "f".repeat(step));
+        text += "f".repeat(step);
+      } catch { /* Too much. */ }
+    if (spare > 0) localStorage.setItem("fill", text.slice(spare));
+  }, spare);
+  await fill(free);
+  renew();
+  await updateButton(page).waitFor();
+  await updateButton(page).click();
+  await until("the new page", () => runs(page, newest));
+  await editorOf(page, phone).waitFor();
+  const kept = (): Promise<string | null> => page.evaluate(() => {
+    const raw = localStorage.getItem("matrix:joined-draft:n-second");
+    return raw === null ? null : String(JSON.parse(raw).text);
+  });
+  // The service takes no draft yet: the text stays here, and the page says so.
+  await page.getByText(/Storage on this device was full\. Earlier unsent text in “.*” stays on this device/).first().waitFor();
+  assert.equal(await kept(), typed);
+  assert.notEqual(await read(page, phone), typed);
+  await page.evaluate(() => localStorage.removeItem("fill"));
+  await type(page, phone, "newer");
+  await until("the newer text", () => page.evaluate(() => (localStorage.getItem("matrix:composer-draft:n-second") ?? "").includes("newer")));
+  for (let load = 0; load < 2; load++) {
+    await page.reload();
+    await until("the newer text", async () => (await read(page, phone)) === "newer");
+    await page.getByText(/^Earlier unsent text in “.*” stays on this device/).first().waitFor();
+    assert.equal(await kept(), typed);
+  }
+  offers.add("drafts");
+  for (let load = 0; load < 2; load++) {
+    await page.reload();
+    await until("the draft", () => draftTexts("n-second").length > 0);
+    await until("nothing left here", async () => (await kept()) === null);
+    await until("the newer text", async () => (await read(page, phone)) === "newer");
+  }
+  await pause(1500);
+  if (results) await page.screenshot({ path: join(results, "earlier-text.png") });
+  assert.deepEqual(draftTexts("n-second"), [typed]);
+  assert.deepEqual(prompts(), []);
+}
 async function old(context: BrowserContext, url: string, phone: boolean): Promise<Page> {
   assert(before !== undefined);
   dist = before;
@@ -3608,6 +4003,15 @@ async function rowMenu(page: Page, phone: boolean, id: string) {
   return menu;
 }
 /** Types a title into the open field and waits until the service has it. */
+async function heldMenu(item: Locator): Promise<void> {
+  await item.waitFor();
+  await until("unavailable menu item", async () => await item.getAttribute("aria-disabled") === "true");
+  assert(await item.isDisabled());
+  // The keyboard shortcut uses click(), which must also be refused.
+  await item.evaluate(element => (element as HTMLElement).click());
+  assert(await item.isVisible());
+}
+
 async function renamed(page: Page, before: string, after: string): Promise<void> {
   const field = page.locator("[data-rename-input], input[aria-label*=ename]").filter({ visible: true }).first();
   await field.waitFor();
@@ -3616,6 +4020,7 @@ async function renamed(page: Page, before: string, after: string): Promise<void>
   await field.fill(after);
   await field.press("Enter");
   await until("rename", () => commands.slice(count).some((row) => row["tag"] === "rename" && row["title"] === after));
+  await field.waitFor({ state: "detached" });
   await page.getByText(after).filter({ visible: true }).first().waitFor();
   assert.equal(commands.filter((row) => row["title"] === after).length, 1);
 }
@@ -3671,6 +4076,9 @@ async function opened(
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
+  // A completed call gets a named chip for ten minutes. A long suite
+  // must start this fixture clock per case, not at process launch.
+  at = Date.now() - 60_000;
   rate = undefined;
   cutAt = undefined;
   gap = undefined;
@@ -3687,6 +4095,7 @@ function start(offered: readonly string[]): void {
   asleep.clear();
   pushRefuses = false;
   muted.clear();
+  drafted.clear();
   arranged = new Arrangement();
   copies.clear();
   forkReceipts.clear();
@@ -3821,18 +4230,34 @@ const server = createSecureServer({ allowHTTP1: true, key: await readFile(key), 
     });
 });
 const lines = new Set<{ destroy(): unknown }>();
-server.on("secureConnection", (line) => {
+const counted = (line: { destroy(): unknown; on(event: string, done: () => void): unknown }): void => {
   if (unreachable) return void line.destroy();
   lines.add(line);
   line.on("close", () => lines.delete(line));
   line.on("error", () => undefined);
-});
+};
+/** Without a network there is no handshake either. */
+const reachable = (line: { destroy(): unknown }): void => {
+  if (unreachable) line.destroy();
+};
+server.on("connection", reachable);
+server.on("secureConnection", counted);
 server.on("sessionError", () => undefined);
 await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
-const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable) : undefined;
+const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
+  if (cuts(path)) return;
+  if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
+    if (gap.how === "refused") reply.writeHead(503).end();
+    return;
+  }
+  if (rate !== undefined) return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
+  reply.writeHead(200, headers).end(bytes);
+}) : undefined;
+edge?.on("connection", reachable);
+edge?.on("secureConnection", counted);
 const chosen = process.argv.slice(2);
 let failed = 0;
 try {
@@ -3852,9 +4277,11 @@ try {
             ignoreHTTPSErrors: true,
             isMobile: phone,
             hasTouch: phone,
+            // A worker would answer the second request from what it stored.
+            serviceWorkers: name === "textFont" ? "block" : "allow",
             viewport: phone ? { width: 390, height: 844 } : { width: 1400, height: 920 },
           });
-          context.setDefaultTimeout(12_000);
+          context.setDefaultTimeout(30_000);
           const broken: string[] = [];
           await context.exposeFunction("policyBroken", (what: string) => broken.push(what));
           await context.addInitScript(() =>

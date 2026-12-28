@@ -1,3 +1,38 @@
+// React draws in steps that it posts to itself over a MessageChannel. In WebKit
+// such messages pass through another process. When that one ends, a step on its
+// way is lost, React waits for it for good and the page never changes again.
+// React takes setImmediate where it exists. This one notices a lost step.
+(() => {
+  if ("setImmediate" in globalThis || /Chrom(e|ium)\//.test(navigator.userAgent) || !/AppleWebKit\//.test(navigator.userAgent)) return;
+  const LOST_MS = 2000;
+  const steps = [];
+  let last = 0;
+  let line;
+  const next = () => steps.shift()?.run();
+  const open = () => {
+    line = new MessageChannel();
+    line.port1.onmessage = next;
+  };
+  open();
+  globalThis.setImmediate = (step, ...rest) => {
+    steps.push({ id: ++last, at: Date.now(), run: () => step(...rest) });
+    line.port2.postMessage(0);
+    return last;
+  };
+  globalThis.clearImmediate = (id) => {
+    const at = steps.findIndex((step) => step.id === id);
+    if (at >= 0) steps.splice(at, 1);
+  };
+  // A message too many finds no step and does nothing.
+  setInterval(() => {
+    if (!steps.length || Date.now() - steps[0].at < LOST_MS) return;
+    open();
+    for (const step of steps) {
+      step.at = Date.now();
+      line.port2.postMessage(0);
+    }
+  }, 1000);
+})();
 // Inlined into the page by assemble.py, before the first script. Until the GUI
 // runs, nothing else can say that one of its files never came: a cut leaves
 // WebKit's module loading open for good, without an error. The files are then
