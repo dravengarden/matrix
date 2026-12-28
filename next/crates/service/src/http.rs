@@ -177,6 +177,11 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             row.tree = None;
             row.folder = None;
         }
+        if !reads("selection")
+            && let Some(call) = &mut row.call
+        {
+            call.selection = None;
+        }
         if !reads("pulls") {
             row.pulls = None;
         }

@@ -2,6 +2,7 @@
 // Nothing here writes, and nothing is a page of this origin: a picture becomes
 // a value in memory, everything else is text.
 import {
+  decodeFileBlobAsk, decodeFileBlob,
   decodeLogAsk, decodeLogPage, decodeCommitAsk, decodeCommitInfo, decodePatchAsk,
   decodeChanges,
   decodeChangesAsk,
@@ -82,7 +83,7 @@ interface Picture {
 /** The addresses above, for a new session. Every other one stays refused. */
 export function checkoutRead(path: string): { session: string; what: string } | undefined {
   const found =
-    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
+    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-blob|file-raw|search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
       path,
     );
   const session = found?.[1] ?? found?.[3];
@@ -167,6 +168,13 @@ export class Checkout {
     const { what, session } = question;
     const empty = EMPTY[what];
     try {
+      if (what === "file-blob") {
+        const ask = decodeFileBlobAsk({session,path:question.query.get("path")});
+        if (ask instanceof Refusal || !this.repository(session)) return refuse(409, "Blob unavailable");
+        const result = await this.#ask("/v1/repository/file-blob",ask,decodeFileBlob,question.signal);
+        if (result.path !== ask.path) return refuse(502, "File changed");
+        return Response.json(result,{headers:{"cache-control":"no-store"}});
+      }
       if (what === "extensions" || what === "extensions/resources") {
         if (!this.extensions(session)) return refuse(409, "Extensions are unavailable here");
         return await this.#slot(() => extensionRead(this.#service, question, this.#offered(session).pulls === true));

@@ -49,6 +49,7 @@ pub(crate) struct Offers {
     pub extensions: BTreeSet<String>,
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
+    pub selection: BTreeSet<String>,
 }
 
 pub(crate) struct Place {

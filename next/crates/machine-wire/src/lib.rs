@@ -340,6 +340,16 @@ pub enum CheckoutView {
         root: String,
         base: bool,
     },
+    Selection {
+        root: String,
+        source: String,
+        path: String,
+        base: Option<String>,
+    },
+    FileBlob {
+        root: String,
+        path: String,
+    },
     Log {
         root: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

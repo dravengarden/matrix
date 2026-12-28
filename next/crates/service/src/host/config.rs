@@ -92,6 +92,8 @@ pub struct Config {
     pub(super) fork: bool,
     #[serde(default)]
     pub(super) review_explain: bool,
+    #[serde(default)]
+    pub(super) selection_review: BTreeSet<String>,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -285,6 +287,7 @@ impl Config {
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
+            selection: self.selection_review.clone(),
             pulls: self.pull_view.clone(),
             extensions: self.extension_view.clone(),
             repository: self.repository_view.clone(),
@@ -397,6 +400,16 @@ impl Config {
         ensure!(
             cfg.pull_view.is_subset(&cfg.extension_view),
             "pull requests require extensions"
+        );
+        ensure!(
+            cfg.selection_review.is_empty()
+                || (cfg.selection_review.is_subset(&cfg.worktree_view)
+                    && cfg.fork
+                    && cfg.review_explain
+                    && cfg.call_view
+                    && cfg.access_modes
+                    && super::reviews::enabled(&cfg)),
+            "selection review requires worktrees, review forks, access modes and review calls"
         );
         cfg.assets = Some(super::page::index(&cfg.page)?);
         let mut projects = BTreeSet::new();
