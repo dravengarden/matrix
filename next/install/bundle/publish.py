@@ -9,12 +9,18 @@ import subprocess
 import tempfile
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from urllib.error import HTTPError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 HERE = Path(__file__).parent
 LIMIT = 25 * 1024 * 1024
 COUNT = 20_000
 USER_AGENT = "Static-Asset-Verifier/1.0"
+# Wrangler OAuth scopes for account discovery, zone lookup and publishing
+# the Worker and its custom route. Public DNS requires no account permission.
+REQUIRED = ("account:read", "zone:read", "workers_scripts:write", "workers_routes:write")
+RESOLVERS = ("https://dns.google/resolve", "https://cloudflare-dns.com/dns-query")
+QUESTIONS = {"A": 1, "AAAA": 28, "CNAME": 5}
 TYPES = {
     ".js": ("application/javascript", "text/javascript"),
     ".css": ("text/css",),
@@ -110,6 +116,48 @@ def verify(remote, site, hashes):
         list(pool.map(check, hashes))
 
 
+def check_profile(root, env):
+    try:
+        result = subprocess.run(["wrangler", "whoami", "--json"], cwd=root, env=env,
+                                stdin=subprocess.DEVNULL, capture_output=True, check=True)
+        profile = json.loads(result.stdout)
+        scopes = profile.get("tokenPermissions")
+        if (profile.get("loggedIn") is not True or not isinstance(scopes, list)
+                or not all(isinstance(scope, str) for scope in scopes)):
+            raise ValueError
+    except (OSError, ValueError, AttributeError, subprocess.CalledProcessError):
+        raise ValueError("Cannot confirm the Wrangler profile permissions. Required permissions are "
+                         + ", ".join(REQUIRED) + ".") from None
+    missing = [scope for scope in REQUIRED if scope not in scopes]
+    if missing:
+        raise ValueError("The Wrangler profile lacks " + ", ".join(missing) + ". Deployment stopped.")
+
+
+def require_unused(host):
+    # Public HTTPS requests have no account headers. Even NXDOMAIN can
+    # include an existing alias whose target is missing, so reject answers.
+    dns = build_opener(NoRedirect())
+    for resolver in RESOLVERS:
+        for kind, number in QUESTIONS.items():
+            request = Request(f"{resolver}?name={host}&type={kind}", headers={
+                "User-Agent": USER_AGENT, "Accept": "application/dns-json",
+            })
+            try:
+                with dns.open(request, timeout=10) as response:
+                    if response.status != 200:
+                        raise ValueError
+                    data = json.load(response)
+                question, = data["Question"]
+                if (data["Status"] != 3 or data["TC"] is not False
+                        or data.get("Answer", []) != [] or data.get("error")
+                        or question["name"].lower().removesuffix(".") != host
+                        or type(question["type"]) is not int or question["type"] != number):
+                    raise ValueError
+            except (OSError, ValueError, TypeError, KeyError, AttributeError):
+                raise ValueError(f"{resolver} did not confirm NXDOMAIN for {host} ({kind}). "
+                                 "Deployment stopped.") from None
+
+
 def inventory(root, env, host, worker):
     # Use only the selected Wrangler profile. Never send its bearer token to
     # a configurable origin, a redirect, a log or the deployment directory.
@@ -122,8 +170,14 @@ def inventory(root, env, host, worker):
         request = Request("https://api.cloudflare.com/client/v4/" + path, headers={
             "User-Agent": USER_AGENT, "Authorization": "Bearer " + token,
         })
-        with api.open(request, timeout=20) as response:
-            data = json.load(response)
+        try:
+            with api.open(request, timeout=20) as response:
+                data = json.load(response)
+        except HTTPError as error:
+            if error.code not in (401, 403):
+                raise
+            right = "zone:read" if path.startswith("zones?") else "workers_scripts:write"
+            raise ValueError(f"Cloudflare denied the name check. Check {right} for this account.") from None
         info = data.get("result_info") or {}
         if (data.get("success") is not True or not isinstance(data.get("result"), list)
                 or info.get("total_pages", 1) > 1 or info.get("cursor")
@@ -140,12 +194,17 @@ def inventory(root, env, host, worker):
     prefix = f"accounts/{account}/workers/"
     scripts = [s for s in rows(prefix + "scripts") if s["id"] == worker]
     domains = rows(prefix + "domains?hostname=" + host)
-    records = rows(f"zones/{zone['id']}/dns_records?name={host}")
+    if domains:
+        if (len(domains) != 1 or len(scripts) != 1 or domains[0].get("hostname") != host
+                or domains[0].get("service") != worker or domains[0].get("zone_id") != zone["id"]
+                or not domains[0].get("id")):
+            raise ValueError("The custom domain is not confirmed as belonging to this Worker.")
+    else:
+        require_unused(host)
     return {
         "account": account, "worker": worker, "host": host,
         "scripts": [[s.get("tag"), s["created_on"]] for s in scripts],
         "domains": [[d["id"], d["service"]] for d in domains],
-        "records": sorted([r["id"], r["type"], hashlib.sha256(r.get("content", "").encode()).hexdigest()] for r in records),
     }
 
 
@@ -154,8 +213,9 @@ def deploy(root, env, host, allow_existing):
     config = json.loads(path.read_text())
     name = config["name"]
     receipt = Path(".published-assets.json")
+    check_profile(root, env)
     before = inventory(root, env, host, name)
-    occupied = any(before[k] for k in ("scripts", "domains", "records"))
+    occupied = any(before[k] for k in ("scripts", "domains"))
     owned = receipt.exists() and json.loads(receipt.read_text()) == before
     if occupied and not owned and not allow_existing:
         raise ValueError("Worker or DNS name already in use. Check ownership before --allow-existing")
@@ -173,7 +233,7 @@ def deploy(root, env, host, allow_existing):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    parser = argparse.ArgumentParser(description=__doc__, epilog="Required Wrangler permissions: " + ", ".join(REQUIRED))
     flags = parser.add_mutually_exclusive_group()
     flags.add_argument("--verify-only", action="store_true")
     flags.add_argument("--allow-existing", action="store_true")
@@ -200,4 +260,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except ValueError as error:
+        raise SystemExit(str(error)) from None

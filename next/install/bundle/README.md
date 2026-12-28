@@ -59,9 +59,12 @@ newest first, if already included in the assembled manifest. Use a fresh receipt
 python3 "$repo/next/install/bundle/publish.py" "$ASSET_ORIGIN" "$PAGE_ORIGIN" "$PAGE"
 ```
 
-The publisher checks the selected account's Worker, custom domain and DNS
-records with the active Wrangler profile. Missing read access or incomplete
-results stop deployment. Keep the private `.published-assets.json` creation
+The publishing profile needs `account:read`, `zone:read`, `workers_scripts:write`
+and `workers_routes:write`. The publisher checks the Worker and custom domain
+with that profile. Unless the account already has this exact Worker and
+binding in the zone, Google and Cloudflare public DNS must both return
+NXDOMAIN without answers for A, AAAA and CNAME. An ambiguous result or
+foreign binding stops deployment even with `--allow-existing`. Keep the private `.published-assets.json` creation
 receipt between releases. Existing names without an exact receipt require
 explicit `--allow-existing` after checking ownership. That flag does not
 claim the names for subsequent runs. Serialize publishes and changes to
