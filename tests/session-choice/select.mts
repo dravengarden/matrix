@@ -781,8 +781,18 @@ function policy(html: string): string {
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
+// The original page opens an explicit session from the URL. These cases
+// start on its rendered transcript, independent of offline cache timing.
+async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
+  start(offered);
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  return page;
+}
+
 async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
-  const page = await opened(context, url, phone, ["reviews", "repository", "tree", "changes", "fork"]);
+  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork"]);
   const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
   await button(phone ? "Open code" : /^New work tab/).click();
   if (phone) await button("Git changes").click();
@@ -875,7 +885,7 @@ const cases: Readonly<
     assert.deepEqual(prompts().map((r) => [r["session"], r["operation"], r["text"]]), [[id, operation, text]]);
   },
   async extensionManagement(context, url, phone) {
-    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const page = await openWorkSession(context, url, ["manageExtensions", "tree", "changes"]);
     const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
     if (phone) {
       await button("Open code").click();
@@ -987,7 +997,7 @@ const cases: Readonly<
   },
   async workArea(context, url, phone) {
     const keys = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
-    const page = await opened(context, url, phone, [...keys, "tree", "fork"]);
+    const page = await openWorkSession(context, url, [...keys, "tree", "fork"]);
     await page.waitForFunction(keys => keys.every(key => Reflect.get(globalThis, "matrixOffers")?.[key] === true), keys);
     if (phone) {
       await settings(page, true);
@@ -1883,7 +1893,7 @@ const cases: Readonly<
   },
   // Files beside the conversation. Nothing in a file runs in the page.
   async checkout(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree"]);
+    const page = await openWorkSession(context, url, ["tree"]);
     const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     await door.click();
     if (phone) await page.getByRole("button",{name:"Worktree files"}).click();
@@ -1921,13 +1931,13 @@ const cases: Readonly<
   },
   // Files an answer names open beside it, others are only told about.
   async links(context, url, phone) {
-    let page = await opened(context, url, phone, ["links"]);
+    let page = await openWorkSession(context, url, ["links"]);
     const link = (name: string) => page.getByRole("link", { name }).filter({ visible: true }).first();
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     await link("the code").click();
     await shown("Files are unavailable for this session.").waitFor();
     assert.equal(looks.length, 0);
-    page = await opened(context, url, phone, ["links", "tree"]);
+    page = await openWorkSession(context, url, ["links", "tree"]);
     await until("offered", async () => {
       const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
       return (await door.getAttribute("aria-disabled")) !== "true";
@@ -2019,7 +2029,7 @@ const cases: Readonly<
   reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
   explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "repository", "pulls"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) await button("Git changes").click();
@@ -2040,7 +2050,7 @@ const cases: Readonly<
   },
   async checks(context, url, phone) {
     checks.length = 0;
-    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "checks"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) {
@@ -2067,7 +2077,7 @@ const cases: Readonly<
     if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "repository"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) await button("Git changes").click();
@@ -2087,7 +2097,7 @@ const cases: Readonly<
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes"]);
+    const page = await openWorkSession(context, url, ["tree", "changes"]);
     const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     const kind = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     const row = (name: string) => page.locator("[role=option],[role^=menuitem]").filter({ hasText: name }).filter({ visible: true }).first();
