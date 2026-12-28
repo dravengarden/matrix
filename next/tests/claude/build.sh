@@ -8,7 +8,20 @@ git archive a6c2fce6bdc2812885bc09eef5542f3047226705 next/crates/real-program | 
 ln -s "$PWD/next/crates/ledger" "$work/next/crates/ledger"
 harness=$work/next/crates/real-program
 # Run the existing build helper with the harness rooted at the pinned copy.
-sed "s|^p=\$PWD/next/crates/real-program|p=$harness|" "$harness/host/build.sh" >"$work/build"
+# The account fixture names its program by a path since that pin.
+python3 - "$harness" "$work/build" <<'PY'
+import sys
+harness, out = sys.argv[1:]
+text = open(harness + "/host/build.sh").read()
+for old, new in {
+    "p=$PWD/next/crates/real-program": "p=" + harness,
+    "s/Command::new(BIN)/": r's/Path::new(BIN)/Path::new("\/etc\/as-service")/;s/Command::new(BIN)/',
+}.items():
+    if text.count(old) != 1:
+        raise SystemExit("review changed harness: " + old)
+    text = text.replace(old, new)
+open(out, "w").write(text)
+PY
 bash "$work/build" HEAD "$out"
 mkdir "$work/source"
 git archive HEAD next | tar -xC "$work/source" --strip-components=1
