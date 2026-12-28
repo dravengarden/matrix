@@ -19,6 +19,7 @@ pub(crate) mod modes;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
+mod folders;
 pub(crate) mod form;
 mod idle;
 mod obsolete;

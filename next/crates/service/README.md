@@ -233,6 +233,24 @@ takes `choose` and `chosen` for one subscribed browser. Its three kinds are what
 needs a person, failures, and finished turns. A browser that never chose gets
 all of them, as before.
 
+## Folders and the order of the list
+
+The optional top-level `folders` flag defaults to false and is reported by
+`GET /v1/projects`. Without it `/v1/folders` does not exist. `GET` returns the
+folders, which session is in which, and the order of sessions and rows, with the
+number of the last change. `POST` takes one change with an operation ID: create,
+rename, move, sort, bind to a project, file sessions, remove, and both orders.
+Only the signed-in person may read or change them, never an agent.
+
+There is one arrangement for all devices. The change and its receipt are one
+write, so the same operation changes nothing again and answers what is true now.
+Removing a folder deletes no session: what was directly inside goes to the top
+level. After a change every open watch gets a line without a session, as a sign
+to read again.
+
+An earlier release ignores the tables and shows all sessions at the top. They
+return with this release. They do not block the rollback check.
+
 ## Renaming
 
 The optional top-level `rename` flag defaults to false and is reported by

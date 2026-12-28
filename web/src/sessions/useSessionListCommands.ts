@@ -199,8 +199,8 @@ export function executeSessionRowCommand(
   const folderId = folderIdFromRowKey(rowKey);
   const folder = folderId ? sessionFolderById(ctx.sessionFolders, folderId) : undefined;
   const session = folderId ? undefined : ctx.byId.get(rowKey);
-  if (heldRow(command, session?.id)) return;
   const draft = ctx.drafts.find((entry) => `draft:${entry.id}` === rowKey);
+  if (heldRow(command, session?.id, draft !== undefined)) return;
   if (draft) {
     if (command === "open") {
       ctx.onPick(rowKey);
@@ -325,6 +325,7 @@ export function executeFoldersAction(
 ): void {
   // A folder action without a row creates or arranges folders.
   if (HELD_FOLDER_ACTIONS.has(action) && heldReason("page.folders")) return;
+  if (action === "move" && (rowKey ?? ctx.activeId)?.startsWith("draft:") && heldReason("page.drafts")) return;
   if (action === "move" && ctx.desktop) {
     ctx.startMovePick(rowKey ?? ctx.activeId);
     return;

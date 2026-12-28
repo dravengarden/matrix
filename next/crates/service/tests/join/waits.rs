@@ -237,6 +237,8 @@ async fn terminal_before_hibernation_snapshot() -> Result<()> {
 
 #[path = "commands.rs"]
 mod commands;
+#[path = "folders.rs"]
+mod folders;
 #[path = "hibernate.rs"]
 mod hibernate;
 #[path = "idle_recovery.rs"]

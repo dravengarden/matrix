@@ -163,7 +163,7 @@ export function MobileSessionMenu(props: SessionListOverlaysProps): React.JSX.El
       {parentOf.has(menuAnchor.row.id) && (
         <MenuItem
           data-session-menu-detach
-          {...mark("session.move")}
+          {...mark("session.detach")}
           onClick={(): void => {
             const id = menuAnchor.row.id;
             setMenuAnchor(null);
@@ -437,7 +437,7 @@ function desktopSessionPrimaryActions(
     parentOf.has(menuAnchor.row.id) && (
       <DesktopSessionMenuItem
         key="detach"
-        {...mark("session.move")}
+        {...mark("session.detach")}
         data-session-shortcut="d"
         data-session-menu-detach
         icon={<NorthEastRounded />}
@@ -551,13 +551,14 @@ function DesktopSessionMenuPopup(props: OpenSessionMenuProps) {
     if (rowEl && leader) {
       // Move pick is a leader layer. Let the exclusive-layer observer see
       // the closed menu before arming it, or the router cancels the new layer.
-      requestAnimationFrame(() => {
+      // The observer runs in the next frame, after a callback asked for here.
+      requestAnimationFrame(() => requestAnimationFrame(() => {
         if (rowEl.isConnected) {
           rowEl.dispatchEvent(
             new CustomEvent("cowboy:desktop-session-move", { bubbles: true, cancelable: true }),
           );
         }
-      });
+      }));
     } else {
       setMovePicker({ kind: "session", id: menuAnchor.row.id });
     }

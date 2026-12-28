@@ -10,6 +10,7 @@ import {
 import { strictJson } from "../contract/strict-json.ts";
 import { choices, wanted } from "./placements.ts";
 import { Service, type Call } from "./service.ts";
+import { Folders } from "./folders.ts";
 import type { Side } from "./both.ts";
 import type { Json } from "./wire.ts";
 
@@ -22,6 +23,8 @@ interface Ports {
   /** No old side exists. An operation without an entry here was never sent. */
   alone?: boolean;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
+  /** The session exists, but not confirmed in the folder it was made for. */
+  unfiled?: () => void;
 }
 
 export const destination = (provider: string): Side => (provider === "codex" ? "new" : "old");
@@ -178,6 +181,10 @@ export class Creation {
     const enabled = record(offer) && offer["session_options"] === true;
     if (!enabled && (body["model"] !== undefined || body["effort"] !== undefined))
       return refuse("Model and effort choices are unavailable.");
+    const folder = body["folder_id"];
+    const inside = typeof folder === "string" && folder !== "";
+    if (inside && !(this.#ports.alone === true && record(offer) && offer["folders"] === true))
+      return refuse("Folders are unavailable for this session. Choose the top level.");
     const list = choices(offer, provider);
     if (list.length === 0) return refuse("No project and account are available for this provider.");
     const placement = list.find(
@@ -205,7 +212,15 @@ export class Creation {
     });
     if (request instanceof Refusal || req.signal.aborted)
       return refuse("Check the first prompt and project.");
-    const entry = { operation, hash, side: "new", session, account: placement.account, request };
+    const entry = {
+      operation,
+      hash,
+      side: "new",
+      session,
+      account: placement.account,
+      request,
+      ...(inside ? { folder } : {}),
+    };
     try {
       this.#ports.write(key, JSON.stringify(entry));
     } catch {
@@ -259,6 +274,12 @@ export class Creation {
         : reply.tag === "accepted" && reply.session === session && reply.operation === operation)
     )
       return pending();
+    // Before the entry is done: a page closed here files it when it checks again.
+    const folder = entry["folder"];
+    if (typeof folder === "string") {
+      const folders = new Folders(new Service(this.#ports.call), () => undefined);
+      if (!(await folders.file(operation, session, folder))) this.#ports.unfiled?.();
+    }
     this.#ports.write(key, JSON.stringify({ ...entry, request: undefined, done: true }));
     return Response.json({ session_id: session });
   }

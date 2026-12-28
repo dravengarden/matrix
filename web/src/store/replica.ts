@@ -1,4 +1,5 @@
 import { joinedSession } from "../joinedSession";
+import { newServiceOnly } from "../service/serviceFunctions";
 import { isUiTelemetryBusy } from "../uiTelemetry";
 import { recordActionFailure } from "../clientFailure";
 import type { OtlpSignalCode } from "../signalCodes.generated";
@@ -664,11 +665,13 @@ export function registerSync<T, M extends Mutators<T>>(
       if (rejecting.has(id)) return true;
       // The server cannot store any order now. The "error" beside this refusal says
       // so; keeping the mutation would show an order that is gone after a reload.
-      if (syncState === "order" || syncState === "workspace-order") {
-        if (!store.pending().some((mutation) => mutation.id === id && mutation.name === "reorder")) return false;
+      // The new Matrix answers every change of a folder, and its refusal is final.
+      const folders = syncState === "folders" && newServiceOnly() && !receipts.has(id);
+      if (syncState === "order" || syncState === "workspace-order" || folders) {
+        if (!store.pending().some((mutation) => mutation.id === id && (folders || mutation.name === "reorder"))) return false;
         rejecting.add(id);
         void store.confirmDurably([id]).catch((error: unknown) => {
-          reportSyncStorageFailure("sync_durable_write_failed", syncState, "reorder", error);
+          reportSyncStorageFailure("sync_durable_write_failed", syncState, folders ? "change" : "reorder", error);
         }).finally(() => {
           rejecting.delete(id);
         });

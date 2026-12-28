@@ -647,6 +647,7 @@ export function CreateDialog({
                     {variant === "folder" && <>
                         {!editingFolderDefault && folderPresetMismatch && <Alert severity="warning" action={<Button onClick={(): void => { setFolderDefaultsExpanded(true); setFolderDefaultField("preset"); }}>Choose preset</Button>}>The preset belongs to another agent. Choose a compatible preset or use the agent default.</Alert>}
                         <CreateFormPane desktop={desktop} pane="defaults" label="Folder defaults">
+                        <ServiceGate fn="folder.defaults" block>
                         <FolderCreationDefaults
                             cockpit={desktop}
                             name={folderName}
@@ -662,6 +663,7 @@ export function CreateDialog({
                             catalog={folderCatalog}
                             error={folderCatalogError}
                         />
+                        </ServiceGate>
                         </CreateFormPane>
                     </>}
                 </Stack>

@@ -369,6 +369,9 @@ async function write(req: Request, scope: Saved): Promise<Response> {
     old,
     alone: !migrating,
     stopChecking,
+    unfiled: () => {
+      active?.tell("The session was created, but its folder is not confirmed. Look at the list.");
+    },
     side: migrating ? destination : (p) => (supported(p) ? "new" : "old"),
     call,
   });
@@ -576,7 +579,7 @@ class Line extends EventTarget {
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
-          Object.assign(globalThis, { matrixOffers: offered(list) });
+          Object.assign(globalThis, { matrixOffers: offered(list, !migrating) });
           offerRead(list);
           return list;
         });
@@ -648,6 +651,10 @@ class Line extends EventTarget {
       });
     if (target.side === "new") this.#matrix.receive(message).catch(() => this.#lost("new"));
     else this.#old?.send(raw);
+  }
+
+  tell(message: string): void {
+    this.#emit({ type: "error", message });
   }
 
   close(): void {

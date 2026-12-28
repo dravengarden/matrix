@@ -2,6 +2,7 @@
 // A session belongs to one side for good, and its ID says which.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { namesNew, sessionRefs } from "./paths.ts";
+import { arranges } from "./folders.ts";
 import { LATER } from "./held.ts";
 import type { Json } from "./wire.ts";
 
@@ -32,6 +33,16 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
   const refs = sessionRefs(message);
   const side = session === undefined ? "old" : owner(session);
   const type = message["type"];
+  // Without an old side the list is arranged here. The page keeps a change it could
+  // not send and offers it again under the same ID on its next line.
+  if (alone && arranges(message))
+    return up.has("new")
+      ? { tag: "to", side: "new" }
+      : {
+          tag: "refused",
+          session: undefined,
+          reason: `${names.new} cannot be reached. Your change is kept and goes out when it is back.`,
+        };
   if (alone && side === "old")
     return { tag: "refused", session, reason: session === undefined ? LATER : READ_ONLY };
   if (
@@ -125,8 +136,11 @@ export class Both {
     )
       return;
     if (
-      (typeof message["session_id"] === "string" && owner(message["session_id"]) !== side) ||
-      (typeof named === "string" && owner(named) !== side) ||
+      // An answer without a session is for the arrangement of the list.
+      (typeof message["session_id"] === "string" &&
+        message["session_id"] !== "" &&
+        owner(message["session_id"]) !== side) ||
+      (typeof named === "string" && named !== "" && owner(named) !== side) ||
       (record(envelope) &&
         typeof envelope["session_id"] === "string" &&
         owner(envelope["session_id"]) !== side) ||

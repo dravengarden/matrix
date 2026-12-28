@@ -293,9 +293,10 @@ export function placeSessions(sessionIds: readonly string[], folder: string | nu
   foldersSync.mutate("place", { session_ids: [...sessionIds], folder });
 }
 
-/** Delete a folder; its subfolders and sessions move to its parent. */
-export function removeSessionFolder(id: string): void {
-  foldersSync.mutate("remove", { id });
+/** Delete a folder; its subfolders and sessions move to its parent, or to the
+ *  top level as the new Matrix does it. */
+export function removeSessionFolder(id: string, top = false): void {
+  foldersSync.mutate("remove", { id, ...(top ? { top } : {}) });
 }
 
 /** One bound folder per project label that has none yet: an unbound folder

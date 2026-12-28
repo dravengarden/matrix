@@ -14,7 +14,15 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-const PAGE_OFFERS = ["info", "hibernate", "mute", "rename", "trash", "createOptions"] as const;
+const PAGE_OFFERS = [
+  "info",
+  "hibernate",
+  "mute",
+  "rename",
+  "trash",
+  "folders",
+  "createOptions",
+] as const;
 type PageOffer = (typeof PAGE_OFFERS)[number];
 const pageOffer = (offer: Offer | undefined): offer is PageOffer =>
   PAGE_OFFERS.some((name) => name === offer);
@@ -80,7 +88,8 @@ export const SERVICE_RULES = {
   // One row of the session list
   "session.info": { scope: "session", offer: "info" },
   "session.rename": { scope: "session", offer: "rename" },
-  "session.move": session,
+  "session.move": { scope: "session", offer: "folders" },
+  "session.detach": session,
   "session.mute": { scope: "session", offer: "mute" },
   "session.hibernate": { scope: "session", offer: "hibernate" },
   "session.trash": { scope: "session", offer: "trash" },
@@ -89,7 +98,8 @@ export const SERVICE_RULES = {
   "create.options": { scope: "page", offer: "createOptions" },
   "create.context": page,
   // The rest of the page
-  "page.folders": page,
+  "page.folders": { scope: "page", offer: "folders" },
+  "folder.defaults": page,
   "page.trash": { scope: "page", offer: "trash" },
   "page.emptyTrash": page,
   "page.browsers": page,
@@ -309,15 +319,20 @@ export function heldView(view: string): string | undefined {
 
 /** Row commands of the session list, which keys and events also reach. */
 const ROWS: Readonly<Record<string, readonly [ServiceFunction, ServiceFunction]>> = {
-  // command: [on a session, on a folder, draft or other row]
+  // command: [on a session, on a folder]
   move: ["session.move", "page.folders"],
   newFolder: ["page.folders", "page.folders"],
   rename: ["session.rename", "page.folders"],
   trash: ["session.trash", "page.folders"],
-  preferences: ["session.settings", "page.folders"],
-  replaceOrFork: ["session.fork", "page.folders"],
+  preferences: ["session.settings", "folder.defaults"],
+  replaceOrFork: ["session.fork", "folder.defaults"],
 };
-export function heldRow(command: string, id: string | undefined): string | undefined {
+export function heldRow(
+  command: string,
+  id: string | undefined,
+  draft = false,
+): string | undefined {
   const fns = Object.hasOwn(ROWS, command) ? ROWS[command] : undefined;
+  if (fns && draft && command !== "newFolder") return heldReason("page.drafts");
   return fns && heldReason(id === undefined ? fns[1] : fns[0], id);
 }

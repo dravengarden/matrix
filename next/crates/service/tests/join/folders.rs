@@ -1,0 +1,181 @@
+use super::*;
+use idle_recovery::*;
+use mute::ended;
+use trash::{again, older};
+
+const FOLDERS: &str = "/v1/folders";
+
+async fn ask(host: &Process, body: Option<&str>, headers: &str) -> Result<(u16, Value)> {
+    let (status, body) = host.request(FOLDERS, body, headers).await?;
+    Ok((
+        status,
+        serde_json::from_str(&body).unwrap_or(Value::String(body)),
+    ))
+}
+fn person() -> String {
+    format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n")
+}
+async fn stored(host: &Process, operation: &str, change: Value) -> Result<Value> {
+    let body = json!({"operation":operation,"change":change}).to_string();
+    let (status, now) = ask(host, Some(&body), &person()).await?;
+    ensure!(status == 200, "{operation} {status} {now}");
+    Ok(now)
+}
+async fn refused(host: &Process, operation: &str, change: Value, why: &str) -> Result<()> {
+    let body = json!({"operation":operation,"change":change}).to_string();
+    let (status, now) = ask(host, Some(&body), &person()).await?;
+    ensure!(
+        status == 409 && now["reason"].as_str().is_some_and(|r| r.contains(why)),
+        "{operation} {status} {now}"
+    );
+    Ok(())
+}
+fn names(now: &Value) -> Vec<(&str, Option<&str>)> {
+    now["folders"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|f| Some((f["id"].as_str()?, f["parent"].as_str())))
+        .collect()
+}
+
+/// Every change is there once, also after a kill and when it is asked again.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn folders_are_kept_once() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    ended(&l.host, 0).await?;
+    let person = person();
+    assert_eq!(ask(&l.host, None, &person).await?.0, 404);
+    l.host.child.kill().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    cfg["folders"] = json!(true);
+    fs::write(&l.cfg, cfg.to_string())?;
+    let alive = vec![worker(&l.start, 4)];
+    again(&mut l, true, alive.clone()).await?;
+
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    let bearer = format!("Authorization: Bearer {token}\r\n");
+    let one = json!({"tag":"create","id":"f1","name":" First "});
+    let agent = json!({"operation":"agent","change":one}).to_string();
+    assert_eq!(ask(&l.host, Some(&agent), &bearer).await?.0, 403);
+    assert_eq!(ask(&l.host, None, &bearer).await?.0, 403);
+
+    let now = stored(&l.host, "one", one.clone()).await?;
+    assert_eq!(now["folders"], json!([{"id":"f1","name":"First"}]));
+    stored(
+        &l.host,
+        "two",
+        json!({"tag":"create","id":"f2","name":"Second","parent":"f1","project":"code"}),
+    )
+    .await?;
+    stored(
+        &l.host,
+        "three",
+        json!({"tag":"create","id":"f3","name":"Third"}),
+    )
+    .await?;
+    for (operation, change, why) in [
+        (
+            "one",
+            json!({"tag":"rename","id":"f1","name":"Other"}),
+            "another change",
+        ),
+        ("bad", one.clone(), "exists already"),
+        (
+            "bad",
+            json!({"tag":"rename","id":"f1","name":"a\u{202e}b"}),
+            "text direction",
+        ),
+        (
+            "bad",
+            json!({"tag":"rename","id":"f1","name":"a\nb"}),
+            "hidden",
+        ),
+        (
+            "bad",
+            json!({"tag":"rename","id":"f1","name":"x".repeat(81)}),
+            "80 characters",
+        ),
+        (
+            "bad",
+            json!({"tag":"rename","id":"gone","name":"x"}),
+            "no longer exists",
+        ),
+        (
+            "bad",
+            json!({"tag":"move","id":"f1","parent":"f2"}),
+            "inside itself",
+        ),
+        (
+            "bad",
+            json!({"tag":"move","id":"f1","parent":"f1"}),
+            "inside itself",
+        ),
+        (
+            "bad",
+            json!({"tag":"bind","id":"f3","project":"code"}),
+            "another folder",
+        ),
+        (
+            "bad",
+            json!({"tag":"file","sessions":["n-a","n-none"],"folder":"f1"}),
+            "does not exist",
+        ),
+        (
+            "bad",
+            json!({"tag":"file","sessions":["n-a"],"folder":"gone"}),
+            "no longer exists",
+        ),
+    ] {
+        refused(&l.host, operation, change, why).await?;
+    }
+    let filed = stored(
+        &l.host,
+        "file",
+        json!({"tag":"file","sessions":["n-a"],"folder":"f2"}),
+    )
+    .await?;
+    assert_eq!(filed["places"], json!([{"session":"n-a","folder":"f2"}]));
+    // Only what is named changes its place.
+    stored(
+        &l.host,
+        "four",
+        json!({"tag":"create","id":"f4","name":"Fourth"}),
+    )
+    .await?;
+    let now = stored(
+        &l.host,
+        "sort",
+        json!({"tag":"sort","order":["f4","gone","f1"]}),
+    )
+    .await?;
+    assert_eq!(
+        names(&now),
+        [("f2", Some("f1")), ("f4", None), ("f3", None), ("f1", None)]
+    );
+    stored(
+        &l.host,
+        "order",
+        json!({"tag":"sort_sessions","order":["n-a","n-b"]}),
+    )
+    .await?;
+    let rows: Vec<String> = (0..3000).map(|n| format!("session:n-{n:040}")).collect();
+    let before = stored(&l.host, "rows", json!({"tag":"sort_rows","order":rows})).await?;
+    again(&mut l, true, alive.clone()).await?;
+    assert_eq!(ask(&l.host, None, &person).await?, (200, before.clone()));
+
+    // What was inside goes to the top, the rest of the tree stays.
+    let out = stored(&l.host, "out", json!({"tag":"remove","id":"f1"})).await?;
+    assert_eq!(names(&out), [("f4", None), ("f3", None), ("f2", None)]);
+    assert_eq!(out["places"], before["places"]);
+    let top = stored(&l.host, "top", json!({"tag":"remove","id":"f2"})).await?;
+    assert_eq!(top["places"], json!([{"session":"n-a"}]));
+    again(&mut l, true, alive).await?;
+    // Late copies of earlier changes bring nothing back.
+    assert_eq!(stored(&l.host, "one", one).await?, top);
+    assert_eq!(top["revision"], 10);
+    assert_eq!(older(l.root())?, "");
+    l.host.stop().await
+}

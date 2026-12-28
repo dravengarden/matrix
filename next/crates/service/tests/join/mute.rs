@@ -85,7 +85,7 @@ async fn mute_keeps_the_devices_quiet() -> Result<()> {
     assert_eq!(told()?, 1);
     l.host.stop().await
 }
-async fn ended(host: &Process, item: usize) -> Result<()> {
+pub(super) async fn ended(host: &Process, item: usize) -> Result<()> {
     timeout(Duration::from_secs(5), async {
         while history(host, "n-a").await?["items"][item]["state"]["tag"] != "ended" {
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -108,6 +108,13 @@ describe("in the page of the new service", () => {
     expect(heldReason("session.hibernate", "n-1")).toBeUndefined();
     offer({ mute: true });
     expect(heldReason("session.mute", "n-1")).toBeUndefined();
+    offer({ folders: true });
+    for (const command of ["move", "newFolder"]) expect(heldRow(command, "n-1")).toBeUndefined();
+    for (const command of ["move", "rename", "trash"])
+      expect(heldRow(command, undefined)).toBeUndefined();
+    expect(heldRow("move", undefined, true)).toBe(SERVICE_LATER);
+    expect(heldRow("preferences", undefined)).toBe(SERVICE_LATER);
+    expect(heldReason("session.detach", "n-1")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();
     expect(heldView("trash")).toBeUndefined();
