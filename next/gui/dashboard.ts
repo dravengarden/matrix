@@ -6,7 +6,7 @@ import {accounts} from "./accounts.ts";
 import type {Call} from "./service.ts";
 import type {Json} from "./wire.ts";
 
-export async function snapshot<K extends keyof T_SettingsSnapshot>(key:K, call:Call, signal:AbortSignal) {
+export async function snapshot<K extends keyof T_SettingsSnapshot>(key:K, call:Call, signal:AbortSignal) :Promise<NonNullable<T_SettingsSnapshot[K]>> {
  const response=await call("/v1/settings/"+key,{cache:"no-store",redirect:"error",signal});
  if (!response.ok) throw new Error("Unavailable");
  const data=decodeSettingsSnapshot(await response.json());
@@ -17,10 +17,10 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(key:K, call:C
 const id=(name:string)=>"bound-"+name;
 const answer=(data:unknown)=>Response.json(data,{headers:{"cache-control":"no-store"}});
 const refusal=()=>Response.json({error:{code:"unavailable"}},{status:409});
-export function hold(row:T_ProviderRow){
+export function hold(row:T_ProviderRow): string | undefined {
  return row.uncertain?"Outcome unconfirmed":row.pending?"Sign-in pending":row.holds.length?"On hold · "+row.holds.join(" · "):undefined;
 }
-export function reading(t:T_TurnReading) {
+export function reading(t:T_TurnReading): string {
  const count=t.context_size===undefined?t.total+" tokens":t.total+" of "+t.context_size+" context tokens";
  return [count,...(["input","output","cached","reasoning"] as const).flatMap(k=>t[k]===undefined?[]:[t[k]+" "+k]),"Read "+new Date(t.read_ms).toISOString()].join(" · ");
 }
@@ -29,16 +29,16 @@ function registry(dataset:Json,rows:readonly T_ProviderRow[]){
  return answer({dataset,session_admission:"enabled",registry:{revision:0,defaults,
  accounts:rows.map(r=>({id:id(r.label),label:r.label,provider_id:r.provider,enabled:true}))},
  account_controls:{loaded:true,accounts:rows.map(r=>({
- account_id:id(r.label),provider_id:r.provider,admitted:!r.holds.includes("Account not admitted"),
+ account_id:id(r.label),provider_id:r.provider,admitted:!r.holds.some(reason=>reason==="Account not admitted"),
  requires_admission:false,supports_logout:r.can_logout,state:hold(r)?"needs_attention":"ok",reason:hold(r),
  revision:r.generation,fences:[],stop_confirmed:false,uncertain_effects:[],
  }))}});
 }
-export function dashboardPath(path:string){
+export function dashboardPath(path:string): boolean {
  return ["/api/provider-accounts","/api/provider-accounts/usage","/api/usage","/api/usage/executors","/api/preferences/about"].includes(path)
  || /^\/api\/provider-accounts\/bound-[\w-]+\/usage$/.test(path);
 }
-export async function dashboard(req:Request,path:string,raw:unknown,dataset:Json,call:Call){
+export async function dashboard(req:Request,path:string,raw:unknown,dataset:Json,call:Call):Promise<Response | undefined> {
  if(!record(raw)||!dashboardPath(path)) return undefined;
  const placed=accounts(raw);
  const machines=[...new Set(placed.map(a=>a.machine))];
