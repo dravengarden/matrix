@@ -1,0 +1,2158 @@
+//! Permanent deletion. A person confirms a plan that names every session with
+//! the number of its move to the Trash. All of it is checked first and goes in
+//! one commit, or nothing does. The ID stays reserved, so no late frame, repeated
+//! call or new session can bring it back. Whatever may still be at work or needs
+//! a decision keeps the session where it is.
+use super::*;
+use rusqlite::{OptionalExtension, Transaction};
+use std::collections::{BTreeMap, BTreeSet};
+
+const DAY_MS: u64 = 86_400_000;
+/// What a person sees before they choose something else.
+const DAYS: u64 = 30;
+/// One look at the Trash never counts for more than this.
+const STEP_MS: u64 = 120_000;
+/// Both clocks may differ by this between two looks.
+const DRIFT_MS: u64 = 5_000;
+/// Plans whose result can still be asked for.
+const RECEIPTS: u64 = 1000;
+/// The transcript itself. A copy can still need the part it began with.
+const TRANSCRIPT: [&str; 6] = [
+    "service_frames",
+    "transcript_numbers",
+    "transcript_opaque",
+    "transcript_events",
+    "transcript_streams",
+    "transcript_heads",
+];
+/// Content as it came from the Machine, and records without any reference to
+/// an upload. None of them can keep one alive.
+const NO_UPLOADS: [&str; 6] = [
+    "service_uploads",
+    "service_late_events",
+    "link_private",
+    "link_targets",
+    "link_views",
+    "work_events",
+];
+
+/// What a table has to do with a session. One that is missing here refuses
+/// every deletion, because nobody said what it holds.
+enum Rule {
+    /// Rows that name it in one of these columns are its own.
+    Own(&'static [&'static str]),
+    /// The rows that this condition finds.
+    Where(&'static str),
+    /// Handled on its own below.
+    Apart,
+    /// Nothing of a session, or only its reserved ID.
+    Not,
+}
+use Rule::{Apart, Not, Own, Where};
+
+const SESSION: Rule = Own(&["session"]);
+const BY_ATTEMPT: &str = "attempt IN (SELECT attempt_id FROM attempts WHERE destination=?1)";
+const BY_EFFECT: &str = "effect IN (SELECT attempt_id FROM attempts WHERE destination=?1)";
+const BY_CALL: &str = "call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)";
+
+/// In this order, since some find what is theirs through rows that go later.
+const TABLES: &[(&str, Rule)] = &[
+    ("hidden_calls", Where(BY_CALL)),
+    (
+        "selection_reviews",
+        Where("parent=?1 OR call IN (SELECT call FROM agent_calls WHERE caller=?1 OR child=?1)"),
+    ),
+    ("agent_call_wait", Where(BY_ATTEMPT)),
+    ("agent_calls", Own(&["caller", "child"])),
+    // The source of a deleted continuation can then be continued again.
+    (
+        "service_handoffs",
+        Where(
+            "session=?1 OR session IN (SELECT source FROM service_continuations WHERE session=?1)",
+        ),
+    ),
+    ("service_continuations", Own(&["session", "source"])),
+    ("service_links", Own(&["session", "source"])),
+    ("child_positions", Own(&["session", "child"])),
+    (
+        "service_invalid_events",
+        Where("NOT EXISTS(SELECT 1 FROM service_unbound WHERE id=issue AND session<>?1)"),
+    ),
+    ("service_unbound", SESSION),
+    (
+        "link_targets",
+        Where("id IN (SELECT attempt_id FROM attempts WHERE destination=?1)"),
+    ),
+    (
+        "service_reasked",
+        Where("answer IN (SELECT attempt_id FROM attempts WHERE destination=?1)"),
+    ),
+    ("service_checkpoints", Where(BY_EFFECT)),
+    (
+        "push_queue",
+        Where("json_valid(CAST(body AS TEXT)) AND json_extract(CAST(body AS TEXT),'$.session')=?1"),
+    ),
+    (
+        "link_private",
+        Where(
+            "instr(raw,?1) AND json_valid(raw) AND (json_extract(raw,'$.frame.session_id')=?1
+      OR json_extract(raw,'$.frame.worker.session_id')=?1)",
+        ),
+    ),
+    ("call_visibility_receipts", SESSION),
+    ("checkpoint_live", SESSION),
+    ("draft_departures", SESSION),
+    ("draft_moves", SESSION),
+    ("draft_timer_ops", SESSION),
+    ("draft_timers", SESSION),
+    ("execution_operations", SESSION),
+    ("execution_pending", SESSION),
+    ("execution_recovery", SESSION),
+    ("execution_routes", SESSION),
+    ("execution_sessions", SESSION),
+    ("link_views", SESSION),
+    ("message_pins", SESSION),
+    ("service_activity", SESSION),
+    ("service_again", SESSION),
+    ("service_agent_bindings", SESSION),
+    ("service_agent_budget", SESSION),
+    ("service_answer_refusals", SESSION),
+    ("service_answers", SESSION),
+    ("service_auto_hold", SESSION),
+    ("service_auto_policy", SESSION),
+    ("service_begin", SESSION),
+    ("service_changes", SESSION),
+    ("service_cleared", SESSION),
+    ("service_closed_questions", SESSION),
+    ("service_colocated", SESSION),
+    ("service_cursor", SESSION),
+    ("service_detached", SESSION),
+    ("service_dispatch_errors", SESSION),
+    ("service_drafts", SESSION),
+    ("service_dropped", SESSION),
+    ("service_duplicates", SESSION),
+    ("service_end", SESSION),
+    ("service_end_returns", SESSION),
+    ("service_ends", SESSION),
+    ("service_exits", SESSION),
+    ("service_forced_ends", SESSION),
+    ("service_forks", SESSION),
+    ("service_hibernated", SESSION),
+    ("service_idle_queue", SESSION),
+    ("service_late_events", SESSION),
+    ("service_link_uploads", SESSION),
+    ("service_missing_output", SESSION),
+    ("service_modes", SESSION),
+    ("service_muted", SESSION),
+    ("service_ops", SESSION),
+    ("service_options", SESSION),
+    ("service_past_workers", SESSION),
+    ("service_paused", SESSION),
+    ("service_places", SESSION),
+    ("service_projects", SESSION),
+    ("service_prompt_more", SESSION),
+    ("service_provider_updates", SESSION),
+    ("service_reloads", SESSION),
+    ("service_replacements", SESSION),
+    ("service_reported_crashes", SESSION),
+    ("service_rest", SESSION),
+    ("service_retired", SESSION),
+    ("service_reviews", SESSION),
+    ("service_runs", SESSION),
+    ("service_session_tools", SESSION),
+    ("service_sessions", SESSION),
+    ("service_skips", SESSION),
+    ("service_steers", SESSION),
+    ("service_trash", SESSION),
+    ("service_trash_moves", SESSION),
+    ("service_trash_children", SESSION),
+    ("service_worktrees", SESSION),
+    ("service_wrap_live", SESSION),
+    ("service_wrap_pending", SESSION),
+    ("side_questions", SESSION),
+    ("steer_live", SESSION),
+    ("work_events", SESSION),
+    ("work_scan", SESSION),
+    ("work_stops", SESSION),
+    ("service_orders", Apart),
+    ("service_uploads", Apart),
+    // Kept as long as a copy shows them.
+    ("service_deletions", Apart),
+    ("service_frames", Apart),
+    ("transcript_events", Apart),
+    ("transcript_heads", Apart),
+    ("transcript_numbers", Apart),
+    ("transcript_opaque", Apart),
+    ("transcript_streams", Apart),
+    // Its keys are hashes, so nothing says from which session a text came.
+    ("reader_cache", Apart),
+    // The drafts of a person belong to no session.
+    ("library_documents", Not),
+    ("library_history", Not),
+    ("library_operations", Not),
+    ("library_purged", Not),
+    // Reports of an account. One that names the session is an obstacle.
+    ("link_reports", Not),
+    ("native_logins", Not),
+    ("push_choices", Not),
+    ("push_devices", Not),
+    ("push_operations", Not),
+    ("push_scope", Not),
+    ("push_seen", Not),
+    ("reader_dataset", Not),
+    ("reader_receipts", Not),
+    ("reader_retries", Not),
+    ("reader_settings", Not),
+    ("reader_usage", Not),
+    ("service_agent_defaults", Not),
+    // Profiles of an account. The one of a session is in its own row.
+    ("service_agent_receipts", Not),
+    ("service_agent_seeds", Not),
+    ("service_agents", Not),
+    // The time of each turn of an account counts against its limit.
+    ("service_direct_turns", Not),
+    ("service_extension_operations", Not),
+    ("service_folder_defaults", Not),
+    ("service_about_layout", Not),
+    ("service_folder_trash", Not),
+    ("service_folder_trash_items", SESSION),
+    ("service_folder_lifts", Not),
+    // Receipts of the folders name sessions by their ID.
+    ("service_folder_ops", Not),
+    ("service_folders", Not),
+    ("service_identity", Not),
+    ("service_routes", Not),
+    ("service_skill_config", Not),
+    ("service_skill_dataset", Not),
+    ("service_skill_receipts", Not),
+    ("service_trash_count", Not),
+    ("service_trash_plans", Not),
+    ("service_trash_policy", Not),
+    ("service_tree_names", Not),
+    ("service_workspace_upgrade", Not),
+    ("settings_logout", Not),
+    ("settings_turn", Not),
+];
+
+fn known(tables: &[ledger::Table]) -> Result<()> {
+    for table in tables {
+        ensure!(
+            TABLES.iter().any(|(name, _)| *name == table.name),
+            "not accepted: this service has records that it cannot delete yet. Nothing was deleted"
+        );
+    }
+    Ok(())
+}
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_deletions(session TEXT PRIMARY KEY,machine TEXT,tree TEXT,
+         source TEXT,before INTEGER,archive INTEGER NOT NULL DEFAULT 0,cleaned INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS service_trash_policy(id INTEGER PRIMARY KEY CHECK(id=1),
+         revision INTEGER NOT NULL,days INTEGER NOT NULL,operation TEXT NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS service_trash_count(id INTEGER PRIMARY KEY CHECK(id=1),
+         last INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS service_trash_moves(session TEXT PRIMARY KEY,version INTEGER UNIQUE NOT NULL,
+         since INTEGER NOT NULL,operation TEXT,waited INTEGER NOT NULL DEFAULT 0) STRICT;
+         CREATE TABLE IF NOT EXISTS service_trash_children(session TEXT PRIMARY KEY,
+           child_version INTEGER NOT NULL,root_version INTEGER NOT NULL) STRICT;
+         CREATE INDEX IF NOT EXISTS trash_children_root ON service_trash_children(root_version);
+         CREATE TABLE IF NOT EXISTS service_trash_plans(operation TEXT PRIMARY KEY,owner TEXT NOT NULL,
+         plan BLOB,done BLOB) STRICT;
+         DELETE FROM service_trash_moves WHERE NOT EXISTS(SELECT 1 FROM service_trash t
+         WHERE t.session=service_trash_moves.session AND t.since=service_trash_moves.since);",
+    )?;
+    // An older release can have moved some without a number.
+    let bare = tx
+        .prepare(
+            "SELECT session,since FROM service_trash WHERE session NOT IN
+             (SELECT session FROM service_trash_moves) ORDER BY since,session",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
+    for (session, since) in bare {
+        number(tx, &session, since, None)?;
+    }
+    Ok(())
+}
+
+/// Each move to the Trash gets a number that was never used before. Its waiting
+/// time begins at nothing.
+fn number(tx: &Transaction<'_>, s: &str, since: u64, operation: Option<&str>) -> Result<()> {
+    let version: u64 = tx.query_row(
+        "INSERT INTO service_trash_count VALUES(1,1) ON CONFLICT(id) DO UPDATE SET last=last+1 RETURNING last",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        "INSERT OR REPLACE INTO service_trash_moves(session,version,since,operation) VALUES(?,?,?,?)",
+        (s, version, since, operation),
+    )?;
+    Ok(())
+}
+pub(super) fn moved(tx: &Transaction<'_>, s: &str, since: u64, operation: &str) -> Result<()> {
+    number(tx, s, since, Some(operation))
+}
+pub(super) fn along(tx: &Transaction<'_>, s: &str, since: u64, root: u64) -> Result<()> {
+    number(tx, s, since, None)?;
+    tx.execute("INSERT OR REPLACE INTO service_trash_children SELECT session,version,? FROM service_trash_moves WHERE session=?",(root,s))?;
+    Ok(())
+}
+pub(super) fn back(tx: &Transaction<'_>, s: &str) -> Result<()> {
+    tx.execute("DELETE FROM service_trash_children WHERE session=?1 OR root_version=(SELECT version FROM service_trash_moves WHERE session=?1)",[s])?;
+    tx.execute("DELETE FROM service_trash_moves WHERE session=?", [s])?;
+    Ok(())
+}
+/// The number of the move that has it in the Trash now.
+pub(super) fn version(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+    Ok(tx
+        .query_row(
+            "SELECT version FROM service_trash_moves JOIN service_trash USING(session,since) WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+/// The same, if this operation moved it.
+pub(super) fn version_of(tx: &Transaction<'_>, s: &str, operation: &str) -> Result<Option<u64>> {
+    Ok(tx
+        .query_row(
+            "SELECT version FROM service_trash_moves WHERE session=? AND operation=?",
+            (s, operation),
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Never again a session. The names of abandoned checkouts are kept there too.
+pub(super) fn deleted(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_tree_names WHERE name=?1)
+         AND NOT EXISTS(SELECT 1 FROM service_sessions WHERE session=?1)",
+        [session],
+        |r| r.get(0),
+    )?)
+}
+
+/// The last position of a deleted session which a copy still shows.
+pub(super) fn archive(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>> {
+    Ok(tx
+        .query_row(
+            "SELECT archive FROM service_deletions WHERE session=? AND archive>0",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+/// Why a session cannot go. `lasting` waits for a person, not for the Machine.
+pub(super) struct Obstacle {
+    pub lasting: bool,
+    pub reason: String,
+}
+
+fn exists(tx: &Transaction<'_>, sql: &str, session: &str) -> Result<bool> {
+    Ok(tx.query_row(&format!("SELECT EXISTS({sql})"), [session], |r| r.get(0))?)
+}
+
+fn actors(session: &str) -> [String; 4] {
+    ["session", "end", "steer", "aside"].map(|kind| format!("{kind}:{session}"))
+}
+
+/// An attempt whose result nobody knows and no person has looked at.
+fn unknown(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    let mut rows = tx.prepare(
+        "SELECT a.outcome,t.action FROM attempts a LEFT JOIN link_targets t ON t.id=a.attempt_id
+         WHERE a.destination=? AND coalesce(t.reviewed,0)=0
+         AND NOT EXISTS(SELECT 1 FROM service_end e WHERE e.attempt=a.attempt_id)",
+    )?;
+    let mut rows = rows.query([session])?;
+    while let Some(row) = rows.next()? {
+        let Some(outcome) = row.get::<_, Option<Vec<u8>>>(0)? else {
+            return Ok(true);
+        };
+        if !matches!(a::decode::<a::Outcome>(&outcome)?, a::Outcome::Unknown(_)) {
+            continue;
+        }
+        let action = row
+            .get::<_, Option<Vec<u8>>>(1)?
+            .map(|bytes| serde_json::from_slice::<machine_link::Action>(&bytes))
+            .transpose()?;
+        // The end of the worker answers a start and an end. Additions and side
+        // questions have a state of their own.
+        if matches!(action, None | Some(machine_link::Action::Prompt(_))) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// Attachments in the records of a session. A text that happens to have the
+/// same characters is none.
+fn attached(value: &Value, found: &mut BTreeSet<String>) {
+    match value {
+        Value::Object(map) => {
+            if let (Some("image" | "file"), Some(digest)) = (
+                map.get("type").and_then(Value::as_str),
+                map.get("digest").and_then(Value::as_str),
+            ) {
+                found.insert(digest.to_owned());
+            }
+            map.values().for_each(|v| attached(v, found));
+        }
+        Value::Array(list) => list.iter().for_each(|v| attached(v, found)),
+        _ => {}
+    }
+}
+
+/// Which of these uploads a text names, in any way.
+fn mentioned(text: &[u8], left: &mut BTreeSet<String>) {
+    for run in text.split(|b| !b.is_ascii_hexdigit()) {
+        if run.len() < 64 {
+            continue;
+        }
+        let run = run.to_ascii_lowercase();
+        left.retain(|digest| !run.windows(64).any(|w| w == digest.as_bytes()));
+    }
+}
+
+fn each(
+    tx: &Transaction<'_>,
+    sql: &str,
+    values: &[&dyn rusqlite::ToSql],
+    mut see: impl FnMut(&[u8]),
+) -> Result<()> {
+    let mut rows = tx.prepare(sql)?;
+    let width = rows.column_count();
+    let mut rows = rows.query(values)?;
+    while let Some(row) = rows.next()? {
+        for column in 0..width {
+            use rusqlite::types::ValueRef;
+            if let ValueRef::Text(bytes) | ValueRef::Blob(bytes) = row.get_ref(column)? {
+                see(bytes);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn refers(table: &ledger::Table) -> bool {
+    !NO_UPLOADS.contains(&table.name.as_str()) && !TRANSCRIPT.contains(&table.name.as_str())
+}
+
+/// Everything in the attached tables that belongs to this session alone.
+fn remove(tx: &Transaction<'_>, tables: &[ledger::Table], session: &str) -> Result<()> {
+    let has = |name: &str| tables.iter().any(|t| t.name == name);
+    for (name, rule) in TABLES.iter().filter(|(name, _)| has(name)) {
+        let sql = match rule {
+            Apart | Not => continue,
+            Own(columns) => columns
+                .iter()
+                .map(|c| format!("{c}=?1"))
+                .collect::<Vec<_>>()
+                .join(" OR "),
+            Where(sql) => (*sql).to_owned(),
+        };
+        tx.execute(&format!("DELETE FROM {name} WHERE {sql}"), [session])?;
+    }
+    let orders = tx
+        .prepare("SELECT name,keys FROM service_orders WHERE instr(keys,?)")?
+        .query_map([session], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, String)>>>()?;
+    for (name, keys) in orders {
+        let mut keys: Vec<String> = serde_json::from_str(&keys)?;
+        keys.retain(|key| key != session && key.strip_prefix("session:") != Some(session));
+        tx.execute(
+            "UPDATE service_orders SET keys=? WHERE name=?",
+            (serde_json::to_string(&keys)?, name),
+        )?;
+    }
+    Ok(())
+}
+
+/// Keep only what is before this position. Zero keeps nothing.
+fn trim(tx: &Transaction<'_>, session: &str, before: u64) -> Result<()> {
+    tx.execute(
+        "DELETE FROM service_frames WHERE session=? AND position>=?",
+        (session, before),
+    )?;
+    for sql in [
+        "DELETE FROM transcript_numbers WHERE session=?",
+        "DELETE FROM transcript_opaque WHERE session=?",
+        "DELETE FROM transcript_events WHERE session=? AND NOT EXISTS(SELECT 1 FROM service_frames f
+         WHERE f.session=transcript_events.session AND f.epoch=transcript_events.epoch AND f.seq=transcript_events.seq)",
+        "DELETE FROM transcript_streams WHERE session=? AND NOT EXISTS(SELECT 1 FROM transcript_events e
+         WHERE e.session=transcript_streams.session AND e.epoch=transcript_streams.epoch)",
+        "DELETE FROM transcript_heads WHERE session=? AND NOT EXISTS(SELECT 1 FROM transcript_events e
+         WHERE e.session=transcript_heads.session AND e.epoch=transcript_heads.epoch)",
+        // Nothing of a deleted session is ever read again as new.
+        "UPDATE transcript_heads SET applied=received WHERE session=?",
+    ] {
+        tx.execute(sql, [session])?;
+    }
+    Ok(())
+}
+
+/// What the remaining copies show of deleted sessions, through all of them.
+fn needed(tx: &Transaction<'_>) -> Result<BTreeMap<String, u64>> {
+    let mut open = tx
+        .prepare(
+            "SELECT source,before FROM service_forks f JOIN service_sessions USING(session)
+             WHERE NOT EXISTS(SELECT 1 FROM service_cleared c WHERE c.session=f.session AND c.position>0)",
+        )?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
+    let mut result = BTreeMap::new();
+    while let Some((session, before)) = open.pop() {
+        let edge: Option<(Option<String>, Option<u64>)> = tx
+            .query_row(
+                "SELECT source,before FROM service_deletions WHERE session=?",
+                [&session],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some(edge) = edge else { continue };
+        let first = !result.contains_key(&session);
+        let end = result.entry(session).or_insert(0);
+        *end = before.max(*end);
+        if let (true, (Some(source), Some(before))) = (first, edge) {
+            open.push((source, before));
+        }
+    }
+    Ok(result)
+}
+
+/// Drop what no copy shows any more, and records that have nothing left to say.
+fn settle(tx: &Transaction<'_>) -> Result<()> {
+    let needed = needed(tx)?;
+    let rows = tx
+        .prepare("SELECT session,archive FROM service_deletions")?
+        .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<rusqlite::Result<Vec<(String, u64)>>>()?;
+    for (session, kept) in rows {
+        let end = needed.get(&session).copied().unwrap_or(0).min(kept);
+        if end < kept {
+            trim(tx, &session, end)?;
+            tx.execute(
+                "UPDATE service_deletions SET archive=? WHERE session=?",
+                (end, &session),
+            )?;
+        }
+    }
+    tx.execute(
+        "DELETE FROM service_deletions WHERE archive=0 AND cleaned=1",
+        [],
+    )?;
+    Ok(())
+}
+
+fn retention(tx: &Transaction<'_>) -> Result<Retention> {
+    Ok(tx
+        .query_row(
+            "SELECT revision,days FROM service_trash_policy WHERE id=1",
+            [],
+            |r| {
+                Ok(Retention {
+                    revision: r.get(0)?,
+                    days: r.get(1)?,
+                })
+            },
+        )
+        .optional()?
+        .unwrap_or(Retention {
+            revision: 0,
+            days: DAYS,
+        }))
+}
+
+fn gone(tx: &Transaction<'_>, session: &str) -> Result<GoneItem> {
+    let edge: Option<(Option<String>, Option<u64>)> = tx
+        .query_row(
+            "SELECT source,before FROM service_deletions WHERE session=? AND archive>0",
+            [session],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(GoneItem {
+        session: session.into(),
+        archived: edge.is_some(),
+        forked: match edge {
+            Some((Some(session), Some(before))) => Some(Forked { session, before }),
+            _ => None,
+        },
+    })
+}
+
+/// What the Machine still has of a deleted session.
+pub(crate) struct Remains {
+    pub session: String,
+    pub machine: String,
+    pub tree: Option<String>,
+}
+
+/// Deletions of the last minutes, and whether they were looked at again.
+pub(super) type Fresh = Arc<std::sync::Mutex<BTreeMap<String, (std::time::Instant, bool)>>>;
+/// No request that began before the deletion takes this long.
+const LATE: std::time::Duration = std::time::Duration::from_secs(600);
+
+type Seen = (String, u64, Value);
+
+/// How the Trash was looked at before. Only a wait that this service saw counts.
+#[derive(Default)]
+pub(super) struct Looks {
+    last: Option<(u64, u64)>,
+    /// What was due at the last look, with its number.
+    due: BTreeMap<String, u64>,
+}
+pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
+
+/// A checked plan: each session with the number of its move to the Trash.
+type Plan = BTreeMap<String, u64>;
+#[derive(Default)]
+struct Outcome {
+    gone: Vec<String>,
+    drafts: Vec<DraftGone>,
+}
+
+/// The session and all that it started, also what these started.
+fn family(tx: &Transaction<'_>, root: &str) -> Result<Vec<String>> {
+    let mut found = vec![root.to_owned()];
+    let mut next = 0;
+    while let Some(parent) = found.get(next).cloned() {
+        next += 1;
+        let children = tx
+            .prepare("SELECT DISTINCT child FROM agent_calls WHERE caller=? ORDER BY child")?
+            .query_map([parent], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        for child in children {
+            if !found.contains(&child) {
+                found.push(child);
+            }
+        }
+    }
+    Ok(found)
+}
+
+impl Joined {
+    fn erases(&self) -> bool {
+        self.offers.delete_permanently || self.offers.empty_trash
+    }
+
+    pub(super) fn obstacle(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        cursor: &Value,
+        with: &BTreeSet<String>,
+    ) -> Result<Option<Obstacle>> {
+        let stop = |lasting, reason: &str| {
+            Ok(Some(Obstacle {
+                lasting,
+                reason: reason.into(),
+            }))
+        };
+        if exists(
+            tx,
+            "SELECT 1 FROM service_folder_trash_items WHERE session=? AND lifted=0",
+            s,
+        )? {
+            return stop(true, "Restore the folder or this session first.");
+        }
+        if let Err(error) = self.check_rest(tx, s, cursor) {
+            let text = error.to_string();
+            let reason = text
+                .strip_prefix("not accepted: ")
+                .context("rest unknown")?;
+            return stop(cursor["phase"] == "uncertain", reason);
+        }
+        // A worker that was never bound has no process.
+        if machine::view(tx, s)?.is_some_and(|v| !v.exited && v.binding.worker.is_some())
+            || exists(
+                tx,
+                "SELECT 1 FROM service_runs WHERE session=? AND exited=0 AND worker IS NOT NULL",
+                s,
+            )?
+        {
+            return stop(false, "its worker is still ending, try again");
+        }
+        if cursor["queue"].as_array().is_none_or(|q| !q.is_empty())
+            || !cursor["current"].is_null()
+            || exists(tx, "SELECT 1 FROM service_idle_queue WHERE session=?", s)?
+        {
+            return stop(
+                true,
+                "prompts are waiting, restore it and withdraw them first",
+            );
+        }
+        if unknown(tx, s)?
+            || machine::pending_review(tx, s)?.is_some()
+            || exists(
+                tx,
+                "SELECT 1 FROM service_steers s LEFT JOIN link_targets t ON t.id=s.effect
+                 WHERE s.session=? AND s.state='unclear' AND coalesce(t.reviewed,0)=0",
+                s,
+            )?
+            || exists(
+                tx,
+                "SELECT 1 FROM side_questions s LEFT JOIN link_targets t ON t.id=s.effect
+                 WHERE s.session=? AND s.state NOT IN ('waiting','pending','answered','refused')
+                 AND coalesce(t.reviewed,0)=0",
+                s,
+            )?
+        {
+            return stop(true, "an outcome is unknown, review it first");
+        }
+        if crate::execution::reserved_in(tx, s)? {
+            return stop(
+                true,
+                "its commands ran on another Machine, that is not cleaned up yet",
+            );
+        }
+        for actor in actors(s) {
+            if exists(
+                tx,
+                "SELECT 1 FROM deliveries WHERE recipient=? AND consumed IS NULL
+                 AND (parked=1 OR json_extract(CAST(payload AS TEXT),'$.tag')<>'timer')",
+                &actor,
+            )? {
+                return stop(false, "an input is still being handled, try again");
+            }
+        }
+        for (sql, reason) in [
+            (
+                "SELECT 1 FROM service_steers WHERE session=? AND state IN ('waiting','sending')",
+                "an addition to a turn has no outcome yet, try again",
+            ),
+            (
+                "SELECT 1 FROM side_questions WHERE session=? AND state IN ('waiting','pending')",
+                "a side question has no answer yet, try again",
+            ),
+            (
+                "SELECT 1 FROM service_retired WHERE session=? AND pending=1",
+                "a command is still being settled, try again",
+            ),
+            (
+                "SELECT 1 FROM agent_calls WHERE state='open' AND (caller=?1 OR child=?1)",
+                "a call between sessions is still open",
+            ),
+            (
+                "SELECT 1 FROM service_provider_updates WHERE session=?",
+                "its agent is still being updated, try again",
+            ),
+            (
+                "SELECT 1 FROM link_reports WHERE instr(CAST(body AS TEXT),'\"'||?||'\"')",
+                "its account has not heard the last result yet, try again",
+            ),
+        ] {
+            if exists(tx, sql, s)? {
+                return stop(false, reason);
+            }
+        }
+        // Nobody looked yet at how this call ended.
+        if exists(
+            tx,
+            "SELECT 1 FROM agent_calls c WHERE c.state='unclear' AND (c.caller=?1 OR c.child=?1)
+             AND NOT EXISTS(SELECT 1 FROM service_ops o JOIN link_targets t ON t.id=o.attempt
+             WHERE o.session=c.child AND o.id='command:'||c.prompt AND t.reviewed=1)",
+            s,
+        )? {
+            return stop(true, "the outcome of a call is unknown, review it first");
+        }
+        // A result that the caller has not read would be lost for it.
+        let callers = tx
+            .prepare(
+                "SELECT DISTINCT c.caller FROM agent_calls c WHERE c.child=? AND (c.notice='owed'
+                 OR (c.notice='queued' AND NOT EXISTS(SELECT 1 FROM service_ops o LEFT JOIN attempts a ON a.attempt_id=o.attempt
+                 LEFT JOIN service_dropped d ON d.session=o.session AND d.id=o.id
+                 WHERE o.session=c.caller AND o.id='command:notice:'||c.call AND (a.outcome IS NOT NULL OR d.id IS NOT NULL))))",
+            )?
+            .query_map([s], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        if callers.iter().any(|caller| !with.contains(caller)) {
+            return stop(
+                false,
+                "the session that asked for its result has not read it yet",
+            );
+        }
+        let copies = tx
+            .prepare(
+                "SELECT f.session FROM service_forks f JOIN service_sessions USING(session) WHERE f.source=?",
+            )?
+            .query_map([s], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        for copy in copies.iter().filter(|copy| !with.contains(*copy)) {
+            // Its first worker still reads the conversation and worktree of this one.
+            if clearing::position(tx, copy)? == 0
+                && machine::view(tx, copy)?.is_none_or(|v| v.thread_id().is_none())
+            {
+                return stop(false, "a copy of it has not started yet");
+            }
+        }
+        Ok(None)
+    }
+
+    /// Everything in the plan or nothing. `who` is a person with the operation
+    /// that names this plan, or nobody for the end of the waiting time.
+    fn erase_all(
+        &self,
+        who: Option<(&Principal, &str)>,
+        plan: &Plan,
+        drafts: &[TrashDraft],
+    ) -> Result<Result<Outcome, Vec<KeptItem>>> {
+        ensure!(!self.db.needs_review(), "review required");
+        let digest = serde_json::to_vec(&(plan, drafts))?;
+        if let Some((who, operation)) = who
+            && let Some(done) = self
+                .db
+                .read_with(|tx| planned(tx, who, operation, &digest))?
+        {
+            return Ok(Ok(done));
+        }
+        let mut kept = Vec::new();
+        let mut seen: Vec<Seen> = Vec::new();
+        for s in plan.keys() {
+            if self
+                .db
+                .read_with(|tx| Self::registration_in(tx, s))?
+                .is_none()
+            {
+                keep(&mut kept, s, "it was already deleted")?;
+                continue;
+            }
+            if let Some((who, _)) = who {
+                self.check_person(who, s)
+                    .context("not accepted: person required")?;
+            }
+            let (revision, state) = self.latest(s)?;
+            seen.push((s.clone(), revision, state["cursor"].clone()));
+        }
+        let with: BTreeSet<String> = plan.keys().cloned().collect();
+        let all: Vec<String> = with.iter().flat_map(|s| actors(s)).collect();
+        let result = self.db.erase_with(&all, |tx, tables| {
+            known(tables)?;
+            if let Some((who, operation)) = who
+                && let Some(done) = planned(tx, who, operation, &digest)?
+            {
+                return Ok(done);
+            }
+            // The complete list first. Nothing below is written before.
+            let wait = who.is_none().then(|| retention(tx)).transpose()?;
+            for (s, revision, cursor) in &seen {
+                if version(tx, s)? != plan.get(s).copied() {
+                    keep(&mut kept, s, "it is no longer in Trash as it was shown")?;
+                    continue;
+                }
+                if let Some(wait) = &wait
+                    && waited(tx, s)?.is_none_or(|ms| ms < wait.days * DAY_MS)
+                {
+                    keep(&mut kept, s, "its waiting time is not over")?;
+                    continue;
+                }
+                let mut apart = false;
+                for child in family(tx, s)? {
+                    if !with.contains(&child) {
+                        apart = true;
+                        keep(
+                            &mut kept,
+                            s,
+                            if version(tx, &child)?.is_some() {
+                                "a session it started is in Trash too, but was not named"
+                            } else {
+                                "a session it started is not in Trash, move that one first"
+                            },
+                        )?;
+                        break;
+                    }
+                }
+                if apart {
+                    continue;
+                }
+                Self::check_revision(tx, s, *revision)?;
+                if let Some(o) = self.obstacle(tx, s, cursor, &with)? {
+                    keep(&mut kept, s, &o.reason)?;
+                }
+            }
+            ensure!(kept.is_empty(), STAYS);
+            let targets = drafts.iter().map(|d| {
+                Ok(library::Target {
+                    id: d.id.to_string(),
+                    expected_revision: d.revision.try_into()?,
+                    expected_trashed_at_ms: d.trashed_ms.try_into()?,
+                })
+            });
+            let targets = targets.collect::<Result<Vec<_>>>()?;
+            // Checks all of them before the first one goes.
+            let drafts =
+                if let (Some((Principal::Person(owner), _)), false) = (who, targets.is_empty()) {
+                    let (code, said) = library::purge(tx, owner, library::Purge { targets })?;
+                    ensure!(
+                        code.is_success(),
+                        "not accepted: a draft changed since Trash was opened. Nothing was deleted"
+                    );
+                    serde_json::from_value(
+                        said["entries"]
+                            .as_array()
+                            .into_iter()
+                            .flatten()
+                            .map(|d| json!({"id":d["id"],"revision":d["revision"]}))
+                            .collect(),
+                    )?
+                } else {
+                    Vec::new()
+                };
+            let mut uploads = BTreeSet::new();
+            for s in plan.keys() {
+                self.own_uploads(tx, tables, s, &mut uploads)?;
+                self.forget_texts(tx, tables, s)?;
+                self.mark(tx, tables, s)?;
+                remove(tx, tables, s)?;
+            }
+            settle(tx)?;
+            self.drop_uploads(tx, tables, uploads, &all)?;
+            let done = Outcome {
+                gone: plan.keys().cloned().collect(),
+                drafts,
+            };
+            if let Some((who, operation)) = who {
+                record(tx, who, operation, Some((&digest, &done)))?;
+            }
+            Ok(done)
+        });
+        if !kept.is_empty() {
+            // The transaction refused itself. Any other failure stays one.
+            return match result {
+                Err(error) if error.to_string() == STAYS => Ok(Err(kept)),
+                Err(error) => Err(error),
+                Ok(_) => bail!("a refused plan was deleted"),
+            };
+        }
+        let done = result?;
+        let mut fresh = self.erased.lock().expect("fresh deletions");
+        for s in &done.gone {
+            fresh.insert(s.clone(), (std::time::Instant::now(), false));
+            self.changed(s);
+        }
+        if !done.drafts.is_empty() {
+            self.changed("library");
+        }
+        Ok(Ok(done))
+    }
+
+    fn own_uploads(
+        &self,
+        tx: &Transaction<'_>,
+        tables: &[ledger::Table],
+        s: &str,
+        found: &mut BTreeSet<String>,
+    ) -> Result<()> {
+        let own = |t: &&ledger::Table| t.columns.iter().any(|c| c == "session");
+        for table in tables.iter().filter(|t| refers(t)).filter(own) {
+            let sql = format!("SELECT * FROM \"{}\" WHERE session=?", table.name);
+            each(tx, &sql, &[&s], |text| {
+                if let Ok(value) = serde_json::from_slice(text) {
+                    attached(&value, found);
+                }
+            })?;
+        }
+        if tables.iter().any(|t| t.name == "service_link_uploads") {
+            let sql = "SELECT digest FROM service_link_uploads WHERE session=?";
+            let mut rows = tx.prepare(sql)?;
+            for digest in rows.query_map([s], |r| r.get(0))? {
+                found.insert(digest?);
+            }
+        }
+        Ok(())
+    }
+
+    /// Translations are kept under a hash. All finished ones of the person go,
+    /// since any could be of this session. They are only made again when read.
+    fn forget_texts(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
+        if !tables.iter().any(|t| t.name == "reader_cache") {
+            return Ok(());
+        }
+        let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+        let owner = match &reg.owner {
+            Principal::Person(subject) => Some(subject.as_str()),
+            _ => None,
+        };
+        tx.execute(
+            "DELETE FROM reader_cache WHERE text IS NOT NULL AND (?1 IS NULL OR owner=?1)",
+            [owner],
+        )?;
+        Ok(())
+    }
+
+    /// The reserved ID and what is still to do for it, before its rows go.
+    fn mark(&self, tx: &Transaction<'_>, tables: &[ledger::Table], s: &str) -> Result<()> {
+        let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+        tx.execute("INSERT OR IGNORE INTO service_tree_names VALUES(?)", [s])?;
+        let place: Option<(String, String)> = tx
+            .query_row(
+                "SELECT machine,name FROM service_projects JOIN service_worktrees USING(session) WHERE session=?",
+                [s],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let (machine, tree) = match place {
+            Some((machine, tree)) => (Some(machine), Some(tree)),
+            None if tables.iter().any(|t| t.name == "service_routes") => (
+                tx.query_row(
+                    "SELECT machine FROM service_routes WHERE scope=?",
+                    [reg.account().unwrap_or(&self.original)],
+                    |r| r.get(0),
+                )
+                .optional()?,
+                None,
+            ),
+            None => (None, None),
+        };
+        let edge: Option<(String, u64)> = if clearing::position(tx, s)? > 0 {
+            None
+        } else {
+            tx.query_row(
+                "SELECT source,before FROM service_forks WHERE session=?",
+                [s],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+        };
+        // `settle` takes away what no copy needs.
+        let end: u64 = tx.query_row(
+            "SELECT coalesce(max(position),0)+1 FROM service_frames WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )?;
+        let (source, before) = edge.unzip();
+        tx.execute(
+            "INSERT INTO service_deletions VALUES(?,?,?,?,?,?,?)",
+            (s, &machine, tree, source, before, end, machine.is_none()),
+        )?;
+        Ok(())
+    }
+
+    /// Only uploads that nothing else names. A command that would name one
+    /// again checks in its own commit that it is still there.
+    fn drop_uploads(
+        &self,
+        tx: &Transaction<'_>,
+        tables: &[ledger::Table],
+        mut uploads: BTreeSet<String>,
+        actors: &[String],
+    ) -> Result<()> {
+        if uploads.is_empty() {
+            return Ok(());
+        }
+        for table in tables.iter().filter(|t| refers(t)) {
+            let sql = format!("SELECT * FROM \"{}\"", table.name);
+            each(tx, &sql, &[], |text| mentioned(text, &mut uploads))?;
+        }
+        // Prompts of the others, also those that are not a record of their own.
+        let own = serde_json::to_string(actors)?;
+        each(
+            tx,
+            "SELECT payload FROM deliveries WHERE recipient NOT IN (SELECT value FROM json_each(?))",
+            &[&own],
+            |text| mentioned(text, &mut uploads),
+        )?;
+        for digest in uploads {
+            tx.execute("DELETE FROM service_uploads WHERE digest=?", [digest])?;
+        }
+        Ok(())
+    }
+
+    fn trash_state(&self, gone: Vec<GoneItem>, kept: Vec<KeptItem>) -> Result<TrashState> {
+        Ok(TrashState {
+            done: None,
+            gone,
+            drafts: None,
+            kept,
+            retention: self
+                .offers
+                .empty_trash
+                .then(|| self.db.read_with(retention))
+                .transpose()?,
+        })
+    }
+
+    fn told(&self, done: Outcome) -> Result<TrashState> {
+        let gone = self
+            .db
+            .read_with(|tx| done.gone.iter().map(|s| gone(tx, s)).collect())?;
+        Ok(TrashState {
+            done: Some(true),
+            drafts: (!done.drafts.is_empty()).then_some(done.drafts),
+            ..self.trash_state(gone, vec![])?
+        })
+    }
+
+    pub(crate) fn trash_waits(&self) -> Result<TrashState> {
+        self.trash_state(vec![], vec![])
+    }
+
+    pub(crate) fn trash_change(&self, caller: &Caller, ask: &TrashAsk) -> Result<TrashState> {
+        let Caller::Person { subject } = caller else {
+            bail!("not accepted: person required")
+        };
+        let who = Principal::Person(subject.clone());
+        ensure!(
+            who.signed_in() && self.erases(),
+            "not accepted: person required"
+        );
+        match ask {
+            TrashAsk::Erase(q) => {
+                let mut plan = Plan::new();
+                for item in &q.sessions {
+                    ensure!(
+                        plan.insert(item.session.to_string(), item.version)
+                            .is_none(),
+                        "not accepted: a session is named twice"
+                    );
+                }
+                let drafts = q.drafts.as_deref().unwrap_or_default();
+                ensure!(
+                    !plan.is_empty() || !drafts.is_empty(),
+                    "not accepted: nothing is named"
+                );
+                match self.erase_all(Some((&who, &q.operation)), &plan, drafts)? {
+                    Ok(done) => self.told(done),
+                    Err(kept) => Ok(TrashState {
+                        done: Some(false),
+                        ..self.trash_state(vec![], kept)?
+                    }),
+                }
+            }
+            TrashAsk::Erased(q) => {
+                ensure!(!self.db.needs_review(), "review required");
+                // A plan that is still on its way comes too late after this.
+                let done = self.db.write_with(|tx| {
+                    if let Some(row) = plan_row(tx, &who, &q.operation)? {
+                        return Ok(row.1);
+                    }
+                    record(tx, &who, &q.operation, None)?;
+                    Ok(None)
+                })?;
+                match done {
+                    Some(done) => self.told(done),
+                    None => Ok(TrashState {
+                        done: Some(false),
+                        ..self.trash_state(vec![], vec![])?
+                    }),
+                }
+            }
+            TrashAsk::Gone(q) => {
+                let gone = self.db.read_with(|tx| {
+                    let mut found = Vec::new();
+                    for s in &q.sessions {
+                        if deleted(tx, s)? {
+                            found.push(gone(tx, s)?);
+                        }
+                    }
+                    Ok(found)
+                })?;
+                self.trash_state(gone, vec![])
+            }
+            TrashAsk::KeepFor(q) => {
+                self.keep_for(q)?;
+                self.trash_state(vec![], vec![])
+            }
+        }
+    }
+
+    fn keep_for(&self, q: &KeepFor) -> Result<()> {
+        ensure!(
+            self.offers.empty_trash && !self.db.needs_review(),
+            "not accepted: the Trash is not emptied by time"
+        );
+        ensure!(
+            (1..=365).contains(&q.days),
+            "not accepted: choose 1 to 365 days"
+        );
+        self.db.write_with(|tx| {
+            let prior: Option<(String, u64)> = tx
+                .query_row(
+                    "SELECT operation,days FROM service_trash_policy WHERE id=1",
+                    [],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            if prior.is_some_and(|(operation, days)| operation == q.operation && days == q.days) {
+                return Ok(());
+            }
+            let now = retention(tx)?;
+            ensure!(
+                now.revision == q.revision,
+                "not accepted: changed on another device"
+            );
+            tx.execute(
+                "INSERT OR REPLACE INTO service_trash_policy VALUES(1,?,?,?)",
+                (now.revision + 1, q.days, &q.operation),
+            )?;
+            Ok(())
+        })
+    }
+
+    /// Counts the time since the last look and deletes what waited long enough.
+    /// `steady` never jumps, unlike the clock of the day. Where both disagree
+    /// nothing counts, and what is due must be due at two looks after that.
+    pub(crate) fn expire_trash(&self, steady: u64) -> Result<Vec<String>> {
+        if !self.offers.empty_trash || self.db.needs_review() {
+            return Ok(vec![]);
+        }
+        let day = (self.now)();
+        let before = {
+            let mut looks = self.observed.lock().expect("looks at the Trash");
+            let last = looks.last.replace((steady, day));
+            let due = std::mem::take(&mut looks.due);
+            last.map(|last| (last, due))
+        };
+        let Some(((steady_before, day_before), before)) = before else {
+            return Ok(vec![]);
+        };
+        let passed = steady.saturating_sub(steady_before);
+        let shown = day.checked_sub(day_before);
+        if shown.is_none_or(|shown| shown.abs_diff(passed) > DRIFT_MS) {
+            return Ok(vec![]);
+        }
+        let due = self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE service_trash_moves SET waited=waited+?",
+                [passed.min(STEP_MS)],
+            )?;
+            let wait = retention(tx)?.days * DAY_MS;
+            Ok(tx
+                .prepare("SELECT session,version FROM service_trash_moves WHERE waited>=? ORDER BY session")?
+                .query_map([wait], |r| Ok((r.get(0)?, r.get(1)?)))?
+                .collect::<rusqlite::Result<Plan>>()?)
+        })?;
+        self.observed.lock().expect("looks at the Trash").due = due.clone();
+        let mut both = due;
+        both.retain(|s, version| before.get(s) == Some(version));
+        // Whole families first, each with its own time over.
+        let mut plans = Vec::new();
+        for s in both.keys() {
+            let family = self.db.read_with(|tx| family(tx, s))?;
+            let plan: Option<Plan> = family
+                .into_iter()
+                .map(|s| both.get(&s).map(|version| (s, *version)))
+                .collect();
+            plans.extend(plan);
+        }
+        plans.sort_by_key(|plan| std::cmp::Reverse(plan.len()));
+        let mut done: BTreeSet<String> = BTreeSet::new();
+        for plan in plans {
+            if plan.keys().any(|s| done.contains(s)) {
+                continue;
+            }
+            match self.erase_all(None, &plan, &[]) {
+                Ok(Ok(outcome)) => done.extend(outcome.gone),
+                Ok(Err(_)) => {}
+                Err(error) if error.to_string().starts_with("not accepted: ") => {}
+                Err(error) => return Err(error),
+            }
+        }
+        Ok(done.into_iter().collect())
+    }
+
+    pub(crate) fn is_deleted(db: &Journal, session: &str) -> Result<bool> {
+        db.read_with(|tx| deleted(tx, session))
+    }
+
+    /// A restart can have come between a deletion and what follows it.
+    pub(crate) fn recall_deletions(&self) -> Result<()> {
+        let left = self.remains()?;
+        let mut fresh = self.erased.lock().expect("fresh deletions");
+        for item in left {
+            fresh.insert(item.session, (std::time::Instant::now(), false));
+        }
+        Ok(())
+    }
+
+    /// Deletions that are new here, or all of the last minutes.
+    pub(crate) fn fresh_deletions(&self, all: bool) -> Vec<String> {
+        let mut fresh = self.erased.lock().expect("fresh deletions");
+        fresh.retain(|_, (at, _)| at.elapsed() < LATE);
+        fresh
+            .iter_mut()
+            .filter_map(|(s, (_, seen))| {
+                let first = !std::mem::replace(seen, true);
+                (first || all).then(|| s.clone())
+            })
+            .collect()
+    }
+
+    /// A write that had begun before the deletion can end after it.
+    pub(crate) fn erase_late(&self, sessions: &[String]) -> Result<()> {
+        if sessions.is_empty() || self.db.needs_review() {
+            return Ok(());
+        }
+        self.db.erase_with(&[], |tx, tables| {
+            for s in sessions {
+                if deleted(tx, s)? {
+                    remove(tx, tables, s)?;
+                    if archive(tx, s)?.is_none() {
+                        trim(tx, s, 0)?;
+                    }
+                }
+            }
+            Ok(())
+        })
+    }
+
+    /// What Machines may still have. The caller asks each of them.
+    pub(crate) fn remains(&self) -> Result<Vec<Remains>> {
+        self.db.read_with(|tx| {
+            Ok(tx
+                .prepare(
+                    "SELECT session,machine,tree FROM service_deletions
+                     WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session",
+                )?
+                .query_map([], |r| {
+                    Ok(Remains {
+                        session: r.get(0)?,
+                        machine: r.get(1)?,
+                        tree: r.get(2)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+
+    pub(crate) fn cleaned(&self, session: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE service_deletions SET cleaned=1 WHERE session=?",
+                [session],
+            )?;
+            settle(tx)
+        })
+    }
+
+    /// Whether something keeps it there, the number of its move, and how long it
+    /// waited. The youngest session that would go with it counts.
+    pub(super) fn describe_trash(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        cursor: &Value,
+    ) -> Result<(Option<String>, Option<u64>, Option<u64>)> {
+        if !self.erases() {
+            return Ok((None, version(tx, s)?, None));
+        }
+        let mut kept = self
+            .obstacle(tx, s, cursor, &BTreeSet::new())?
+            .filter(|o| o.lasting)
+            .map(|o| o.reason);
+        let mut least = None;
+        for one in family(tx, s)? {
+            match waited(tx, &one)? {
+                Some(ms) => least = Some(least.map_or(ms, |l: u64| l.min(ms))),
+                None => {
+                    kept.get_or_insert_with(|| {
+                        "A session it started is still outside Trash.".to_owned()
+                    });
+                }
+            }
+        }
+        Ok((
+            kept,
+            version(tx, s)?,
+            least.filter(|_| self.offers.empty_trash),
+        ))
+    }
+}
+
+/// How long the service saw it in the Trash.
+fn waited(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
+    Ok(tx
+        .query_row(
+            "SELECT waited FROM service_trash_moves JOIN service_trash USING(session,since) WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+
+fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
+    kept.push(KeptItem {
+        session: s.parse().map_err(|_| anyhow::anyhow!("invalid session"))?,
+        reason: reason.chars().take(256).collect(),
+    });
+    Ok(())
+}
+
+const STAYS: &str = "not accepted: something in the plan stays in Trash";
+
+type PlanRow = (Option<Vec<u8>>, Option<Outcome>);
+/// A plan that ended, or that was asked for before it arrived.
+fn plan_row(tx: &Transaction<'_>, who: &Principal, operation: &str) -> Result<Option<PlanRow>> {
+    type Raw = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+    let row: Option<Raw> = tx
+        .query_row(
+            "SELECT owner,plan,done FROM service_trash_plans WHERE operation=?",
+            [operation],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .optional()?;
+    let Some((owner, plan, done)) = row else {
+        return Ok(None);
+    };
+    ensure!(
+        owner == serde_json::to_string(who)?,
+        "not accepted: person required"
+    );
+    let done = done
+        .map(|raw| {
+            let (gone, drafts) = serde_json::from_slice(&raw)?;
+            anyhow::Ok(Outcome { gone, drafts })
+        })
+        .transpose()?;
+    Ok(Some((plan, done)))
+}
+fn planned(
+    tx: &Transaction<'_>,
+    who: &Principal,
+    operation: &str,
+    plan: &[u8],
+) -> Result<Option<Outcome>> {
+    let Some((prior, done)) = plan_row(tx, who, operation)? else {
+        return Ok(None);
+    };
+    ensure!(
+        prior.as_deref() == Some(plan) && done.is_some(),
+        "not accepted: this plan came too late. Nothing was deleted"
+    );
+    Ok(done)
+}
+fn record(
+    tx: &Transaction<'_>,
+    who: &Principal,
+    operation: &str,
+    done: Option<(&[u8], &Outcome)>,
+) -> Result<()> {
+    let body = done
+        .map(|(_, done)| serde_json::to_vec(&(&done.gone, &done.drafts)))
+        .transpose()?;
+    tx.execute(
+        "INSERT INTO service_trash_plans VALUES(?,?,?,?)",
+        (
+            operation,
+            serde_json::to_string(who)?,
+            done.map(|(plan, _)| plan),
+            body,
+        ),
+    )?;
+    tx.execute(
+        "DELETE FROM service_trash_plans WHERE rowid<=(SELECT max(rowid) FROM service_trash_plans)-?",
+        [RECEIPTS],
+    )?;
+    Ok(())
+}
+
+impl Joined {
+    /// A frame of a deleted session is not kept as a loose end.
+    pub(crate) fn forgotten(tx: &Transaction<'_>, raw: &str) -> Result<bool> {
+        let Ok(value) = serde_json::from_str::<Value>(raw) else {
+            return Ok(false);
+        };
+        for path in ["/frame/session_id", "/frame/worker/session_id"] {
+            if let Some(session) = value.pointer(path).and_then(Value::as_str)
+                && deleted(tx, session)?
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Shelf {
+        _dir: tempfile::TempDir,
+        path: std::path::PathBuf,
+        joined: Joined,
+        now: Arc<std::sync::atomic::AtomicU64>,
+        steady: std::sync::atomic::AtomicU64,
+    }
+    impl Shelf {
+        fn new() -> Result<Self> {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("ledger");
+            let db = Journal::create(&path, &dir.path().join("witness"))?;
+            Joined::install_events(&db)?;
+            db.write_with(|tx| {
+                tx.execute_batch(include_str!("../host/login/schema.sql"))?;
+                crate::host::install_reader_schema(tx)?;
+                Ok(tx.execute_batch(session_push::SCHEMA)?)
+            })?;
+            let now = Arc::new(std::sync::atomic::AtomicU64::new(DAY_MS));
+            let clock = now.clone();
+            let joined = Joined::new(db, Arc::new(Catalog::default()), "scope".into())
+                .with_clock(move || clock.load(std::sync::atomic::Ordering::Relaxed))
+                .with_offers(manage::Offers {
+                    trash: true,
+                    delete_permanently: true,
+                    empty_trash: true,
+                    ..Default::default()
+                });
+            Ok(Self {
+                _dir: dir,
+                path,
+                joined,
+                now,
+                steady: Default::default(),
+            })
+        }
+        /// A quiet session with this queue, in Trash since the first moment.
+        fn add(&self, s: &str, queue: &Value, effects: &Value) -> Result<()> {
+            let reg = Registration {
+                scope: None,
+                owner: Principal::Person("owner".into()),
+                provider: "fixture".into(),
+                digest: "digest".into(),
+                creation: "first".into(),
+                idle_restart: false,
+            };
+            let mut db = self.joined.db.clone();
+            let input = serde_json::from_value(json!({"tag":"message","payload":s}))?;
+            db.accept(&key(s), "one", &input)?;
+            let state = json!({"cursor":{"phase":"idle","queue":queue,"current":null}});
+            db.commit(serde_json::from_value(json!({
+                "actor":key(s),"input_id":"one","source_pos":1,"expected_rev":0,
+                "proposal":{"state":state.to_string(),"log":[],"messages":[],"timers":[],"effects":effects}
+            }))?)?;
+            db.write_with(|tx| {
+                tx.execute(
+                    "INSERT INTO service_sessions VALUES(?,?)",
+                    (s, serde_json::to_vec(&reg)?),
+                )?;
+                tx.execute("INSERT INTO service_trash VALUES(?,1)", [s])?;
+                moved(tx, s, 1, s)
+            })
+        }
+        fn run(&self, sql: &str) -> Result<()> {
+            self.joined.db.write_with(|tx| Ok(tx.execute_batch(sql)?))
+        }
+        fn call(&self, caller: &str, child: &str, notice: &str) -> Result<()> {
+            self.run(&format!(
+                "INSERT INTO agent_calls VALUES('{caller}-{child}','{caller}','{child}','d',NULL,NULL,'task',
+                 'scope','{child}','{caller}','t',1,'finished',2,'done','{notice}')"
+            ))
+        }
+        fn plan(&self, sessions: &[&str]) -> Result<Vec<Value>> {
+            sessions
+                .iter()
+                .map(|s| {
+                    let version = self.joined.db.read_with(|tx| version(tx, s))?;
+                    Ok(json!({"session":s,"version":version.unwrap_or(0)}))
+                })
+                .collect()
+        }
+        fn ask(&self, ask: &Value) -> Result<TrashState> {
+            let who = Caller::Person {
+                subject: "owner".into(),
+            };
+            self.joined
+                .trash_change(&who, &serde_json::from_value(ask.clone())?)
+        }
+        fn erase_as(&self, operation: &str, plan: &[Value]) -> Result<TrashState> {
+            self.ask(&json!({"tag":"erase","operation":operation,"sessions":plan}))
+        }
+        fn erase(&self, sessions: &[&str]) -> Result<Vec<String>> {
+            let state =
+                self.erase_as(&format!("e-{}", sessions.join("-")), &self.plan(sessions)?)?;
+            ensure!(state.kept.is_empty(), "{:?}", state.kept[0].reason);
+            Ok(state.gone.iter().map(|g| g.session.to_string()).collect())
+        }
+        fn refusal(&self, s: &str) -> Result<String> {
+            Ok(self.erase(&[s]).err().context("was deleted")?.to_string())
+        }
+        /// Back and to the Trash again, at the same moment as before.
+        fn replace(&self, s: &str) -> Result<()> {
+            self.joined.db.write_with(|tx| {
+                back(tx, s)?;
+                moved(tx, s, 1, "again")
+            })
+        }
+        fn waited(&self, s: &str, days: u64) -> Result<()> {
+            self.run(&format!(
+                "UPDATE service_trash_moves SET waited={} WHERE session='{s}'",
+                days * DAY_MS
+            ))
+        }
+        /// One look after both clocks went on by a minute.
+        fn look(&self) -> Result<Vec<String>> {
+            self.jump(60_000, 60_000)
+        }
+        fn jump(&self, day: i64, steady: u64) -> Result<Vec<String>> {
+            use std::sync::atomic::Ordering::Relaxed;
+            self.now
+                .store(self.now.load(Relaxed).saturating_add_signed(day), Relaxed);
+            self.joined
+                .expire_trash(self.steady.fetch_add(steady, Relaxed) + steady)
+        }
+        fn count(&self, table: &str) -> Result<u64> {
+            self.joined.db.read_with(|tx| {
+                Ok(tx.query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get(0))?)
+            })
+        }
+        fn left(&self) -> Result<Vec<String>> {
+            self.joined.db.read_with(|tx| {
+                Ok(tx
+                    .prepare("SELECT session FROM service_sessions ORDER BY session")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<rusqlite::Result<_>>()?)
+            })
+        }
+    }
+
+    #[test]
+    fn only_the_named_sessions_go_and_only_as_they_were_shown() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["child", "other", "root"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("root", "child", "dropped")?;
+        // A finished child that the plan does not name.
+        assert!(shelf.refusal("root")?.contains("was not named"));
+        // One that moved again since, here even at the same millisecond.
+        let shown = shelf.plan(&["child", "other", "root"])?;
+        shelf.replace("child")?;
+        let state = shelf.erase_as("stale", &shown)?;
+        assert_eq!((state.done, state.gone.len()), (Some(false), 0));
+        assert_eq!(state.kept.len(), 1);
+        assert!(state.kept[0].reason.contains("as it was shown"));
+        // One that a person took back.
+        let shown = shelf.plan(&["child", "other", "root"])?;
+        shelf.run("DELETE FROM service_trash WHERE session='other'")?;
+        assert_eq!(shelf.erase_as("back", &shown)?.gone.len(), 0);
+        assert_eq!(shelf.left()?, ["child", "other", "root"]);
+        assert_eq!(shelf.erase(&["root", "child"])?, ["child", "root"]);
+        assert_eq!(shelf.left()?, ["other"]);
+        Ok(())
+    }
+
+    #[test]
+    fn one_question_deletes_once_and_its_answer_stays() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "b"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        let plan = shelf.plan(&["a"])?;
+        let ask = |operation: &str| shelf.ask(&json!({"tag":"erased","operation":operation}));
+        // It was asked for before it arrived, so it never counts.
+        assert_eq!(ask("late")?.done, Some(false));
+        assert!(shelf.erase_as("late", &plan).is_err());
+        assert_eq!(shelf.left()?.len(), 2);
+        assert_eq!(shelf.erase_as("one", &plan)?.done, Some(true));
+        for state in [ask("one")?, shelf.erase_as("one", &plan)?] {
+            assert_eq!(state.done, Some(true));
+            assert_eq!(state.gone[0].session.to_string(), "a");
+        }
+        assert!(shelf.erase_as("one", &shelf.plan(&["b"])?).is_err());
+        assert!(
+            shelf.erase_as("two", &plan)?.kept[0]
+                .reason
+                .contains("already deleted")
+        );
+        let other = Caller::Person {
+            subject: "other".into(),
+        };
+        let ask = serde_json::from_value(json!({"tag":"erased","operation":"one"}))?;
+        assert!(shelf.joined.trash_change(&other, &ask).is_err());
+        assert_eq!(shelf.left()?, ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn drafts_go_with_the_sessions_or_stay() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        let doc = json!({"id":"d","kind":"document","title":"t","parent_id":null,"body":"b","revision":3,
+            "body_revision":1,"metadata_revision":1,"updated_at_ms":5,"deleted":true,"trashed_at_ms":5});
+        shelf.run(&format!("INSERT INTO library_documents VALUES('owner','d',CAST('{doc}' AS BLOB),CAST('{doc}' AS BLOB))"))?;
+        let erase = |operation: &str, revision: u64, plan: Vec<Value>| {
+            shelf.ask(&json!({"tag":"erase","operation":operation,"sessions":plan,
+                "drafts":[{"id":"d","revision":revision,"trashed_ms":5}]}))
+        };
+        let plan = shelf.plan(&["a"])?;
+        shelf.replace("a")?;
+        assert_eq!(erase("stale", 3, plan)?.done, Some(false));
+        assert_eq!(shelf.count("library_documents")?, 1);
+        assert!(erase("draft", 2, shelf.plan(&["a"])?).is_err());
+        assert_eq!(
+            (shelf.count("library_documents")?, shelf.left()?.len()),
+            (1, 1)
+        );
+        let state = erase("both", 3, shelf.plan(&["a"])?)?;
+        assert_eq!(state.drafts.context("drafts")?[0].revision, 4);
+        assert_eq!(
+            (shelf.count("library_documents")?, shelf.left()?.len()),
+            (0, 0)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn folder_members_survive_a_direct_plan_and_expiry() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["filed", "loose"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+            shelf.waited(s, 31)?;
+        }
+        shelf.run("INSERT INTO service_folder_trash_items VALUES('filed','batch','f',0,0)")?;
+        assert!(shelf.refusal("filed")?.contains("Restore the folder"));
+        let mut expired = Vec::new();
+        for _ in 0..4 {
+            expired.extend(shelf.look()?);
+        }
+        assert_eq!(expired, ["loose"]);
+        assert_eq!(shelf.left()?, ["filed"]);
+        assert_eq!(shelf.count("service_folder_trash_items")?, 1);
+        Ok(())
+    }
+
+    #[test]
+    fn parent_trash_is_atomic_and_restores_only_its_own_moves() -> Result<()> {
+        let mut shelf = Shelf::new()?;
+        for s in ["parent", "child", "deep", "separate"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        for (parent, child) in [
+            ("parent", "child"),
+            ("child", "deep"),
+            ("parent", "separate"),
+        ] {
+            shelf.call(parent, child, "dropped")?;
+        }
+        let who = Principal::Person("owner".into());
+        let restore = |joined: &Joined, s: &str, op: &str| {
+            let q = serde_json::from_value(json!({"tag":"restore","session":s,"operation":op}))?;
+            joined.restore(&who, &q)
+        };
+        for s in ["parent", "child", "deep"] {
+            restore(&shelf.joined, s, "initial")?;
+        }
+        let q: Trash = serde_json::from_value(
+            json!({"tag":"trash","session":"parent","operation":"away","children":true}),
+        )?;
+        assert!(shelf.joined.trash(&who, &q).is_err());
+        shelf.joined.offers.trash_children = true;
+        shelf.run("UPDATE agent_calls SET state='needs_person' WHERE child='deep'")?;
+        assert!(shelf.joined.trash(&who, &q).is_err());
+        assert_eq!(shelf.count("service_trash")?, 1);
+        shelf.run("UPDATE agent_calls SET state='finished' WHERE child='deep'")?;
+        shelf.joined.trash(&who, &q)?;
+        shelf.joined.trash(&who, &q)?;
+        assert_eq!(shelf.count("service_trash")?, 4);
+        shelf.joined.db.read_with(|tx| {
+            let parent = version(tx, "parent")?.context("missing parent")?;
+            for s in ["child", "deep"] {
+                assert_eq!(trash_family::root(tx, s)?, Some(parent));
+            }
+            assert_eq!(trash_family::root(tx, "separate")?, None);
+            Ok(())
+        })?;
+        restore(&shelf.joined, "deep", "alone")?;
+        shelf.joined.trash(
+            &who,
+            &serde_json::from_value(json!({"tag":"trash","session":"deep","operation":"later"}))?,
+        )?;
+        restore(&shelf.joined, "parent", "undo")?;
+        shelf.joined.trash(&who, &q)?;
+        shelf.joined.db.read_with(|tx| {
+            for s in ["parent", "child"] {
+                assert!(version(tx, s)?.is_none());
+            }
+            for s in ["deep", "separate"] {
+                assert!(version(tx, s)?.is_some());
+            }
+            let cursor = json!({"phase":"idle","queue":[]});
+            assert_eq!(
+                shelf.joined.describe_trash(tx, "separate", &cursor)?.0,
+                None
+            );
+            Ok(())
+        })?;
+        Ok(())
+    }
+
+    #[test]
+    fn a_held_parent_names_what_stops_it() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["parent", "child"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("parent", "child", "dropped")?;
+        shelf.run("DELETE FROM service_trash WHERE session='child'")?;
+        shelf.joined.db.read_with(|tx| {
+            let reason = |queue: Value| {
+                shelf
+                    .joined
+                    .describe_trash(tx, "parent", &json!({"phase":"idle","queue":queue}))?
+                    .0
+                    .context("missing reason")
+            };
+            assert!(reason(json!([]))?.contains("outside Trash"));
+            assert!(reason(json!(["waiting"]))?.contains("prompts"));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn an_undo_never_takes_back_a_newer_move() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        let who = Principal::Person("owner".into());
+        let restore = |operation: &str, version: Option<u64>| {
+            let q = json!({"tag":"restore","operation":operation,"session":"a"});
+            let mut q: Restore = serde_json::from_value(q)?;
+            q.version = version;
+            shelf.joined.restore(&who, &q)
+        };
+        let trash = |operation: &str| {
+            let q = json!({"tag":"trash","operation":operation,"session":"a"});
+            match shelf.joined.trash(&who, &serde_json::from_value(q)?)? {
+                Response::Stored(stored) => Ok(stored.trash_version),
+                _ => bail!("not stored"),
+            }
+        };
+        restore("first", None)?;
+        let mine = trash("mine")?;
+        assert_eq!(mine, trash("mine")?, "the same receipt");
+        restore("elsewhere", mine)?;
+        let theirs = trash("theirs")?;
+        assert!(theirs > mine);
+        assert_eq!(trash("mine")?, None, "that move is over");
+        assert!(restore("undo", mine).is_err());
+        let there = || shelf.joined.db.read_with(|tx| version(tx, "a"));
+        assert_eq!(there()?, theirs);
+        restore("right", theirs)?;
+        assert_eq!(there()?, None);
+        Ok(())
+    }
+
+    #[test]
+    fn each_session_waits_for_its_own_time() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["alone", "child", "parent", "root", "used", "waits"] {
+            let queue = if s == "waits" {
+                json!([{"id":"x"}])
+            } else {
+                json!([])
+            };
+            shelf.add(s, &queue, &json!([]))?;
+        }
+        shelf.call("parent", "child", "dropped")?;
+        shelf.call("root", "used", "dropped")?;
+        shelf.run("DELETE FROM service_trash WHERE session='used'")?;
+        for s in ["alone", "parent", "root", "waits"] {
+            shelf.waited(s, 30)?;
+        }
+        // The first look only starts the count, the second one finds it due.
+        assert!(shelf.look()?.is_empty());
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.look()?, ["alone"]);
+        shelf.waited("child", 30)?;
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.look()?, ["child", "parent"]);
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.left()?, ["root", "used", "waits"]);
+        Ok(())
+    }
+
+    #[test]
+    fn a_wrong_clock_makes_nothing_due() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        let day = i64::try_from(DAY_MS)?;
+        shelf.look()?;
+        for (wall, steady) in [
+            (5000 * day, 60_000),
+            (60_000, 60_000),
+            (-4000 * day, 60_000),
+            (60_000, 60_000),
+            // The service was held up. Only a bounded part counts.
+            (100 * day, 100 * DAY_MS),
+            (60_000, 60_000),
+            (60_000, 60_000),
+        ] {
+            assert!(shelf.jump(wall, steady)?.is_empty());
+        }
+        let ms = || shelf.joined.db.read_with(|tx| waited(tx, "a"));
+        assert_eq!(ms()?, Some(4 * 60_000 + STEP_MS));
+        // Due, but a jump asks for two more looks.
+        shelf.waited("a", 30)?;
+        assert!(shelf.look()?.is_empty());
+        assert!(shelf.jump(day, 60_000)?.is_empty());
+        assert!(shelf.look()?.is_empty());
+        // A longer time chosen meanwhile counts, also for what was due.
+        let shown = Plan::from([("a".to_owned(), 1)]);
+        shelf.ask(&json!({"tag":"keep_for","operation":"k","revision":0,"days":31}))?;
+        assert!(shelf.joined.erase_all(None, &shown, &[])?.is_err());
+        assert!(shelf.look()?.is_empty());
+        shelf.waited("a", 31)?;
+        assert!(shelf.look()?.is_empty());
+        assert_eq!(shelf.look()?, ["a"]);
+        Ok(())
+    }
+
+    /// Whoever adds a table says here what it has to do with a session.
+    #[test]
+    fn every_table_of_the_service_is_known() -> Result<()> {
+        const NAMES: [&str; 7] = [
+            "session",
+            "source",
+            "child",
+            "caller",
+            "parent",
+            "destination",
+            "attempt",
+        ];
+        // The journal empties its own rows, see `erase_with`.
+        const JOURNAL: [&str; 9] = [
+            "home",
+            "log",
+            "effects",
+            "interruptions",
+            "deliveries",
+            "attempts",
+            "snapshots",
+            "reviews",
+            "backup_history",
+        ];
+        // They mean something else in these tables.
+        const OTHER: [(&str, &str); 9] = [
+            ("service_reloads", "caller"),
+            ("service_again", "caller"),
+            ("service_provider_updates", "caller"),
+            ("service_provider_updates", "source"),
+            ("service_forks", "source"),
+            ("service_folders", "parent"),
+            ("service_direct_turns", "attempt"),
+            ("service_deletions", "source"),
+            ("service_agent_budget", "attempt"),
+        ];
+        let (_dir, db) = super::super::return_check::reference()?;
+        let names = db
+            .prepare(
+                "SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite%'",
+            )?
+            .query_map([], |r| r.get(0))?
+            .collect::<rusqlite::Result<Vec<String>>>()?;
+        assert!(names.len() > 120);
+        let mut open = Vec::new();
+        for name in &names {
+            if JOURNAL.contains(&name.as_str()) {
+                continue;
+            }
+            let rule = TABLES.iter().find(|(known, _)| known == name);
+            let Some((_, rule)) = rule else {
+                open.push(format!("say what {name} holds of a session"));
+                continue;
+            };
+            let columns = db
+                .prepare("SELECT name FROM pragma_table_info(?)")?
+                .query_map([name], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?;
+            for column in columns.iter().filter(|c| NAMES.contains(&c.as_str())) {
+                let covered = match rule {
+                    Own(own) => {
+                        own.contains(&column.as_str())
+                            || (column == "attempt" && own.contains(&"session"))
+                    }
+                    Where(sql) => sql.contains(column.as_str()),
+                    Apart => true,
+                    Not => false,
+                };
+                if !covered && !OTHER.contains(&(name.as_str(), column.as_str())) {
+                    open.push(format!("{column} of {name}"));
+                }
+            }
+            // Each condition fits the table as it is installed.
+            let sql = match rule {
+                Own(own) => own
+                    .iter()
+                    .map(|c| format!("{c}=?1"))
+                    .collect::<Vec<_>>()
+                    .join(" OR "),
+                Where(sql) => (*sql).to_owned(),
+                Apart | Not => continue,
+            };
+            db.prepare(&format!("DELETE FROM {name} WHERE {sql}"))?;
+        }
+        assert!(open.is_empty(), "{open:?}");
+        let double = TABLES.iter().map(|(name, _)| name).collect::<BTreeSet<_>>();
+        assert_eq!(double.len(), TABLES.len());
+        Ok(())
+    }
+
+    #[test]
+    fn a_table_that_nobody_described_refuses() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        shelf.run("CREATE TABLE service_future(session TEXT PRIMARY KEY) STRICT")?;
+        assert!(shelf.refusal("a")?.contains("cannot delete yet"));
+        assert_eq!(shelf.left()?, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_upload_stays_while_any_text_names_it() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "b"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        let id = |c: &str| c.repeat(64);
+        // `a` has 1 to 4 attached and only writes down 5 and 6.
+        let parts: Vec<Value> = ["1", "2", "3", "4"]
+            .iter()
+            .map(|c| json!({"type":"file","name":"n","digest":id(c)}))
+            .collect();
+        let more = json!({"text":format!("see {}", id("5")),"content":parts});
+        shelf.run(
+            &format!(
+                "INSERT INTO service_prompt_more VALUES('a','p',CAST('{more}' AS BLOB));
+             INSERT INTO service_drafts VALUES('a','d',1,CAST('{}' AS BLOB));
+             INSERT INTO service_drafts VALUES('b','d',1,CAST('{}' AS BLOB));
+             INSERT INTO library_documents VALUES('owner','l','','{}');",
+                json!({"text":id("6")}),
+                json!({"text":format!("the file{}", id("2"))}),
+                "",
+            )
+            .replace(
+                "'','')",
+                &format!("CAST('' AS BLOB),CAST('{}' AS BLOB))", id("3")),
+            ),
+        )?;
+        for c in ["1", "2", "3", "4", "5", "6"] {
+            shelf.run(&format!(
+                "INSERT INTO service_uploads VALUES('{}','text/plain',x'00')",
+                id(c)
+            ))?;
+        }
+        // A short prompt is only in the inbox of its session.
+        let db = shelf.joined.db.clone();
+        let input = serde_json::from_value(
+            json!({"tag":"message","payload":format!("look at {}", id("4"))}),
+        )?;
+        db.accept(&key("b"), "two", &input)?;
+        shelf.erase(&["a"])?;
+        let left = shelf.joined.db.read_with(|tx| {
+            Ok(tx
+                .prepare("SELECT substr(digest,1,1) FROM service_uploads ORDER BY digest")?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })?;
+        assert_eq!(left, ["2", "3", "4", "5", "6"]);
+        Ok(())
+    }
+
+    #[test]
+    fn records_that_name_it_through_another_one_go_too() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["a", "b", "c"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("a", "b", "dropped")?;
+        shelf.call("c", "b", "dropped")?;
+        shelf.run(
+            "INSERT INTO hidden_calls VALUES('a-b'),('c-b');
+             INSERT INTO service_continuations VALUES('b','c'),('x','a');
+             INSERT INTO service_handoffs VALUES('c',1,x'',NULL),('a',1,x'',NULL),('x',1,x'',NULL);
+             INSERT INTO service_links VALUES('c','b',1,NULL),('b','c',1,NULL),('c','x',1,NULL);
+             INSERT INTO child_positions VALUES('c','b',1,1),('b','x',1,1),('c','x',1,1);
+             INSERT INTO selection_reviews VALUES('a-b','a','t','c',x''),('c-b','c','t','c',x'');
+             INSERT INTO reader_cache VALUES('owner','k','r','of b'),('owner','sent','r',NULL),('other','k','r','x');",
+        )?;
+        assert!(shelf.refusal("a")?.contains("was not named"));
+        shelf.erase(&["b"])?;
+        let left = shelf.joined.db.read_with(|tx| {
+            Ok(tx
+                .prepare(
+                    "SELECT 'call '||call FROM agent_calls UNION ALL SELECT 'hidden '||call FROM hidden_calls
+                     UNION ALL SELECT session||' '||source FROM service_continuations
+                     UNION ALL SELECT 'handoff '||session FROM service_handoffs
+                     UNION ALL SELECT session||' '||source FROM service_links
+                     UNION ALL SELECT session||' '||child FROM child_positions
+                     UNION ALL SELECT 'review '||call FROM selection_reviews
+                     UNION ALL SELECT owner||' '||key FROM reader_cache",
+                )?
+                .query_map([], |r| r.get(0))?
+                .collect::<rusqlite::Result<Vec<String>>>()?)
+        })?;
+        assert_eq!(
+            left,
+            [
+                "x a",
+                "handoff a",
+                "handoff x",
+                "c x",
+                "c x",
+                "other k",
+                "owner sent"
+            ]
+        );
+        assert_eq!(shelf.left()?, ["a", "c"]);
+        Ok(())
+    }
+
+    #[test]
+    fn whoever_still_needs_a_result_keeps_it() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["asks", "answers"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("asks", "answers", "owed")?;
+        assert!(shelf.refusal("answers")?.contains("has not read it yet"));
+        shelf.run("DELETE FROM service_trash WHERE session='answers'")?;
+        assert!(shelf.refusal("asks")?.contains("not in Trash"));
+        assert_eq!(shelf.left()?.len(), 2);
+        shelf.run("INSERT INTO service_trash VALUES('answers',1)")?;
+        assert_eq!(shelf.erase(&["asks", "answers"])?, ["answers", "asks"]);
+        assert!(shelf.left()?.is_empty());
+        // The older release can read what is left.
+        let db = rusqlite::Connection::open(shelf.path.join("ledger.sqlite"))?;
+        super::super::return_check::contents(&db)
+    }
+
+    #[test]
+    fn an_unknown_result_keeps_the_session_until_a_person_saw_it() -> Result<()> {
+        let shelf = Shelf::new()?;
+        let write =
+            json!([{"effect_id":"e","kind":"write_prompt","class":"never_repeat","payload":"p"}]);
+        shelf.add("a", &json!([]), &write)?;
+        let db = shelf.joined.db.clone();
+        let target = serde_json::from_value(json!({"attempt_id":"e","session":"a","epoch":1}))?;
+        let attempt = db.claim("scope", &key("a"), Some("one"), &target)?.0;
+        assert!(shelf.refusal("a")?.contains("unknown"));
+        db.settle(
+            "scope",
+            &attempt,
+            &serde_json::from_value(json!({"tag":"unknown"}))?,
+        )?;
+        assert!(shelf.refusal("a")?.contains("unknown"));
+        shelf.waited("a", 365)?;
+        for _ in 0..4 {
+            assert!(shelf.look()?.is_empty());
+        }
+        assert_eq!(shelf.left()?, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn an_unclear_call_waits_for_a_person() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["asks", "answers"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        shelf.call("asks", "answers", "dropped")?;
+        shelf.run("UPDATE agent_calls SET state='unclear'")?;
+        let error = shelf.erase(&["asks", "answers"]).unwrap_err().to_string();
+        assert!(error.contains("outcome of a call is unknown"), "{error}");
+        assert_eq!(shelf.left()?.len(), 2);
+        Ok(())
+    }
+}

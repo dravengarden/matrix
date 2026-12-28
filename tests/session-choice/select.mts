@@ -53,7 +53,7 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate", "mute", "folders", "fork"];
+const wide = ["info", "hibernate", "mute", "folders", "fork", "undo", "delete_permanently", "empty_trash"];
 const area = ["activity", "side_questions", "conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
@@ -64,6 +64,23 @@ let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
+/** Which move to the Trash it was. No number comes twice. */
+const moves = new Map<string, number>();
+const move = (id: string, at = Date.now()): number => {
+  moveCount += 1;
+  moves.set(id, moveCount);
+  trashed.set(id, at);
+  return moveCount;
+};
+let moveCount = 0;
+/** Plans that ended, by their operation. */
+const plans = new Map<string, Json>();
+/** Deleted for good, and the sessions that something keeps in Trash. */
+const erased = new Set<string>();
+const kept = new Map<string, string>();
+let retention = { revision: 0, days: 30 };
+/** The answer to the next deletion is lost after it was done. */
+let loseErase = false;
 const asleep = new Set<string>();
 const muted = new Set<string>();
 let pushChoices: Json = {};
@@ -139,7 +156,9 @@ function summary(id: string): Json {
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
-    ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
+    ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id) } : {}),
+    ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
+    ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_reason: kept.get(id) } : {}),
     approvals: 0,
     questions: 0,
     queued: 0,
@@ -291,10 +310,12 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "trash":
       if (id === running)
         return [409, { tag: "error", field: "operation", rule: "not accepted: a turn is running, stop it first", value: "" }];
-      trashed.set(id, Date.now());
+      move(id);
       changed();
-      return [200, { tag: "stored", session: id, operation }];
+      return [200, { tag: "stored", session: id, operation, trash_version: moves.get(id) }];
     case "restore":
+      if (trashed.has(id) && asked["version"] !== moves.get(id))
+        return [409, { tag: "error", field: "operation", rule: "not accepted: it was moved to Trash again since then, restore it from there", value: "" }];
       trashed.delete(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
@@ -541,6 +562,55 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({message:"m-2"});
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
+  if (path === "/v1/trash") {
+    commands.push(asked);
+    if (!offers.has("delete_permanently") && !offers.has("empty_trash")) return json({}, 404);
+    const gone: string[] = [];
+    const stays: Json[] = [];
+    if (asked["tag"] === "keep_for") {
+      if (asked["revision"] !== retention.revision) return json({ reason: "changed on another device" }, 409);
+      retention = { revision: retention.revision + 1, days: Number(asked["days"]) };
+    }
+    const { tag, operation } = asked;
+    if (tag === "gone")
+      for (const id of Array.isArray(asked["sessions"]) ? asked["sessions"] : []) if (erased.has(String(id))) gone.push(String(id));
+    let done: boolean | undefined;
+    if (tag === "erased") done = plans.has(String(operation));
+    if (tag === "erase") {
+      assert(!plans.has(String(operation)), "a plan is sent once");
+      const items = Array.isArray(asked["sessions"]) ? asked["sessions"].filter(record) : [];
+      for (const item of items) {
+        const id = String(item["session"]);
+        assert.equal(item["version"], moves.get(id), "the move that the page showed");
+        const reason = kept.get(id);
+        if (reason !== undefined) stays.push({ session: id, reason });
+      }
+      done = stays.length === 0;
+      if (done) {
+        plans.set(String(operation), { sessions: items.map((item) => item["session"]) });
+        for (const item of items) {
+          const id = String(item["session"]);
+          erased.add(id);
+          sessions.delete(id);
+          trashed.delete(id);
+          for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+        }
+      }
+      if (loseErase) {
+        loseErase = false;
+        reply.destroy();
+        return;
+      }
+    }
+    const plan = plans.get(String(operation))?.["sessions"];
+    if (done === true && Array.isArray(plan)) gone.push(...plan.map(String));
+    return json({
+      ...(done === undefined ? {} : { done }),
+      gone: gone.map((session) => ({ session, archived: false })),
+      kept: stays,
+      ...(offers.has("empty_trash") ? { retention } : {}),
+    });
+  }
   if (path === "/v1/folders") {
     if (body === "") return json(arranged.read());
     const { operation, change } = asked;
@@ -2444,6 +2514,164 @@ const cases: Readonly<
     await row.waitFor({ state: "detached" });
     assert.deepEqual([...trashed.keys()], ["n-third"]);
   },
+  // Only from Trash, only after a second question, and what cannot go is named.
+  // Only for the unchanged page of the old server. What nothing holds goes, the rest is counted and stays. The time is one choice.
+  async empties(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
+    const asks = (tag: string) => commands.filter((row) => row["tag"] === tag);
+    const now = Date.now();
+    for (const id of ["n-second", "n-third"]) move(id, now - 86_400_000);
+    kept.set("n-third", "an outcome is unknown, review it first");
+    for (const id of trashed.keys())
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    const row = (id: string) => page.locator(`[data-desktop-item="trash:session:${id}"]`).filter({ visible: true });
+    await row("n-second").getByText(/^(29|28)d$/).waitFor();
+    assert.equal(await row("n-third").getByText(/^\d+d$/).count(), 0, "a kept one has no last day");
+    const actions = page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true });
+    await actions.click();
+    await page.getByRole("combobox", { name: "Keep deleted items for" }).click();
+    await page.getByRole("option", { name: /^7 days/ }).click();
+    await until("waiting time", () => retention.days === 7);
+    commands = [];
+    const empty = page.getByRole("button", { name: /^Empty Trash/ });
+    await empty.click();
+    await page.getByText(/^1 sessions, 0 drafts, .*1 kept sessions/).waitFor();
+    assert.equal(asks("erase").length, 0, "a second question comes first");
+    await page.getByRole("button", { name: /^Delete permanently/ }).click();
+    await row("n-second").waitFor({ state: "detached" });
+    await row("n-third").waitFor();
+    assert.deepEqual(asks("erase").map((it) => it["sessions"]), [[{ session: "n-second", version: moves.get("n-second") }]]);
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    assert.deepEqual([...erased], ["n-second"]);
+    assert.equal(asks("erase").length, 1);
+  },
+  async purge(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "delete_permanently"]);
+    const other = await context.newPage();
+    await other.goto(url);
+    await other.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    const shelf = async (at: Page) => {
+      if (phone) await at.getByRole("button", { name: /^Open sessions$/ }).click();
+      await openTrash(at, phone);
+    };
+    const sent = () => commands.filter((row) => row["tag"] === "erase").length;
+    for (const id of ["n-second", "n-third"]) move(id, Date.now() - 1000);
+    for (const id of trashed.keys())
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    kept.set("n-third", "its worker is still ending, try again");
+    await shelf(page);
+    await shelf(other);
+    const row = (at: Page, id: string) => at.locator(`[data-desktop-item="trash:session:${id}"]`).filter({ visible: true });
+    const remove = page.getByRole("button", { name: /^Delete permanently/ });
+    await row(other, "n-second").waitFor();
+    commands = [];
+    await row(page, "n-second").click();
+    assert.equal(await remove.getAttribute("aria-disabled"), null);
+    await remove.click();
+    await page.getByText(/^Delete “?"?Title n-second”?"? permanently\?$/).waitFor();
+    assert.equal(sent(), 0, "a second question comes first");
+    loseErase = true;
+    await remove.click();
+    await row(page, "n-second").waitFor({ state: "detached" });
+    // The other device hears of it, and a reload brings nothing back.
+    await row(other, "n-second").waitFor({ state: "detached" });
+    await until("the receipt is asked for", () => commands.some((row) => row["tag"] === "erased"));
+    assert.equal(sent(), 1, "nothing is deleted twice");
+    await other.close();
+    await row(page, "n-third").click();
+    await remove.click();
+    await remove.click();
+    await page.getByText('Nothing was deleted. "Title n-third": its worker is still ending, try again.').first().waitFor();
+    await row(page, "n-third").waitFor();
+    // What waits for a person cannot even be asked for.
+    kept.set("n-third", "an outcome is unknown, review it first");
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    await shelf(page);
+    await row(page, "n-third").waitFor();
+    assert.equal(await row(page, "n-second").count(), 0);
+    await row(page, "n-third").click();
+    await page.getByRole("button", { name: /^Restore/ }).filter({ visible: true }).first().waitFor();
+    assert.equal(await remove.count(), 0);
+    assert.equal(sent(), 2);
+  },
+  // Another device restored it and moved it again. The old Undo leaves that move alone.
+  async undoStale(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo", "delete_permanently", "empty_trash"]);
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await rowOf(page, "n-second").waitFor({ state: "detached" });
+    await until("trash", () => trashed.has("n-second"));
+    // The page has read it again before the other device comes.
+    await pause(1000);
+    const first = moves.get("n-second");
+    if (phone) {
+      await openTrash(page, phone);
+      await rowOf(page, "trash:session:n-second").waitFor();
+    }
+    trashed.delete("n-second");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+    // The list holds newly arrived rows while someone is reading it. End
+    // that interaction, without a navigation or a reload.
+    if (phone) {
+      await rowOf(page, "trash:session:n-second").waitFor({ state: "detached" });
+      await page.mouse.move(388, 300);
+      await page.locator('[data-mobile-drawer-close="left"]').first().press("Enter");
+      await editorOf(page, phone).tap();
+      await page.getByRole("button", { name: /^Open sessions$/ }).tap();
+    } else {
+      await editorOf(page, phone).click();
+    }
+    await rowOf(page, "n-second").waitFor({ timeout: 6000 });
+    move("n-second");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+    await pause(1000);
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button").filter({ hasText: /^Undo history$/ }).click();
+    const entry = page.locator("[data-undo-history] [data-undo-entry]").filter({ hasText: "Title n-second" });
+    await entry.getByRole("button", { name: "Undo" }).click();
+    await entry.locator("[data-undo-state=unavailable]").waitFor();
+    assert.equal(commands.findLast((row) => row["tag"] === "restore")?.["version"], first);
+    assert.equal(trashed.size, 1);
+  },
+  // This device takes back its own change, once. What another device did first stays.
+  async undo(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo"]);
+    const sent = () => commands.flatMap((row) => (["trash", "restore"].includes(String(row["tag"])) ? [`${String(row["tag"])} ${String(row["session"])}`] : []));
+    commands = [];
+    for (const id of ["n-second", "n-third"]) {
+      const menu = await rowMenu(page, phone, id);
+      await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+      if (!phone) await page.locator("[data-session-trash-confirm]").click();
+      await rowOf(page, id).waitFor({ state: "detached" });
+    }
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    const history = page.getByRole("button").filter({ hasText: /^Undo history$/ });
+    assert.equal(await history.getAttribute("data-service-later"), null);
+    await history.click();
+    const list = page.locator("[data-undo-history]");
+    const entry = (id: string) => list.locator("[data-undo-entry]").filter({ hasText: `Title ${id}` });
+    // Restored elsewhere: there is nothing left to undo.
+    trashed.delete("n-third");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
+    await entry("n-third").locator("[data-undo-state=unavailable]").waitFor();
+    await entry("n-second").getByRole("button", { name: "Undo" }).click();
+    await entry("n-second").locator("[data-undo-state=used]").waitFor();
+    assert.equal(await list.getByRole("button", { name: "Undo" }).count(), 0);
+    assert.deepEqual(sent(), ["trash n-second", "trash n-third", "restore n-second"]);
+    assert.equal(commands.findLast((row) => row["tag"] === "restore")?.["version"], moves.get("n-second"));
+    assert.equal(trashed.size, 0);
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    await pause(1000);
+    assert.deepEqual(sent().length, 3, "a reload repeats nothing");
+  },
   // Every form and approval of the released Codex adapter, answered by hand.
   async answers(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -2462,7 +2690,7 @@ const cases: Readonly<
     await type(page, phone, "typed before");
     await page.evaluate(() => Object.assign(globalThis, { sameLoad: true }));
     offers = new Set(["mode", "rename", "trash", "options", "uploads", "steer", "later"]);
-    trashed.set("n-third", Date.now());
+    move("n-third");
     commands = [];
     for (const watcher of pages) watcher.end();
     const control = page.getByRole("button", { name: /^Attach/i });
@@ -2886,6 +3114,11 @@ async function rowMenu(page: Page, phone: boolean, id: string) {
     await page.keyboard.press("s");
   }
   const menu = page.getByRole("menu");
+  // A page that has just opened can still move the focus once.
+  if (!phone && !(await menu.waitFor({ timeout: 2000 }).then(() => true, () => false))) {
+    await rowOf(page, id).focus();
+    await page.keyboard.press("s");
+  }
   await menu.waitFor();
   return menu;
 }
@@ -2959,6 +3192,10 @@ function start(offered: readonly string[]): void {
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  erased.clear();
+  kept.clear();
+  retention = { revision: 0, days: 30 };
+  loseErase = false;
   asleep.clear();
   pushRefuses = false;
   muted.clear();

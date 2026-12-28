@@ -20,6 +20,10 @@ pub struct Request {
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
+    /// Only for the checkout of a session that was deleted for good.
+    WorktreeCleanup {
+        operation: Cleanup,
+    },
     InstallCallGateway {
         grant: crate::Grant,
     },
@@ -50,9 +54,30 @@ pub enum Action {
     },
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Cleanup {
+    Inspect { session_id: Option<String> },
+    Reclaim { candidate: WorktreeCandidate },
+}
+
+/// A checkout as the Machine sees it now. It refuses to remove another one,
+/// and one with work that is not saved elsewhere.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeCandidate {
+    pub session_id: String,
+    pub runtime: String,
+    pub incarnation: String,
+    pub root_identity: String,
+    pub journaled: bool,
+}
+
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Response {
+    Worktrees { candidates: Vec<WorktreeCandidate> },
+    CleanupAccepted,
     CallGateway,
     Inventory { executor: Option<ExecutorInventory> },
     RuntimePrepared { runtime: RuntimeLocation },

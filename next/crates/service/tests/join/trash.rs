@@ -15,16 +15,18 @@ pub(in crate::websocket) async fn refused(
 }
 /// Accepted as soon as the evidence before it was processed.
 pub(in crate::websocket) async fn soon(host: &Process, request: &Value) -> Result<Value> {
+    let mut last = String::new();
     timeout(Duration::from_secs(5), async {
         loop {
             match api(host, request).await {
                 Ok(receipt) => return receipt,
-                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                Err(error) => last = format!("{error:#}"),
             }
+            tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
-    .with_context(|| request.to_string())
+    .with_context(|| last)
 }
 pub(super) fn older(root: &Path) -> Result<String> {
     // The fixture is still writing. Snapshot one committed SQLite state

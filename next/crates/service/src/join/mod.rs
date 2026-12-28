@@ -51,6 +51,9 @@ pub(crate) mod form;
 mod idle;
 mod obsolete;
 mod provider;
+mod purge;
+mod trash_family;
+pub(crate) use purge::Remains;
 mod sidebar;
 mod sleep;
 mod wait;
@@ -151,6 +154,8 @@ pub struct Joined {
     pub(crate) notices: tokio::sync::broadcast::Sender<String>,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
+    erased: purge::Fresh,
+    observed: purge::Observed,
     pub(crate) execution: Option<Arc<crate::execution::Network>>,
 }
 
@@ -248,6 +253,8 @@ impl Joined {
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
+            erased: Default::default(),
+            observed: Default::default(),
             execution: None,
             db,
             catalog,
@@ -461,6 +468,10 @@ impl Joined {
         if let Request::Create(c) = request
             && registration.is_none()
         {
+            ensure!(
+                !self.db.read_with(|tx| purge::deleted(tx, session))?,
+                "not accepted: this session was deleted permanently"
+            );
             ensure!(
                 session.starts_with("n-") && session.len() > 2,
                 "invalid session"
@@ -913,6 +924,11 @@ impl Backend for Joined {
 }
 impl Joined {
     async fn execute_here(&self, owner: Principal, request: Request) -> Result<Response, Problem> {
+        if let Principal::Agent(session) = &owner
+            && Self::is_deleted(&self.db, session).unwrap_or(true)
+        {
+            return Err(problem("operation", "not accepted: unknown session", ""));
+        }
         let _submission = self.entering(&owner, &request)?;
         let result = if let Request::Withdraw(q) = &request
             && let Some(id) = q.prompt.strip_prefix("notice:")

@@ -285,6 +285,10 @@ impl Ledger for Host {
         let (mark, others) = (&self.mark, self.others);
         let unsent = self.unsent.clone();
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
+            ensure!(
+                Joined::registration_in(tx, session)?.is_some(),
+                "unknown session"
+            );
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             if let Some(i) = &self.intake {
                 i.save_pause(tx, session, mark.is_some() || others, self.now)?;

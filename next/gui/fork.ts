@@ -1,6 +1,6 @@
 // A new session that begins as a copy of another one. The service copies it and
 // its worker the conversation. Neither the page nor this file starts a turn.
-import { record, type T_Summary } from "../crates/service/contract.generated.ts";
+import { record, type T_GoneItem, type T_Summary } from "../crates/service/contract.generated.ts";
 import { forkTarget } from "./forkTarget.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -61,15 +61,22 @@ export function notForkable({ provider, parent, project }: T_Summary): string | 
   return project === undefined ? "Only a session with its own worktree can be forked" : undefined;
 }
 
-/** The sessions whose conversation this one continues, its own source first. */
-export function lineage(row: (session: string) => T_Summary | undefined, session: string): Json[] {
+/** The sessions whose conversation this one continues, its own source first. Of a
+ *  deleted one the service keeps the part that a copy still shows. */
+export function lineage(
+  row: (session: string) => T_Summary | undefined,
+  session: string,
+  deleted: (session: string) => T_GoneItem | undefined = () => undefined,
+): Json[] {
   const hops: Json[] = [];
   const seen = new Set([session]);
-  let child = row(session);
-  while (child?.forked !== undefined && !seen.has(child.forked.session)) {
-    const { session: id, before } = child.forked;
+  const own = row(session);
+  let child: Pick<T_GoneItem, "session" | "forked"> | undefined = own;
+  while (own !== undefined && child?.forked !== undefined && !seen.has(child.forked.session)) {
+    const { session: id, before }: { session: string; before: number } = child.forked;
     seen.add(id);
     const source = row(id);
+    const gone = source === undefined ? deleted(id) : undefined;
     hops.push({
       depth: hops.length + 1,
       session_id: id,
@@ -77,14 +84,17 @@ export function lineage(row: (session: string) => T_Summary | undefined, session
       kind: "native_fork",
       before_seq: before,
       title: source === undefined || source.title === "" ? id : source.title,
-      provider: child.provider,
-      parent_state: source?.trashed_ms === undefined ? "live" : "trashed",
-      history_state: source === undefined ? "unavailable" : "live",
+      // A copy has the agent of its source.
+      provider: own.provider,
+      parent_state:
+        gone !== undefined ? "purged" : source?.trashed_ms === undefined ? "live" : "trashed",
+      history_state:
+        source !== undefined ? "live" : gone?.archived === true ? "archived" : "unavailable",
       edge_version: 1,
       segment_id: null,
-      created_at_ms: child.created_ms,
+      created_at_ms: (row(child.session) ?? own).created_ms,
     });
-    child = source;
+    child = source ?? gone;
   }
   return hops;
 }

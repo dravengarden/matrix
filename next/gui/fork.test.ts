@@ -115,14 +115,14 @@ test("the page is told what can be forked and where a session comes from", async
     { id: "n-a" },
     { id: "n-g", next_fork: "Only Codex sessions can be forked in the new Matrix" },
   ]);
-  expect(line.lineage("n-c")).toMatchObject({
+  expect(await line.lineage("n-c")).toMatchObject({
     session_id: "n-c",
     hops: [
       { depth: 1, session_id: "n-b", child_session_id: "n-c", before_seq: 4, parent_state: "trashed" },
       { depth: 2, session_id: "n-a", child_session_id: "n-b", before_seq: 7, parent_state: "live" },
     ],
   });
-  expect(line.lineage("n-a")).toMatchObject({ hops: [] });
+  expect(await line.lineage("n-a")).toMatchObject({ hops: [] });
   // Never more of the source than the copy has, and only of its own source.
   await line.inherited("n-c", "n-b", 99);
   expect(ranges.at(-1)).toMatchObject({ session: "n-b", before: 4 });
@@ -156,9 +156,9 @@ test("lineage names children before siblings and excludes unrelated sessions", a
   ]);
   const line = new Matrix(it);
   await line.connect(() => {});
-  expect(line.lineage("n-b")["branches"]).toEqual([]);
+  expect((await line.lineage("n-b"))["branches"]).toEqual([]);
   await line.connect(() => {}, { conversation_branches: true });
-  expect(line.lineage("n-b")["branches"]).toMatchObject([
+  expect((await line.lineage("n-b"))["branches"]).toMatchObject([
     { session_id: "n-d", relation: "child", trashed: false },
     { session_id: "n-c", relation: "sibling", trashed: true },
   ]);

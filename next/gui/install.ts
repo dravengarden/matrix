@@ -249,6 +249,18 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
     }
     case "GET /api/agents/options":
       return Response.json(options(choice, active?.connected()?.told() ?? []));
+    case "POST /api/trash/purge-plan": {
+      const matrix = active?.connected();
+      return matrix === undefined ? no(away("new")) : matrix.purge(await req.json());
+    }
+    case "GET /api/preferences/trash":
+      return active?.connected()?.trashWaits(descriptor?.["dataset_id"]);
+    case "PUT /api/preferences": {
+      const wish: unknown = await req.clone().json();
+      return record(wish) && wish["scope"] === "trash"
+        ? active?.connected()?.trashKeepFor(wish, descriptor?.["dataset_id"])
+        : undefined;
+    }
     case "POST /api/agents/placement":
       return Response.json(placement(choice, await req.text()));
     default:
@@ -537,6 +549,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
       }
+      if (migrating && url.pathname.startsWith("/api/trash/"))
+        return no("This action is unavailable for new sessions.", 409);
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
@@ -564,6 +578,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[2] === "trash") return matrix.purge(await req.json());
       if (parts[4] === "hibernate") {
         if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
         const result = await matrix.manage(session, { kind: "hibernate" });
@@ -598,7 +613,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
-              ? matrix.lineage(session)
+              ? await matrix.lineage(session)
               : await matrix.inherited(session, parts[5], Number(url.searchParams.get("before_seq")))
             : parts[4] === "info"
             ? infoOffered ? await matrix.info(session) : undefined
@@ -850,6 +865,7 @@ class Line extends EventTarget {
             this.#both.receive("new", message);
         },
         offers.finally(() => this.#answered()),
+        (saved().read("new") ?? []).map((row) => String(row["id"])),
       );
       this.#connected();
       const current = choice;

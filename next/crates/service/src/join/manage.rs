@@ -17,11 +17,15 @@ pub(crate) struct Offers {
     pub mute: bool,
     pub folders: bool,
     pub folder_defaults: bool,
+    pub trash_children: bool,
     pub folder_trash: bool,
     pub sidebar_detach: bool,
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,
+    pub delete_permanently: bool,
+    /// Also ends the waiting time of a session in Trash.
+    pub empty_trash: bool,
     /// Send one queued prompt now, pause and clear the queue.
     pub queue_control: bool,
     /// A new prompt before the waiting ones.
@@ -149,6 +153,10 @@ impl Joined {
         ensure!(!self.db.needs_review(), "review required");
         let by = serde_json::to_vec(&(kind, caller, request))?;
         self.db.write_with(|tx| {
+            ensure!(
+                Self::registration_in(tx, session)?.is_some(),
+                "unknown session"
+            );
             if let Some(prior) = tx
                 .query_row(
                     "SELECT principal FROM service_reviews WHERE session=? AND operation=?",
@@ -181,6 +189,7 @@ impl Joined {
             tag: StoredTag::Stored,
             operation: operation.clone(),
             session: session.clone(),
+            trash_version: None,
         }))
     }
 
@@ -409,6 +418,10 @@ impl Joined {
         ensure!(self.offers.trash, "not accepted: Trash is not available");
         let (revision, state) = self.latest(s)?;
         let stored = self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
+            ensure!(
+                q.children != Some(true) || self.offers.trash_children,
+                "not accepted: child Trash is unavailable"
+            );
             Self::check_revision(tx, s, revision)?;
             // A dead worker has no turn that its end could interrupt.
             if !machine::view(tx, s)?.as_ref().is_some_and(again::dead) {
@@ -417,24 +430,55 @@ impl Joined {
             again::drop_wish(tx, s)?;
             tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
             tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
-            tx.execute(
+            let since = (self.now)();
+            if tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
-                (s, (self.now)()),
-            )?;
+                (s, since),
+            )? > 0
+            {
+                purge::moved(tx, s, since, &q.operation)?;
+                if q.children == Some(true) {
+                    self.take_children(tx, caller, s, since)?;
+                }
+            }
             Ok(())
         })?;
+        if q.children == Some(true) {
+            self.changed("");
+        }
         self.trash_dead(caller, q)?;
-        Ok(stored)
+        let version = self
+            .db
+            .read_with(|tx| purge::version_of(tx, s, &q.operation))?;
+        Ok(match stored {
+            Response::Stored(stored) => Response::Stored(Stored {
+                trash_version: version,
+                ..stored
+            }),
+            other => other,
+        })
     }
 
     pub(super) fn restore(&self, caller: &Principal, q: &Restore) -> Result<Response> {
         self.check_person(caller, &q.session)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
-        self.store_once(caller, ("restore", &q.operation, &q.session), q, |tx| {
+        // The number is not part of the receipt, which an older release reads too.
+        let plain = Restore {
+            version: None,
+            ..q.clone()
+        };
+        self.store_once(caller, ("restore", &q.operation, &q.session), &plain, |tx| {
+            if let (Some(wanted), Some(now)) = (q.version, purge::version(tx, &q.session)?) {
+                ensure!(
+                    wanted == now,
+                    "not accepted: it was moved to Trash again since then, restore it from there"
+                );
+            }
+            trash_family::restore(tx,caller,&q.session)?;
             folder_trash::restore_one(tx, &q.session)?;
             tx.execute("DELETE FROM service_trash WHERE session=?", [&q.session])?;
-            Ok(())
-        })
+            purge::back(tx, &q.session)
+        }).inspect(|_|self.changed(""))
     }
 
     /// Refuses what the end of the worker could interrupt or leave unclear.

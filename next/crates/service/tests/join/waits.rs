@@ -255,6 +255,8 @@ mod idle_recovery;
 mod mute;
 #[path = "pausing.rs"]
 mod pausing;
+#[path = "purge.rs"]
+mod purge;
 #[path = "trash.rs"]
 mod trash;
 pub(super) use idle_recovery::frames;

@@ -1,0 +1,398 @@
+import { expect, test } from "bun:test";
+import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
+import { TrashView } from "./trash.ts";
+import { Both } from "./both.ts";
+import { Matrix } from "./line.ts";
+import { offered } from "./manage.ts";
+import { inspect } from "./paths.ts";
+import { Service } from "./service.ts";
+import type { Json } from "./wire.ts";
+
+const row = (session: string, more: Json = {}): Json => ({
+  session,
+  provider: "codex",
+  title: `Work ${session}`,
+  created_ms: 1,
+  changed_ms: 2,
+  last: 0,
+  activity: "idle",
+  approvals: 0,
+  questions: 0,
+  queued: 0,
+  start: { tag: "ready" },
+  ...more,
+});
+const cut = (): Response => new Response("", { status: 502 });
+const state = (more: Json): Response => Response.json({ gone: [], kept: [], ...more });
+const gone = (...sessions: string[]): Json[] =>
+  sessions.map((session) => ({ session, archived: false }));
+
+const ON = { trash: true, delete_permanently: true, empty_trash: true, draft_library: true };
+/** A service with these rows, where these answers follow each other. */
+function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], offers: Json = ON, kept: [string, string][] = []) {
+  const asked: unknown[] = [];
+  const told: Json[] = [];
+  const commands: Json[] = [];
+  const service = new Service((path, init) => {
+    const body = init.method === "POST" ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/v1/trash") {
+      asked.push(body);
+      return Promise.resolve(replies.shift()?.(body) ?? cut());
+    }
+    if (path === "/v1/transcript")
+      return Promise.resolve(Response.json({ events: [], first: 0, last: 0 }));
+    const found = rows.find((it) => it["session"] === body["session"]);
+    if (body["tag"] === "trash" || body["tag"] === "restore") {
+      commands.push(body);
+      const { operation, session, tag } = body;
+      const version = found?.["trash_version"];
+      return Promise.resolve(
+        Response.json({ tag: "stored", operation, session, ...(tag === "trash" && version !== undefined ? { trash_version: version } : {}) }),
+      );
+    }
+    if (body["tag"] === "list")
+      return Promise.resolve(Response.json({ tag: "listing", sessions: rows }));
+    return Promise.resolve(
+      found === undefined ? cut() : Response.json({ tag: "record", summary: found, items: [] }),
+    );
+  });
+  const saved = new Map<string, string>(kept);
+  const store = {
+    getItem: (key: string) => saved.get(key) ?? null,
+    setItem: (key: string, value: string) => void saved.set(key, value),
+  };
+  const line = new Matrix(service, store);
+  const connect = (shelf: string[] = []) =>
+    line.connect((message) => told.push(message), offers, shelf);
+  const removed = () =>
+    told.filter((it) => it["type"] === "session_removed").map((it) => it["session_id"]);
+  /** The last row of this session as the page has it. */
+  const shown = (id: string): Json | undefined =>
+    told
+      .flatMap((it) => (it["type"] === "sessions" ? (it["sessions"] as Json[]) : it["type"] === "session_updated" ? [it["session"] as Json] : []))
+      .findLast((it) => it["id"] === id);
+  const plan = (...ids: string[]): Json => ({
+    folders: [],
+    drafts: [],
+    sessions: ids.map((id) => ({ id, expected_trashed_at_ms: shown(id)?.["trashed_at_ms"] ?? 0 })),
+  });
+  return { line, asked, told, connect, removed, shown, plan, saved, commands, purge: (body: unknown) => line.purge(body) };
+}
+const trashed = (session: string, version: number, more: Json = {}): Json =>
+  row(session, { trashed_ms: 5, trash_version: version, ...more });
+const said = async (reply: Response): Promise<unknown> => [reply.status, await reply.json()];
+const DRAFT = { id: "d", expected_revision: 1, expected_trashed_at_ms: 5 };
+
+test("a plan names each session with the move that was shown, and goes once", async () => {
+  const { purge, plan, asked, connect, removed } = world(
+    [trashed("n-a", 7), trashed("n-b", 8), trashed("n-c", 9)],
+    [() => state({ done: true, gone: gone("n-a", "n-b"), drafts: [{ id: "d", revision: 2 }] })],
+  );
+  await connect();
+  const reply = await purge({ ...plan("n-a", "n-b"), drafts: [DRAFT] });
+  expect(await said(reply)).toEqual([200, { purged_drafts: [{ id: "d", revision: 2, purged: true }] }]);
+  expect(asked).toEqual([
+    {
+      tag: "erase",
+      operation: expect.stringMatching(/^t-/),
+      sessions: [{ session: "n-a", version: 7 }, { session: "n-b", version: 8 }],
+      drafts: [{ id: "d", revision: 1, trashed_ms: 5 }],
+    },
+  ]);
+  expect(removed()).toEqual(["n-a", "n-b"]);
+});
+
+test("a lost answer is asked for by its receipt and never deletes again", async () => {
+  for (const done of [true, false]) {
+    const { purge, plan, asked, connect, removed } = world(
+      [trashed("n-a", 7)],
+      [cut, () => state({ done, gone: done ? gone("n-a") : [] })],
+    );
+    await connect();
+    expect(await said(await purge(plan("n-a")))).toEqual(
+      done ? [200, { purged_drafts: [] }] : [409, { error: "Nothing was deleted. Try again." }],
+    );
+    const operation = (asked[0] as Json)["operation"];
+    expect(asked).toMatchObject([{ tag: "erase" }, { tag: "erased", operation }]);
+    expect(removed()).toEqual(done ? ["n-a"] : []);
+  }
+});
+
+test("without any answer nothing is said to be deleted", async () => {
+  const { purge, plan, asked, connect, removed } = world([trashed("n-a", 7)]);
+  await connect();
+  const now = Date.now;
+  let late = 0;
+  Date.now = () => now() + (late += 1000);
+  try {
+    expect(await said(await purge(plan("n-a")))).toEqual([
+      503,
+      { error: "Not confirmed. Look at the Trash before you try again." },
+    ]);
+  } finally {
+    Date.now = now;
+  }
+  expect(asked.filter((ask) => (ask as Json)["tag"] === "erase")).toHaveLength(1);
+  expect(removed()).toEqual([]);
+});
+
+test("what stays is named, and then all of it stays", async () => {
+  const kept = [{ session: "n-b", reason: "an outcome is unknown, review it first" }];
+  const { purge, plan, connect, removed } = world(
+    [trashed("n-a", 1), trashed("n-b", 2)],
+    [
+      () => state({ done: false, kept }),
+      () => Response.json({ reason: "not accepted: a draft changed since Trash was opened. Nothing was deleted" }, { status: 409 }),
+    ],
+  );
+  await connect();
+  expect(await said(await purge(plan("n-a", "n-b")))).toEqual([
+    409,
+    { error: 'Nothing was deleted. "Work n-b": an outcome is unknown, review it first.' },
+  ]);
+  expect(await said(await purge({ ...plan("n-a"), drafts: [DRAFT] }))).toEqual([
+    409,
+    { error: "a draft changed since Trash was opened. Nothing was deleted" },
+  ]);
+  expect(removed()).toEqual([]);
+});
+
+test("a plan with anything that was not shown asks for nothing", async () => {
+  const rows = [trashed("n-a", 7), trashed("n-b", 8), row("n-live")];
+  const { line, purge, plan, shown, asked, connect } = world(rows);
+  await connect();
+  const before = plan("n-a");
+  for (const more of [
+    { folders: [{ id: "f" }] },
+    { sessions: [{ id: "n-a" }] },
+    { sessions: [{ id: "n-a", expected_trashed_at_ms: 6 }] },
+    { sessions: [{ id: "n-live", expected_trashed_at_ms: 5 }] },
+    { sessions: "n-a" },
+    { drafts: ["d"] },
+  ])
+    expect((await purge({ ...before, ...more })).ok).toBe(false);
+  // Restored and moved again elsewhere, even at the very same time.
+  rows.splice(0, 1, trashed("n-a", 9));
+  await line.changed("n-a");
+  expect(shown("n-a")?.["trashed_at_ms"]).not.toBe(5);
+  expect((await purge(before)).status).toBe(409);
+  expect(asked).toEqual([]);
+  const other = world([trashed("n-a", 7)], [], { ...ON, draft_library: false });
+  await other.connect();
+  expect((await other.purge({ ...other.plan("n-a"), drafts: [DRAFT] })).ok).toBe(false);
+  expect(other.asked).toEqual([]);
+});
+
+test("a long Trash is still one question", async () => {
+  const ids = Array.from({ length: 80 }, (_, n) => `n-${String(n)}`);
+  const { purge, plan, asked, connect } = world(
+    ids.map((id, n) => trashed(id, n + 1)),
+    [() => state({ done: true, gone: gone(...ids) })],
+  );
+  await connect();
+  expect((await purge(plan(...ids))).status).toBe(200);
+  expect(asked).toHaveLength(1);
+});
+
+test("child first and a later root paint use one clock reading", async () => {
+  const view = new TrashView(() => undefined);
+  const child = decodeSummary(trashed("n-b", 2, { trash_root: 1 }));
+  const root = decodeSummary(trashed("n-a", 1, { trash_waited_ms: 1500 }));
+  if (child instanceof Refusal || root instanceof Refusal) throw new Error("Invalid fixture");
+  view.learn([child, root]);
+  const time = view.show(child)["trashed_at_ms"];
+  await Bun.sleep(5);
+  expect(view.show(root)["trashed_at_ms"]).toBe(time);
+});
+
+test("the page shows what goes along, and only that is named", async () => {
+  const rows = [
+    trashed("n-child", 3, { parent: "n-a", trash_root: 5 }),
+    trashed("n-deep", 4, { parent: "n-child", trash_root: 5 }),
+    trashed("n-a", 5, { trashed_ms: 50 }),
+    trashed("n-far", 6, { parent: "n-live" }),
+    row("n-live"),
+  ];
+  const { line, purge, plan, shown, asked, connect } = world(rows, [
+    () => state({ done: true, gone: gone("n-a", "n-child", "n-deep") }),
+  ]);
+  await connect();
+  for (const id of ["n-child", "n-deep"])
+    expect(shown(id)).toMatchObject({ trashed_at_ms: 50, trashed_with: "n-a" });
+  expect(shown("n-far")).not.toHaveProperty("trashed_with");
+  // Neither a restore nor a later move reattaches an earlier child.
+  rows.splice(2, 1, row("n-a"));
+  await line.changed("n-a");
+  expect(shown("n-deep")).not.toHaveProperty("trashed_with");
+  rows.splice(2, 1, trashed("n-a", 9, { trashed_ms: 60 }));
+  await line.changed("n-a");
+  expect(shown("n-deep")).not.toHaveProperty("trashed_with");
+  rows.splice(2, 1, trashed("n-a", 5, { trashed_ms: 50 }));
+  await line.changed("n-a");
+  await purge(plan("n-a"));
+  expect((asked[0] as Json)["sessions"]).toEqual([
+    { session: "n-a", version: 5 },
+    { session: "n-child", version: 3 },
+    { session: "n-deep", version: 4 },
+  ]);
+});
+
+test("the countdown follows the time that the service counted", async () => {
+  const waited = 3_600_000;
+  const rows = [trashed("n-a", 1, { trash_waited_ms: waited, trash_kept: true, trash_reason: "prompts are waiting" })];
+  const { line, shown, connect } = world(rows);
+  await connect();
+  const first = Number(shown("n-a")?.["trashed_at_ms"]);
+  expect(Math.abs(Date.now() - waited - first)).toBeLessThan(1000);
+  expect(shown("n-a")?.["trash_kept"]).toBe(true);
+  expect(shown("n-a")?.["trash_kept_reason"]).toBe("prompts are waiting");
+  rows.splice(0, 1, trashed("n-a", 1, { trash_waited_ms: waited + 60_000 }));
+  await line.changed("n-a");
+  expect(shown("n-a")?.["trashed_at_ms"]).toBe(first);
+  expect(shown("n-a")).not.toHaveProperty("trash_kept");
+  // It was away for a while, so the end is later than it said.
+  rows.splice(0, 1, trashed("n-a", 1, { trash_waited_ms: 0 }));
+  await line.changed("n-a");
+  expect(Number(shown("n-a")?.["trashed_at_ms"])).toBeGreaterThanOrEqual(first + waited);
+});
+
+test("an older Undo never takes back a newer move", async () => {
+  const history = (state: string, id = "u", createdAt = Date.now()): string =>
+    JSON.stringify([{ id, state, createdAt, steps: [{ kind: "restore_trash", sessions: ["n-a"] }] }]);
+  const KEY = "matrix.undoHistory.v1";
+  const rows = [trashed("n-a", 4)];
+  const mine = world(rows);
+  await mine.connect();
+  expect(await mine.line.manage("n-a", { kind: "trash" })).toEqual({ state: "done" });
+  const own = history("undoing");
+  // Another device restored it and moved it again. This page has seen that.
+  rows.splice(0, 1, trashed("n-a", 6));
+  await mine.line.changed("n-a");
+  mine.saved.set(KEY, own);
+  await mine.line.manage("n-a", { kind: "restore" });
+  expect(mine.commands.at(-1)).toMatchObject({ tag: "restore", session: "n-a", version: 4 });
+  // Restore of the Trash list means the one it shows.
+  mine.saved.set(KEY, history("available"));
+  await mine.line.manage("n-a", { kind: "restore" });
+  expect(mine.commands.at(-1)).toMatchObject({ version: 6 });
+  // The page keeps its history over a reload, so the move is kept too.
+  const again = world(rows, [], ON, [...mine.saved]);
+  await again.connect();
+  again.saved.set(KEY, own);
+  await again.line.manage("n-a", { kind: "restore" });
+  expect(again.commands).toMatchObject([{ version: 4 }]);
+  // One that nobody can name, and one that a closed page left behind.
+  const strange = world(rows);
+  await strange.connect();
+  strange.saved.set(KEY, history("undoing"));
+  expect(await strange.line.manage("n-a", { kind: "restore" })).toMatchObject({ state: "refused" });
+  expect(strange.commands).toEqual([]);
+  const stuck = world(rows, [], ON, [[KEY, history("undoing")]]);
+  await stuck.connect();
+  await stuck.line.manage("n-a", { kind: "restore" });
+  expect(stuck.commands).toMatchObject([{ version: 6 }]);
+});
+
+test("a deletion on another device arrives here, and a failed read is none", async () => {
+  const rows = [row("n-a"), row("n-b")];
+  const { line, asked, told, connect, removed } = world(rows, [
+    () => state({ gone: gone("n-old") }),
+    () => state({ gone: gone("n-b") }),
+    () => state({}),
+    () => state({ gone: gone("n-a") }),
+  ]);
+  await connect(["n-a", "n-old", "n-lost"]);
+  expect(asked).toEqual([{ tag: "gone", sessions: ["n-old", "n-lost"] }]);
+  expect(told[0]).toEqual({ type: "session_removed", session_id: "n-old" });
+  rows.splice(1, 1);
+  await line.changed("n-b");
+  expect(removed()).toEqual(["n-old", "n-b"]);
+  rows.splice(0, 1);
+  await expect(line.changed("n-a")).rejects.toThrow();
+  await line.refresh(new AbortController().signal);
+  expect(removed()).toEqual(["n-old", "n-b", "n-a"]);
+
+  // The joined list keeps the other missing row as unreachable.
+  const saved = new Map<string, readonly Json[]>([
+    ["new", [{ id: "n-old" }, { id: "n-lost" }]],
+    ["old", []],
+  ]);
+  const shown: Json[] = [];
+  const both = new Both(
+    { read: (side) => saved.get(side), write: (side, list) => void saved.set(side, list) },
+    (message) => shown.push(message),
+  );
+  both.deviceOnly([]);
+  for (const message of told.slice(0, 2)) both.receive("new", message);
+  both.receive("new", { type: "bootstrap_complete" });
+  const list = shown.find((it) => it["type"] === "sessions")?.["sessions"];
+  expect(list).toMatchObject([{ id: "n-a" }, { id: "n-b" }, { id: "n-lost", status: "exited" }]);
+});
+
+test("a copy keeps showing where its deleted source ended", async () => {
+  const { line, asked, connect } = world(
+    [row("n-c", { forked: { session: "n-b", before: 4 } })],
+    [
+      () => state({ gone: [{ session: "n-b", archived: true, forked: { session: "n-a", before: 3 } }] }),
+      () => state({ gone: gone("n-a") }),
+    ],
+  );
+  await connect();
+  const hops = [
+    { session_id: "n-b", before_seq: 4, parent_state: "purged", history_state: "archived" },
+    { session_id: "n-a", before_seq: 3, parent_state: "purged", history_state: "unavailable" },
+  ];
+  expect(await line.lineage("n-c")).toMatchObject({ hops });
+  expect(await line.lineage("n-c")).toMatchObject({ hops });
+  expect(asked).toHaveLength(2);
+  expect(await line.inherited("n-c", "n-b", 9)).toMatchObject({ session_id: "n-b", events: [] });
+});
+
+test("the waiting time is read and saved as the page knows it", async () => {
+  const { line, asked } = world([], [
+    () => state({ retention: { revision: 2, days: 30 } }),
+    cut,
+    () => state({ retention: { revision: 3, days: 7 } }),
+    () => Response.json({ reason: "changed on another device" }, { status: 409 }),
+    () => state({}),
+  ]);
+  const read = await line.trashWaits("d-1");
+  expect(await read?.json()).toEqual({
+    preferences: { revision: 2, values: { retention_days: 30 } },
+    dataset: { dataset_id: "d-1" },
+  });
+  const wish = { operation: "o-1", scope: "trash", expected_revision: 2, changes: { retention_days: 7 } };
+  const saved = await line.trashKeepFor(wish, "d-1");
+  expect(await saved?.json()).toMatchObject({ preferences: { revision: 3 } });
+  expect(asked.slice(1)).toEqual([
+    { tag: "keep_for", operation: "o-1", revision: 2, days: 7 },
+    { tag: "keep_for", operation: "o-1", revision: 2, days: 7 },
+  ]);
+  expect((await line.trashKeepFor(wish, "d-1"))?.status).toBe(409);
+  expect((await line.trashKeepFor({ ...wish, changes: {} }, "d-1"))?.status).toBe(400);
+  // A service that does not empty the Trash has no such time.
+  expect(await line.trashWaits("d-1")).toBeUndefined();
+});
+
+test("deletion follows its offer, and one plan never names both sides", async () => {
+  const on = { delete_permanently: true, empty_trash: true };
+  expect(offered(on)).toMatchObject(on);
+  expect(offered({})).not.toHaveProperty("delete_permanently");
+  expect(offered(on, false)).not.toHaveProperty("delete_permanently");
+  const { line, asked, connect } = world([], [], { trash: true });
+  await connect(["n-lost"]);
+  await expect(line.changed("n-lost")).rejects.toThrow();
+  expect(asked).toEqual([]);
+  const ask = (body: Json) =>
+    inspect(
+      new Request("https://fixture.invalid/api/trash/purge-plan", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify(body),
+      }),
+    );
+  const plan = (...ids: string[]): Json => ({ folders: [], drafts: [], sessions: ids.map((id) => ({ id, expected_trashed_at_ms: 5 })) });
+  expect(await ask(plan("n-a"))).toBe("new");
+  expect(await ask(plan("sess-a"))).toBe("old");
+  expect(await ask(plan("n-a", "sess-a"))).toBe("refused");
+});

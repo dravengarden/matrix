@@ -377,6 +377,11 @@ impl Response {
                         // Provider and project are those of the source.
                         (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
+                            trash_root: None,
+                            trash_reason: None,
+                            trash_kept: None,
+                            trash_version: None,
+                            trash_waited_ms: None,
                             login_scope: None,
                             update: None,
                             agent: None,

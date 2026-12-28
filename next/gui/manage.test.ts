@@ -49,6 +49,11 @@ test("an older service offers nothing", () => {
   expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });
 
+test("Undo is a function of its own", () => {
+  expect(offered({ trash: true })["undo"]).toBeUndefined();
+  expect(offered({ undo: true })["undo"]).toBe(true);
+});
+
 const found = (asked: Json): Response =>
   Response.json({ tag: "lookup_result", operation: asked["operation"], record: { tag: "record", summary, items: [] } });
 
@@ -445,4 +450,15 @@ test("offline Zion reports each outage once and does not park the session", asyn
   await line.changed(SESSION);
   expect(sent.filter((m) => m["type"] === "error")).toEqual([{ type: "error", message }]);
   expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).not.toHaveProperty("resource_wait");
+});
+
+test("the old Trash action requests an atomic family move only when offered", async () => {
+  const { it, asked } = service([stored, stored]);
+  const line = new Matrix(it);
+  await line.connect(() => undefined, offered({ trash: true, trash_children: true }));
+  await line.receive({ type: "delete_session", session_id: SESSION });
+  await line.receive({ type: "restore_items", session_ids: [SESSION], folder_ids: [] });
+  expect(asked[0]).toMatchObject({ tag: "trash", children: true });
+  expect(asked[1]).not.toHaveProperty("children");
+  expect(offered({ trash: true, trash_children: true }, false)).not.toHaveProperty("trash_children");
 });

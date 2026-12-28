@@ -39,10 +39,8 @@ pub fn check(root: &Path) -> Result<()> {
     Ok(())
 }
 
-/// List recognized tables on a stopped copy. Unknown empty structures can
-/// be left behind on return, but they must not count as recognized.
-pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
-    let mut recognized = std::collections::BTreeSet::new();
+/// A ledger with every table that any configuration of this service installs.
+pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     // Derive the native table shapes from the predecessor's own installers.
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("empty");
@@ -65,6 +63,14 @@ pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
     ] {
         expected.execute_batch(installer)?;
     }
+    Ok((tmp, expected))
+}
+
+/// List recognized tables on a stopped copy. Unknown empty structures can
+/// be left behind on return, but they must not count as recognized.
+pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    let mut recognized = std::collections::BTreeSet::new();
+    let (_tmp, expected) = reference()?;
     let mut stmt = db.prepare("SELECT name FROM sqlite_schema WHERE type='table'")?;
     let mut rows = stmt.query([])?;
     while let Some(row) = rows.next()? {
@@ -144,6 +150,7 @@ fn effect(e: &a::Effect) -> Result<()> {
         "answer_permission" => {
             serde_json::from_str::<a::AnswerIntent>(raw)?;
         }
+        ledger::ERASED if raw.is_empty() => {}
         kind => control(kind, raw)?,
     }
     Ok(())
@@ -169,7 +176,7 @@ fn input(actor: &str, payload: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn contents(db: &Connection) -> Result<()> {
+pub(super) fn contents(db: &Connection) -> Result<()> {
     scan(db, "SELECT actor,body FROM log", |r| {
         let turn: a::Turn = serde_json::from_slice(r.get_ref(1)?.as_blob()?)?;
         ensure!(
@@ -177,7 +184,13 @@ fn contents(db: &Connection) -> Result<()> {
             "unknown actor or output"
         );
         let (kind, session) = turn.actor.split_once(':').context("unknown actor")?;
-        if kind == "session" {
+        // What is left of a session that was deleted for good.
+        if turn.proposal.state.is_empty() && turn.proposal.effects.is_empty() {
+            ensure!(
+                matches!(kind, "session" | "end" | "steer" | "aside"),
+                "unknown actor"
+            );
+        } else if kind == "session" {
             let state: generated::State = serde_json::from_str(&turn.proposal.state)?;
             ensure!(state.session == session, "session mismatch");
         } else {

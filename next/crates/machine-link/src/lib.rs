@@ -7,6 +7,8 @@ mod view;
 mod wire;
 
 use actor_contract::{AnswerPermission, Attempt, Outcome, Page, Unknown, UnknownTag, WorkerLink};
+/// The answer to a request about the checkout of a deleted session.
+pub const CLEANUP_PREFIX: &str = "reclaim-";
 pub const FLOOR_PREFIX: &str = "matrix.egress_facts.v1:";
 pub use connection::vendor;
 pub use machine_floor::Vendor;
