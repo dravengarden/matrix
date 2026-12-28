@@ -12,7 +12,7 @@ const table = {
 };
 test("passive observations need sustained improvement and obey bounds", () => {
   const link = policy({ link_v2: table });
-  if (!link) throw new Error("bad policy");
+  if (link === undefined) throw new Error("bad policy");
   link.observe(300, 50);
   expect(Number(link.step.frames)).toBe(64);
   link.observe(500, 32000);
@@ -24,7 +24,7 @@ test("passive observations need sustained improvement and obey bounds", () => {
   link.failed();
   expect(Number(link.step.frames)).toBe(32);
   const fixed = policy({ link_v2: { ...table, min: 2 } });
-  if (!fixed) throw new Error("bad policy");
+  if (fixed === undefined) throw new Error("bad policy");
   fixed.failed();
   expect(Number(fixed.step.frames)).toBe(128);
 });
@@ -42,7 +42,7 @@ test("only redundant notices in the same batch collapse, never across a heartbea
 
 test("a confirmed upload survives reconnect only in the same enabled page cache", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing image");
+  if (file === undefined) throw new Error("missing image");
   let reads = 0;
   const cache = new Attachments();
   const connect = (on: boolean) => {
@@ -74,8 +74,9 @@ test("a confirmed upload survives reconnect only in the same enabled page cache"
 test("bad offers stay off, fixed limits only shrink the initial window", async () => {
   const limits: number[] = [];
   const service = new Service(async (_, init) => {
-    const body: unknown = JSON.parse(String(init.body));
-    if (typeof body === "object" && body && "limit" in body)
+    if (typeof init.body !== "string") throw new Error("Expected a JSON request");
+    const body: unknown = JSON.parse(init.body);
+    if (typeof body === "object" && body !== null && "limit" in body)
       limits.push(Number(body.limit));
     return Response.json({ first: 0, last: 0, events: [] });
   });
@@ -102,7 +103,7 @@ test("failed writes are never retried by the policy", async () => {
 
 test("cached bytes need fresh permission and a matching whole digest", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing file");
+  if (file === undefined) throw new Error("missing file");
   for (const status of [401, 403, 404, 206, 200, 304]) {
     const cache = new Attachments();
     cache.remember("n-a", { ...file, bytes: new Uint8Array([3, 2, 1]) });
@@ -116,7 +117,7 @@ test("cached bytes need fresh permission and a matching whole digest", async () 
 
 test("sign-out drops in-flight data and queued reads cannot repopulate storage", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing file");
+  if (file === undefined) throw new Error("missing file");
   const cache = new Attachments();
   const pending = Promise.withResolvers<Response>();
   let calls = 0;
@@ -137,7 +138,7 @@ test("sign-out drops in-flight data and queued reads cannot repopulate storage",
 
 test("the page evicts at 32 objects or eight MiB", async () => {
   const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-  if (!file) throw new Error("missing file");
+  if (file === undefined) throw new Error("missing file");
   const cache = new Attachments();
   for (let i = 0; i <= 32; i++) cache.remember(String(i), file);
   expect(cache.read("0", file.part.digest)).toBeUndefined();
@@ -161,7 +162,7 @@ test("no logging of request data in link, transport or transfer code", async () 
 test("busy refusal under the scoped offer never resubmits the prompt", async () => {
   let posts = 0;
   const line = new Matrix(new Service(async (_, init) => {
-    if (String(init.body).includes('"tag":"list"')) return Response.json({tag:"listing",sessions:[]});
+    if (typeof init.body === "string" && init.body.includes('"tag":"list"')) return Response.json({tag:"listing",sessions:[]});
     posts++;
     return Response.json({
       tag:"error", field:"session", value:"n-one",

@@ -84,7 +84,7 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
     result.length > 8 ||
     inline.some((label, index) => {
       const part = result[index]?.part;
-      return !part || (part.type === "file" && part.name.replaceAll("]", "") !== label);
+      return part === undefined || (part.type === "file" && part.name.replaceAll("]", "") !== label);
     }) ||
     (fragments.length > 0 &&
       JSON.stringify(fragments) !== JSON.stringify(sections.filter((v) => v.trim().length > 0)))
@@ -166,22 +166,22 @@ export class Attachments {
 
 export async function restore(call: Call, part: T_UploadPart, session: string, cache?: Attachments): Promise<Json> {
   const local = cache?.read(session, part.digest);
-  const reply = await call(path(part.digest), cache ? {
+  const reply = await call(path(part.digest), cache !== undefined ? {
     ...init(),
     headers: {
       "matrix-session": session,
-      ...(local ? { "if-none-match": '"' + part.digest + '"' } : {}),
+      ...(local !== undefined ? { "if-none-match": '"' + part.digest + '"' } : {}),
     },
   } : init());
   const same = local !== undefined && reply.status === 304;
-  if (cache ? !same && reply.status !== 200 : !reply.ok)
+  if (cache !== undefined ? !same && reply.status !== 200 : !reply.ok)
     throw new Error("Attachment unavailable");
   const bytes = new Uint8Array(await (same ? local : reply).arrayBuffer());
   const mimeType = reply.headers.get("content-type");
   if (mimeType === null || bytes.length > limit || (await hash(bytes)) !== part.digest)
     throw new Error("Invalid attachment");
   cache?.check();
-  if (cache && !same) cache.remember(session, { part, bytes, media: mimeType });
+  if (cache !== undefined && !same) cache.remember(session, { part, bytes, media: mimeType });
   let str = "";
   for (let i = 0; i < bytes.length; i += 16384)
     str += String.fromCharCode(...bytes.subarray(i, i + 16384));
