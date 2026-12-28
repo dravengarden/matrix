@@ -2,6 +2,21 @@
 // relative imports and fonts, keep their local identity. Never forward a Request.
 function verifiedBundle(origin, hashes, types) {
   let unavailableUntil = 0;
+  // Undefined until we see the service shell. A plain release permits only
+  // local delivery. Only its boot files may use the ordinary offline cache.
+  let plainBoot;
+  let restoring;
+  async function restore() {
+    if (plainBoot !== undefined) return;
+    restoring ??= (async () => {
+      const shell = await cachedShell();
+      if (!shell) return;
+      const html = await shell.text();
+      // A concurrent refresh from the service takes precedence.
+      if (plainBoot === undefined) learn(html, shell);
+    })().catch(() => {}).finally(() => { restoring = undefined; });
+    await restoring;
+  }
   const pathOf = (url) => new URL(url.url ?? url, self.location.origin).pathname;
   const valid = (digest) => typeof digest === "string" && /^[A-Za-z0-9+/]{43}=$/.test(digest);
   const has = (path) => Object.hasOwn(hashes, path) && valid(hashes[path]);
@@ -53,8 +68,10 @@ function verifiedBundle(origin, hashes, types) {
   }
   async function download(url, cache, local) {
     const path = pathOf(url);
+    await restore();
+    if (plainBoot && !has(path)) return local(path, cache);
     if (!has(path)) throw new TypeError("Missing release digest");
-    if (Date.now() >= unavailableUntil) {
+    if (!plainBoot && Date.now() >= unavailableUntil) {
       const stop = new AbortController();
       let timer;
       try {
@@ -80,33 +97,44 @@ function verifiedBundle(origin, hashes, types) {
   // Learn only from the service HTML, never replace an existing binding.
   function learn(html, response) {
     const source = new URL(response.url);
-    if (response.type !== "basic" || response.redirected ||
+    if (!isShellResponse(source, response) || response.redirected ||
         source.origin !== self.location.origin || source.pathname !== "/") {
       throw new TypeError("Expected the service index");
     }
     const block = /<script type="application\/json" id="bundle-hashes">([^<]+)<\/script>/.exec(html);
-    if (!block) return;
+    if (!block) {
+      // Never interpret an incomplete verified page as a switch back.
+      if (html.includes("matrix-bundle") || html.includes("bundle-hashes") ||
+          !html.includes('data-old="off"') || !html.includes("</html>")) {
+        throw new TypeError("Incomplete service index");
+      }
+      plainBoot = new Set(bootAssetUrls(html));
+      return;
+    }
     const entries = Object.entries(JSON.parse(block[1]));
     for (const [path, digest] of entries) {
       if (!/^\/assets\/[\w.@-]+$/.test(path) || !valid(digest) ||
           (has(path) && hashes[path] !== digest)) throw new TypeError("Inconsistent release");
     }
     for (const [path, digest] of entries) hashes[path] = digest;
+    plainBoot = null;
   }
-  // An unknown path must never be sent to the static host. Ask the service
-  // for its release index, then use only verified service bytes for this load.
+  // After idle termination the installed script predates the cached shell.
+  // Restore its bindings and check stored bytes before attempting any I/O
+  // over the network. Unknown names never reach the static host.
   let refreshing;
   async function recover(path, local) {
     try {
-      refreshing ??= (async () => {
-        const response = await fetch("/", {
-          cache: "no-store", credentials: "omit", redirect: "error",
-          referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15000),
-        });
-        if (!response.ok) throw new TypeError("No index");
-        learn(await response.text(), response);
-      })().finally(() => { refreshing = undefined; });
-      await refreshing;
+      await restore();
+      if (has(path)) {
+        const hit = await cachedBootAsset(path);
+        if (hit) return hit;
+      } else if (plainBoot?.has(path)) {
+        const hit = await caches.match(path);
+        if (validBootAsset(path, hit)) return hit;
+      }
+      if (!has(path) && !plainBoot) await refresh();
+      if (plainBoot && !has(path)) return await local(path, "reload");
       if (has(path)) {
         const response = await local(path, "reload");
         if (await matches(path, response)) return response;
@@ -115,6 +143,17 @@ function verifiedBundle(origin, hashes, types) {
       // No trustworthy digest or no complete local file.
     }
     return new Response(null, { status: 404 });
+  }
+  function refresh() {
+    refreshing ??= (async () => {
+      const response = await fetch("/", {
+        cache: "no-store", credentials: "omit", redirect: "error",
+        referrerPolicy: "no-referrer", signal: AbortSignal.timeout(15000),
+      });
+      if (!response.ok) throw new TypeError("No index");
+      learn(await response.text(), response);
+    })().finally(() => { refreshing = undefined; });
+    return refreshing;
   }
   return { has, matches, download, learn, recover };
 }
