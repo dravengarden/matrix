@@ -186,6 +186,12 @@ pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
         // The directory can include many icons and chunks. Load only the
         // requested file, using the registered path, never the request URI.
         let path = root.join(&name);
+        // Names below `assets/` hold a hash of the content.
+        let cache = if name.starts_with("assets/") {
+            "public, max-age=31536000, immutable"
+        } else {
+            "no-cache"
+        };
         let asset = get(move || async move {
             let (bytes, policy) = tokio::task::spawn_blocking(move || {
                 let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
@@ -201,7 +207,7 @@ pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
             let mut response = (
                 [
                     (header::CONTENT_TYPE, file.mime),
-                    (header::CACHE_CONTROL, "no-cache"),
+                    (header::CACHE_CONTROL, cache),
                     (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
                 ],
                 bytes,
@@ -219,7 +225,8 @@ pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
         }
         router = router.route(&format!("/{name}"), asset);
     }
-    Ok(router)
+    // A part of an earlier release is gone, whoever asks. It is not a sign-in matter.
+    Ok(router.route("/assets/{*gone}", get(|| async { StatusCode::NOT_FOUND })))
 }
 
 #[cfg(test)]
@@ -274,6 +281,30 @@ mod tests {
                 .await?
                 .contains_key(header::CONTENT_SECURITY_POLICY)
         );
+        fs::create_dir(root.join("assets"))?;
+        fs::write(root.join("assets/part-1a2b3c4d.js"), "go()")?;
+        let router = mount(
+            Router::new().fallback(|| async { StatusCode::UNAUTHORIZED }),
+            root,
+        )?;
+        for (path, status) in [
+            ("/assets/part-1a2b3c4d.js", StatusCode::OK),
+            ("/assets/part-gone.js", StatusCode::NOT_FOUND),
+            ("/elsewhere", StatusCode::UNAUTHORIZED),
+        ] {
+            let answer = router
+                .clone()
+                .oneshot(Request::get(path).body(Body::empty())?)
+                .await?;
+            assert_eq!(answer.status(), status, "{path}");
+            if status == StatusCode::OK {
+                assert!(
+                    answer.headers()[header::CACHE_CONTROL]
+                        .to_str()?
+                        .contains("immutable")
+                );
+            }
+        }
         Ok(())
     }
 }
