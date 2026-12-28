@@ -253,7 +253,7 @@ if (import.meta.env.PROD) {
     checkForUpdate();
   };
 
-  window.addEventListener("load", () => {
+  const start = (): void => {
     if (!("serviceWorker" in navigator)) {
       installChecks(() => Promise.resolve());
       return;
@@ -271,5 +271,9 @@ if (import.meta.env.PROD) {
         // Registration failure must not disable the universal bundle probe.
         installChecks(() => Promise.resolve());
       });
-  });
+  };
+  // The new service's page asks for the sign-in first, so this module can
+  // start after the load event.
+  if (globalThis.document.readyState === "complete") start();
+  else window.addEventListener("load", start, { once: true });
 }

@@ -1,7 +1,7 @@
 import { test, expect } from "bun:test";
 import { runInNewContext } from "node:vm";
 import { readFileSync } from "node:fs";
-function listener(file: string) {
+function listener(file: string, kind?: string) {
   let receive: (event: unknown) => void = () => {
     throw new Error("No handler");
   };
@@ -13,8 +13,8 @@ function listener(file: string) {
         notifications.push([title, data]);
       },
     },
-    addEventListener: (_: string, fn: typeof receive) => {
-      receive = fn;
+    addEventListener: (type: string, fn: typeof receive) => {
+      if (kind === undefined || kind === type) receive = fn;
     },
   };
   runInNewContext(readFileSync(new URL(file, import.meta.url), "utf8"), { self, URL, Response });
@@ -29,6 +29,13 @@ test("retired worker blocks image requests locally without another read", () => 
     stopImmediatePropagation: () => {},
   });
   expect(replies).toEqual([410]);
+});
+test("a new worker never replaces one that has pages", () => {
+  const { receive } = listener("off-worker.js", "install");
+  let stopped = 0;
+  // The shell worker behind it would call skipWaiting.
+  receive({ stopImmediatePropagation: () => stopped++ });
+  expect(stopped).toBe(1);
 });
 test("only a new session notice reaches the new push handler and includes no message text", () => {
   const { receive, notifications } = listener("push-worker.js");

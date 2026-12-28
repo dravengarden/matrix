@@ -38,6 +38,22 @@ Do not forward unmatched paths to the retired service.
    Verify controller replacement and reload. Check both lists, the dataset,
    drafts and pending operations. Never clear site data to change builds.
 
+## Updates
+
+An open page compares its main module with the deployed `index.html` when it
+starts, connects or comes to the front, and once a minute. The assembled shell
+names that module in an inert template, because its only script is the adapter.
+The page has the running worker store the new release and then reloads once: by
+itself while nothing is being typed or sent, otherwise from the update button.
+
+The new worker does not call `skipWaiting`. It starts after the last page of
+the old worker is closed. Chromium stops a busy old worker at the next
+navigation and can lose that navigation, which then stays open for good. A new
+page therefore has to work with the previous worker.
+
+The page asks `/version` only for a diagnostic record. The service does not
+serve it, and no function depends on it.
+
 ## Optional notifications
 
 Prepend `gui/push-worker.js` to the root worker in both builds, before its
@@ -66,6 +82,10 @@ that the saved list lacks. It compares the session of each arriving prompt with
 the conversation on the screen. It also opens the page with 1.5 and 3 seconds
 for every answer, with four seconds for every third answer, and with a list
 that never comes. Run it for every changed page.
+
+`PAGE_BEFORE=/path/to/the/previous/page` adds the updates from that page to
+this one: idle, with text in the editor and a prompt whose answer was lost,
+with a stored part missing, and with loads at random moments.
 
 While the page connects, each answer of the service has 15 seconds. The
 sign-in, the watch and the offers do not wait for each other. A sign-in that
