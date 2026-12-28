@@ -126,9 +126,15 @@ export class Actions {
   /** What the page shows as chosen. The worker takes a mode over only before its next prompt. */
   shown(session: string, options: unknown): unknown {
     const mode = this.#rows.get(session)?.mode;
-    return mode === undefined || !array(options)
-      ? options
-      : options.map((o) => (record(o) && o["id"] === MODE ? { ...o, currentValue: mode } : o));
+    if (!array(options)) return options;
+    return options.map((option) => {
+      if (!record(option)) return option;
+      const { nextValue, ...reported } = option;
+      if (option["id"] === MODE && mode !== undefined) return { ...reported, currentValue: mode };
+      if (this.#options && supported(option["id"]) && typeof nextValue === "string" && offered(option, nextValue))
+        return { ...reported, currentValue: nextValue };
+      return reported;
+    });
   }
   async set(session: string, message: Json): Promise<string | undefined> {
     const option = message["config_id"];
