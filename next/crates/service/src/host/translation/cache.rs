@@ -97,6 +97,7 @@ pub(super) fn edit(
     owner: &str,
     q: Option<ReaderWrite>,
     clear: Option<String>,
+    recent: bool,
 ) -> Result<(Code, ReaderView)> {
     let before = view(tx, cfg, owner)?;
     if let Some(q) = q {
@@ -124,12 +125,11 @@ pub(super) fn edit(
         if q.expected_revision != before.revision || before.revision >= 100000 {
             return Ok((Code::CONFLICT, before));
         }
-        // Match portable::narrowing under the revision lock. Until a
-        // confirmed preference operation is available, allow disabling
-        // an existing route but never enabling or changing one.
+        // Match portable::narrowing under the revision lock. Enabling or changing
+        // a route requires recent issuer approval.
         let mut permitted = before.values.clone();
         permitted.enabled &= q.values.enabled;
-        if permitted != q.values {
+        if !recent && permitted != q.values {
             return Ok((Code::PRECONDITION_REQUIRED, before));
         }
         tx.execute("INSERT INTO reader_settings VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,prefs=excluded.prefs",(&q.dataset,before.revision+1,serde_json::to_vec(&q.values)?))?;
