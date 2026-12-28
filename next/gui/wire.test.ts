@@ -1141,3 +1141,58 @@ test("a fork question stays lookup-only across cuts and unrelated receipts", asy
   expect(await line.reviewOutcome(session, operation, "question", { never: 0 })).toBe("confirmed");
   expect(calls).toEqual(Array(6).fill({ tag: "lookup", session, operation }));
 });
+
+test("a reload during the busy pause may post the same operation, never an unknown one", async () => {
+  const marks = new Map<string, string>();
+  const calls: string[] = [];
+  const first = Promise.withResolvers<void>();
+  const open = async () => {
+    const line = new Matrix(new Service(async (_, init) => {
+      const req = parse(init.body);
+      if (req["tag"] === "list") return Response.json(listing);
+      calls.push(String(req["tag"]) + " " + String(req["operation"]));
+      if (calls.length === 1) {
+        first.resolve();
+        return Response.json({ tag: "error", field: "session", value: session,
+          rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
+      }
+      throw new Error("reply lost");
+    }), { getItem: k => marks.get(k) ?? null, setItem: (k,v) => { marks.set(k,v); } }, 100, 100);
+    await line.connect(() => {});
+    return line;
+  };
+  const message = { type: "submit", session_id: session, cmid: "busy", text: "hello" };
+  const one = await open();
+  const posting = one.receive(message);
+  await first.promise;
+  await Bun.sleep(10);
+  one.close();
+  for (let i = 0; i < 2; i++) {
+    const line = await open();
+    await line.receive(message);
+    line.close();
+  }
+  await posting;
+  expect(calls).toEqual(["prompt busy", "prompt busy", "lookup busy"]);
+});
+
+test("short watches still settle a lost POST with two spaced negative answers", async () => {
+  const marks = new Map<string, string>();
+  const checks = new Map<string, { never: number; due: number }>();
+  const rejected: unknown[] = [];
+  let posts = 0;
+  for (let i = 0; i < 8 && !rejected.length; i++) {
+    const line = new Matrix(new Service(async (_, init) => {
+      const req = parse(init.body);
+      if (req["tag"] === "list") return Response.json(listing);
+      if (req["tag"] === "prompt") { posts++; throw new Error("cut"); }
+      return Response.json({ tag: "error", field: "operation", rule: "never accepted", value: "" }, { status: 422 });
+    }), { getItem: k => marks.get(k) ?? null, setItem: (k,v) => { marks.set(k,v); } }, 50, 0, undefined, checks);
+    await line.connect(m => { if (m["type"] === "command_result") rejected.push(m["cmid"]); });
+    await line.receive({ type: "submit", session_id: session, cmid: "lost", text: "hello" });
+    await Bun.sleep(22);
+    line.close();
+  }
+  expect(posts).toBe(1);
+  expect(rejected).toEqual(["lost"]);
+});

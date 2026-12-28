@@ -147,6 +147,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    promptChecks = new Map();
     origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
@@ -739,6 +740,7 @@ const BEAT_MS = 15_000;
 const WAKE_MS = 3000;
 
 let reviewState = new ReviewState();
+let promptChecks = new Map<string, { never: number; due: number }>();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -762,7 +764,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState,
+    undefined, undefined, undefined, reviewState, promptChecks,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */

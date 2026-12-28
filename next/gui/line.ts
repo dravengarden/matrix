@@ -231,6 +231,7 @@ export class Matrix {
   }>();
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
+  readonly #progress: Map<string, { never: number; due: number }>;
   readonly #settling = new Set<string>();
   // Joined sessions keep tabs on the page. Seed the old capability flag
   // once, never replay an empty workspace on reconnect or refresh.
@@ -257,7 +258,9 @@ export class Matrix {
     settleMs = 10_000,
     busyMs = 300,
     review: ReviewState = new ReviewState(),
+    progress = new Map<string, { never: number; due: number }>(),
   ) {
+    this.#progress = progress;
     this.settleMs = settleMs;
     this.busyMs = busyMs;
     this.review = review;
@@ -1769,11 +1772,20 @@ export class Matrix {
     const already = posted || sent();
     // The conversation may have changed while preparing attachments.
     if (!already && this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
-    if (!already) {
+    // What the service never accepted may be sent under the same ID, by a person.
+    const release = (): void => {
+      this.#posted.delete(key);
+      if (refs.length) return markPending(JSON.stringify(refs));
+      if (storage?.removeItem !== undefined) storage.removeItem(key);
+      else storage?.setItem(key, "");
+    };
+    const markPosted = (): void => {
+      this.#progress.delete(key);
       storage?.setItem(key, "1");
       this.#posted.add(key);
       this.#pending.delete(key);
-    }
+    };
+    if (!already) markPosted();
     const request = already
       ? { tag: "lookup", operation, session }
       : {
@@ -1789,17 +1801,15 @@ export class Matrix {
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
     for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+      // A reload in this pause owns a definitely unposted operation.
+      // Never clear a newer tab's marker when the old timer wakes.
+      release();
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
-      if (!current() || this.canSubmit?.(session, operation) === false) break;
+      if (!current() || sent()) return;
+      if (this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
+      markPosted();
       answer = await this.#service.command(request);
     }
-    // What the service never accepted may be sent under the same ID, by a person.
-    const release = (): void => {
-      this.#posted.delete(key);
-      if (refs.length) return markPending(JSON.stringify(refs));
-      if (storage?.removeItem !== undefined) storage.removeItem(key);
-      else storage?.setItem(key, "");
-    };
     if (!already && answer.tag === "signed_out") {
       release();
       return reject("Sign in again. Your prompt was not sent.");
@@ -1819,6 +1829,8 @@ export class Matrix {
     const confirmed = already ? matches(response) :
       response?.tag === "accepted" && response.operation === operation && response.session === session;
     if (!confirmed) {
+      if (already && !(answer.tag === "refused" && answer.reason === "never accepted"))
+        this.#progress.delete(key);
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
       // The fork outbox owns its lookup across connections under a browser lock.
       if (confirmedReview) return;
@@ -1829,6 +1841,7 @@ export class Matrix {
       this.#settle(session, operation, key, back, matches, confirmPrompt).catch(() => undefined);
       return;
     }
+    this.#progress.delete(key);
     confirmedReview?.();
     return confirmPrompt;
   }
@@ -1862,7 +1875,12 @@ export class Matrix {
     if (this.#settling.has(key)) return;
     this.#settling.add(key);
     try {
-      const outcome = await this.#lookupPrompt(session, operation, matches);
+      // Retain both the deadline and the evidence across replacement
+      // watches in this document. A reload starts with no evidence.
+      const checks = this.#progress.get(key) ?? { never: 0, due: performance.now() + this.settleMs };
+      this.#progress.set(key, checks);
+      const outcome = await this.#lookupPrompt(session, operation, matches, undefined, checks);
+      if (outcome !== "unknown") this.#progress.delete(key);
       if (outcome === "confirmed") await confirmPrompt();
       if (outcome === "never") reject("Your message did not arrive. Nothing was sent.");
     } finally {
@@ -1872,16 +1890,19 @@ export class Matrix {
 
   async #lookupPrompt(
     session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
+    progress?: { never: number; due: number },
   ): Promise<"confirmed" | "never" | "unknown"> {
     const generation = this.#generation;
-    const checks = review ?? { never: 0 };
+    const checks = review ?? progress ?? { never: 0 };
     while (checks.never < 2) {
-      await new Promise((resolve) => setTimeout(resolve, this.settleMs));
+      const wait = progress ? Math.max(0, progress.due - performance.now()) : this.settleMs;
+      await new Promise((resolve) => setTimeout(resolve, wait));
       if (generation !== this.#generation) return "unknown";
       const previous = checks.never;
       checks.never = 0; // A cut during lookup breaks consecutive evidence.
       const answer = await this.#service.command({ tag: "lookup", operation, session });
       if (generation !== this.#generation) return "unknown";
+      if (progress) progress.due = performance.now() + this.settleMs;
       if (answer.tag === "ok") {
         if (matches(answer.response)) return "confirmed";
         if (!review) return "unknown";
