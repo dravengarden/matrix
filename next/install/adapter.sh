@@ -12,7 +12,7 @@ cp -R "$1" "$stage/gui"
 # Take the matching shell guard from the same checkout as the adapter.
 if [[ -f "$1/../install/prompt-guard.ts" ]]; then
   mkdir -p "$stage/install"
-  cp "$1/../install/prompt-guard.ts" "$stage/install/"
+  cp "$1/../install/"{prompt-guard,session-menu-guard}.ts "$stage/install/"
 fi
 cp "$next"/contract/{*generated,strict-json}.ts "$stage/contract/"
 cp "$next"/crates/service/*generated.ts "$stage/crates/service/"
