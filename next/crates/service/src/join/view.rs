@@ -175,6 +175,8 @@ impl Joined {
             tree: None,
             folder: None,
             changes: None,
+            repository: None,
+            worktree: None,
             calls: None,
             commands: None,
             muted: None,
@@ -622,6 +624,10 @@ impl Joined {
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
                 let mut summary = service.summary(&session, &reg)?;
+                if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+                    summary.worktree = None;
+                    summary.repository = None;
+                }
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })
@@ -727,6 +733,10 @@ impl Joined {
             {
                 worker.state = WorkerState::Ending;
             }
+        }
+        if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+            page.summary.worktree = None;
+            page.summary.repository = None;
         }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {

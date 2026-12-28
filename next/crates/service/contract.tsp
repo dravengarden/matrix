@@ -135,6 +135,20 @@ model Tree { entries: TreeEntries; truncated: CallFlag; }
 model FileAsk { session: Id; path: FileName; offset?: Count; revision?: Detail; }
 alias FileText = Text<524288>;
 model FilePart { size: Count; revision: Detail; text: FileText; media?: Detail; binary?: CallFlag; limited?: CallFlag; next?: Count; }
+alias GitParents = List<UploadDigest, 64>;
+model CommitRow { oid: UploadDigest; parents: GitParents; author: FilePath; date: Detail; subject: Body; }
+alias CommitRows = List<CommitRow, 64>;
+model ExplainAsk { session: Id; reuse?: Id; }
+model ExplainPoint { message?: Detail; reuse?: Id; }
+model LogAsk { session: Id; after?: UploadDigest; }
+model WorktreeHead { path: FileName; head: UploadDigest; branch?: FileName; }
+alias WorktreeHeads = List<WorktreeHead, 500>;
+model LogPage { worktrees?: WorktreeHeads; commits: CommitRows; truncated: CallFlag; head: UploadDigest; branch?: FileName; }
+model CommitAsk { session: Id; oid: UploadDigest; }
+model CommitPath { path: FileName; status: ChangeStatus; }
+alias CommitPaths = List<CommitPath, 500>;
+model CommitInfo { oid: UploadDigest; parents: GitParents; author: FilePath; email: FilePath; date: Detail; message: PromptText; files: CommitPaths; truncated: CallFlag; }
+model PatchAsk { session: Id; oid: UploadDigest; path: FileName; }
 model ChangesAsk { session: Id; base: CallFlag; }
 enum ChangeStatus { modified, added, deleted, renamed, untracked, conflicted }
 model Change { path: FileName; old?: FileName; status: ChangeStatus; added?: Count; removed?: Count; mark: Id; }
@@ -219,7 +233,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

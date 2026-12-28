@@ -3,6 +3,7 @@
 //! It changes nothing.
 mod changes;
 mod git;
+mod history;
 mod place;
 mod search;
 mod view;
@@ -47,6 +48,22 @@ enum Request {
     Changes {
         root: PathBuf,
         base: bool,
+    },
+    Log {
+        root: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        worktrees: Vec<String>,
+    },
+    Commit {
+        root: PathBuf,
+        oid: String,
+    },
+    Patch {
+        root: PathBuf,
+        oid: String,
+        path: String,
     },
     Diff {
         root: PathBuf,
@@ -119,6 +136,9 @@ fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
     | Request::Tree { root, .. }
     | Request::File { root, .. }
     | Request::Changes { root, .. }
+    | Request::Log { root, .. }
+    | Request::Commit { root, .. }
+    | Request::Patch { root, .. }
     | Request::Diff { root, .. }) = &request;
     checkout(root, roots)?;
     Ok(match &request {
@@ -132,6 +152,11 @@ fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
             revision,
             ..
         } => view::file(root, path, *offset, revision.as_deref())?,
+        Request::Log {
+            after, worktrees, ..
+        } => history::snapshot(root, roots, after.as_deref(), worktrees)?,
+        Request::Commit { oid, .. } => history::commit(root, roots, oid)?,
+        Request::Patch { oid, path, .. } => history::patch(root, roots, oid, path)?,
         Request::Changes { base, .. } => changes::changes(root, roots, *base)?,
         Request::Diff {
             path,

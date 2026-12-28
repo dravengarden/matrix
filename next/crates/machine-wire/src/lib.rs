@@ -337,6 +337,22 @@ pub enum CheckoutView {
         root: String,
         base: bool,
     },
+    Log {
+        root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        worktrees: Vec<String>,
+    },
+    Commit {
+        root: String,
+        oid: String,
+    },
+    Patch {
+        root: String,
+        oid: String,
+        path: String,
+    },
     Diff {
         root: String,
         path: String,

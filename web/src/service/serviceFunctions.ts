@@ -27,7 +27,7 @@ type SettingsOffer =
   | "settings_usage"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
-type Offer = RowOffer | PageOffer;
+type Offer = RowOffer | PageOffer | "repository";
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
   readonly scope: "session" | "page";
@@ -93,7 +93,7 @@ export const SERVICE_RULES = {
   "session.files": { scope: "session", offer: "tree" },
   "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
-  "session.review": session,
+  "session.review": { scope: "session", offer: "repository" },
   "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
@@ -192,6 +192,10 @@ export function heldReason(
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
   if (fn === "composer.activity" && offers?.next_calls) return undefined;
+  if (rule.offer === "repository") {
+    const read = (globalThis as { matrixRepository?: (session: string) => boolean }).matrixRepository;
+    return id && read?.(id) ? undefined : SERVICE_LATER;
+  }
   if (rule.offer && isPageOffer(rule.offer)) {
     if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;

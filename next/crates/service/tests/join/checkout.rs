@@ -195,6 +195,8 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = projects::config(root.path())?;
     let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["worktree_view"] = json!(["fixture"]);
+    data["repository_view"] = json!(["fixture"]);
     data["change_view"] = json!(["fixture"]);
     data["call_view"] = json!(true);
     fs::write(&cfg, data.to_string())?;
@@ -213,6 +215,42 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     assert_eq!(old["summary"].get("calls"), None);
     assert!(shown["summary"]["tree"].is_null());
 
+    let current = api_reading(&host, &summary, "repository").await?;
+    assert_eq!(current["summary"]["repository"], true);
+    assert!(old["summary"].get("repository").is_none());
+    let head = "a".repeat(40);
+    let log = json!({"worktrees":[],"commits":[],"head":head,"truncated":false});
+    let path = "/v1/repository/log";
+    let request = json!({"session":"n-a"});
+    let asked = json!({"type":"log","root":"/worktrees/n-a","worktrees":["/worktrees/n-a"]});
+    let (code, body) = exchange(
+        &host,
+        &mut ws,
+        (path, &request),
+        asked,
+        (true, {
+            let mut reply = log.clone();
+            reply["worktrees"] = json!([{"path":"/other","head":head}]);
+            reply
+        }),
+    )
+    .await?;
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&body)?, log);
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    assert_eq!(
+        host.request(path, Some(&request.to_string()), &agent)
+            .await?
+            .0,
+        403
+    );
+    assert_eq!(
+        host.request(path, Some(r#"{"session":"n-a","root":"/"}"#), &person())
+            .await?
+            .0,
+        422
+    );
     let question = json!({"session":"n-a","base":true});
     let ask = ("/v1/changes", &question);
     let asked = json!({"type":"changes","root":"/worktrees/n-a","base":true});

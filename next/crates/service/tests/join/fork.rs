@@ -13,9 +13,11 @@ fn fork(session: &str, message: Option<&str>) -> Value {
 fn setup(root: &Path) -> Result<PathBuf> {
     let path = projects::config(root)?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["repository_view"] = json!(["fixture"]);
     cfg["account"]["policy"]["limits"]["sessions_at_once"] = json!(4);
     cfg["account"]["policy"]["first_start_ms"] = json!(1);
     for offer in [
+        "review_explain",
         "fork",
         "folders",
         "trash",
@@ -168,6 +170,22 @@ async fn copied(kill: usize) -> Result<()> {
         reply(&mut ws, id, "/worktrees/n-b", true).await?;
     }
     let copy = workers::next(&mut ws, "ensure_session").await?;
+    let path = "/v1/repository/explain";
+    let ask = r#"{"session":"n-a","reuse":"n-b"}"#;
+    let (status, body) = host.request(path, Some(ask), &person).await?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&body)?,
+        json!({"message":"m-one","reuse":"n-b"})
+    );
+    let (status, _) = host
+        .request(
+            path,
+            Some(ask),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    assert_eq!(status, 409);
     assert_eq!(copy["session"]["session_id"], "n-b");
     assert_eq!(copy["session"]["cwd"], "/worktrees/n-b");
     assert_eq!(

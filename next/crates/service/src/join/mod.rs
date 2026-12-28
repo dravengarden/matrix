@@ -29,6 +29,7 @@ mod usage;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
+mod explain;
 mod folders;
 mod fork;
 pub(crate) mod form;

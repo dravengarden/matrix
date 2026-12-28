@@ -171,6 +171,10 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             row.tree = None;
             row.folder = None;
         }
+        if !reads("repository") {
+            row.repository = None;
+            row.worktree = None;
+        }
         if !reads("changes") {
             row.changes = None;
         }

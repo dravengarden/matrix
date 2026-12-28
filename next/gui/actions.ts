@@ -18,6 +18,7 @@ export class Actions {
   moveDraft = false;
   scheduleDraft = false;
   #compact = false;
+  explain = false;
   #fork = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
@@ -28,6 +29,7 @@ export class Actions {
     this.#rows.clear();
     this.#options = record(offers) && offers["session_options"] === true;
     this.#fork = record(offers) && offers["fork"] === true;
+    this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
     this.moveDraft = this.drafts && record(offers) && offers["move_draft"] === true;
@@ -96,7 +98,7 @@ export class Actions {
   /** What of its checkout the service shows for this session. */
   checkout(session: string): Offered {
     const row = this.#rows.get(session);
-    return { tree: row?.tree === true, changes: row?.changes === true };
+    return { ...(row?.worktree ? { worktree: row.worktree } : {}), ...(row?.repository ? { repository: true } : {}), tree: row?.tree === true, changes: row?.changes === true };
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {

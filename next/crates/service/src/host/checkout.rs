@@ -29,6 +29,9 @@ trait Ask: DeserializeOwned + Send + 'static {
     fn session(&self) -> String;
     fn view(self, root: String) -> CheckoutView;
     fn offered(offers: &Offers) -> &BTreeSet<String>;
+    fn siblings(&self) -> bool {
+        false
+    }
     fn sound(_: &Self::Shown) -> bool {
         true
     }
@@ -116,8 +119,73 @@ impl Ask for DiffAsk {
     }
 }
 
+impl Ask for crate::generated::LogAsk {
+    type Shown = crate::generated::LogPage;
+    fn siblings(&self) -> bool {
+        self.after.is_none()
+    }
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Log {
+            root,
+            after: self.after,
+            worktrees: Vec::new(),
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.repository
+    }
+}
+
+impl Ask for crate::generated::CommitAsk {
+    type Shown = crate::generated::CommitInfo;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Commit {
+            root,
+            oid: self.oid,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.repository
+    }
+}
+
+impl Ask for crate::generated::PatchAsk {
+    type Shown = crate::generated::FileDiff;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        CheckoutView::Patch {
+            root,
+            oid: self.oid,
+            path: self.path,
+        }
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.repository
+    }
+}
+
 pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
     Router::new()
+        .route(
+            "/v1/repository/log",
+            route::<crate::generated::LogAsk>(&service, &machines),
+        )
+        .route(
+            "/v1/repository/commit",
+            route::<crate::generated::CommitAsk>(&service, &machines),
+        )
+        .route(
+            "/v1/repository/patch",
+            route::<crate::generated::PatchAsk>(&service, &machines),
+        )
         .route("/v1/tree", route::<TreeAsk>(&service, &machines))
         .route("/v1/file", route::<FileAsk>(&service, &machines))
         .route("/v1/changes", route::<ChangesAsk>(&service, &machines))
@@ -160,14 +228,30 @@ async fn show<A: Ask>(
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "invalid question"))?;
     let session = ask.session();
     let name = session.clone();
-    let place = tokio::task::spawn_blocking(move || service.place(caller, &name, A::offered))
-        .await
-        .ok()
-        .and_then(Result::ok)
-        .ok_or(forbidden)?
-        .ok_or((StatusCode::CONFLICT, "Not available for this session"))?;
-    let answer = machines
-        .view(place.machine, session, ask.view(place.root))
+    let siblings = ask.siblings();
+    let prepared = tokio::task::spawn_blocking(move || -> anyhow::Result<_> {
+        let Some(place) = service.place(caller.clone(), &name, A::offered)? else {
+            return Ok(None);
+        };
+        let paths = if siblings {
+            service.worktrees(&caller, &name, &place)?
+        } else {
+            Vec::new()
+        };
+        Ok(Some((place, paths)))
+    })
+    .await
+    .ok()
+    .and_then(Result::ok)
+    .ok_or(forbidden)?
+    .ok_or((StatusCode::CONFLICT, "Not available for this session"))?;
+    let (place, paths) = prepared;
+    let mut view = ask.view(place.root);
+    if let CheckoutView::Log { worktrees, .. } = &mut view {
+        worktrees.clone_from(&paths);
+    }
+    let mut answer = machines
+        .view(place.machine, session, view)
         .await
         .map_err(|refusal| match refusal {
             Refusal::Away => (StatusCode::SERVICE_UNAVAILABLE, "The Machine is away"),
@@ -178,6 +262,16 @@ async fn show<A: Ask>(
                 (StatusCode::from_u16(status).unwrap_or(failed.0), reason)
             }
         })?;
+    if let Some(rows) = answer
+        .get_mut("worktrees")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        rows.retain(|row| {
+            row["path"]
+                .as_str()
+                .is_some_and(|p| paths.iter().any(|a| a == p))
+        });
+    }
     serde_json::from_value(answer)
         .ok()
         .filter(A::sound)

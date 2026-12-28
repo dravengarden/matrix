@@ -142,7 +142,12 @@ impl Repository {
         (none && made.bytes().all(|b| b.is_ascii_hexdigit())).then(|| made.to_owned())
     }
 
-    fn commit(&self, name: &str) -> Option<String> {
+    pub fn branch(&self) -> Result<Option<String>> {
+        let name = self.real(&["rev-parse", "--symbolic-full-name", "HEAD"])?;
+        Ok(name.strip_prefix("refs/heads/").map(str::to_owned))
+    }
+
+    pub fn commit(&self, name: &str) -> Option<String> {
         let name = format!("{name}^{{commit}}");
         self.real(&[
             "rev-parse",
@@ -155,7 +160,24 @@ impl Repository {
         .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
-    /// A name of the real repository. Only `rev-parse` runs there, which
+    /// Read metadata only. The caller limits the result to the person's
+    /// registered checkouts, including a second check at the service.
+    pub fn worktrees(&self) -> Result<String> {
+        let mut command = plain();
+        command
+            .env("GIT_DIR", &self.own)
+            .env("GIT_COMMON_DIR", &self.common)
+            .current_dir(&self.root);
+        for setting in SETTINGS {
+            command.args(["-c", setting]);
+        }
+        command.args(["worktree", "list", "--porcelain", "-z"]);
+        let output = finish(command, b"", 1024 * 1024, self.until, &[0])?;
+        ensure!(!output.cut, BROKEN);
+        Ok(String::from_utf8(output.data)?)
+    }
+
+    /// A name of the real repository. This uses only `rev-parse`, which
     /// starts no program and reads no file of the checkout.
     fn real(&self, arguments: &[&str]) -> Result<String> {
         let mut command = plain();

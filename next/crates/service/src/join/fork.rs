@@ -28,10 +28,14 @@ pub(super) struct Order {
 /// The end of a finished turn: the ID of its last answer, if the worker named
 /// it, the first position of the transcript that the copy does not have, and
 /// the turn itself.
-type Point = (Option<String>, u64, String);
+pub(super) type Point = (Option<String>, u64, String);
 
 /// The newest finished turn, or the one that this answer ended.
-fn point(tx: &Transaction<'_>, session: &str, wanted: Option<&str>) -> Result<Option<Point>> {
+pub(super) fn point(
+    tx: &Transaction<'_>,
+    session: &str,
+    wanted: Option<&str>,
+) -> Result<Option<Point>> {
     let mut frames = tx.prepare(
         "SELECT f.position,e.frame FROM service_frames f JOIN transcript_events e USING(session,epoch,seq)
  WHERE f.session=? AND f.position>? AND (instr(e.frame,'turn_ended') OR instr(e.frame,'agent_message_chunk')) ORDER BY f.position DESC",

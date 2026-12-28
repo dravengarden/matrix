@@ -58,6 +58,8 @@ pub struct Config {
     pub(super) folders: bool,
     #[serde(default)]
     pub(super) fork: bool,
+    #[serde(default)]
+    pub(super) review_explain: bool,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -124,6 +126,12 @@ pub struct Config {
     /// Machines whose program also shows changes. It needs Git there.
     #[serde(default)]
     pub(super) change_view: BTreeSet<String>,
+    /// Machines with a checkout reader that supports commit history.
+    #[serde(default)]
+    pub(super) repository_view: BTreeSet<String>,
+    /// Include the person's prepared checkouts in the repository snapshot.
+    #[serde(default)]
+    pub(super) worktree_view: BTreeSet<String>,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
@@ -205,6 +213,8 @@ impl Config {
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
+            repository: self.repository_view.clone(),
+            worktrees: self.worktree_view.clone(),
         }
     }
 
@@ -298,8 +308,13 @@ impl Config {
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
                 .chain(&cfg.change_view)
+                .chain(&cfg.repository_view)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
+        );
+        ensure!(
+            cfg.worktree_view.is_subset(&cfg.repository_view),
+            "worktrees need repository history"
         );
         cfg.assets = Some(super::page::index(&cfg.page)?);
         let mut projects = BTreeSet::new();
