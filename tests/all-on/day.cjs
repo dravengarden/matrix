@@ -318,7 +318,7 @@ module.exports = async ({
     await api({ tag: "hibernate", session: x.session_id, operation: oid() });
   });
   await step("reload", async () => {
-    await post("hibernate", { reload: true });
+    await legacy("reload", undefined, "POST");
     await pause(3000);
     await say(F, "reload-one");
   });
@@ -509,7 +509,10 @@ module.exports = async ({
   );
   const conflicts = e.bad.filter(([code, , path]) => code === 409 && path === "/v1/activity");
   const stale = conflicts.length === e.conflicts.length &&
-    e.conflicts.every((state) => state === "ended" || state === "ending");
+    e.conflicts.every(({session, worker, start}) =>
+      session === F && (worker === "ended" || worker === "ending" ||
+        (worker === undefined && start === "starting")),
+    );
   const unexpected = e.bad.filter(
     ([code, , path], index) =>
       !(stale && code === 409 && path === "/v1/activity") &&
