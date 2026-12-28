@@ -42,13 +42,7 @@ impl Push {
         let sender = Arc::new(Sender::new(config)?);
         ensure!(!db.needs_review(), "ledger needs review");
         db.write_with(|tx|{
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS push_scope(id INTEGER PRIMARY KEY, stamp BLOB NOT NULL) STRICT;
-            CREATE TABLE IF NOT EXISTS push_operations(operation TEXT PRIMARY KEY, intent BLOB NOT NULL) STRICT;
-            CREATE TABLE IF NOT EXISTS push_devices(endpoint TEXT PRIMARY KEY,generation TEXT NOT NULL UNIQUE,keys BLOB NOT NULL) STRICT;
-            CREATE TABLE IF NOT EXISTS push_seen(event BLOB PRIMARY KEY) STRICT;
-            CREATE TABLE IF NOT EXISTS push_queue(id INTEGER PRIMARY KEY,generation TEXT NOT NULL,body BLOB NOT NULL) STRICT;
-            CREATE TABLE IF NOT EXISTS push_choices(endpoint TEXT PRIMARY KEY,input INTEGER NOT NULL,error INTEGER NOT NULL,completed INTEGER NOT NULL) STRICT;
-            CREATE INDEX IF NOT EXISTS push_device_queue ON push_queue(generation);")?;
+            tx.execute_batch(SCHEMA)?;
             // Do not revive subscriptions or unsent work from a restored ledger.
             let review:Option<Vec<u8>>=tx.query_row("SELECT generation FROM reviews ORDER BY rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?;
             let stamp=Sha256::digest(serde_json::to_vec(&(owner,&sender.public,review))?);
@@ -284,3 +278,11 @@ fn remove(tx: &Transaction<'_>, endpoint: &str, generation: Option<&str>) -> Res
     }
     Ok(())
 }
+
+pub const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS push_scope(id INTEGER PRIMARY KEY, stamp BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS push_operations(operation TEXT PRIMARY KEY, intent BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS push_devices(endpoint TEXT PRIMARY KEY,generation TEXT NOT NULL UNIQUE,keys BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS push_seen(event BLOB PRIMARY KEY) STRICT;
+            CREATE TABLE IF NOT EXISTS push_queue(id INTEGER PRIMARY KEY,generation TEXT NOT NULL,body BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS push_choices(endpoint TEXT PRIMARY KEY,input INTEGER NOT NULL,error INTEGER NOT NULL,completed INTEGER NOT NULL) STRICT;
+            CREATE INDEX IF NOT EXISTS push_device_queue ON push_queue(generation);";

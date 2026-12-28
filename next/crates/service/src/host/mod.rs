@@ -15,6 +15,7 @@ mod page;
 mod proof;
 mod push;
 mod storage;
+pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
 mod trust;
 
 use crate::{http, join::Joined};
@@ -123,7 +124,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(
-        page::mount(router, &cfg.page)?,
+        page::mount(router, cfg)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
     ))
@@ -156,7 +157,17 @@ fn requests(
                 Ok(Err(_)) => return StatusCode::PAYLOAD_TOO_LARGE.into_response(),
                 Ok(Ok(data)) => data,
             };
-            next.run(Request::from_parts(parts, bytes.into())).await
+            // A slow upload has no effect yet. Once admitted, let a handler
+            // finish its write even when the client stops reading.
+            let active = HANDLER.try_with(Clone::clone).ok();
+            if let Some(tx) = &active {
+                tx.send_replace(true);
+            }
+            let response = next.run(Request::from_parts(parts, bytes.into())).await;
+            if let Some(tx) = active {
+                tx.send_replace(false);
+            }
+            response
         }
     }))
 }
@@ -211,6 +222,10 @@ pub async fn serve(cfg: Config) -> Result<()> {
     Ok(())
 }
 
+tokio::task_local! {
+    static HANDLER: watch::Sender<bool>;
+}
+
 async fn connection(
     stream: impl tokio::io::AsyncRead + tokio::io::AsyncWrite + Send + Unpin + 'static,
     app: Router,
@@ -222,14 +237,27 @@ async fn connection(
         .header_read_timeout(HEADERS)
         .serve_connection(hyper_util::rt::TokioIo::new(stream), router)
         .with_upgrades();
-    tokio::pin!(connection);
-    tokio::select! {
-        _=&mut connection=>{},
-        _=closing.changed()=>{
-            connection.as_mut().graceful_shutdown();
-            let _=connection.await;
-        }
-    }
+    // HTTP/1 runs one handler at a time. Never wait for an idle page,
+    // unfinished request body or backpressured response during a release.
+    let (activity, mut running) = watch::channel(false);
+    HANDLER
+        .scope(activity, async move {
+            tokio::pin!(connection);
+            tokio::select! {
+                _ = &mut connection => {},
+                _ = closing.changed() => {
+                    let admitted = *running.borrow_and_update();
+                    if admitted {
+                        connection.as_mut().graceful_shutdown();
+                        tokio::select! {
+                            _ = &mut connection => {},
+                            _ = running.wait_for(|active| !*active) => {},
+                        }
+                    }
+                }
+            }
+        })
+        .await;
 }
 
 #[cfg(test)]

@@ -38,6 +38,8 @@ pub struct Config {
     pub(super) additional_origins: Vec<String>,
     pub(super) service_id: String,
     pub page: PathBuf,
+    #[serde(skip)]
+    pub(super) assets: Option<super::page::Index>,
     pub signin: signin::Config,
     pub scope: String,
     #[serde(default)]
@@ -190,7 +192,7 @@ impl Config {
     }
 
     pub fn read(path: &Path) -> Result<Self> {
-        let cfg: Self = serde_json::from_slice(&fs::read(path)?)
+        let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
         ensure!(
             !cfg.pi_anthropic,
@@ -278,7 +280,7 @@ impl Config {
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
         );
-        super::page::validate(&cfg.page)?;
+        cfg.assets = Some(super::page::index(&cfg.page)?);
         let mut projects = BTreeSet::new();
         for p in &cfg.projects {
             ensure!(

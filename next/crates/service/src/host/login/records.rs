@@ -4,7 +4,7 @@ use rusqlite::{OptionalExtension, Transaction, params};
 use std::sync::Mutex;
 
 #[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq)]
-pub(super) struct Binding {
+pub(crate) struct Binding {
     pub machine: String,
     pub provider: String,
     pub account_id: machine_wire::ProviderAccountId,
@@ -16,7 +16,7 @@ pub(super) struct Binding {
     pub fingerprint: String,
 }
 impl Binding {
-    pub fn new(a: &Account) -> Self {
+    pub(super) fn new(a: &Account) -> Self {
         Self {
             machine: a.place.machine.clone(),
             provider: a.provider.clone(),

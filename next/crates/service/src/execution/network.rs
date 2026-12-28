@@ -106,7 +106,6 @@ impl Network {
                 // Older journals had no completion evidence.
                 tx.execute("INSERT INTO execution_pending SELECT session,operation,lower(hex(randomblob(16))) FROM execution_operations",[])?;
             }
-            tx.execute_batch("CREATE TABLE IF NOT EXISTS execution_routes(session TEXT PRIMARY KEY, target BLOB NOT NULL, request TEXT NOT NULL, reason BLOB)")?;
             Ok(())
         })?;
         Ok(Self {

@@ -15,6 +15,7 @@ bindings flag="":
     bun contract/build.ts crates/service/account {{flag}}
     bash packs/session/generate.sh {{flag}}
     bash crates/session-core/generate.sh {{flag}}
+    bash crates/service/generate-reader.sh {{flag}}
 
 isolation:
     tools/check-isolation

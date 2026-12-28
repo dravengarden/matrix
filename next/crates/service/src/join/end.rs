@@ -169,7 +169,7 @@ impl Joined {
         ensure!(matches!(owner, Principal::Person(_)), "person required");
         let s = &q.session;
         let reg = self.registration(s)?;
-        let principal = serde_json::to_vec(&("end_worker", owner))?;
+        let principal = receipt::Control::EndWorker.encode(owner)?;
         let receipt = Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
             session: s.clone(),
