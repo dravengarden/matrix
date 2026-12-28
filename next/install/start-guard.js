@@ -1,65 +1,200 @@
 // Inlined into the page by assemble.py, before the first script. Until the GUI
 // runs, nothing else can say that one of its files never came: a cut leaves
-// WebKit's module loading open for good, without an error. The stored app is
-// then completed and opened again.
+// WebKit's module loading open for good, without an error. The files are then
+// completed and the page is opened again from this device. What is said here
+// needs no file at all.
 (() => {
   const RELOADS = 4;
   const KEY = "matrix:start-guard";
+  const QUIET_MS = 20_000;
+  const SAY_MS = 8_000;
+  const OFFER_MS = 30_000;
+  const started = Date.now();
   let up = false;
+  let begun = false;
   let busy = false;
+  let read = 0;
   const pause = (ms) => new Promise((done) => setTimeout(done, ms));
   const mine = (event) =>
     event.target instanceof HTMLScriptElement && event.target.src.startsWith(location.origin + "/assets/");
+  const arrived = () =>
+    performance.getEntriesByType("resource").filter((row) => new URL(row.name).pathname.startsWith("/assets/")).length;
+  /** Rejects once nothing was heard for a while. WebKit does not always end a
+   *  read whose line was cut, not even after an abort. */
+  const heardWithin = (ms) => {
+    let timer;
+    let fail;
+    const silence = new Promise((_, reject) => { fail = reject; });
+    silence.catch(() => undefined);
+    const heard = () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => fail(new Error("No answer.")), ms);
+    };
+    heard();
+    return { heard, silence, end: () => clearTimeout(timer) };
+  };
   /** The worker stores every file of the app. True once all are there. */
   const store = async () => {
     const container = navigator.serviceWorker;
+    if (!container) return false;
     // The same cut can have stopped the installation of the worker.
-    if (container && !(await container.getRegistration())?.active)
+    if (!(await Promise.race([container.getRegistration(), pause(8000)]))?.active)
       container.register("/sw.js").catch(() => undefined);
-    const worker = container && (await Promise.race([container.ready, pause(8000)]))?.active;
-    if (!worker) {
-      const page = await (await fetch("/", { cache: "no-store" })).text();
-      const files = [...page.matchAll(/(?:src|href)="(\/assets\/[^"]+)"/g)].map((found) => found[1]);
-      const read = files.map(async (file) => (await fetch(file)).text());
-      return files.length > 0 && (await Promise.all(read)).every(Boolean);
-    }
-    return new Promise((done) => {
-      const { port1, port2 } = new MessageChannel();
-      let quiet;
-      const heard = () => {
-        clearTimeout(quiet);
-        quiet = setTimeout(() => done(false), 30_000);
+    const worker = (await Promise.race([container.ready, pause(8000)]))?.active;
+    if (!worker) return false;
+    const line = heardWithin(30_000);
+    const { port1, port2 } = new MessageChannel();
+    const answer = new Promise((done) => {
+      port1.onmessage = ({ data }) => {
+        if (data?.type === "progress") {
+          read = Math.max(read, data.done ?? 0);
+          line.heard();
+        } else done(data?.ok === true);
       };
-      port1.onmessage = ({ data }) => (data?.type === "progress" ? heard() : done(data?.ok === true));
-      heard();
-      worker.postMessage({ type: "matrix.refresh-shell", progress: true }, [port2]);
     });
+    worker.postMessage({ type: "matrix.refresh-shell", progress: true }, [port2]);
+    return Promise.race([answer, line.silence]).finally(line.end);
+  };
+  /** Without a worker that answers: the files this page asked for are read here and put
+   *  where the worker looks for them. A worker that hangs on a file would hand
+   *  the same request on, so it gets another address. */
+  const have = new Set();
+  const readAll = async () => {
+    const line = heardWithin(QUIET_MS);
+    const build = document.querySelector('meta[name="cowboy-web-build"]')?.content;
+    const cache = "caches" in window && build ? await caches.open(build + "-assets") : undefined;
+    const files = [document.querySelector("script[data-main]")?.src]
+      .concat([...document.querySelectorAll("script[data-main]")].map((it) => it.dataset.main))
+      .concat([...document.querySelectorAll("link[rel=modulepreload]")].map((it) => it.href))
+      .filter(Boolean);
+    const one = async (file) => {
+      const url = new URL(file, location.origin);
+      if (have.has(url.pathname)) return;
+      if (!(await cache?.match(url.pathname))) {
+        const again = navigator.serviceWorker?.controller ? `?start=${Date.now()}` : "";
+        const response = await fetch(url.pathname + again, { cache: "reload", credentials: "omit" });
+        if (!response.ok) throw new Error("No such file.");
+        const reader = response.body.getReader();
+        const parts = [];
+        for (;;) {
+          const { done, value } = await reader.read();
+          line.heard();
+          if (done) break;
+          parts.push(value);
+        }
+        const type = response.headers.get("content-type") ?? "text/javascript";
+        await cache?.put(url.pathname, new Response(new Blob(parts), { headers: { "content-type": type } }));
+      }
+      have.add(url.pathname);
+      read++;
+    };
+    return Promise.race([Promise.all(files.map(one)), line.silence]).then(() => files.length > 0).finally(line.end);
   };
   const rescue = async () => {
     if (busy || up) return;
     busy = true;
     while (!up) {
-      const whole = await store().catch(() => false);
+      // Before the first small file ran, only the two that start the app are
+      // needed. Everything else is asked for after them, as in any start.
+      const steps = begun ? [store, readAll] : [readAll, store];
+      let whole = false;
+      for (const step of steps) whole ||= !up && (await step().catch(() => false));
       // Files that were only slow start the app by themselves.
       await pause(whole ? 3000 : 5000);
       if (up || !whole) continue;
       const count = Number(sessionStorage.getItem(KEY) ?? 0) + 1;
+      // The offer to open again stays on the screen.
       if (count > RELOADS) return;
       sessionStorage.setItem(KEY, String(count));
+      // Everything is on this device now. A plain address opens from there.
       const target = new URL(location.href);
-      target.searchParams.set("cowboy-recover", String(Date.now()));
+      target.searchParams.delete("cowboy-recover");
       return location.replace(target);
     }
   };
+  /** Only stored pages and their files go, and only when the service answers.
+   *  Drafts, unsent prompts, the sign-in and the notifications stay. */
+  const openAgain = async (button) => {
+    button.disabled = true;
+    button.textContent = "Opening…";
+    const answers = await Promise.race([
+      fetch(`/?start-probe=${Date.now()}`, { cache: "no-store" }).then((page) => page.ok, () => false),
+      pause(8000).then(() => false),
+    ]);
+    const target = new URL(location.href);
+    target.searchParams.delete("cowboy-recover");
+    if (answers) {
+      const drop = async () => {
+        for (const name of await caches.keys())
+          if (/^(?:matrix-v|cowboy-v)\d+-(?:shell|assets|state)$/.test(name)) await caches.delete(name);
+      };
+      await Promise.race([drop().catch(() => undefined), pause(3000)]);
+      target.searchParams.set("cowboy-recover", String(Date.now()));
+    }
+    sessionStorage.removeItem(KEY);
+    location.replace(target);
+  };
+  let note;
+  const say = () => {
+    // Before the app has painted there is the skeleton of the page or nothing.
+    const root = document.getElementById("root");
+    const waiting = root && (root.childElementCount === 0 || document.getElementById("app-splash"));
+    // The app has its own words once it runs.
+    if (!waiting || document.querySelector("#app-splash .boot-note")) {
+      note?.remove();
+      note = undefined;
+      return;
+    }
+    const time = Date.now() - started;
+    if (time < SAY_MS) return;
+    if (!note) {
+      note = document.createElement("div");
+      note.className = "boot-note";
+      note.id = "start-note";
+      note.setAttribute("role", "status");
+      note.style.cssText = "z-index:10000;font-family:system-ui,sans-serif;color:var(--boot-ink)";
+      note.append(document.createElement("span"));
+      document.body.append(note);
+    }
+    const parts = Math.max(arrived(), read);
+    const text = parts > 0 ? `Still loading… ${parts} parts are here` : "Still loading…";
+    if (note.firstChild.textContent !== text) note.firstChild.textContent = text;
+    if (time >= OFFER_MS && !note.querySelector("button")) {
+      const button = document.createElement("button");
+      button.type = "button";
+      button.textContent = "Open again";
+      button.style.cssText =
+        "min-height:44px;padding:0 20px;border:1px solid;border-radius:10px;background:none;color:inherit;font:600 14px/1 system-ui,sans-serif";
+      button.addEventListener("click", () => void openAgain(button));
+      note.append(button);
+    }
+  };
+  // A download that still moves is left alone.
+  let count = 0;
+  let moved = started;
+  setInterval(() => {
+    say();
+    if (up || busy) return;
+    const now = arrived();
+    if (now !== count) [count, moved] = [now, Date.now()];
+    // The first small file is alone on the line and is missed sooner.
+    if (Date.now() - moved >= (begun ? QUIET_MS : QUIET_MS / 2)) void rescue().catch(() => undefined);
+  }, 1000);
   document.addEventListener("error", (event) => mine(event) && void rescue().catch(() => undefined), true);
   document.addEventListener(
     "load",
     (event) => {
-      if (!mine(event) || event.target.type !== "module") return;
-      up = true;
-      sessionStorage.removeItem(KEY);
+      if (!mine(event)) return;
+      if (event.target.type === "module") {
+        up = true;
+        sessionStorage.removeItem(KEY);
+      } else if (event.target.dataset.main) {
+        begun = true;
+        // The large modules come after the small file that starts them.
+        const modules = document.getElementById("start-modules");
+        if (modules) document.head.append(modules.content.cloneNode(true));
+      }
     },
     true,
   );
-  setTimeout(() => void rescue().catch(() => undefined), 20_000);
 })();
