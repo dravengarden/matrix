@@ -579,6 +579,9 @@ function reconcileStallWatchdogs(sessionId: string, active = activeDeliveries(se
       // time queued behind the preceding native send. WS probes/watchdogs
       // cannot re-drive or expire the same operation.
       if (row?.currentTurn && currentTurnRequests.has(id)) continue;
+      // A prior-send decision has no storage write in flight. Start a fresh
+      // deadline once the person returns control to the outbox.
+      if (phase === "committing" && queuePreviews.get(sessionId)?.get(id)?.deciding) continue;
       const delay = deliveryStallMs(phase, connected);
       if (delay === null) continue;
       if (phase === "sending") {

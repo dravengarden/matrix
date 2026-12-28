@@ -46,7 +46,12 @@ export async function qAdd(
   let preparing = (target === "transcript" || target === "queue") && !opts.onSaved;
   const prepare = preparing
     ? async (): Promise<void> => {
-      await prepareAuthoredSend(sessionId, opts.sourceCmid);
+      await prepareAuthoredSend(sessionId, opts.sourceCmid, (deciding) => {
+        const preview = queuePreviews.get(sessionId)?.get(cmid);
+        if (!preview) return;
+        preview.deciding = deciding;
+        commitQueue(sessionId);
+      });
       preparing = false;
     }
     : undefined;

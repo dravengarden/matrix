@@ -1,3 +1,4 @@
+import { courseKey, useCourseText } from "../courseDraft";
 import { permissionVerdict } from "../permissionVerdict";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { HelpOutlineRounded, WarningAmberRounded } from "@mui/icons-material";
@@ -36,12 +37,13 @@ export function PermissionCard({
   // One line either way: the full request is the card above the Composer (or
   // the Desktop dock), and the tool row above already names it. Repeating a
   // long question here showed the same text three times.
+  const course = useCourseText(courseKey(sessionId, item.requestId + ":" + item.key));
   const question = item.requestKind === "question";
   if (item.resolved) {
     return (
       <Stack
         data-transcript-focus-surface="true"
-        direction="row"
+        direction="column"
         spacing={1}
         alignItems="center"
         sx={{ alignSelf: "stretch", minWidth: 0, color: "text.secondary", ...TRANSCRIPT_INLINE_FOCUS_SURFACE_SX }}
@@ -51,6 +53,11 @@ export function PermissionCard({
           {item.subagent ? `${item.subagent}: ` : ""}
           {item.title}
         </Typography>
+        {course && (
+          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
+            Follow-up kept on this device. Check delivery before sending again.{"\n"}{course}
+          </Typography>
+        )}
       </Stack>
     );
   }

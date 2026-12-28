@@ -1,3 +1,4 @@
+import { courseKey } from "../courseDraft";
 import { Box } from "@mui/material";
 import { ScrollEdges } from "@cowboy/app-shell";
 import { KeyboardRounded } from "@mui/icons-material";
@@ -309,6 +310,7 @@ function ApprovalCardBody({
         ) : null)}
       {controls.courseOpen && props.onSendCourse ? (
         <ChangeCourseField
+          draftKey={props.kind === "permission" ? courseKey(props.sessionId, props.approvalRequest) : undefined}
           busy={props.busyId !== null}
           onSend={props.onSendCourse}
           onBack={controls.closeCourse}
