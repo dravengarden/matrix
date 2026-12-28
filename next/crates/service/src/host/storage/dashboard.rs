@@ -58,6 +58,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 });
             }
             Ok(SettingsSnapshot {
+                about: None,
                 capacity: None,
                 machines: None,
                 providers: None,
@@ -80,6 +81,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 .map(|r| provider(r, &primary, sign_in))
                 .collect::<Result<Vec<_>>>()?;
             Ok(SettingsSnapshot {
+                about: None,
                 capacity: None,
                 machines: None,
                 providers: Some(providers),
@@ -97,6 +99,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 }
             }
             Ok(SettingsSnapshot {
+                about: None,
                 capacity: None,
                 machines: Some(rows),
                 providers: None,
@@ -118,7 +121,19 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                 });
             }
             Ok(SettingsSnapshot {
+                about: None,
                 capacity: Some(rows),
+                machines: None,
+                providers: None,
+                usage: None,
+            })
+        }));
+    }
+    if cfg.settings_about {
+        api = api.merge(read("/v1/settings/about", || {
+            Ok(SettingsSnapshot {
+                about: Some(env!("CARGO_PKG_VERSION").into()),
+                capacity: None,
                 machines: None,
                 providers: None,
                 usage: None,
@@ -231,6 +246,7 @@ mod tests {
         ] {
             let response = read("/test", || {
                 Ok(SettingsSnapshot {
+                    about: None,
                     capacity: None,
                     machines: None,
                     providers: None,

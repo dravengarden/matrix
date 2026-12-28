@@ -1125,6 +1125,8 @@ impl TryFrom<String> for ReleaseTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SettingsSnapshot {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub about: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub capacity: Option<CapacityRows>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub machines: Option<MachineRows>,
@@ -1139,6 +1141,8 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            about: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
             capacity: Option<CapacityRows>,
             #[serde(default, deserialize_with = "present")]
             machines: Option<MachineRows>,
@@ -1148,6 +1152,14 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             usage: Option<Readings>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.about.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "SettingsSnapshot.about: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
         for value in wire.capacity.as_slice() {
             if value.len() > 1024 {
                 return Err(serde::de::Error::custom(format!(
@@ -1181,6 +1193,7 @@ impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
             }
         }
         Ok(Self {
+            about: wire.about,
             capacity: wire.capacity,
             machines: wire.machines,
             providers: wire.providers,

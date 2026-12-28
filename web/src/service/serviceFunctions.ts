@@ -15,6 +15,7 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "settings_about"
   | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
@@ -108,8 +109,9 @@ export const SERVICE_RULES = {
   // Push of the new Matrix sits with its sign-out on the account page.
   "settings.notifications": { scope: "page", reason: "Notifications of the new Matrix are under Account" },
   "settings.experiments": page,
-  "settings.about": page,
+  "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
+  "settings.maintenance": page,
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,
 } satisfies Record<string, Rule>;

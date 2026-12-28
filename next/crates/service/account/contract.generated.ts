@@ -619,12 +619,14 @@ export function decodeReleaseTag(raw: unknown): T_ReleaseTag | Refusal {
   return raw === "release" ? raw : refusal;
 }
 
-export type T_SettingsSnapshot = { readonly capacity?: T_CapacityRows; readonly machines?: T_MachineRows; readonly providers?: T_ProviderRows; readonly usage?: T_Readings };
+export type T_SettingsSnapshot = { readonly about?: T_Detail; readonly capacity?: T_CapacityRows; readonly machines?: T_MachineRows; readonly providers?: T_ProviderRows; readonly usage?: T_Readings };
 
 export function decodeSettingsSnapshot(raw: unknown): T_SettingsSnapshot | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["capacity", "machines", "providers", "usage"];
+  const keys: readonly string[] = ["about", "capacity", "machines", "providers", "usage"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_about = Object.hasOwn(raw, "about") ? decodeDetail(raw["about"]) : undefined;
+  if (v_about instanceof Refusal) return v_about.at("about");
   const v_capacity = Object.hasOwn(raw, "capacity") ? decodeCapacityRows(raw["capacity"]) : undefined;
   if (v_capacity instanceof Refusal) return v_capacity.at("capacity");
   const v_machines = Object.hasOwn(raw, "machines") ? decodeMachineRows(raw["machines"]) : undefined;
@@ -633,7 +635,7 @@ export function decodeSettingsSnapshot(raw: unknown): T_SettingsSnapshot | Refus
   if (v_providers instanceof Refusal) return v_providers.at("providers");
   const v_usage = Object.hasOwn(raw, "usage") ? decodeReadings(raw["usage"]) : undefined;
   if (v_usage instanceof Refusal) return v_usage.at("usage");
-  return { ...(v_capacity === undefined ? {} : { capacity: v_capacity }), ...(v_machines === undefined ? {} : { machines: v_machines }), ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
+  return { ...(v_about === undefined ? {} : { about: v_about }), ...(v_capacity === undefined ? {} : { capacity: v_capacity }), ...(v_machines === undefined ? {} : { machines: v_machines }), ...(v_providers === undefined ? {} : { providers: v_providers }), ...(v_usage === undefined ? {} : { usage: v_usage }) };
 }
 
 export type T_StatusTag = "status";

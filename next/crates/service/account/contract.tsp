@@ -37,7 +37,7 @@ model Contract { command: AccountCommand; state: AccountView; }
 model TurnReading { read_ms: Count; total: Count; input: Count; output: Count; cached?: Count; reasoning?: Count; }
 model AccountReading { label: Id; turn?: TurnReading; }
 alias Readings = List<AccountReading, 1024>;
-model SettingsSnapshot { capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
+model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: MachineRows; providers?: ProviderRows; usage?: Readings; }
 alias Reasons = List<Detail, 1024>;
 model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; }
 alias ProviderRows = List<ProviderRow, 1024>;
