@@ -53,17 +53,52 @@ const post = (body: unknown, patience = 15000): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-import { put, restore } from "./uploads.ts";
+import { policy, type Link } from "./link.ts";
+import { put, restore, Attachments } from "./uploads.ts";
 export class Service {
-  upload(item: Parameters<typeof put>[1]): ReturnType<typeof put> {
-    return put(this.#call, item);
+  #link: Link | undefined;
+  readonly #cache: Attachments;
+
+  configure(offers: unknown): void {
+    this.#link = policy(offers);
   }
-  attachment(item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
-    return restore(this.#call, item);
+
+  get adaptive(): boolean {
+    return this.#link !== undefined;
+  }
+  upload(session: string, item: Parameters<typeof put>[1]): ReturnType<typeof put> {
+    if (!this.#link) return put(this.#call, item);
+    return this.#cache.run(async () => {
+      const accepted = await put(this.#call, item, session);
+      if (accepted) this.#cache.remember(session, item);
+      return accepted;
+    });
+  }
+  attachment(session: string, item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
+    return this.#link
+      ? this.#cache.run(() => restore(this.#call, item, session, this.#cache))
+      : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call) {
+  constructor(call: Call, cache: Attachments = new Attachments()) {
+    this.#cache = cache;
     this.#call = call;
+  }
+
+  // Only reads feed the estimator. No command can be retried here.
+  async #readBody(path: string, request: unknown): Promise<{ reply: Response; text: string }> {
+    const link = this.#link;
+    const start = link ? performance.now() : 0;
+    try {
+      const reply = await this.#call(path, post(request, link?.step.timeout_ms));
+      const text = reply.ok ? await reply.text() : "";
+      if (reply.ok) link?.observe(performance.now() - start, new TextEncoder().encode(text).length);
+      else if (reply.status >= 500) link?.failed();
+      return { reply, text };
+    } catch (error) {
+      link?.failed();
+      throw error;
+    }
   }
 
   async command(raw: unknown): Promise<Answer> {
@@ -71,9 +106,11 @@ export class Service {
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
-      const reply = await this.#call("/v1/commands", post(request));
+      const measured = this.#link && (request.tag === "history" || request.tag === "list")
+        ? await this.#readBody("/v1/commands", request) : undefined;
+      const reply = measured?.reply ?? await this.#call("/v1/commands", post(request));
       if (reply.status === 401) return { tag: "signed_out" };
-      const rawReply = strictJson(await reply.text(), 8_388_608, 64);
+      const rawReply = strictJson(measured && reply.ok ? measured.text : await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
       if (body instanceof Refusal) {
         const answer = decodeCommandAnswer(rawReply);
@@ -175,16 +212,18 @@ export class Service {
     session: string,
     range: { readonly after?: number; readonly before?: number; readonly limit?: number },
   ): Promise<Page> {
-    const ask = decodeTranscriptAsk({ session, limit: 128, ...range });
+    const first = range.before === undefined && range.after === undefined;
+    const limit = first ? this.#link?.step.frames ?? 128 : 128;
+    const ask = decodeTranscriptAsk({ session, limit, ...range });
     if (
       ask instanceof Refusal ||
       !newSession(session) ||
       (ask.after !== undefined && ask.before !== undefined)
     )
       throw new Error("Invalid transcript request.");
-    const reply = await this.#call("/v1/transcript", post(ask));
+    const { reply, text } = await this.#readBody("/v1/transcript", ask);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
-    const rawPage = strictJson(await reply.text(), 2 ** 27, 8);
+    const rawPage = strictJson(text, 2 ** 27, 8);
     const page = fromService(() => decodeTranscript(rawPage));
     if (
       page instanceof Refusal ||
@@ -234,10 +273,15 @@ export class Service {
         const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
         rest = lines.pop() ?? "";
         if (rest.length > 4096) throw new Error("Watch notice too large.");
+        // Every complete hint here predates the first ensuing read. Never
+        // merge across a heartbeat, another session or a later network read.
+        let previous: string | undefined;
         for (const line of lines) {
           const row = fromService(() => decodeNotice(strictJson(line, 4096, 3)));
           if (row instanceof Refusal || (row.session !== undefined && !newSession(row.session)))
             throw new Error("Invalid notice.");
+          if (this.#link && previous !== undefined && previous === row.session) continue;
+          previous = row.session;
           yield row.session ?? null;
         }
       }

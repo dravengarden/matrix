@@ -105,10 +105,10 @@ const unclear = (item: T_Entry): boolean =>
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
-const row = async (item: T_Entry, service: Service): Promise<Json> => ({
+const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => ({
   id: item.prompt,
   text: item.text,
-  content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
+  content: await Promise.all((item.content ?? []).map((part) => service.attachment(session, part))),
   ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
   ...(item.state.tag === "held" ? { wait_reason: item.state.reason } : {}),
   ...(item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
@@ -403,7 +403,7 @@ export class Matrix {
           cmid: id,
           revision,
           text,
-          content: await Promise.all((content ?? []).map((part) => this.#service.attachment(part))),
+          content: await Promise.all((content ?? []).map((part) => this.#service.attachment(session, part))),
         })),
       );
       known.drafts = { changes, items, rows };
@@ -420,10 +420,10 @@ export class Matrix {
       version: this.#version,
       value: {
         queue: await Promise.all(
-          inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service)),
+          inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service, record.summary.session)),
         ),
         drafts: [
-          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.#service)))),
+          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.#service, record.summary.session)))),
           ...drafts,
         ],
       },
@@ -435,6 +435,7 @@ export class Matrix {
     const generation = ++this.#generation;
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
+    this.#service.configure(offered);
     this.#actions.reset(offered);
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
@@ -902,7 +903,7 @@ export class Matrix {
     if (parts === undefined)
       return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
     for (const part of parts)
-      if (!(await this.#service.upload(part)))
+      if (!(await this.#service.upload(session, part)))
         return reject("Attachment upload not confirmed. The draft was not saved.");
     const answer = await this.#service.command({
       tag: "save_draft",
@@ -980,7 +981,7 @@ export class Matrix {
         return reject("Attachments changed. Nothing sent.");
       if (parts.length > 0) markPending(mark);
       for (const part of parts)
-        if (!(await this.#service.upload(part))) {
+        if (!(await this.#service.upload(session, part))) {
           if (sent()) break;
           return reject(
             "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
@@ -1006,7 +1007,7 @@ export class Matrix {
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; !this.#service.adaptive && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
       answer = await this.#service.command(request);
     }

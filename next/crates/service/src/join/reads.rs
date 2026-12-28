@@ -150,6 +150,16 @@ fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk, answers: bool) -> Re
     })
 }
 
+fn within_page_limit(bytes: usize) -> bool {
+    bytes <= 1 << 27
+}
+
+#[test]
+fn page_limit_matches_the_decoder() {
+    assert!(within_page_limit(1 << 27));
+    assert!(!within_page_limit((1 << 27) + 1));
+}
+
 fn refused(status: StatusCode, reason: &str) -> Reply {
     (status, Json(json!({"reason":reason}))).into_response()
 }
@@ -165,10 +175,11 @@ impl Joined {
     async fn transcript(
         self,
         identity: Option<Extension<Caller>>,
+        slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
         headers: axum::http::HeaderMap,
         body: Bytes,
     ) -> Reply {
-        if !person(identity) {
+        if !person(identity.clone()) {
             return refused(StatusCode::FORBIDDEN, "person required");
         }
         let Ok(q) = serde_json::from_slice::<TranscriptAsk>(&body) else {
@@ -180,7 +191,15 @@ impl Joined {
         if q.before.is_some() && q.after.is_some() {
             return refused(StatusCode::UNPROCESSABLE_ENTITY, "choose before or after");
         }
+        let bounded = self.link_owner.is_some();
         let result = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if self.link_owner.is_some() {
+                let Some(Extension(Caller::Person { subject })) = identity else {
+                    anyhow::bail!("person required")
+                };
+                self.transfer(&subject, &q.session)?;
+            }
             self.db
                 .read_with(|tx| {
                     let reg = Self::registration_in(tx, &q.session)?.context("unknown session")?;
@@ -200,7 +219,7 @@ impl Joined {
         })
         .await;
         match result {
-            Ok(Ok(bytes)) => (
+            Ok(Ok(bytes)) if !bounded || within_page_limit(bytes.len()) => (
                 [
                     (header::CONTENT_TYPE, "application/json"),
                     (header::CACHE_CONTROL, "no-store"),
@@ -265,7 +284,7 @@ impl Joined {
         Router::new()
             .route(
                 "/v1/transcript",
-                post(move |id, headers, body| s.transcript(id, headers, body)),
+                post(move |id, slot, headers, body| s.transcript(id, slot, headers, body)),
             )
             .route(
                 "/v1/watch",

@@ -1,0 +1,266 @@
+use super::*;
+use sha2::{Digest, Sha256};
+
+const DATA: &[u8] = b"verified";
+
+fn digest() -> String {
+    format!("{:x}", Sha256::digest(DATA))
+}
+async fn ask(
+    s: &Joined,
+    who: &str,
+    session: &str,
+    put: Option<&[u8]>,
+    extra: (&str, &str),
+) -> Result<axum::response::Response> {
+    let mut r = HttpRequest::builder()
+        .method(if put.is_some() { "PUT" } else { "GET" })
+        .uri(format!("/v1/uploads/{}", digest()))
+        .header("content-type", "image/png")
+        .header(extra.0, extra.1);
+    if !session.is_empty() {
+        r = r.header("matrix-session", session);
+    }
+    let mut r = r.body(Body::from(put.unwrap_or_default().to_vec()))?;
+    if !who.is_empty() {
+        r.extensions_mut().insert(if who == "agent" {
+            Caller::AgentSession {
+                session: "n-0".into(),
+            }
+        } else {
+            Caller::Person {
+                subject: who.into(),
+            }
+        });
+    }
+    Ok(s.upload_routes().oneshot(r).await?)
+}
+const PLAIN: (&str, &str) = ("accept", "*/*");
+
+#[tokio::test]
+async fn every_transfer_requires_the_bound_person_and_session() -> Result<()> {
+    let (_root, s) = fixture(2)?;
+    let s = s.with_uploads().with_link("reader")?;
+    assert_eq!(
+        ask(&s, "reader", "n-0", Some(DATA), PLAIN).await?.status(),
+        200
+    );
+    for (who, session) in [
+        ("", "n-0"),
+        ("agent", "n-0"),
+        ("other", "n-0"),
+        ("reader", ""),
+        ("reader", "n-gone"),
+    ] {
+        for put in [None, Some(DATA)] {
+            assert!(
+                !ask(&s, who, session, put, PLAIN)
+                    .await?
+                    .status()
+                    .is_success()
+            );
+        }
+    }
+    assert_eq!(ask(&s, "reader", "n-1", None, PLAIN).await?.status(), 404);
+    assert_eq!(
+        ask(&s, "reader", "n-0", None, ("matrix-session", "n-1"))
+            .await?
+            .status(),
+        403
+    );
+    assert_eq!(
+        ask(&s, "reader", "n-0", None, ("range", "bytes=0-1"))
+            .await?
+            .status(),
+        416
+    );
+    let tag = format!("\"{}\"", digest());
+    for (who, session, status) in [
+        ("reader", "n-0", 304),
+        ("other", "n-0", 403),
+        ("reader", "n-1", 404),
+    ] {
+        assert_eq!(
+            ask(&s, who, session, None, ("if-none-match", &tag))
+                .await?
+                .status(),
+            status
+        );
+    }
+    for tag in ["prompt", "save_draft"] {
+        let request: Request = serde_json::from_value(
+            json!({"tag":tag,"operation":"one","session":"n-1","text":"x","content":[{"type":"image","name":"image","digest":digest()}]}),
+        )?;
+        assert!(
+            s.prepare_more(&Principal::Person("reader".into()), &request)
+                .is_err()
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn whole_hash_and_limits_even_for_conditional_reads() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s.with_uploads().with_link("reader")?;
+    for bad in [b"changed".as_slice(), &DATA[..3]] {
+        assert_eq!(
+            ask(&s, "reader", "n-0", Some(bad), PLAIN).await?.status(),
+            422
+        );
+    }
+    assert_eq!(
+        ask(
+            &s,
+            "reader",
+            "n-0",
+            Some(&vec![0; uploads::LIMIT + 1]),
+            PLAIN
+        )
+        .await?
+        .status(),
+        413
+    );
+    let part = json!({"type":"image","name":"image","digest":digest()});
+    let excessive =
+        json!({"tag":"prompt","operation":"one","session":"n-0","text":"x","content":vec![part;9]});
+    assert!(serde_json::from_value::<Request>(excessive).is_err());
+    assert_eq!(
+        post(
+            &s,
+            "/v1/transcript",
+            json!({"session":"n-0","limit":129}),
+            true
+        )
+        .await
+        .status(),
+        422
+    );
+    assert_eq!(
+        ask(&s, "reader", "n-0", Some(DATA), PLAIN).await?.status(),
+        200
+    );
+    s.db.write_with(|tx| {
+        tx.execute("UPDATE service_uploads SET data=x'01'", [])?;
+        Ok(())
+    })?;
+    assert_eq!(
+        ask(
+            &s,
+            "reader",
+            "n-0",
+            None,
+            ("if-none-match", &format!("\"{}\"", digest()))
+        )
+        .await?
+        .status(),
+        404
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn count_and_byte_ceilings_rollback_the_binding() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s.with_uploads().with_link("reader")?;
+    for (count, bytes) in [(1024, 1), (128, 8388608)] {
+        s.db.write_with(|tx| {
+            tx.execute("DELETE FROM service_link_uploads", [])?;
+            for n in 0..count {
+                tx.execute(
+                    "INSERT INTO service_link_uploads VALUES('reader','n-0',?,?)",
+                    (n.to_string(), bytes),
+                )?;
+            }
+            Ok(())
+        })?;
+        assert_eq!(
+            ask(&s, "reader", "n-0", Some(DATA), PLAIN).await?.status(),
+            409
+        );
+        assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 404);
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn old_uploads_require_an_actual_reference_in_the_same_session() -> Result<()> {
+    let (_root, s) = fixture(2)?;
+    let s = s.with_uploads();
+    assert_eq!(
+        ask(&s, "reader", "", Some(DATA), PLAIN).await?.status(),
+        200
+    );
+    let s = s.with_link("reader")?;
+    assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 404);
+    s.db.write_with(|tx| {
+        let body =
+            json!({"text":"ok","content":[{"type":"image","name":"image","digest":digest()}]});
+        tx.execute(
+            "INSERT INTO service_prompt_more VALUES('n-0','x',?)",
+            [serde_json::to_vec(&body)?],
+        )?;
+        Ok(())
+    })?;
+    assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 200);
+    assert_eq!(ask(&s, "reader", "n-1", None, PLAIN).await?.status(), 404);
+    Ok(())
+}
+
+#[tokio::test]
+async fn another_person_cannot_read_transcript_pages_or_submit_parts() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s.with_uploads().with_link("other")?;
+    assert!(
+        !post(&s, "/v1/transcript", json!({"session":"n-0"}), true)
+            .await
+            .status()
+            .is_success()
+    );
+    assert_eq!(
+        ask(&s, "other", "n-0", Some(DATA), PLAIN).await?.status(),
+        403
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn prompt_total_is_bounded_even_for_repeated_digest() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s.with_uploads().with_link("reader")?;
+    let bytes = vec![0; uploads::LIMIT / 2 + 1];
+    let digest = format!("{:x}", Sha256::digest(&bytes));
+    let scope = s.transfer("reader", "n-0")?;
+    s.db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_uploads VALUES(?,'image/png',?)",
+            (&digest, &bytes),
+        )?;
+        scope.bind(tx, &digest, bytes.len() as u64)
+    })?;
+    let part = json!({"type":"image","name":"image","digest":digest});
+    for count in [1, 2] {
+        let req = serde_json::from_value(
+            json!({"tag":"prompt","operation":"one","session":"n-0","text":"x","content":vec![part.clone();count]}),
+        )?;
+        assert_eq!(
+            s.prepare_more(&Principal::Person("reader".into()), &req)
+                .is_ok(),
+            count == 1
+        );
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn partial_put_never_creates_a_binding_even_if_the_bytes_match() -> Result<()> {
+    let (_root, s) = fixture(1)?;
+    let s = s.with_uploads().with_link("reader")?;
+    let piece = ("content-range", "bytes 0-7/16");
+    assert_eq!(
+        ask(&s, "reader", "n-0", Some(DATA), piece).await?.status(),
+        416
+    );
+    assert_eq!(ask(&s, "reader", "n-0", None, PLAIN).await?.status(), 404);
+    Ok(())
+}

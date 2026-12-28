@@ -14,6 +14,7 @@ import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
 import { access, Saved, type Access } from "./shelf.ts";
 import { Matrix } from "./line.ts";
+import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -80,6 +81,7 @@ let confirmed = 0;
 
 /** The GUI's own note of who was signed in, and until when. */
 const IDENTITY = "cowboy:auth-status-cache";
+let uploads = new Attachments();
 let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
@@ -97,6 +99,8 @@ function publish(next: Access, finishReply = false): void {
   if (!migrating && next !== "away" && descriptor !== undefined)
     globalThis.dispatchEvent(new CustomEvent("cowboy:product-auth-session", { detail: person() }));
   if (next === "signed-out") {
+    uploads.close();
+    uploads = new Attachments();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -502,7 +506,7 @@ class Line extends EventTarget {
       const reply = await call(path, init);
       if (reply.ok) this.#answered();
       return reply;
-    }),
+    }, uploads),
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */

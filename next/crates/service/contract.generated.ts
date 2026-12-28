@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, brand, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
 
 export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
@@ -82,6 +82,109 @@ export function decodeFolders(raw: unknown): T_Folders | Refusal {
   const v_rows = decodeRowKeys(raw["rows"]);
   if (v_rows instanceof Refusal) return v_rows.at("rows");
   return { revision: v_revision, folders: v_folders, places: v_places, sessions: v_sessions, rows: v_rows };
+}
+
+export type T_LinkLevel = number & { readonly [brand]: "Service.LinkLevel" };
+
+export function isLinkLevel(raw: unknown): raw is T_LinkLevel {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 2;
+}
+export function makeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
+  return isLinkLevel(raw) ? raw : new Refusal("", "LinkLevel", raw);
+}
+
+export function decodeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
+  return makeLinkLevel(raw);
+}
+
+export type T_LinkBounds = { readonly min?: T_LinkLevel; readonly max?: T_LinkLevel };
+
+export function decodeLinkBounds(raw: unknown): T_LinkBounds | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["min", "max"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_min = Object.hasOwn(raw, "min") ? decodeLinkLevel(raw["min"]) : undefined;
+  if (v_min instanceof Refusal) return v_min.at("min");
+  const v_max = Object.hasOwn(raw, "max") ? decodeLinkLevel(raw["max"]) : undefined;
+  if (v_max instanceof Refusal) return v_max.at("max");
+  return { ...(v_min === undefined ? {} : { min: v_min }), ...(v_max === undefined ? {} : { max: v_max }) };
+}
+
+export type T_TranscriptLimit = number & { readonly [brand]: "Service.TranscriptLimit" };
+
+export function isTranscriptLimit(raw: unknown): raw is T_TranscriptLimit {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 128;
+}
+export function makeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
+  return isTranscriptLimit(raw) ? raw : new Refusal("", "TranscriptLimit", raw);
+}
+
+export function decodeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
+  return makeTranscriptLimit(raw);
+}
+
+export type T_LinkTimeout = number & { readonly [brand]: "Service.LinkTimeout" };
+
+export function isLinkTimeout(raw: unknown): raw is T_LinkTimeout {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1000 && raw <= 60000;
+}
+export function makeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
+  return isLinkTimeout(raw) ? raw : new Refusal("", "LinkTimeout", raw);
+}
+
+export function decodeLinkTimeout(raw: unknown): T_LinkTimeout | Refusal {
+  return makeLinkTimeout(raw);
+}
+
+export type T_LinkStep = { readonly frames: T_TranscriptLimit; readonly timeout_ms: T_LinkTimeout };
+
+export function decodeLinkStep(raw: unknown): T_LinkStep | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["frames", "timeout_ms"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "frames")) return new Refusal("frames", "required");
+  const v_frames = decodeTranscriptLimit(raw["frames"]);
+  if (v_frames instanceof Refusal) return v_frames.at("frames");
+  if (!Object.hasOwn(raw, "timeout_ms")) return new Refusal("timeout_ms", "required");
+  const v_timeout_ms = decodeLinkTimeout(raw["timeout_ms"]);
+  if (v_timeout_ms instanceof Refusal) return v_timeout_ms.at("timeout_ms");
+  return { frames: v_frames, timeout_ms: v_timeout_ms };
+}
+
+export type T_LinkTable = { readonly min: T_LinkLevel; readonly max: T_LinkLevel; readonly weak: T_LinkStep; readonly ordinary: T_LinkStep; readonly fast: T_LinkStep; readonly weak_ms: T_Count; readonly fast_ms: T_Count; readonly weak_bps: T_Count; readonly fast_bps: T_Count };
+
+export function decodeLinkTable(raw: unknown): T_LinkTable | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["min", "max", "weak", "ordinary", "fast", "weak_ms", "fast_ms", "weak_bps", "fast_bps"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "min")) return new Refusal("min", "required");
+  const v_min = decodeLinkLevel(raw["min"]);
+  if (v_min instanceof Refusal) return v_min.at("min");
+  if (!Object.hasOwn(raw, "max")) return new Refusal("max", "required");
+  const v_max = decodeLinkLevel(raw["max"]);
+  if (v_max instanceof Refusal) return v_max.at("max");
+  if (!Object.hasOwn(raw, "weak")) return new Refusal("weak", "required");
+  const v_weak = decodeLinkStep(raw["weak"]);
+  if (v_weak instanceof Refusal) return v_weak.at("weak");
+  if (!Object.hasOwn(raw, "ordinary")) return new Refusal("ordinary", "required");
+  const v_ordinary = decodeLinkStep(raw["ordinary"]);
+  if (v_ordinary instanceof Refusal) return v_ordinary.at("ordinary");
+  if (!Object.hasOwn(raw, "fast")) return new Refusal("fast", "required");
+  const v_fast = decodeLinkStep(raw["fast"]);
+  if (v_fast instanceof Refusal) return v_fast.at("fast");
+  if (!Object.hasOwn(raw, "weak_ms")) return new Refusal("weak_ms", "required");
+  const v_weak_ms = decodeCount(raw["weak_ms"]);
+  if (v_weak_ms instanceof Refusal) return v_weak_ms.at("weak_ms");
+  if (!Object.hasOwn(raw, "fast_ms")) return new Refusal("fast_ms", "required");
+  const v_fast_ms = decodeCount(raw["fast_ms"]);
+  if (v_fast_ms instanceof Refusal) return v_fast_ms.at("fast_ms");
+  if (!Object.hasOwn(raw, "weak_bps")) return new Refusal("weak_bps", "required");
+  const v_weak_bps = decodeCount(raw["weak_bps"]);
+  if (v_weak_bps instanceof Refusal) return v_weak_bps.at("weak_bps");
+  if (!Object.hasOwn(raw, "fast_bps")) return new Refusal("fast_bps", "required");
+  const v_fast_bps = decodeCount(raw["fast_bps"]);
+  if (v_fast_bps instanceof Refusal) return v_fast_bps.at("fast_bps");
+  return { min: v_min, max: v_max, weak: v_weak, ordinary: v_ordinary, fast: v_fast, weak_ms: v_weak_ms, fast_ms: v_fast_ms, weak_bps: v_weak_bps, fast_bps: v_fast_bps };
 }
 
 export type T_Notice = { readonly session?: T_Id };
@@ -307,19 +410,6 @@ export function decodeTranscript(raw: unknown): T_Transcript | Refusal {
   const v_last = decodeCount(raw["last"]);
   if (v_last instanceof Refusal) return v_last.at("last");
   return { events: v_events, first: v_first, last: v_last };
-}
-
-export type T_TranscriptLimit = number & { readonly [brand]: "Service.TranscriptLimit" };
-
-export function isTranscriptLimit(raw: unknown): raw is T_TranscriptLimit {
-  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 128;
-}
-export function makeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
-  return isTranscriptLimit(raw) ? raw : new Refusal("", "TranscriptLimit", raw);
-}
-
-export function decodeTranscriptLimit(raw: unknown): T_TranscriptLimit | Refusal {
-  return makeTranscriptLimit(raw);
 }
 
 export type T_TranscriptAsk = { readonly session: T_Id; readonly before?: T_Count; readonly after?: T_Count; readonly limit?: T_TranscriptLimit };

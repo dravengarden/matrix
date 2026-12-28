@@ -53,6 +53,7 @@ mod options;
 mod reads;
 mod steer;
 mod summary;
+mod transfer;
 pub(crate) mod uploads;
 mod view;
 
@@ -104,6 +105,7 @@ pub struct Joined {
     offers: manage::Offers,
     steering: bool,
     uploads: bool,
+    link_owner: Option<String>,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -225,6 +227,7 @@ impl Joined {
             offers: Default::default(),
             steering: false,
             uploads: false,
+            link_owner: None,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
