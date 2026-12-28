@@ -405,10 +405,10 @@ fn choices(
     if cfg.side_questions {
         list["side_questions"] = json!(true);
     }
+    if cfg.worker_subagents {
+        list["worker_subagents"] = json!(true);
+    }
     if cfg.activity {
-        if cfg.worker_subagents {
-            list["worker_subagents"] = json!(true);
-        }
         list["activity"] = json!(true);
     }
     if super::reviews::enabled(cfg) {

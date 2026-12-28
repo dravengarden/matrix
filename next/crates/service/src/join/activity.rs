@@ -245,7 +245,12 @@ impl Joined {
             truncated: work.partial,
         })
     }
-    pub(crate) fn claim_stop(&self, w: &WorkerSnapshot, q: &WorkStop) -> Result<Target> {
+    pub(crate) fn claim_stop(
+        &self,
+        w: &WorkerSnapshot,
+        q: &WorkStop,
+        allow_terminal: bool,
+    ) -> Result<Target> {
         ensure!(
             w.worker_epoch == q.worker && w.session_id == q.session,
             "worker changed"
@@ -255,6 +260,10 @@ impl Joined {
                 .targets
                 .remove(&(q.position, q.slot))
                 .context("no current assignment")?;
+            ensure!(
+                allow_terminal || target.1.is_none(),
+                "terminal stop unavailable"
+            );
             tx.execute(
                 "INSERT INTO work_stops VALUES(?,?,?,?,?)",
                 (&q.session, &q.operation, &q.worker, q.position, q.slot),

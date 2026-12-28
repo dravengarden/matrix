@@ -3,9 +3,8 @@ use super::*;
 async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
-    v[feature] = json!(true);
-    if feature == "worker_subagents" {
-        v["activity"] = json!(true);
+    for flag in feature.split(',') {
+        v[flag] = json!(true);
     }
     if feature == "message_pins" {
         v["documents"] = json!(true);
@@ -21,7 +20,7 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     let prompt = workers::ready(&mut ws, &start, "w").await?;
     assert_eq!(
         prompt["observe_subagents"] == true,
-        feature == "worker_subagents"
+        v["worker_subagents"] == true
     );
     start["prompt_id"] = prompt["command_id"].clone();
     Ok((host, ws, start))
@@ -199,7 +198,7 @@ async fn pin_completed_reply_once() -> Result<()> {
 #[ignore = "staged Pack"]
 async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, _) = start(root.path(), "worker_subagents").await?;
+    let (host, mut ws, _) = start(root.path(), "worker_subagents,activity").await?;
     for (seq, state) in [(2, "running"), (3, "completed")] {
         event(&mut ws,seq,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Check files","state":state}})).await?;
         timeout(Duration::from_secs(5), async {
@@ -256,5 +255,48 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
     )
     .await?;
     assert_eq!(code, 409);
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn observing_children_alone_never_authorizes_terminal_control() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, _) = start(root.path(), "worker_subagents").await?;
+    event(&mut ws,2,json!({"event":"update","update":{"sessionUpdate":"cowboy_worker_task_report","report":{"owner":"owner","source":"native_acp","fresh":true,"tasks":[{"task_id":"t","entity_type":"terminal","status":"running","title":"Compile","assignment_generation":42,"can_cancel_terminal":true}]}}})).await?;
+    event(&mut ws,3,json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent","sessionId":"child","title":"Read","state":"running"}})).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (code, page) = post(
+                &host,
+                "/v1/children/lookup",
+                json!({"session":"n-a","ids":["child"]}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200);
+            if page.contains("Read") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    assert_eq!(
+        post(&host, "/v1/activity", json!({"session":"n-a"}))
+            .await?
+            .0,
+        404
+    );
+    let req = json!({"session":"n-a","operation":"stop-1","worker":"w","position":2,"slot":0});
+    assert_eq!(post(&host, "/v1/activity/stop", req).await?.0, 409);
+    assert!(
+        timeout(
+            Duration::from_millis(300),
+            workers::next(&mut ws, "cancel_acp_terminal")
+        )
+        .await
+        .is_err()
+    );
     host.stop().await
 }

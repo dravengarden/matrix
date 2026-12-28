@@ -201,7 +201,7 @@ impl Config {
             commands: self.slash_commands,
             usage: self.settings_usage,
             calls: self.call_view,
-            subagents: self.worker_subagents && self.activity,
+            subagents: self.worker_subagents,
             answer_history: self.answer_history,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),

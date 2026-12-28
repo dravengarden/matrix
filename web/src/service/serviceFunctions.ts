@@ -202,7 +202,7 @@ export function heldReason(
   if (!applies) return undefined;
   if (fn === "session.otherTabs" && !offers?.next_tree) return SERVICE_LATER;
   if (fn === "session.subagents" && pageOffered("worker_subagents")) return undefined;
-  if (fn === "composer.activity" && offers?.next_calls) return undefined;
+  if (fn === "composer.activity" && offers && (offers.next_calls || pageOffered("worker_subagents") || pageOffered("conversation_branches"))) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
     if (rule.offer === "fork" && pageOffered("fork")) return offers?.next_fork;
     if (pageOffered(rule.offer)) return undefined;
