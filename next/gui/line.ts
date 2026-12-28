@@ -465,6 +465,9 @@ export class Matrix {
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
   }
+  reviewSessions(): readonly T_Summary[] {
+    return this.#actions.rows;
+  }
   told(): Told[] {
     return this.#actions.told();
   }

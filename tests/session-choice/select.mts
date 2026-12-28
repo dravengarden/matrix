@@ -367,6 +367,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("reviews") ? { reviews:true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -394,6 +395,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     assert(record(asked["choices"]));
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
+  }
+  if (offers.has("reviews") && (path === "/v1/reviews" || path === "/v1/reviews/read")) {
+    const row = {call:"c-run",child:"n-review",purpose:"review",state:"finished",approval_waiting:false};
+    assert.equal(asked["session"], "n-first");
+    if (path === "/v1/reviews") {
+      const request = asked["request"];
+      assert.deepEqual(request, {
+        provider:"codex",account:"fixture",project:"demo",purpose:"review",base:"a".repeat(40),commit:"b".repeat(40),
+        title:"Review bbbbbbbbbbbb", text:"Check for concrete defects and regressions.",
+      });
+      return json(row);
+    }
+    if (asked["result"]) {
+      assert.deepEqual(asked["result"], {call:"c-run", offset:0});
+      return json({text:"Review response for the pinned range"});
+    }
+    return json({calls:requests.includes("/v1/reviews") ? [row] : []});
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/folders") {
@@ -1390,6 +1408,20 @@ const cases: Readonly<
     await shown("Reply of n-done").waitFor();
     if (!phone) await held(clear());
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
+  },
+  async reviews(context, url, phone) {
+    const page = await opened(context, url, phone, ["reviews", "repository","tree","changes"]);
+    const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    if (phone) await button(/^Open code$/).click();
+    await button(/^Review$/).click();
+    await page.getByLabel("Base commit").fill("a".repeat(40));
+    await page.getByLabel("Commit to review").fill("A".repeat(40));
+    assert(await button(/^Start review$/).isDisabled());
+    await page.getByLabel("Commit to review").fill("b".repeat(40));
+    await button(/^Start review$/).click();
+    await button(/^Read result$/).click();
+    await page.getByText("Review response for the pinned range").waitFor();
+    assert.equal(requests.filter(path => path === "/v1/reviews").length, 1);
   },
   async pulls(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);

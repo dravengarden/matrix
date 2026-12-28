@@ -461,7 +461,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
 }
 Object.assign(globalThis, { fetch: intercepted });
-Object.assign(globalThis, { matrixReviews: reviews(call) });
+Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
 Object.assign(globalThis, { matrixActivity: activity(call) });
 Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });
