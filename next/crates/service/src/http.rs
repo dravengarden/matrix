@@ -101,6 +101,7 @@ async fn command<B: Backend>(
         Request::Prompt(_) => "prompt",
         Request::Create(_) => "create",
         Request::Lookup(_) => "lookup",
+        Request::Steer(_) => "steer",
         _ if request.key().is_some() => "write",
         _ => "read",
     };
@@ -164,14 +165,24 @@ fn reply(
         Err(error) if error.rule == IN_PROGRESS => {
             (StatusCode::CONFLICT, Json(Response::Problem(error)))
         }
-        Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(Response::Problem(problem(
-                "operation",
-                "outcome unknown, look up the same operation ID before acting",
-                "",
-            ))),
-        ),
+        Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => {
+            // Other backends can return a public Problem directly. Only known
+            // rules may refine the fallback. Never print an arbitrary rule.
+            REASON.with(|reason| match error.rule.as_str() {
+                "channel closed" => reason.set("channel_closed"),
+                "unknown session" => reason.set("session_unavailable"),
+                "outcome unknown" => reason.set("receipt_lost"),
+                _ => {}
+            });
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(Response::Problem(problem(
+                    "operation",
+                    "outcome unknown, look up the same operation ID before acting",
+                    "",
+                ))),
+            )
+        }
         Err(error) => (StatusCode::CONFLICT, Json(Response::Problem(error))),
         Ok(_) => {
             REASON.with(|r| r.set("unmatched_reply"));
