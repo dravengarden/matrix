@@ -1,5 +1,16 @@
+import { heldReason } from "../service/serviceFunctions";
+import type { SupervisorToggleState } from "./format";
 import { SessionSupervisorToggleView } from "./SessionSupervisorToggleView";
 import { useSessionSupervisorController } from "./useSessionSupervisorController";
+
+/** A service without the function watches no session. */
+const NONE: SupervisorToggleState = {
+  globalEnabled: false,
+  enabled: false,
+  eligible: false,
+  status: "off",
+  packAvailable: false,
+};
 
 export function SessionSupervisorSettings({
   sessionId,
@@ -9,10 +20,11 @@ export function SessionSupervisorSettings({
   desktop?: boolean | undefined;
 }): React.JSX.Element | null {
   const { toggleState, saving, error, setEnabled } = useSessionSupervisorController(sessionId, false);
-  if (!toggleState) return null;
+  const state = heldReason("session.tools", sessionId) ? NONE : toggleState;
+  if (!state) return null;
   return (
     <SessionSupervisorToggleView
-      state={toggleState}
+      state={state}
       saving={saving}
       error={error}
       desktop={desktop}

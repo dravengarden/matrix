@@ -1,11 +1,6 @@
-import { currentOptionName } from "./desktop/runConfigOptions";
-import type { ConfigOption } from "./protocol";
-import { heldReason, serviceMark } from "./service/serviceFunctions";
-import { Tune } from "@mui/icons-material";
-import { Button, Dialog, DialogActions, DialogContent, DialogTitle, IconButton, MenuItem, TextField, Typography } from "@mui/material";
+import { Button, Dialog, DialogActions, DialogContent, DialogTitle, TextField, Typography } from "@mui/material";
 import { useState } from "react";
 import { guidanceKey, type Guidance, offeredControls, readGuidance, sendGuidance, type Steer } from "./joinedOffers";
-import { chooseOption } from "./service/sessionOffers";
 import { useSessionStartStore } from "./useSessionStartController";
 
 function receiptLabel(state: string) {
@@ -53,10 +48,11 @@ function GuidanceButton({ id, prompt }: { id: string; prompt: string | undefined
     setTarget(undefined);
     setError("");
   }
+  // Outside such a turn the delivery menu is the only place that names Steer.
+  if (!receipt && !available && target === undefined) return null;
   return <>
     <Button
       size="small"
-      {...(receipt || available ? {} : serviceMark("composer.steer", id))}
       onClick={() => setTarget(receipt?.prompt ?? prompt)}
     >
       {receipt ? "Review guidance" : "Steer"}
@@ -92,56 +88,10 @@ function GuidanceButton({ id, prompt }: { id: string; prompt: string | undefined
   </>;
 }
 
-/** Access, model, effort and guidance for a conversation of the new Matrix.
- * What the service does not offer right now keeps its place and says why. */
+/** Guidance for a running turn that accepts it. Access, model and effort are
+ * in the session settings, as for every session. */
 export function JoinedControls({ id }: { id: string }) {
-  const { session, rawOptions, connected } = useSessionStartStore(id);
-  const { mode, options, prompt } = offeredControls(id, session, rawOptions);
-  const access = rawOptions.find((option) => option.id === "mode" && option.options.length > 0);
-  const current = rawOptions
-    .filter((option) => option.id === "mode" || option.id === "model" || option.id.includes("effort"))
-    .map(currentOptionName)
-    .join(" · ");
-  const [open, setOpen] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const label = "Access, model and effort";
-  const choice = (option: ConfigOption, name: string, held?: string, note?: string) => (
-    <TextField key={option.id} select fullWidth margin="normal" disabled={!connected || Boolean(held)}
-      label={name} helperText={held ?? note}
-      value={String(option.currentValue)}
-      onChange={(event) => {
-        const selected = option.options.find((row) => String(row.value) === event.target.value);
-        if (selected) setFailed(!chooseOption(id, option.id, selected.value));
-      }}>
-      {option.options.map((row) => <MenuItem key={String(row.value)} value={String(row.value)}>{row.name}</MenuItem>)}
-    </TextField>
-  );
-  const now = session?.next_mode_now;
-  const before = now && (access?.options.find((row) => row.value === now)?.name ?? now);
-  return <>
-    {!mode && options.length === 0 && (
-      <IconButton
-        aria-label={current ? `${label} · ${current}` : label}
-        {...serviceMark("composer.model", id)}
-      >
-        <Tune />
-      </IconButton>
-    )}
-    {(mode || options.length > 0) && <>
-      <IconButton aria-label={label} title={current} onClick={() => { setFailed(false); setOpen(true); }}>
-        <Tune />
-      </IconButton>
-      <Dialog open={open} onClose={() => setOpen(false)} fullWidth maxWidth="xs">
-        <DialogTitle>{label}</DialogTitle>
-        <DialogContent>
-          {access && choice(access, "Access", heldReason("composer.mode", id, session ?? undefined),
-            before ? `From the next prompt. Until then ${before}.` : undefined)}
-          {options.map((option) => choice(option, option.id === "model" ? "Model" : "Effort"))}
-          {(failed || !connected) && <Typography role="status">Reconnect to change these settings.</Typography>}
-        </DialogContent>
-        <DialogActions><Button onClick={() => setOpen(false)}>Done</Button></DialogActions>
-      </Dialog>
-    </>}
-    <GuidanceButton id={id} prompt={connected ? prompt : undefined} />
-  </>;
+  const { session, connected } = useSessionStartStore(id);
+  const { prompt } = offeredControls(id, session);
+  return <GuidanceButton id={id} prompt={connected ? prompt : undefined} />;
 }

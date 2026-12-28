@@ -350,6 +350,7 @@ function SignOutCardBody(): React.JSX.Element {
             Sign out of Matrix and {providerLabel} ›
           </Action>
         )}
+        <ServiceGate fn="account.signOutAll">
         <Action
           variant="danger"
           icon={<LogoutRounded fontSize="inherit" />}
@@ -366,6 +367,7 @@ function SignOutCardBody(): React.JSX.Element {
         >
           Sign out all Matrix sessions ›
         </Action>
+        </ServiceGate>
       </Stack>
       {logout?.backchannel_logout && providerLabel && (
         <Typography variant="caption" color="text.secondary">
@@ -453,8 +455,6 @@ export function Section8Account(): React.JSX.Element {
         >
           <ProductDevicesPanel />
         </SettingsCard>
-        {/* The sign-out of the present server. The new Matrix has its own below. */}
-        {!held && (
         <SettingsCard
           title="Sign out"
           shortcut="O"
@@ -463,7 +463,6 @@ export function Section8Account(): React.JSX.Element {
         >
           <SignOutCardBody />
         </SettingsCard>
-        )}
       </SettingsGroup>
     </Stack>
   );

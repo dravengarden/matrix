@@ -3,27 +3,21 @@
 import { record } from "../crates/service/contract.generated.ts";
 import { away, Both, route, type Side, sides } from "./both.ts";
 import { Creation, destination, refuse } from "./create.ts";
+import { noneYet } from "./none.ts";
 import { inspect } from "./paths.ts";
 import { access, Saved, type Access } from "./shelf.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { connecting, settled } from "./waiting.ts";
 import { agents, options, placement, supported } from "./placements.ts";
-import { accountAction } from "./address.ts";
+import { endHere, me, status } from "./address.ts";
+import { Subscription } from "./push.ts";
 import { LATER } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
-import {
-  deviceDataset,
-  deviceRows,
-  localTransport,
-  locked,
-  openMain,
-  validDataset,
-} from "./off.ts";
+import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 let descriptor: Json | undefined;
@@ -53,6 +47,7 @@ Object.assign(globalThis, {
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
     (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
+  matrixNotices: new Subscription((path, init) => network(path, init)),
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -69,28 +64,23 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** When the service last confirmed this sign-in for a line that is not open yet. */
 let confirmed = 0;
 
-let unmount: (() => void) | undefined;
 let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
   clearTimeout(timer);
   expires = 0;
+  descriptor = undefined;
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
   if (next === state) return;
   state = next;
-  unmount?.();
-  unmount =
-    next === "ready" && typeof MutationObserver !== "undefined"
-      ? accountAction(network, signedOut)
-      : undefined;
   Object.assign(globalThis, { matrixNewAccess: state });
   globalThis.dispatchEvent(new CustomEvent("matrix-new-access", { detail: { state } }));
-  if (next === "signed-out") {
-    confirmed = 0;
-    settled();
-  }
+  // The open page locks itself, and opens again after a sign-in elsewhere.
+  if (!migrating && next !== "away" && descriptor !== undefined)
+    globalThis.dispatchEvent(new CustomEvent("cowboy:product-auth-session", { detail: person() }));
+  if (next === "signed-out") confirmed = 0;
   if (next !== "ready") {
     const line = active;
     // Block new work immediately. Let the command handler deliver its
@@ -98,7 +88,12 @@ function publish(next: Access, finishReply = false): void {
     if (finishReply) setTimeout(() => line?.expired(), 0);
     else line?.expired();
   }
-  if (!migrating && next === "signed-out") locked(true);
+}
+/** Whoever this page was opened for. A person who signed out is nobody. */
+function person(): Json | undefined {
+  if (descriptor === undefined) return undefined;
+  const ended = state === "signed-out" || Date.now() >= expires;
+  return me(descriptor["user_id"], ended ? Math.min(expires, Date.now()) : expires, ended);
 }
 
 // Use only the principal the GUI can still open offline. Never extend
@@ -201,41 +196,43 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
   }
 }
 
+/** The answers of this page alone. */
+async function local(req: Request, path: string): Promise<Response | undefined> {
+  if (path === "/api/auth/status") {
+    // The login and retry pages ask again and again. One question at a time.
+    if (state !== "ready" || Date.now() >= expires) await (opening ??= open());
+    return state === "away" && !started ? json(away("new")) : Response.json(status(person()));
+  }
+  await opening;
+  if (path === "/api/auth/logout" && req.method === "POST") {
+    if (!(await endHere(network)) && state !== "signed-out")
+      return json("Sign-out could not be confirmed. Check your connection and try again.");
+    signedOut();
+    return Response.json({ ok: true });
+  }
+  if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
+    return state === "away" ? json(away("new")) : json("Sign in to open sessions.", 401);
+  if (req.method === "GET")
+    switch (path) {
+      case "/api/auth/me":
+        return Response.json(person());
+      case dataset:
+        return Response.json(descriptor);
+      case "/api/plugins":
+        return Response.json({
+          providers: [],
+          authentications: [],
+          authentication_executors: [],
+          platform: { hosts: [] },
+        });
+    }
+  return form(req, path);
+}
+
 async function old(req: Request): Promise<Response> {
   const path = new URL(req.url).pathname;
-  if (!migrating) {
-    if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
-      return state === "away" ? json(away("new")) : json("Sign in to open sessions.", 401);
-    if (req.method === "GET") {
-      const me = {
-        user_id: descriptor["user_id"],
-        account: "Signed in",
-        role: "operator",
-        auth_enabled: true,
-        primary_reauth_due_at_ms: expires,
-      };
-      switch (path) {
-        case "/api/auth/me":
-          return Response.json(me);
-        case "/api/auth/status":
-          return Response.json({
-            me,
-            registration: { enabled: false, mode: "disabled", accepts_registration: false },
-            product_capabilities: ["cards_query_v1", "agent_placement_v1"],
-          });
-        case "/api/sync/dataset":
-          return Response.json(descriptor);
-        case "/api/plugins":
-          return Response.json({
-            providers: [],
-            authentications: [],
-            authentication_executors: [],
-            platform: { hosts: [] },
-          });
-      }
-    }
-    return (await form(req, path)) ?? json("Only the copy on this device is available.", 410);
-  }
+  if (!migrating)
+    return (await local(req, path)) ?? json("Only the copy on this device is available.", 410);
   const keep = req.method === "GET" && boot.has(path);
   const response = await network(req).catch(() => undefined);
   if (req.signal.aborted) req.signal.throwIfAborted();
@@ -389,7 +386,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "old":
       return old(req);
     case "refused":
-      return json("This action is unavailable for new sessions.", 409);
+      return (
+        noneYet(req.method, url.pathname) ??
+        json("This action is unavailable for new sessions.", 409)
+      );
     case "create":
       return create(req).catch(() => json("Cannot confirm creation."));
     case "new": {
@@ -464,7 +464,6 @@ class Line extends EventTarget {
     this.#newSide().catch(() => this.#lost("new"));
     this.#wait();
     if (migrating) return;
-    connecting();
     // The GUI drops a line that is quiet for 8 seconds. It counts as connected,
     // and sends, after the live list alone.
     this.#alive = setInterval(() => this.#emit({ type: "ping" }), 3000);
@@ -490,7 +489,6 @@ class Line extends EventTarget {
     clearInterval(this.#alive);
     if (!this.#both.up.has("new")) return;
     confirmed = 0;
-    settled();
     globalThis.dispatchEvent(new Event(CONNECTED));
     // An open form then reads its choices anew.
     globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
@@ -619,7 +617,6 @@ class Line extends EventTarget {
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
     clearInterval(this.#alive);
-    if (!migrating && state !== "signed-out") connecting();
     if (active === this) {
       active = undefined;
       clearTimeout(timer);
@@ -669,26 +666,27 @@ Object.assign(globalThis, {
   }),
 });
 
-// In the old-off shell this classic script owns loading the unchanged
-// module. A missing or expired new sign-in must never boot a cached user.
+// In the old-off shell this classic script owns loading the unchanged module.
+// The answer to its first question decides what it shows. A missing or expired
+// new sign-in must never boot a cached user.
+let started = false;
+let opening: Promise<void> | undefined;
+async function open(): Promise<void> {
+  try {
+    if (!(await check(AbortSignal.timeout(ANSWER_MS)))) return;
+    if (!started) recallCreation();
+    started = true;
+  } catch {
+    publish("away");
+  } finally {
+    opening = undefined;
+  }
+}
 if (!migrating) {
   const start = (): void => {
-    connecting();
-    check(AbortSignal.timeout(ANSWER_MS))
-      .then((ok) => {
-        if (!ok) {
-          settled();
-          locked(state === "signed-out");
-          return;
-        }
-        localStorage.removeItem("cowboy:auth-status-cache");
-        recallCreation();
-        openMain(main);
-      })
-      .catch(() => {
-        settled();
-        locked(false);
-      });
+    localStorage.removeItem("cowboy:auth-status-cache");
+    opening = open();
+    openMain(main);
   };
   if (document.readyState === "loading")
     document.addEventListener("DOMContentLoaded", start, { once: true });

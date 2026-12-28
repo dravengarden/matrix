@@ -1,21 +1,15 @@
 import { type Attachment, buildContentBlocks, formatAttachmentToken } from "./attachments";
 import { expect, test } from "bun:test";
 import { inlineDraftFiles, offeredControls, sendGuidance, readGuidance } from "./joinedOffers";
-import { projectConfigOptions } from "./configOptionProjection";
 
-const offers = { next_options: true, next_uploads: true, next_steer_prompt: "running" };
-const options = projectConfigOptions(["model", "effort", "thought_level", "reasoning_effort", "mode"].map(id => ({
-  id, name: id, currentValue: "one", options: [{ value: "two", name: "Two" }],
-})));
+const offers = { next_uploads: true, next_steer_prompt: "running" };
 
 test("joined controls follow each session offer independently", () => {
-  const none = { mode: undefined, options: [], attach: false, prompt: undefined };
-  expect(offeredControls("legacy", offers, options)).toEqual(none);
-  expect(offeredControls("n-demo", {}, options)).toEqual(none);
-  expect(offeredControls("n-demo", { next_uploads: true }, options)).toEqual({ ...none, attach: true });
-  expect(offeredControls("n-demo", { next_steer_prompt: "running" }, options)).toEqual({ ...none, prompt: "running" });
-  expect(offeredControls("n-demo", { next_options: true }, options)).toEqual({ ...none, options: options.slice(0, 4) });
-  expect(offeredControls("n-demo", { next_mode: true }, options)).toEqual({ ...none, mode: options[4] });
+  const none = { attach: false, prompt: undefined };
+  expect(offeredControls("legacy", offers)).toEqual(none);
+  expect(offeredControls("n-demo", {})).toEqual(none);
+  expect(offeredControls("n-demo", { next_uploads: true })).toEqual({ ...none, attach: true });
+  expect(offeredControls("n-demo", { next_steer_prompt: "running" })).toEqual({ ...none, prompt: "running" });
 });
 
 test("Steer pins the prompt and saves text before the only write, even if its answer is lost", async () => {

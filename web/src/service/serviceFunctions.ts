@@ -38,7 +38,7 @@ export const SERVICE_RULES = {
     reason: "Steer is available only while a turn runs that accepts it",
   },
   // The delivery menu targets a turn the old way. The new Matrix has a button.
-  "delivery.steer": { scope: "session", reason: "Use the Steer button beside the message" },
+  "delivery.steer": { scope: "session", reason: "While a turn accepts guidance, use the Steer button beside the message" },
   "composer.slash": { scope: "session", offer: "commands" },
   "composer.mention": { scope: "session", offer: "files" },
   "composer.sendFirst": session,
@@ -57,8 +57,8 @@ export const SERVICE_RULES = {
   "queue.pause": session,
   "queue.clear": session,
   // The running session
-  "session.settings": session,
   "session.context": session,
+  "session.tools": session,
   "session.compact": session,
   "session.clear": session,
   "session.reload": session,
@@ -102,11 +102,10 @@ export const SERVICE_RULES = {
   "settings.automations": page,
   "settings.observability": page,
   "settings.upgrades": page,
-  // Push of the new Matrix sits with its sign-out on the account page.
-  "settings.notifications": { scope: "page", reason: "Notifications of the new Matrix are under Account" },
   "settings.experiments": page,
   "settings.about": page,
   "settings.security": page,
+  "account.signOutAll": page,
   "settings.translation": page,
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
@@ -185,7 +184,6 @@ const COMMANDS: readonly (readonly [string, ServiceFunction, "row"?])[] = [
   ["prompt.clear", "session.clear"],
   ["prompt.pauseQueue", "queue.pause"],
   ["pending.", "queue.sendNow"],
-  ["topbar.runConfiguration", "session.settings"],
   ["topbar.replaceOrFork", "session.fork"],
   ["session.replaceOrFork", "session.fork"],
   ["topbar.usage", "settings.usage"],
@@ -257,8 +255,8 @@ export function heldDelivery(id: string | undefined, session: string): string | 
 }
 
 /** Every address a settings page can be opened with. Appearance, reading,
- * code and editor belong to the device; the account page carries sign-out
- * and push of the new Matrix. */
+ * code and editor belong to the device. Notifications and the account page
+ * work with what the new Matrix offers. */
 const SETTINGS: Readonly<Record<string, ServiceFunction>> = {
   agent: "settings.agents",
   agents: "settings.agents",
@@ -270,7 +268,6 @@ const SETTINGS: Readonly<Record<string, ServiceFunction>> = {
   observability: "settings.observability",
   logs: "settings.observability",
   upgrades: "settings.upgrades",
-  notifications: "settings.notifications",
   experiments: "settings.experiments",
   evals: "page.evals",
   info: "settings.about",
@@ -279,7 +276,7 @@ const SETTINGS: Readonly<Record<string, ServiceFunction>> = {
 const SECTIONS: readonly (keyof typeof SETTINGS | undefined)[] = [
   undefined, // Appearance & Reading
   undefined, // Editor & Keys
-  "notifications",
+  undefined, // Notifications
   "agent",
   "providers",
   "machines",
@@ -305,16 +302,17 @@ export function heldView(view: string): string | undefined {
 }
 
 /** Row commands of the session list, which keys and events also reach. */
-const ROWS: Readonly<Record<string, readonly [ServiceFunction, ServiceFunction]>> = {
+const ROWS: Readonly<Record<string, readonly [ServiceFunction | undefined, ServiceFunction]>> = {
   // command: [on a session, on a folder, draft or other row]
   move: ["session.move", "page.folders"],
   newFolder: ["page.folders", "page.folders"],
   rename: ["session.rename", "page.folders"],
   trash: ["session.trash", "page.folders"],
-  preferences: ["session.settings", "page.folders"],
+  preferences: [undefined, "page.folders"],
   replaceOrFork: ["session.fork", "page.folders"],
 };
 export function heldRow(command: string, id: string | undefined): string | undefined {
   const fns = Object.hasOwn(ROWS, command) ? ROWS[command] : undefined;
-  return fns && heldReason(id === undefined ? fns[1] : fns[0], id);
+  const fn = fns?.[id === undefined ? 1 : 0];
+  return fn && heldReason(fn, id);
 }

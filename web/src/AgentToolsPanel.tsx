@@ -1,3 +1,5 @@
+import { HeldSection } from "./service/HeldSection";
+import { heldReason } from "./service/serviceFunctions";
 import { PolicyProfiles } from "./integration/PolicyProfiles";
 import React, { useState } from "react";
 import { ContextRolloverPreferencesSection } from "./ContextRolloverPreferencesSection";
@@ -262,14 +264,29 @@ export function AgentToolsEditor({
 }
 
 /** A session's tools: its agent kind's defaults with this session's changes. */
-export function SessionToolsSection({
+export function SessionToolsSection(props: {
+  sessionId: string;
+  disabled?: boolean;
+  /** False when the surrounding layout already titles this section. */
+  heading?: boolean;
+}): React.JSX.Element {
+  const reason = heldReason("session.tools", props.sessionId);
+  if (!reason) return <SessionToolsContent {...props} />;
+  const title = (props.heading ?? true) && (
+    <Typography variant="overline" color="text.secondary" sx={{ letterSpacing: 0.8 }}>
+      Tools
+    </Typography>
+  );
+  return <HeldSection title={title} reason={reason} />;
+}
+
+function SessionToolsContent({
   sessionId,
   disabled = false,
   heading = true,
 }: {
   sessionId: string;
   disabled?: boolean;
-  /** False when the surrounding layout already titles this section. */
   heading?: boolean;
 }): React.JSX.Element {
   useProviderLabels();

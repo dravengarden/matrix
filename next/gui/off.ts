@@ -65,77 +65,16 @@ export function localTransport(): void {
   });
 }
 
+/** Starts the unchanged bundle. The shell's own recovery sees a failed load. */
 export function openMain(path: string | undefined): void {
   if (path === undefined || path === "") throw new Error("Missing GUI entry.");
   const src = new URL(path, location.href);
   if (src.origin !== location.origin || !src.pathname.endsWith(".js"))
     throw new Error("Invalid GUI entry.");
-  const script = document.createElement("script");
-  script.type = "module";
-  script.src = src.href;
-  document.head.append(script);
-}
-
-// Same handshake as the joined GUI (web/src/authNavigation.ts, c8761111a4).
-// An old shell may still intercept a navigation until its worker updates.
-async function mayNavigate(): Promise<boolean> {
-  const worker = navigator.serviceWorker?.controller;
-  if (worker === null || worker === undefined) return true;
-  const channel = new MessageChannel();
-  try {
-    return await new Promise<boolean>((resolve) => {
-      const timeout = setTimeout(() => resolve(false), 2000);
-      channel.port1.onmessage = (event: MessageEvent<unknown>) => {
-        clearTimeout(timeout);
-        resolve(
-          worker === navigator.serviceWorker.controller &&
-            record(event.data) &&
-            event.data["ready"] === true,
-        );
-      };
-      worker.postMessage({ type: "matrix.auth-navigation" }, [channel.port2]);
-    });
-  } finally {
-    channel.port1.close();
-  }
-}
-
-export function locked(signedOut: boolean): void {
-  if (document.querySelector("dialog[data-service-lock]") !== null) return;
-  const dialog = document.createElement("dialog");
-  dialog.dataset["serviceLock"] = "";
-  dialog.oncancel = (event) => event.preventDefault();
-  const reason = document.createElement("p");
-  reason.textContent = signedOut
-    ? "Sign in to open your sessions."
-    : "Sessions could not be opened. Your saved work is still on this device.";
-  const button = document.createElement("button");
-  button.textContent = signedOut ? "Sign in" : "Reload";
-  button.onclick = () => {
-    if (!signedOut) {
-      location.reload();
-      return;
-    }
-    button.disabled = true;
-    mayNavigate()
-      .then((ok) => {
-        if (ok) location.assign("/auth/sign-in");
-        else {
-          reason.textContent = "The app needs an update. Reload and try signing in again.";
-          button.disabled = false;
-          navigator.serviceWorker
-            .getRegistration()
-            .then((reg) => reg?.update())
-            .catch(() => undefined);
-        }
-      })
-      .catch(() => {
-        button.disabled = false;
-      });
-  };
-  dialog.append(reason, button);
-  document.body.append(dialog);
-  dialog.showModal();
+  import(src.href).catch((error: unknown) => {
+    // Left unhandled on purpose: this is what the recovery listens for.
+    throw error;
+  });
 }
 
 const old = (id: unknown): id is string =>

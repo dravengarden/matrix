@@ -18,6 +18,7 @@ import type { ConfigOptionChange } from "./configOptionMutation";
 import { providerConfigOptionDisabled, providerConfigOptionPresentations } from "./providerConfigOptions";
 import { activeRunConfigPreset, runConfigCurrentTitle, runConfigPresetChanges, runConfigPresets, runConfigSummary } from "./runConfigPresets";
 import type { ConfigOption, SessionMeta, Status } from "./protocol";
+import { HeldOptions, OptionGate, optionsWithNotice } from "./service/OptionGate";
 import { Sheet } from "./Sheet";
 import { MobileSheetDismiss } from "@cowboy/app-shell";
 import { type SessionSettingsFocus } from "./sessionSettingsOpen";
@@ -217,6 +218,7 @@ export function ComposerSheet({
         </Stack>
       )}
     >
+      <HeldOptions session={session} options={options} />
       {(loading || options.length > 0) && (
         <>
           <Box data-session-settings-agent sx={{ py: 1.5 }}>
@@ -334,9 +336,9 @@ export function ComposerSheet({
                       spacing={2}
                       sx={{ pt: recommendedPresets.length > 0 ? 0.5 : 0 }}
                     >
-                      {options.map((opt) => (
+                      {optionsWithNotice(options, session?.next_mode_now).map((opt) => (
+                        <OptionGate key={opt.id} session={session?.id ?? ""} option={opt}>
                         <ConfigSheetDropdown
-                          key={opt.id}
                           option={opt}
                           disabled={providerConfigOptionDisabled(
                             status,
@@ -346,6 +348,7 @@ export function ComposerSheet({
                             onSelectOption(opt.id, value);
                           }}
                         />
+                        </OptionGate>
                       ))}
                     </Stack>
                   </Collapse>

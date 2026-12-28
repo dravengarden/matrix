@@ -18,8 +18,9 @@ Do not forward unmatched paths to the retired service.
    navigation exceptions. Verify worker control and reload before retiring the
    joined endpoint. The page uses a local socket facade. The worker guard
    covers requests made by elements outside the page fetch adapter.
-3. Check that a signed-out visit offers sign-in and loads no GUI module.
-   Check that a signed-in visit calls `/v1/me` and never opens a remote socket
+3. Check that a signed-out visit shows the login page of the GUI and asks
+   only `/v1/me`. When a sign-in ends while the page is open, its lock sheet
+   appears and typed text stays. Check that a signed-in visit calls `/v1/me` and never opens a remote socket
    or sends any request to the retired service. A previously joined browser
    reuses the dataset bound to that same person. A fresh browser gets its own
    stable local dataset. Confirm the same drafts and pending text on reload.
@@ -42,11 +43,17 @@ Do not forward unmatched paths to the retired service.
 
 Prepend `gui/push-worker.js` to the root worker in both builds, before its
 existing push listener. Keep the existing notification click handler. Use a
-new generation. With push enabled, check the new-session notification actions
-in Account, then enable and remove the subscription with a test sender. A
+new generation. With push enabled, check **Session notifications** in Settings,
+Notifications: switch it on and off with a test sender. A
 browser registered with another sender keeps its original subscription.
 Without the service offer the control is visible and disabled in the old-off
 page, and absent in the joined page.
+
+## What the adapter may draw
+
+Nothing. It answers the requests of the GUI with the data of the service, and
+every form, dialog, button and notice is the GUI's own. `next/tools/check-ts`
+refuses code in `gui/` that creates or changes elements.
 
 ## Functions the service does not have yet
 

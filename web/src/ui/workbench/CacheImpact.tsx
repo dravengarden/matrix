@@ -1,3 +1,4 @@
+import { Held } from "../../service/ServiceGate";
 import { ArrowForwardRounded, BoltRounded } from "@mui/icons-material";
 import { Box, Tooltip } from "@mui/material";
 import { Action } from "../primitives/Action";
@@ -48,6 +49,8 @@ export interface CacheImpactConfirmProps {
   readonly onApply: () => void;
   /** Keep this session's cache and apply the change to a fork instead. */
   readonly onFork?: (() => void) | undefined;
+  /** Why the fork keeps its place without working. */
+  readonly forkHeld?: string | undefined;
   readonly onCancel: () => void;
 }
 
@@ -107,9 +110,15 @@ export function CacheImpactConfirm({
   sessionLabel,
   onApply,
   onFork,
+  forkHeld,
   onCancel,
 }: CacheImpactConfirmProps): React.JSX.Element {
   const tokens = useUiTokens();
+  const fork = onFork ? (
+    <Action variant="secondary" shortcut="⇧↵" onClick={onFork} disabled={forkHeld !== undefined}>
+      Fork with changes
+    </Action>
+  ) : null;
   const cost = [
     cache.cachedTokens !== undefined ? `${formatTokens(cache.cachedTokens)} tokens cached` : null,
     cache.warmFor ? `warm for ${cache.warmFor}` : null,
@@ -126,11 +135,7 @@ export function CacheImpactConfirm({
       shortcuts={[]}
       footer={
         <Box sx={{ display: "flex", justifyContent: "flex-end", gap: uiSize(6), flexWrap: "wrap" }}>
-          {onFork ? (
-            <Action variant="secondary" shortcut="⇧↵" onClick={onFork}>
-              Fork with changes
-            </Action>
-          ) : null}
+          {onFork && forkHeld ? <Held reason={forkHeld} block={false}>{fork}</Held> : fork}
           <Action variant="primary" shortcut="⌘↵" onClick={onApply}>
             Apply and rebuild
           </Action>

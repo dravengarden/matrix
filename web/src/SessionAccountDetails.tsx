@@ -1,3 +1,5 @@
+import { HeldSection } from "./service/HeldSection";
+import { heldReason } from "./service/serviceFunctions";
 import { useState } from "react";
 import { Alert, Box, Button, Collapse, Divider, LinearProgress, Stack, Typography } from "@mui/material";
 import type { SessionMeta } from "./protocol";
@@ -12,9 +14,19 @@ import { useCallClock } from "./managedCalls";
 import { providerName } from "./providerPresentation";
 import { SessionAccountState } from "./SessionAccountControl";
 
+/** The new Matrix does not name the account of a session yet. */
+export function SessionAccountDetails({ session }: { session: SessionMeta }): React.JSX.Element {
+  const reason = heldReason("session.signIn", session.id);
+  if (!reason) return <SessionAccountContent session={session} />;
+  return <Box data-session-account="held">
+    <Divider />
+    <HeldSection title={<Typography variant="body2" sx={{ fontWeight: 650 }}>Account</Typography>} reason={reason} />
+  </Box>;
+}
+
 /** Session binding is immutable. In particular a named account must never mount
  * the Service credential editor or consume its Provider-wide quota collector. */
-export function SessionAccountDetails({ session }: { session: SessionMeta }): React.JSX.Element {
+function SessionAccountContent({ session }: { session: SessionMeta }): React.JSX.Element {
   const { data, error } = useSubscriptionAccounts();
   const native = useNativeAccountUsage(data?.registry.revision);
   const { machines, sessions } = useMachinesAndSessions();

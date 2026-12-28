@@ -1,5 +1,7 @@
 import { Button, type ButtonProps } from "@mui/material";
 import { useEffect, useRef, useState } from "react";
+import { authNavigationReady } from "../authNavigation";
+import { newServiceOnly } from "../service/serviceFunctions";
 import { rememberSubscriptionSignIn } from "../subscriptionSignInLink";
 
 /** Keep ordinary redirects visible while the browser waits for the server. */
@@ -61,6 +63,22 @@ export function ExternalSignInButton({
         setRedirecting(true);
         callbacks.current.onRedirectError?.(null);
         callbacks.current.onRedirectBusy?.(true);
+        // An older worker of the new Matrix could answer the sign-in with the page.
+        if (newServiceOnly() && navigator.serviceWorker?.controller) {
+          event.preventDefault();
+          const href = props.href;
+          void authNavigationReady(navigator.serviceWorker).then((ready) => {
+            if (!pending.current) return;
+            if (ready) return globalThis.location.assign(href);
+            pending.current = false;
+            clearTimeout(timer.current);
+            setRedirecting(false);
+            callbacks.current.onRedirectBusy?.(false);
+            callbacks.current.onRedirectError?.(
+              "The app needs an update. Reload and try signing in again.",
+            );
+          });
+        }
         timer.current = setTimeout(() => {
           pending.current = false;
           setRedirecting(false);

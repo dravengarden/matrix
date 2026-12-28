@@ -34,6 +34,9 @@ import { sessionProjectLabel } from "../sessionProject";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
 import { useComposerSheetMachines } from "./useComposerSheetStore";
 import { usageCacheIntervalLabel, usageCacheMinHitTokens, usageCacheOptionName } from "../usageHostMap";
+import { HeldSection } from "../service/HeldSection";
+import { ServiceGate } from "../service/ServiceGate";
+import { heldReason, serviceMark } from "../service/serviceFunctions";
 import { SheetDetailRow } from "./ComposerSheetControls";
 
 function SessionCacheProtectionSummary({
@@ -105,6 +108,7 @@ function SessionCacheProtectionSummary({
 }
 
 function SessionActionsDisclosure({
+  sessionId,
   actionsPanelId,
   actionsExpanded,
   onActionsExpandedChange,
@@ -114,6 +118,7 @@ function SessionActionsDisclosure({
   onSessionAction,
   onReload,
 }: {
+  sessionId: string;
   actionsPanelId: string;
   actionsExpanded: boolean;
   onActionsExpandedChange: (expanded: boolean) => void;
@@ -160,6 +165,7 @@ function SessionActionsDisclosure({
           <Collapse id={actionsPanelId} in={actionsExpanded} unmountOnExit>
             <Stack spacing={1} sx={{ pt: 0.75 }}>
               <Button
+                {...serviceMark("session.reload", sessionId)}
                 fullWidth
                 variant="outlined"
                 startIcon={<Refresh />}
@@ -174,6 +180,7 @@ function SessionActionsDisclosure({
               </Button>
               {compactAction && (
                 <Button
+                  {...serviceMark("session.compact", sessionId)}
                   fullWidth
                   variant="outlined"
                   startIcon={<Compress />}
@@ -190,6 +197,7 @@ function SessionActionsDisclosure({
               )}
               {clearAction && (
                 <Button
+                  {...serviceMark("session.clear", sessionId)}
                   fullWidth
                   variant="outlined"
                   color="error"
@@ -267,9 +275,9 @@ function SessionIdentityFields({
           <RenameLabel>{session.title}</RenameLabel>
         </Typography>
         <Box data-rename-trigger="">
-          <Action density={desktop ? "compact" : "touch"} variant="secondary" onClick={() => {
+          <ServiceGate fn="session.rename" session={session.id} offers={session}><Action density={desktop ? "compact" : "touch"} variant="secondary" onClick={() => {
             if (titleRef.current) onRenameTitle(titleRef.current);
-          }}>Rename</Action>
+          }}>Rename</Action></ServiceGate>
         </Box>
       </Stack>
       <List dense disablePadding>
@@ -458,6 +466,7 @@ export function SessionInfoSection({
     cacheProtection?.scheduled_interval_ms,
   );
   const actionsPanelId = useId();
+  const cacheHeld = heldReason("session.context", session.id);
   const cacheIntervalDetail = cacheProtection?.state === "protected"
     ? `Base ${cacheBaseInterval} · next ${
       cacheScheduledInterval || cacheAdaptiveInterval || "learning"
@@ -481,7 +490,7 @@ export function SessionInfoSection({
           contextUsed={contextUsed}
           contextSize={contextSize}
         />
-        <SessionPromptCacheCard
+        {cacheHeld ? <HeldSection title={<Typography variant="overline" color="text.secondary">Prompt cache</Typography>} reason={cacheHeld} /> : <SessionPromptCacheCard
           sessionId={session.id}
           refreshKey={cacheMetricsNonce}
           keepaliveStatus={cacheProtection}
@@ -506,8 +515,9 @@ export function SessionInfoSection({
             : null}
           onPolicyChange={(): void => setCacheMetricsNonce((n) => n + 1)}
           {...(onNavigateToDefaults ? { onNavigateToDefaults } : {})}
-        />
+        />}
         <SessionActionsDisclosure
+          sessionId={session.id}
           actionsPanelId={actionsPanelId}
           actionsExpanded={actionsExpanded}
           onActionsExpandedChange={onActionsExpandedChange}

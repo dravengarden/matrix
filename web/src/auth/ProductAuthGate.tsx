@@ -47,6 +47,7 @@ import {
   PRODUCT_AUTH_LOST_EVENT,
   shouldMountProductApp,
 } from "./authStatus";
+import { newServiceOnly } from "../service/serviceFunctions";
 import { ProductRecentAuthSheet } from "./ProductRecentAuthSheet";
 import { ProductSessionGuard } from "./ProductSessionGuard";
 import { PRODUCT_AUTH_SESSION_EVENT } from "../productAuthEvents";
@@ -109,7 +110,8 @@ export async function signOutProductSession(options: {
     );
     providerLogoutUrl = result.provider_logout_url;
   } catch (reason) {
-    if (isRecentProductAuthRequired(reason)) throw reason;
+    // The new Matrix keeps the sign-in it could not end, so the page says so.
+    if (isRecentProductAuthRequired(reason) || newServiceOnly()) throw reason;
     // Logout is best-effort: still drop the socket graph and local history.
   }
   forgetAuthStatus();

@@ -6,7 +6,7 @@ export function RunConfigCacheConfirm(props: CacheImpactConfirmProps) {
   const ref = usePromptConfirmKeys({
     onConfirm: props.onApply,
     onCancel: props.onCancel,
-    alternative: props.onFork ? { run: props.onFork } : undefined,
+    alternative: props.onFork && !props.forkHeld ? { run: props.onFork } : undefined,
   });
   return (
     <PromptModalRoot nodeRef={ref} onDismiss={props.onCancel}>
