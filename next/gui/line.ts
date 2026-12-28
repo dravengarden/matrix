@@ -1105,9 +1105,12 @@ export class Matrix {
         return;
       }
       case "cancel": {
-        // A row of the list can be stopped without ever having been opened.
-        const record =
-          this.#known(session).record ?? (await this.#history(session).catch(() => undefined));
+        // An older page may still show an idle snapshot. Keep an explicit
+        // running target pinned, even if the worker has since moved on.
+        const cached = this.#known(session).record;
+        const record = cached?.items.some(active)
+          ? cached
+          : await this.#history(session).catch(() => undefined);
         if (record === undefined)
           return this.#error(session, "Could not read the session. Nothing was stopped.");
         const running = record.items.filter(active);

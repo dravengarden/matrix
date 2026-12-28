@@ -517,6 +517,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
       const path = decodeURIComponent(url.pathname);
+      // Before the first list, the signed-in HTTP route enforces the offer
+      // and owner itself. A known disabled offer still blocks the request here.
+      if (stopPath(path)) {
+        if (choice !== undefined && (!record(choice) || choice["call_stop"] !== true))
+          return no("Call stop unavailable", 409);
+        return stopCall(call, path, req.signal);
+      }
       const called = callRead(path);
       if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
@@ -533,8 +540,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(path)) return record(choice) && choice["call_stop"] === true
-        ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read?.what === "checks") {
         if (choice === undefined) await readChoice(req.signal);

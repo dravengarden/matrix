@@ -39,10 +39,7 @@ async fn parent(root: &Path, mode: &str) -> Result<(Process, Socket, Value)> {
     let (host, ws, g, ..) = setup(root, mode).await?;
     Ok((host, ws, g))
 }
-async fn setup(
-    root: &Path,
-    mode: &str,
-) -> Result<(
+type Setup = (
     Process,
     Socket,
     Value,
@@ -51,10 +48,19 @@ async fn setup(
     String,
     Value,
     Value,
-)> {
+);
+async fn setup(root: &Path, mode: &str) -> Result<Setup> {
+    setup_with(root, mode, false).await
+}
+async fn setup_with(root: &Path, mode: &str, stopping: bool) -> Result<Setup> {
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    if stopping {
+        v["trash"] = json!(true);
+        v["project_checks"] = json!(["fixture"]);
+        v["agent_calls"]["limits"] = json!({"open":1,"children":1,"hourly":1,"total_hourly":1});
+    }
     v["call_stop"] = json!(true);
     v["call_view"] = json!(true);
     v["call_clear"] = json!(true);
@@ -358,6 +364,22 @@ async fn person_stop_names_the_original_call() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn person_stop_ignores_start_restrictions() -> Result<()> {
+    for scenario in [
+        Parent::Held,
+        Parent::Review,
+        Parent::Direct,
+        Parent::Restarted,
+        Parent::Trashed,
+    ] {
+        eprintln!("Stop case {scenario:?}");
+        stop_child(scenario).await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn person_stop_after_parent_exit() -> Result<()> {
     stop_child(Parent::Exited).await
 }
@@ -368,10 +390,16 @@ async fn person_stop_after_parent_sleep() -> Result<()> {
     stop_child(Parent::Asleep).await
 }
 
+#[derive(Debug)]
 enum Parent {
     Running,
     Exited,
     Asleep,
+    Restarted,
+    Trashed,
+    Held,
+    Review,
+    Direct,
 }
 
 async fn sleep_parent(
@@ -430,10 +458,105 @@ async fn sleep_parent(
     Ok(())
 }
 
+// Checks have a renewable lease. Observe a successful renewal before the
+// hold so a never-started check cannot satisfy the cancellation assertion.
+async fn start_check(host: &Process, ws: &mut Socket, headers: &str) -> Result<()> {
+    use super::super::files::{answer, asked_for};
+    let path = "/v1/checks/n-a";
+    let payload = |action: Value| json!({"type":"checks","root":"/worktrees/n-a","session":"n-a","action":action});
+    let (page, sent) = tokio::join!(host.request(path, None, headers), async {
+        let id = asked_for(ws, payload(json!({"kind":"list"}))).await?;
+        answer(ws,&id,true,json!({"epoch":"one","apiVersion":1,"runnable":true,"declared":[{"id":"lint","format":"lines","timeoutSeconds":30}],"runs":[]})).await
+    });
+    sent?;
+    let (status, body) = page?;
+    assert_eq!(status, 200);
+    let page: Value = serde_json::from_str(&body)?;
+    assert_eq!(page["allowed"], true);
+    let q = json!({"operation":"a","check":"lint","epoch":page["epoch"]}).to_string();
+    let (reply, sent) = tokio::join!(host.request(path, Some(&q), headers), async {
+        let id = asked_for(
+            ws,
+            payload(json!({"kind":"start","check":"lint","operation":"a","epoch":"one"})),
+        )
+        .await?;
+        answer(ws,&id,true,json!({"status":"accepted","runId":"a","ticket":"ticket","run":{"runId":"a","check":"lint","state":"running"}})).await
+    });
+    sent?;
+    assert_eq!(reply?.0, 200);
+    let id = asked_for(
+        ws,
+        payload(json!({"kind":"renew","operation":"a","ticket":"ticket"})),
+    )
+    .await?;
+    answer(ws, &id, true, json!(true)).await
+}
+
+async fn request_stop(
+    host: &Process,
+    cfg: &Path,
+    headers: &str,
+    child: &str,
+    id: &str,
+    direct: bool,
+) -> Result<()> {
+    let token = admin(cfg, "issue", "session", child).await?;
+    let q = json!({"session":"n-a","call":id,"operation":"agent"});
+    let r = host
+        .request(
+            "/v1/calls/stop",
+            Some(&q.to_string()),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    ensure!(r.0 == 403, "agent stopped it {r:?}");
+    let q = json!({"session":"n-a","call":"c-none","operation":"none"});
+    ensure!(
+        host.request("/v1/calls/stop", Some(&q.to_string()), headers)
+            .await?
+            .0
+            >= 400
+    );
+    if direct {
+        let h = api(host, &json!({"tag":"history","session":child})).await?;
+        let stale = json!({"tag":"stop","session":child,"operation":"stale","prompt":"old"});
+        assert_eq!(
+            host.request(service::PATH, Some(&stale.to_string()), headers)
+                .await?
+                .0,
+            409
+        );
+        let q = json!({"tag":"stop","session":child,"operation":"direct","prompt":h["items"][0]["prompt"]});
+        assert_eq!(
+            host.request(service::PATH, Some(&q.to_string()), headers)
+                .await?
+                .0,
+            200
+        );
+    } else {
+        for (parent, status) in [("n-foreign", 403), ("n-a", 202), ("n-a", 202)] {
+            let q = json!({"session":parent,"call":id,"operation":"stop1"});
+            let response = host
+                .request("/v1/calls/stop", Some(&q.to_string()), headers)
+                .await?;
+            assert_eq!(response.0, status, "{response:?}");
+        }
+    }
+    Ok(())
+}
+
 async fn stop_child(parent: Parent) -> Result<()> {
     let root = tempfile::tempdir()?;
-    let (host, mut ws, g, _, _, _, original, prompt) = setup(root.path(), "tasks").await?;
-    let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",task())}});
+    let review = matches!(parent, Parent::Review);
+    let mode = if review { "reviews" } else { "tasks" };
+    let (mut host, mut ws, g, cfg, key, enc, original, prompt) =
+        setup_with(root.path(), mode, true).await?;
+    let args = if review {
+        json!({"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)})
+    } else {
+        task()
+    };
+    let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",args)}});
     ws.send(Message::Text(frame.to_string().into())).await?;
     // The preparation can precede the gateway response.
     let mut prepared = None;
@@ -479,7 +602,7 @@ async fn stop_child(parent: Parent) -> Result<()> {
     })
     .await?;
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    if matches!(parent, Parent::Asleep) {
+    if matches!(parent, Parent::Asleep | Parent::Trashed) {
         sleep_parent(&host, &mut ws, &original, &prompt).await?;
     } else if matches!(parent, Parent::Exited) {
         event(
@@ -504,17 +627,67 @@ async fn stop_child(parent: Parent) -> Result<()> {
         })
         .await??;
     }
-    for (parent, status) in [("n-foreign", 403), ("n-a", 202), ("n-a", 202)] {
-        let q = json!({"session":parent,"call":id,"operation":"stop1"});
-        let response = host
-            .request("/v1/calls/stop", Some(&q.to_string()), &headers)
-            .await?;
-        assert_eq!(response.0, status, "{response:?}");
+    if matches!(parent, Parent::Held | Parent::Direct | Parent::Review) {
+        if matches!(parent, Parent::Held) {
+            start_check(&host, &mut ws, &headers).await?;
+        }
+        let started = json!({"event":"turn_started","turn_id":prompt["command_id"],"command_id":prompt["command_id"]});
+        event(&mut ws, 2, started).await?;
+        event(&mut ws, 3, json!({"event":"turn_ended","turn_id":prompt["command_id"],"stop_reason":r#"error: Internal error: {"codexErrorInfo":"usageLimitExceeded"}"#})).await?;
+        assert!(!wait_holds(&host).await?.is_empty());
     }
+    if matches!(parent, Parent::Trashed) {
+        api(
+            &host,
+            &json!({"tag":"trash","session":"n-a","operation":"bin"}),
+        )
+        .await?;
+    }
+    if matches!(parent, Parent::Restarted) {
+        host.child.kill().await?;
+        host = Process::start(&cfg).await?;
+        let mut a = snapshot(&start);
+        a["last_runtime_seq"] = json!(2);
+        a["current_turn_id"] = turn.clone();
+        a["supports_current_turn"] = json!(true);
+        a["worker_epoch"] = json!("child");
+        ws = workers::inventory(&host, &key, &enc, a).await?;
+    }
+    let direct = matches!(parent, Parent::Direct);
+    request_stop(&host, &cfg, &headers, child, id, direct).await?;
     let cancel = workers::next(&mut ws, "cancel_turn").await?;
     assert_eq!(cancel["session_id"], child);
     assert_eq!(cancel["target"]["worker_epoch"], "child");
     assert_eq!(cancel["target"]["turn_id"], *turn);
+    if !direct {
+        let q = json!({"session":"n-a","call":id,"operation":"stop1"});
+        assert_eq!(
+            host.request("/v1/calls/stop", Some(&q.to_string()), &headers)
+                .await?
+                .0,
+            202
+        );
+    }
+    let wait = if matches!(parent, Parent::Held) {
+        1500
+    } else {
+        250
+    };
+    assert!(
+        timeout(Duration::from_millis(wait), async {
+            while let Some(m) = ws.next().await {
+                let m = m.unwrap();
+                let text = m.to_text().unwrap();
+                assert!(!text.contains("cancel_turn"), "duplicate Stop");
+                assert!(
+                    !text.contains("\"renew\""),
+                    "check lease renewed during hold"
+                );
+            }
+        })
+        .await
+        .is_err()
+    );
     host.stop().await
 }
 
