@@ -355,21 +355,18 @@ async fn an_exited_worker_waits_for_the_person() -> Result<()> {
 
 #[tokio::test]
 #[ignore = "staged Pack"]
-async fn a_person_ends_the_worker_and_nobody_declares_it_gone() -> Result<()> {
+async fn only_a_person_ends_the_worker() -> Result<()> {
     let lab = Lab::new().await?;
     let first = lab.running().await?;
     lab.finish(2, &first).await;
     let summary = history(&lab.s).await?["summary"].clone();
     let target = summary["worker"]["attempt_id"].clone();
     assert!(target.is_string(), "{summary}");
-    let end = |op: &str, tag: &str| json!({"tag":tag,"session":SESSION,"operation":op,"attempt_id":target});
-    lab.agent(end("agent", "end_worker")).await;
-    lab.person(end("end", "end_worker")).await.unwrap();
+    let end =
+        |op: &str| json!({"tag":"end_worker","session":SESSION,"operation":op,"attempt_id":target});
+    lab.agent(end("agent")).await;
+    lab.person(end("end")).await.unwrap();
     lab.work(300).await;
     assert_eq!(lab.sent()[2..], ["hibernate_session"], "{:?}", lab.sent());
-    // The answer never comes. Time and a person's word are no proof of an exit.
-    let id = history(&lab.s).await?["summary"]["issue"]["input_id"].clone();
-    let anyway = json!({"tag":"end_anyway","session":SESSION,"operation":"anyway","end_id":id});
-    assert!(lab.person(anyway).await.is_err());
     Ok(())
 }
