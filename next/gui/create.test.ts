@@ -461,3 +461,20 @@ test("the same form submitted together or after reload can only create once", as
     { tag: "lookup", session: "n-operation", operation: "operation" },
   ]);
 });
+
+test("a long title names the limit before any Create", async () => {
+  const sent: string[] = [];
+  const writer = new Creation({
+    alone: true, title: "x".repeat(161),
+    read: () => null, write: () => {},
+    side: () => "new", old: async () => { throw new Error("wrong server"); },
+    call: async path => {
+      if (path !== "/v1/projects") sent.push(path);
+      return Response.json({ rename: true, projects: [{ name: "demo", machine: "m" }],
+        accounts: [{ scope: "a", provider: "codex", machine: "m" }] });
+    },
+  });
+  const reply = await writer.handle(post(payload));
+  expect(await reply.text()).toMatch(/title.*160/i);
+  expect(sent).toEqual([]);
+});

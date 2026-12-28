@@ -242,6 +242,8 @@ export class Creation {
       ...(mode === undefined ? {} : { mode }),
       ...(body["initial_prompt"] === undefined ? {} : { first: body["initial_prompt"] }),
     });
+    if (request instanceof Refusal && request.field === "title")
+      return refuse("Use a session title of at most 160 characters.");
     if (request instanceof Refusal || req.signal.aborted)
       return refuse("Check the first prompt and project.");
     const entry = {
