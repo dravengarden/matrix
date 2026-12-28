@@ -3,7 +3,7 @@ import { extensionInventory } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
-import {profiles, selectProfile} from "./profiles.ts";
+import {accountId, profiles, selectProfile} from "./profiles.ts";
 import { array, decodeId, record, Refusal } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Json } from "./wire.ts";
@@ -149,7 +149,7 @@ export function agents(raw: unknown): Json[] {
         name: NAMES[provider] ?? provider,
         runtime: provider,
         backend: provider,
-        account_id: !saved && record(raw) && raw["session_login"] === true ? "bound-" + a.scope : a.scope,
+        account_id: accountId(raw, a.scope),
         account_label: a.scope,
         model: null,
         effort: null,
@@ -161,8 +161,8 @@ export function agents(raw: unknown): Json[] {
   );
   if(!saved)return base;
   return saved.map(p=>{
-    const live=base.find(a=>a.runtime===p["runtime"]&&a.account_id===p["account_id"]);
-    return {...p, account_label:live?.account_label??null, usable:!!live&&!p["archived"],
+    const live=base.find(a=>a.runtime===p["runtime"]&&a.account_label===p["account_id"]);
+    return {...p, account_id:accountId(raw,String(p["account_id"])), account_label:live?.account_label??null, usable:!!live&&!p["archived"],
         ...(live?.access_modes===undefined?{}:{access_modes:live.access_modes}),
         ...(!live?{unusable_reason:"Account unavailable"}:{})};
   });
@@ -271,7 +271,7 @@ export function options(raw: unknown, told: readonly Told[]): Json {
             for (const value of option(row.options, effort)?.values ?? [])
               rows.push({ model: model.now, effort: value });
         }
-        const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:a.scope,label:a.scope})):[];
+        const available=profiles(raw)?accounts.filter(a=>a.provider===provider).map(a=>({id:accountId(raw,a.scope),label:a.scope})):[];
         return { id: provider, backends: [{ id: provider, accounts: available, choices: rows }] };
       }),
   };
@@ -350,7 +350,7 @@ export function duplicateOptions(
   if (typeof provider !== "string" || !supported(provider) || preset != null ||
       (inherit_settings !== undefined && typeof inherit_settings !== "boolean")) return undefined;
   const found = choices(raw, provider).find(c =>
-    (raw["session_login"] === true ? "bound-" + c.account : c.account) === provider_account_id &&
+    accountId(raw,c.account) === provider_account_id &&
     c.project === (cwd ?? source.project) && (machine_id == null || machine_id === c.machine) &&
     (runtime_machine_id == null || runtime_machine_id === c.machine));
   if (!found) return undefined;
