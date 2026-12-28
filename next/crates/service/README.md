@@ -877,7 +877,10 @@ All four settings default to false. The page discovers each from the project lis
   `artifact_digest`, `publisher_public_key` (OpenSSH Ed25519) and `file`,
   the absolute path to a local `DesiredPlugin` JSON envelope. Only signed,
   data-only workspace extensions are accepted. The service reads up to 64
-  envelopes of at most 2 MiB each at startup. Include each version people
+  envelopes of at most 2 MiB each at startup. If any pin fails verification
+  or ssh-keygen is unavailable, the service omits the entire management offer
+  and reports the reason on startup and in `/v1/projects`. Machine challenges
+  use the built-in SSH signature verifier. Include each version people
   may select, including a previous release for return. The service verifies
   the pins and package bytes locally and checks the connected Machine's
   platform and decoder contracts before transfer. The Machine must admit

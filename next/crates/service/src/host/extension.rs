@@ -59,27 +59,67 @@ struct Manager {
     releases: Vec<catalog::Release>,
     plans: Mutex<BTreeMap<String, UninstallStep>>,
 }
+pub(super) struct Catalog {
+    releases: Vec<catalog::Release>,
+    pub(super) reason: Option<&'static str>,
+}
+
+impl Catalog {
+    pub(super) fn available(&self) -> bool {
+        !self.releases.is_empty()
+    }
+
+    pub(super) fn prepare(cfg: &Config, db: &Journal) -> Self {
+        if cfg.extension_catalog.is_empty() || db.needs_review() {
+            return Self {
+                releases: Vec::new(),
+                reason: None,
+            };
+        }
+        match Self::load(cfg) {
+            Ok(releases) => Self {
+                releases,
+                reason: None,
+            },
+            Err(_) => {
+                let reason = "Workspace extensions unavailable. Check the pinned release files and ssh-keygen.";
+                eprintln!("{reason}");
+                Self {
+                    releases: Vec::new(),
+                    reason: Some(reason),
+                }
+            }
+        }
+    }
+
+    fn load(cfg: &Config) -> anyhow::Result<Vec<catalog::Release>> {
+        ensure!(cfg.extension_catalog.len() <= 64, "too many extension pins");
+        let mut releases = Vec::new();
+        let mut seen = BTreeSet::new();
+        for pin in &cfg.extension_catalog {
+            let item = pin.load()?;
+            let r = &item.desired.release;
+            ensure!(
+                seen.insert((r.plugin_id.clone(), r.artifact_digest.clone())),
+                "duplicate extension"
+            );
+            releases.push(item);
+        }
+        Ok(releases)
+    }
+}
+
 pub(super) fn routes(
     cfg: &Config,
     machines: Arc<Machines>,
     auth: SignIn,
     db: Journal,
+    catalog: Catalog,
 ) -> anyhow::Result<Router> {
-    if cfg.extension_catalog.is_empty() || db.needs_review() {
+    if !catalog.available() || db.needs_review() {
         return Ok(Router::new());
     }
-    ensure!(cfg.extension_catalog.len() <= 64, "too many extension pins");
-    let mut releases = Vec::new();
-    let mut seen = BTreeSet::new();
-    for pin in &cfg.extension_catalog {
-        let item = pin.load()?;
-        let r = &item.desired.release;
-        ensure!(
-            seen.insert((r.plugin_id.clone(), r.artifact_digest.clone())),
-            "duplicate extension"
-        );
-        releases.push(item);
-    }
+    let releases = catalog.releases;
     db.write_with(|tx| {
         tx.execute_batch(SCHEMA)?;
         Ok(())
@@ -246,19 +286,46 @@ impl Manager {
         .map_err(|_| UNKNOWN)??;
         let db = self.db.clone();
         self.machines
-            .extension_exchange(machine, request, cmd, move |connected| {
-                if platform.as_ref().is_some_and(|before| before != connected) {
-                    return Err(STALE);
-                }
-                let guard = auth.browser_registration().map_err(|_| UNKNOWN)?;
-                auth.recent_browser(&headers)?;
-                if db.needs_review() {
-                    return Err(UNKNOWN);
-                }
-                Ok(Some(guard))
-            })
+            .extension_exchange(
+                machine,
+                request,
+                cmd,
+                dispatch_guard(auth, headers, db, platform),
+            )
             .await
     }
+}
+
+// The Machine invokes this under its connection lock immediately before
+// enqueueing. Keep the registration lock until the command is handed over.
+fn dispatch_guard(
+    auth: SignIn,
+    headers: HeaderMap,
+    db: Journal,
+    platform: Option<Value>,
+) -> impl FnOnce(&Value) -> Result<Option<std::fs::File>> {
+    move |connected| {
+        if platform.as_ref().is_some_and(|before| before != connected) {
+            return Err(STALE);
+        }
+        let guard = auth.browser_registration().map_err(|_| UNKNOWN)?;
+        auth.recent_browser(&headers)?;
+        if db.needs_review() {
+            return Err(UNKNOWN);
+        }
+        Ok(Some(guard))
+    }
+}
+
+fn verify_step<T: Serialize + PartialEq>(
+    step: &T,
+    reported: &T,
+    request_digest: &str,
+) -> Result<()> {
+    if reported != step || request_digest != digest(step)? {
+        return Err(UNKNOWN);
+    }
+    Ok(())
 }
 
 async fn change(
@@ -352,10 +419,8 @@ async fn change(
             let InstallLookup::Found { receipt } = observation.result else {
                 return Err(UNKNOWN);
             };
-            if receipt.step != step
-                || receipt.request_digest != digest(&step)?
-                || !matches!(receipt.outcome, InstallOutcome::Applied { .. })
-            {
+            verify_step(&step, &receipt.step, &receipt.request_digest)?;
+            if !matches!(receipt.outcome, InstallOutcome::Applied { .. }) {
                 return Err(UNKNOWN);
             }
             m.confirm(step.operation_id, json!(receipt.outcome)).await?;
@@ -393,10 +458,8 @@ async fn change(
             let StepLookup::Found { receipt } = observation.result else {
                 return Err(UNKNOWN);
             };
-            if receipt.step != step
-                || receipt.request_digest != digest(&step)?
-                || !matches!(receipt.outcome, StepOutcome::Applied {})
-            {
+            verify_step(&step, &receipt.step, &receipt.request_digest)?;
+            if !matches!(receipt.outcome, StepOutcome::Applied {}) {
                 return Err(UNKNOWN);
             }
             m.confirm(step.operation_id, json!(receipt.outcome)).await?;
@@ -465,3 +528,6 @@ async fn await_inventory(
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
 }
+
+#[cfg(test)]
+mod guards;

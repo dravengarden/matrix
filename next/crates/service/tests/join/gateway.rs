@@ -814,3 +814,33 @@ async fn session_tool_limits_refuse_at_the_gateway_even_after_editor_shutdown() 
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn agent_defaults_route_requires_proof_for_wider_limits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["agent_calls"] = json!({"mode":"tasks"});
+    v["settings_agents"] = json!(true);
+    fs::write(&cfg, v.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    for (revision, limit, status) in [(0, 4, 200), (1, 8, 409), (1, 4, 200)] {
+        let row = json!({"provider":"codex","revision":revision,"settings":{"enabled":true,"targets":["codex"],"preferred":"auto","concurrent":1,"per_turn":limit}});
+        let (code, reply) = host
+            .request_method(
+                "PUT",
+                NAME,
+                "/v1/settings/agent-defaults",
+                Some(&row.to_string()),
+                &headers,
+            )
+            .await?;
+        ensure!(
+            code == status,
+            "revision {revision} limit {limit}: {code} {reply}"
+        );
+    }
+    host.stop().await
+}
