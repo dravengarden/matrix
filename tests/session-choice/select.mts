@@ -909,8 +909,13 @@ const cases: Readonly<
     await page.getByText("Title n-second is hibernating; it resumes with your next message.").waitFor();
     assert.equal(commands.filter((one) => one["tag"] === "hibernate").length, 1);
     // A resting session has nothing to free, a working one waits for its turn.
-    assert.equal(await (await item("n-second")).count(), 0);
-    await page.keyboard.press("Escape");
+    // The list follows by its own notice, a moment after the answer.
+    await until("resting", async () => {
+      const offered = await (await item("n-second")).count();
+      await page.keyboard.press("Escape");
+      await page.getByRole("menu").waitFor({ state: "detached" });
+      return offered === 0;
+    });
     running = "n-third";
     for (const watcher of pages) watcher.write(JSON.stringify({ session: running }) + "\n");
     await pause(500);
