@@ -1,0 +1,50 @@
+// A second TLS server with a real CORS boundary, no Playwright routing.
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createSecureServer } from "node:http2";
+import { extname, join } from "node:path";
+
+export const bundle = process.env["BUNDLE_TEST"] === "1";
+export const remote = "https://localhost:34871";
+export const missing = "https://unresolvable.invalid";
+export const fonts = { ".woff": "font/woff", ".woff2": "font/woff2", ".ttf": "font/ttf" };
+export const scenarios = ["normal", "dns", "hang", "404", "content", "header", "cors", "live", "fast"];
+export let fault = "";
+export const edgeRequests: string[] = [];
+const violations: string[] = [];
+export function scenario(name: string) {
+  fault = name;
+  edgeRequests.length = 0;
+}
+export function assertPrivate() {
+  assert.deepEqual(violations, []);
+}
+
+export async function secondServer(key: Buffer, cert: Buffer, site: string, root: string,
+  types: Readonly<Record<string, string>>, offline: () => boolean) {
+  const server = createSecureServer({ allowHTTP1: true, key, cert }, (ask, answer) => {
+    if (offline()) return void answer.destroy();
+    const path = ask.url ?? "";
+    if (ask.headers.cookie || ask.headers.authorization || ask.headers.referer ||
+        ask.headers.origin !== site || !/^\/assets\/[\w.@-]+$/.test(path)) {
+      violations.push(path);
+      return void answer.destroy();
+    }
+    edgeRequests.push(path);
+    if (fault === "hang") return;
+    if (fault === "404") return void answer.writeHead(404).end();
+    void readFile(join(root, path)).then((bytes) => {
+      if (answer.destroyed) return;
+      answer.writeHead(200, {
+        "content-type": fault === "header" ? "text/html" : types[extname(path)] ?? "application/octet-stream",
+        "access-control-allow-origin": fault === "cors" ? "https://other.invalid" : site,
+        "access-control-expose-headers": "Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-Content-Type-Options",
+        "cross-origin-resource-policy": "cross-origin",
+        "x-content-type-options": "nosniff",
+      }).end(fault === "content" ? "globalThis.corrupt = true;" : bytes);
+    }, () => answer.writeHead(404).end());
+  });
+  server.on("sessionError", () => undefined);
+  await new Promise<void>((done) => server.listen(34871, "127.0.0.1", done));
+  return server;
+}

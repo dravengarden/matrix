@@ -1,6 +1,7 @@
 // Which conversation is open and which one a prompt reaches. The page is the
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
+import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -229,6 +230,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   }
 }
 const types: Readonly<Record<string, string>> = {
+  ...fonts,
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -326,6 +328,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
     if (cutAt.after === 0) return;
   }
+  if (bundle && file === "/sw.js" && dist === newest) {
+    const host = fault === "dns" ? missing : remote;
+    reply.setHeader("Content-Security-Policy", "connect-src 'self' " + host);
+    if (fault === "dns")
+      return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString().replaceAll(remote, missing));
+  }
   if (rate !== undefined) return thin(file, bytes, reply);
   reply
     .writeHead(200, {
@@ -343,7 +351,7 @@ const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 /** One line for all files at once, 200 ms long. */
 async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
-  await pause(200);
+  await pause(bundle ? 300 : 200);
   const packed = gzipSync(bytes);
   reply.writeHead(200, {
     "content-type": types[extname(file)] ?? "application/octet-stream",
@@ -442,6 +450,47 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
+    async (context: BrowserContext, url: string, phone: boolean) => {
+      start();
+      scenario(name);
+      if (name === "live") {
+        assert(before);
+        dist = before;
+      }
+      if (name === "fast" || name === "live") {
+        rate = 100_000;
+        slow = () => 300;
+        free = 0;
+      }
+      await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
+      const page = context.pages()[0] ?? await context.newPage();
+      page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
+      await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+      await editorOf(page, phone).waitFor({ timeout: 90_000 });
+      await page.getByText(history("n-second")).first().waitFor({ timeout: 20_000 });
+      console.log(name, await page.evaluate(() => ({
+        paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
+        usable: Math.round(performance.now()),
+      })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
+      if (name === "live") return;
+      if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
+      if (name === "normal" || name === "fast") {
+        assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
+        assert(!requests.some((p) => p.startsWith("/assets/main-")));
+      } else {
+        assert(requests.some((p) => p.startsWith("/assets/adapter-")));
+      }
+      await until("verified adapter in cache", () => page.evaluate(async () => {
+        const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;
+        if (!path) return false;
+        const stored = await caches.match(path);
+        if (!stored) return false;
+        const digest = await crypto.subtle.digest("SHA-256", await stored.arrayBuffer());
+        return path.includes(Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join(""));
+      }));
+    },
+  ])),
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
     const form = await creation(page, phone);
@@ -1399,12 +1448,15 @@ await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
+const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable) : undefined;
 const chosen = process.argv.slice(2);
 let failed = 0;
 try {
   for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
+        if (bundle && phone !== (engine === "webkit")) continue;
+        scenario("");
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
@@ -1430,10 +1482,12 @@ try {
           const foreign: string[] = [];
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
+            if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer") foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);
+            assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
             console.log("ok", label, round);
@@ -1451,6 +1505,7 @@ try {
 } finally {
   clearInterval(beats);
   for (const line of lines) line.destroy();
+  edge?.close();
   server.close();
   await rm(dir, { recursive: true, force: true });
 }
