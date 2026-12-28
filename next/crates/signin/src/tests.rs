@@ -1317,3 +1317,87 @@ async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
     assert_ne!(end(ask(&current)).await.status(), StatusCode::NO_CONTENT);
     assert_eq!(w.who(ask(&later)), owner());
 }
+
+#[tokio::test]
+async fn a_browser_cannot_register_while_all_sessions_are_ending() {
+    let w = World::new();
+    let token = w.sign_in().await;
+    let auth = w.signin.clone();
+    let api = w
+        .signin
+        .all_browsers(move || auth.browser_registration().is_err());
+    let ask = Ask::default().session(&token).origin(ORIGIN);
+    let response = call(api, Method::POST, "/auth/sign-out-all", ask).await;
+    assert_eq!(response.status(), StatusCode::NO_CONTENT);
+    assert_eq!(response.headers()["x-matrix-revoked"], "1");
+    assert!(w.signin.browser_registration().is_ok());
+    assert_eq!(
+        w.who(Ask::default().session(&token)),
+        Err(Refusal::BadCredential)
+    );
+}
+
+#[tokio::test]
+async fn browser_inventory_is_private_scoped_and_expires() {
+    let w = World::new();
+    let old = w.sign_in().await;
+    w.pass(DAY);
+    let first = w.sign_in().await;
+    let other = w.sign_in().await;
+    let current = Ask::default().session(&first);
+    let api = w.signin.browser_inventory();
+    let read = |ask| call(api.clone(), Method::GET, "/v1/settings/security", ask);
+    let agent = w.signin.credentials().issue("agent").unwrap();
+    for ask in [
+        Ask::default().bearer(agent.expose()),
+        Ask::default().session(&old),
+        Ask::default()
+            .session(&first)
+            .origin("https://foreign.test"),
+    ] {
+        assert_eq!(read(ask).await.status(), StatusCode::FORBIDDEN);
+    }
+    let path = w.dir.path().join("state/persons");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(path.join(store::digest(&first))).unwrap()).unwrap();
+    for (field, key) in [("subject", "foreign-owner"), ("issuer", "foreign-issuer")] {
+        let mut foreign = record.clone();
+        foreign[field] = key.into();
+        fs::write(path.join(store::digest(key)), foreign.to_string()).unwrap();
+    }
+    fs::write(
+        path.join(store::browser_key("https://removed.test", "old")),
+        record.to_string(),
+    )
+    .unwrap();
+    let response = read(current).await;
+    assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+    let bytes = axum::body::to_bytes(response.into_body(), 2048)
+        .await
+        .unwrap();
+    let expires = record["expires"].as_u64().unwrap() * 1000;
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap(),
+        serde_json::json!({
+            "sessions":[{"current":true,"expires_ms":expires},{"current":false,"expires_ms":expires}]
+        })
+    );
+    let end = Ask::default().session(&other).origin(ORIGIN);
+    assert_eq!(
+        call(w.signin.routes(), Method::POST, SIGN_OUT, end)
+            .await
+            .status(),
+        StatusCode::NO_CONTENT
+    );
+    let response = read(Ask::default().session(&first)).await;
+    let bytes = axum::body::to_bytes(response.into_body(), 2048)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&bytes).unwrap()["sessions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+}

@@ -22,6 +22,60 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     T::deserialize(d).map(Some)
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BrowserGrant {
+    pub current: Current,
+    pub expires_ms: Milliseconds,
+}
+impl<'de> serde::Deserialize<'de> for BrowserGrant {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            current: Current,
+            expires_ms: Milliseconds,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=9007199254740991).contains(&wire.expires_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "BrowserGrant.expires_ms: expected 0..=9007199254740991, got {:?}",
+                wire.expires_ms
+            )));
+        }
+        Ok(Self {
+            current: wire.current,
+            expires_ms: wire.expires_ms,
+        })
+    }
+}
+
+pub type BrowserGrants = Vec<BrowserGrant>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BrowserInventory {
+    pub sessions: BrowserGrants,
+}
+impl<'de> serde::Deserialize<'de> for BrowserInventory {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            sessions: BrowserGrants,
+        }
+        let wire: Wire = object(d)?;
+        if wire.sessions.len() > 4096 {
+            return Err(serde::de::Error::custom(format!(
+                "BrowserInventory.sessions: expected length <= 4096, got {:?}",
+                wire.sessions.len()
+            )));
+        }
+        Ok(Self {
+            sessions: wire.sessions,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BrowserSession {
     pub person: Subject,
     pub expires_ms: Milliseconds,
@@ -75,6 +129,8 @@ impl<'de> serde::Deserialize<'de> for Contract {
         Ok(Self { state: wire.state })
     }
 }
+
+pub type Current = bool;
 
 pub type Milliseconds = u64;
 

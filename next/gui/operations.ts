@@ -1,14 +1,37 @@
+import { decodeBrowserInventory, Refusal as InvalidGrant } from "../crates/signin/contract.generated.ts";
 import { evaluateSessions } from "./evals.ts";
 import { diagnostics } from "./diagnostics.ts";
 import { maintenance, type Located } from "./maintenance.ts";
-import { decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
+import { decodeExperimentRegistry, decodeSettingsSnapshot, Refusal } from "../crates/service/account/contract.generated.ts";
 import { upgrades } from "./upgrades.ts";
 import type { Call } from "./service.ts";
 
 export async function operationalRead(request: Request, call: Call, list?: () => Promise<readonly Located[]> | undefined): Promise<Response | undefined> {
-  if (request.method !== "GET") return undefined;
   const url = new URL(request.url);
   const path = url.pathname;
+  if (path === "/api/experiments" || path.startsWith("/api/experiments/")) {
+    if (request.method !== "GET" || path !== "/api/experiments")
+      return new Response("This Matrix runs no experiments.", { status: request.method === "GET" ? 404 : 409 });
+    const response = await call("/v1/settings/experiments", { signal: request.signal, cache: "no-store", redirect: "error" });
+    if (!response.ok) throw new Error("Unavailable");
+    const registry = decodeExperimentRegistry(await response.json());
+    if (registry instanceof Refusal || registry.enabled || registry.total !== 0)
+      throw new Error("Unsupported experiment registry");
+    return Response.json({
+      experiments: [], next_cursor: null, pending_proposals_total: 0,
+      policy: { enabled: false, ai_control_policy: "disabled", max_active_experiments: 0,
+        hard_min_sessions_per_arm: 0, hard_min_days: 0, hard_srm_alpha: 0 },
+    }, { headers: { "cache-control": "no-store" } });
+  }
+  if (request.method !== "GET") return undefined;
+  if (path === "/api/auth/sessions") {
+    const response = await call("/v1/settings/security", { signal: request.signal, cache: "no-store", redirect: "error" });
+    if (!response.ok) throw new Error("Unavailable");
+    const grants = decodeBrowserInventory(await response.json());
+    if (grants instanceof InvalidGrant || grants.sessions.filter(s => s.current).length !== 1)
+      throw new Error("Invalid browser list");
+    return Response.json({ sessions: grants.sessions.map(s => ({ current: s.current, expires_at_ms: s.expires_ms })) }, { headers: { "cache-control": "no-store" } });
+  }
   const read = async (name: string) => {
     const response = await call("/v1/settings/" + name, {
       signal: request.signal, redirect: "error", cache: "no-store",
@@ -19,16 +42,16 @@ export async function operationalRead(request: Request, call: Call, list?: () =>
     return data;
   };
   if (path.startsWith("/api/evals/")) {
-    if (!(await read("evals")).about) throw new Error("Unavailable");
+    if ((await read("evals")).about === undefined) throw new Error("Unavailable");
     const sessions = await list?.();
-    if (!sessions) throw new Error("Disconnected");
+    if (sessions === undefined) throw new Error("Disconnected");
     return evaluateSessions(url, sessions, Date.now());
   }
   if (path === "/api/logs" || path.startsWith("/api/logs/") ||
     path === "/api/observability/overview" || path === "/api/observability/ui-anomalies") {
-    if (!(await read("observability")).about) throw new Error("Unavailable");
+    if ((await read("observability")).about === undefined) throw new Error("Unavailable");
     const sessions = await list?.();
-    if (!sessions) throw new Error("Disconnected");
+    if (sessions === undefined) throw new Error("Disconnected");
     return diagnostics(url, sessions, Date.now());
   }
   if (path === "/api/session-maintenance" || path === "/api/telemetry/binding") {
@@ -37,7 +60,7 @@ export async function operationalRead(request: Request, call: Call, list?: () =>
       return Response.json({ schema: 1, resolution_admission: "closed", journal: { state: "absent" } });
     }
     const sessions = await list?.();
-    if (!sessions) throw new Error("Disconnected");
+    if (sessions === undefined) throw new Error("Disconnected");
     return maintenance(data, sessions);
   }
   if (path === "/api/upgrades/overview") return upgrades(await read("upgrades"), Date.now());

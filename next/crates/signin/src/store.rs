@@ -253,7 +253,8 @@ impl Persons {
     }
 
     // Keep the requesting session until all other removals are durable.
-    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<()> {
+    pub fn remove_others(&self, keep: &str, issuer: &str, subject: &str) -> io::Result<u64> {
+        let mut count = 0;
         for entry in fs::read_dir(&self.0.0)? {
             let entry = entry?;
             let name = entry.file_name();
@@ -268,10 +269,79 @@ impl Persons {
             if person.issuer == issuer && person.subject == subject {
                 match fs::remove_file(entry.path()) {
                     Err(e) if e.kind() == ErrorKind::NotFound => {}
-                    result => result?,
+                    Ok(()) => count += 1,
+                    Err(e) => return Err(e),
                 }
             }
         }
-        self.0.sync()
+        self.0.sync()?;
+        Ok(count)
+    }
+}
+
+impl Persons {
+    pub fn shared(&self) -> io::Result<File> {
+        let dir = File::open(&self.0.0)?;
+        dir.try_lock_shared()?;
+        Ok(dir)
+    }
+}
+
+impl Persons {
+    /// Read only committed cookie grants for the currently configured origins.
+    /// Neither a filename nor its underlying credential leaves the store.
+    pub fn inventory(
+        &self,
+        current: &str,
+        origins: &[String],
+        config: &crate::Config,
+        now: u64,
+    ) -> io::Result<crate::generated::BrowserInventory> {
+        use crate::generated::{BrowserGrant, BrowserInventory};
+        let prefixes: Vec<_> = origins.iter().map(|s| digest(s)).collect();
+        let mut sessions = Vec::new();
+        for entry in fs::read_dir(&self.0.0)? {
+            let entry = entry?;
+            let name = entry.file_name();
+            let Some(key) = name.to_str() else { continue };
+            let suffix = match key.split_once('-') {
+                Some((prefix, tail)) if prefixes.iter().any(|p| p == prefix) => tail,
+                Some(_) => continue,
+                None => key,
+            };
+            if suffix.len() != 64 || !suffix.bytes().all(|b| b.is_ascii_hexdigit()) {
+                continue;
+            }
+            if !entry.file_type()?.is_file() {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            let text = match fs::read_to_string(entry.path()) {
+                Err(e) if e.kind() == ErrorKind::NotFound => continue,
+                result => result?,
+            };
+            let person: Person = serde_json::from_str(&text)?;
+            if person.issuer != config.issuer
+                || person.subject != config.owner
+                || person.expires <= now
+                || person.expires > now.saturating_add(config.session_seconds)
+            {
+                continue;
+            }
+            if sessions.len() == 4096 {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            sessions.push(BrowserGrant {
+                current: key == current,
+                expires_ms: person
+                    .expires
+                    .checked_mul(1000)
+                    .ok_or(io::ErrorKind::InvalidData)?,
+            });
+        }
+        if !sessions.iter().any(|s| s.current) {
+            return Err(io::ErrorKind::NotFound.into());
+        }
+        sessions.sort_by_key(|s| (!s.current, s.expires_ms));
+        Ok(BrowserInventory { sessions })
     }
 }

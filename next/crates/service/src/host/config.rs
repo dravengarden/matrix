@@ -117,6 +117,10 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_evals: bool,
     #[serde(default)]
+    pub(super) settings_security: bool,
+    #[serde(default)]
+    pub(super) settings_experiments: bool,
+    #[serde(default)]
     pub(super) settings_about: bool,
     #[serde(default)]
     pub(super) settings_capacity: bool,

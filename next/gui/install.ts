@@ -1,5 +1,5 @@
 import { operationalRead } from "./operations.ts";
-import { endEverywhere } from "./address.ts";
+import { located } from "./maintenance.ts";
 let allBrowsers = false;
 import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
@@ -27,7 +27,7 @@ import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 import { agents, options, placement, supported } from "./placements.ts";
-import { endHere, me, status } from "./address.ts";
+import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
 import { LATER } from "./held.ts";
@@ -41,18 +41,6 @@ const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
-declare global {
-  /** The page asks in its own dialog. Absent until it is drawn. */
-  var matrixAsk:
-    | ((question: {
-        readonly title: string;
-        readonly text: string;
-        readonly confirm: string;
-        readonly cancel: string;
-        readonly signal: AbortSignal;
-      }) => Promise<boolean>)
-    | undefined;
-}
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
@@ -238,24 +226,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
-    const all = await endEverywhere(network, req, allBrowsers);
-    if (all !== undefined) {
-      if (!all.ok) return all;
-      notices.signedOut();
-      waiting.clear().catch(() => undefined);
-      signedOut();
-      return Response.json({ ok: true });
-    }
-    // Its address can be taken back only with the sign-in that is still there.
-    await notices.forget();
-    if (!(await endHere(network)) && state !== "signed-out") {
-      notices.renew().catch(() => undefined);
-      return no("Sign-out could not be confirmed. Check your connection and try again.");
-    }
-    notices.signedOut();
-    waiting.clear().catch(() => undefined);
-    signedOut();
-    return Response.json({ ok: true });
+    return logout(network, req, allBrowsers, notices, waiting, signedOut, () => state === "signed-out");
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
@@ -275,8 +246,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
-  const report = await operationalRead(req, network, () => active?.connected()?.located()).catch(() => no("Settings could not be read."));
-  if (report) return report;
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
+  if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);
     return library.request(req, choice);

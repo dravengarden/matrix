@@ -13,7 +13,7 @@ const attention = ({ summary }: Located) => ["held", "refused", "unknown"].inclu
 const unavailable = "Current session census, no sampling interval";
 function aggregate(rows: readonly Located[]) {
   return {
-    estimate: rows.length ? rows.filter(attention).length / rows.length : null,
+    estimate: rows.length > 0 ? rows.filter(attention).length / rows.length : null,
     ci: null, ci_unavailable: unavailable, ci_method: null,
     n_units: rows.length, n_events: rows.length, excluded: {},
   };
@@ -32,7 +32,7 @@ function groups(rows: readonly Located[], key: string) {
   return result;
 }
 function duration(value: string | null): number {
-  return value && ["1d","7d","28d","90d"].includes(value) ? Number(value.slice(0,-1)) * day : 0;
+  return value !== null && ["1d","7d","28d","90d"].includes(value) ? Number(value.slice(0,-1)) * day : 0;
 }
 
 export function evaluateSessions(url: URL, all: readonly Located[], now: number): Response {
@@ -43,7 +43,7 @@ export function evaluateSessions(url: URL, all: readonly Located[], now: number)
   const window = q.get("window") ?? q.get("a_window") ?? "7d";
   const width = duration(window);
   const dim = q.get("dim") ?? "provider", by = q.get("by");
-  if (!width || !fields.includes(dim) || (by && !fields.includes(by)) ||
+  if (width === 0 || !fields.includes(dim) || (by !== null && !fields.includes(by)) ||
     (q.has("metric") && q.get("metric") !== metric.id) ||
     ["model","execution_mode","account_id","session_origin"].some(key => q.has(key))) return bad();
   const filters = Object.fromEntries(fields.filter(key => q.has(key)).map(key => [key, q.get(key)?.split(",")]));
@@ -82,7 +82,7 @@ export function evaluateSessions(url: URL, all: readonly Located[], now: number)
         coverage: { projector_lag_ms: null, capture_drop_rate: null, capture_scope: "visible sessions", excluded_facts: 0 },
       }] }], release_markers: [], budget: { points: width / bucket, exhausted: [] } });
     case "metric": {
-      const parts = by ? [...groups(rows, by)] : [[null, rows] as const];
+      const parts = by !== null ? [...groups(rows, by)] : [[null, rows] as const];
       const limit = Math.min(20, Math.floor(5000 / (width / bucket)));
       return answer({ metric, summary: aggregate(rows), release_markers: [],
         series: parts.slice(0,limit).map(([stratum, group]) => ({ stratum, points: points(group) })),
@@ -103,14 +103,14 @@ export function evaluateSessions(url: URL, all: readonly Located[], now: number)
     }
     case "compare": {
       const windows = q.has("a_window");
-      if (windows ? !duration(q.get("b_window")) : !q.has("a") || !q.has("b")) return bad();
+      if (windows ? duration(q.get("b_window")) === 0 : !q.has("a") || !q.has("b")) return bad();
       const side = (key: string) => windows ? within(duration(q.get(key + "_window")))
         : rows.filter(row => dimension(row, dim) === q.get(key));
       const left = side("a"), right = side("b"), shared = new Set(left);
       const a = aggregate(left), b = aggregate(right);
       const change = a.estimate === null || b.estimate === null ? null : b.estimate - a.estimate;
       return answer({ a, b, difference: { estimate: change, ci: null, ci_unavailable: unavailable },
-        relative: change === null || !a.estimate ? null : { estimate: change / a.estimate, ci: null },
+        relative: change === null || a.estimate === null || a.estimate === 0 ? null : { estimate: change / a.estimate, ci: null },
         shared_units: right.filter(row => shared.has(row)).length, observational: true });
     }
     default: return bad();

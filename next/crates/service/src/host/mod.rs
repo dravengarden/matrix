@@ -102,6 +102,11 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
             }).is_ok()
         });
     }
+    let notifications = if cfg.settings_sign_out_all && cfg.push.is_some() && !db.needs_review() {
+        push::serialize_edits(notifications, auth.clone())
+    } else {
+        notifications
+    };
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
@@ -126,7 +131,13 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         (status, Json(body))
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
+    let browsers = if cfg.settings_security {
+        auth.browser_inventory()
+    } else {
+        Router::new()
+    };
     let api = http::router(service.clone())
+        .merge(browsers)
         .merge(service.upload_routes())
         .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))

@@ -53,6 +53,33 @@ pub(in crate::host::storage) fn routes(
             })
         })
     };
+    if cfg.settings_experiments {
+        use crate::{account_contract::ExperimentRegistry, http::Caller};
+        use axum::{
+            Extension, Json,
+            http::{StatusCode, header},
+            routing::{get, post},
+        };
+        let refuse = || async { (StatusCode::CONFLICT, "This Matrix runs no experiments.") };
+        api = api
+            .route(
+                "/v1/settings/experiments",
+                get(|Extension(caller): Extension<Caller>| async move {
+                    if !matches!(caller, Caller::Person { .. }) {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    Ok((
+                        [(header::CACHE_CONTROL, "no-store")],
+                        Json(ExperimentRegistry {
+                            enabled: false,
+                            total: 0,
+                        }),
+                    ))
+                })
+                .post(refuse),
+            )
+            .route("/v1/settings/experiments/{*command}", post(refuse));
+    }
     if cfg.settings_evals {
         api = api.merge(access("/v1/settings/evals"));
     }
