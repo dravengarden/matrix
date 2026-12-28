@@ -26,6 +26,24 @@ impl Joined {
                 |r| r.get::<_, bool>(0),
             )?)
         })?;
+        // A prompt that never left waits again. Its old write must be settled.
+        let mut cursor = 0;
+        loop {
+            let page = self.db.unclaimed(cursor, 64)?;
+            let Some(last) = page.last() else { break };
+            cursor = last.cursor;
+            let unsent = page
+                .iter()
+                .any(|p| p.actor == key(session) && p.effect.kind == "write_prompt");
+            if unsent
+                && self
+                    .db
+                    .read_with(|tx| machine::view(tx, session))?
+                    .is_some_and(|v| v.exited)
+            {
+                return Ok(true);
+            }
+        }
         Ok(pending || self.db.next(&key(session), (self.now)())?.is_some())
     }
 

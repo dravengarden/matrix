@@ -313,7 +313,7 @@ async fn confirmed_exit_retires_old_effect_and_allows_cold_resume() -> Result<()
         s.retired(&id);
         if kind == "write_prompt" {
             let page = history(svc).await?;
-            assert_eq!(page["items"][1]["state"]["tag"], "kept");
+            assert_eq!(page["items"][1]["state"]["tag"], "waiting");
             assert_eq!(page["items"][1]["text"], "next");
         } else {
             call(svc, prompt()).await?;

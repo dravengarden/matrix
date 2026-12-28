@@ -326,15 +326,21 @@ impl Joined {
         self.check_person(caller, s)?;
         ensure!(self.offers.trash, "not accepted: Trash is not available");
         let (revision, state) = self.latest(s)?;
-        self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
+        let stored = self.store_once(caller, ("trash", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
-            self.check_rest(tx, s, &state["cursor"])?;
+            // A dead worker has no turn that its end could interrupt.
+            if !machine::view(tx, s)?.as_ref().is_some_and(again::dead) {
+                self.check_rest(tx, s, &state["cursor"])?;
+            }
+            again::drop_wish(tx, s)?;
             tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
                 (s, (self.now)()),
             )?;
             Ok(())
-        })
+        })?;
+        self.trash_dead(caller, q)?;
+        Ok(stored)
     }
 
     pub(super) fn restore(&self, caller: &Principal, q: &Restore) -> Result<Response> {

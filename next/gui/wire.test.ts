@@ -866,3 +866,30 @@ test("a silent watch ends so a reconnect can read the complete list", async () =
     Object.assign(globalThis, { setTimeout: wait });
   }
 });
+
+test("a prompt refused while the worker reports is asked again under its own ID, any other refusal is final", async () => {
+  for (const [rule, times] of [
+    ["not accepted: session busy, retry with the same operation ID", 11],
+    ["not accepted: session held", 1],
+  ] as const) {
+    const asked: unknown[] = [];
+    const sent: Json[] = [];
+    const line = new Matrix(
+      new Service(async (_, init) => {
+        const req = parse(init.body);
+        if (req["tag"] === "list") return Response.json(listing);
+        asked.push(req["operation"]);
+        return Response.json({ tag: "error", field: "session", rule, value: session }, { status: 409 });
+      }),
+      { getItem: () => null, setItem: () => undefined },
+      10_000,
+      0,
+    );
+    await line.connect((m) => sent.push(m));
+    await line.receive({ type: "submit", session_id: session, cmid: "first", text: "hello" });
+    expect(asked).toEqual(Array.from({ length: times }, () => "first"));
+    expect(sent.filter((m) => m["type"] === "command_result")).toEqual([
+      { type: "command_result", session_id: session, cmid: "first", outcome: "rejected", message: rule },
+    ]);
+  }
+});

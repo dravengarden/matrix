@@ -719,6 +719,7 @@ impl Joined {
                 link.flush_reports()
                     .map_err(|_| anyhow::anyhow!("account reports pending"))?;
                 self.wake_queues().await?;
+                self.start_again().await?;
                 let sessions = self.pending_sessions()?;
                 let mut waiting = Vec::new();
                 for session in sessions {

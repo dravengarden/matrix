@@ -208,10 +208,14 @@ model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; }
 model SteerTarget { prompt: Id; }
+/** A person can start the session again: now, after the release of its account, or it is under way. */
+enum Again { offered, held, going }
+/** Why its account is on hold. The page says by them what a person does first. */
+alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

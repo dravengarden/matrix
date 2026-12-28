@@ -181,6 +181,6 @@ impl Joined {
                 }
             }
         }
-        Ok(())
+        self.describe_again(row, &state)
     }
 }

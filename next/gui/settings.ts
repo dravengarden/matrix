@@ -40,6 +40,10 @@ export async function accountActionForPerson(account: unknown, action: unknown):
     case "cancel_login":
       if (!row.can_login) throw new Error("Unavailable");
       break;
+    case "release":
+      // Only a hold that this person saw.
+      if (!row.release?.some((h) => h.id === command.id && h.reason === command.reason)) throw new Error("Unavailable");
+      break;
     default:
       throw new Error("Unavailable");
   }

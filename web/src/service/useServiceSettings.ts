@@ -97,4 +97,6 @@ export interface ProviderRow {
   can_login: boolean;
   can_logout: boolean;
   holds: string[];
+  /** What a person may lift after looking at the account. */
+  release?: { id: string; reason: string }[];
 }

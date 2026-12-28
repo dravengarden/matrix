@@ -1,4 +1,5 @@
 import type { Status } from "../protocol";
+import { useResumeOffer } from "../service/startRetry";
 import { submitPrompt } from "./useTranscriptStoreActions";
 import {
   ErrorDetails,
@@ -16,9 +17,11 @@ export function TurnFailureRecovery(props: {
   status: Status;
   provider: string;
 }): React.JSX.Element {
+  const resume = useResumeOffer(props.sessionId);
   return (
     <TurnFailureRecoveryView
       {...props}
+      resume={resume?.text}
       onContinue={(sessionId, prompt) => {
         void submitPrompt(sessionId, prompt);
       }}

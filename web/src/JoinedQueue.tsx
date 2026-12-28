@@ -1,11 +1,17 @@
 import { JoinedQueueActions, JoinedQueueEditor, JoinedQueueHeader, useOpenEdit } from "./JoinedQueueRow";
 import { keptRows } from "./service/savedDrafts";
+import { waitingText } from "./service/accountHold";
 import { useSessionMeta } from "./service/sessionOffers";
 import { Box, Button, Stack, Typography } from "@mui/material";
 import { useContext, useEffect, useState } from "react";
 import { copyText } from "./clipboard";
 import type { QueuedMessage } from "./store/types";
+import { useStoreSelector } from "./store";
 import { SurfaceContext } from "./surface/SurfaceProfile";
+
+const NONE: readonly QueuedMessage[] = [];
+const useQueuedMessages = (session: string): readonly QueuedMessage[] =>
+  useStoreSelector((snapshot) => snapshot.queues.get(session)) ?? NONE;
 
 export const delivery = {
   committing: "Saving on this device",
@@ -36,6 +42,22 @@ export function CopyPrompt({ text }: { text: string }) {
     <Button size="small" onClick={async () => setResult({ text, ok: await copyText(text) })}>
       {result?.text !== text ? "Copy" : result.ok ? "Copied" : "Copy failed. Try again"}
     </Button>
+  );
+}
+
+const HOLD = /account is on hold/;
+
+/** Messages the service keeps back, each with its text and why. */
+function WaitingMessages({ rows, holds }: { rows: readonly QueuedMessage[]; holds: readonly string[] | undefined }) {
+  return (
+    <Box aria-label="Waiting messages" role="region" sx={{ flexShrink: 0, maxHeight: "20vh", overflow: "auto", px: 1 }}>
+      {rows.map((item) => (
+        <Box key={item.id} sx={{ overflowWrap: "anywhere" }}>
+          <Typography variant="caption" component="p" color="text.secondary">Waiting: {waitingText(item.waitReason ?? "", holds)}</Typography>
+          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{item.text}</Typography>
+        </Box>
+      ))}
+    </Box>
   );
 }
 
@@ -72,11 +94,17 @@ export function JoinedQueue({ session, items: rows, retained = false }: {
   const waits = edit !== undefined && items.some((item) => item.id === edit.prompt);
   // The always mounted list keeps an edit whose message has left the queue.
   const gone = retained && edit !== undefined && offer?.prompts.includes(edit.prompt) === false;
+  // The list of the queue opens with its button. What waits for a person or a
+  // release is seen without it.
+  const queued = useQueuedMessages(session);
+  const stuck = row?.paused ? [] : queued.filter((item) => item.waitReason && (row?.next_again || HOLD.test(item.waitReason)));
   // An empty queue has no list, and a pause must still be seen and ended.
   const idle = retained && row?.paused === true && offer?.prompts.length === 0;
-  if (!items.length && !gone && !idle) return null;
+  if (!items.length && !gone && !idle && !(retained && stuck.length)) return null;
+  if (!items.length && !gone && !idle) return <WaitingMessages rows={stuck} holds={row?.next_holds} />;
   const title = retained ? "Kept messages" : "Queued messages";
   return (
+    <>{retained && stuck.length > 0 && <WaitingMessages rows={stuck} holds={row?.next_holds} />}
     <Box aria-label={title} role="region" sx={{ flexShrink: 0, maxHeight: "20vh", overflow: "auto", px: 1 }}>
       {idle && <Box><Typography variant="caption" color="text.secondary">Queue paused</Typography><JoinedQueueHeader session={session} /></Box>}
       {(items.length > 0 || gone) && <Typography variant="caption" color="text.secondary">{title} ({items.length}){!retained && row?.paused ? " · Queue paused" : ""}</Typography>}
@@ -98,6 +126,6 @@ export function JoinedQueue({ session, items: rows, retained = false }: {
           {!retained && <JoinedQueueActions session={session} prompt={item.id} text={item.text} />}
         </Box>
       ))}
-    </Box>
+    </Box></>
   );
 }

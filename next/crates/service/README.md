@@ -115,7 +115,12 @@ milliseconds. It returns 401 without a valid browser session, including
 for bearer credentials. Do not cache the answer.
 
 Health is public. Commands require a signed-in browser or a bearer
-credential. Only a person may resume or approve. Run these local commands as
+credential. Only a person may resume or approve. When a worker reports its own
+crash but its process stays, the person's Resume ends it with its proof first and
+then starts the session. Prompts that never left wait and then go once, in order.
+The row says `again`: `offered`, `held` until the account is released, or `going`.
+A release starts nothing. It only lets another session take the place of such a
+worker. Trash ends it too. Run these local commands as
 the service user. Capture issue output directly into a private file.
 Issuing again replaces the previous credential.
 

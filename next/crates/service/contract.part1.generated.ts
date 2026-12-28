@@ -252,6 +252,12 @@ export function decodeActivity(raw: unknown): T_Activity | Refusal {
   return raw === "idle" || raw === "busy" || raw === "starting" || raw === "stopping" ? raw : new Refusal("", "idle | busy | starting | stopping", raw);
 }
 
+export type T_Again = "offered" | "held" | "going";
+
+export function decodeAgain(raw: unknown): T_Again | Refusal {
+  return raw === "offered" || raw === "held" || raw === "going" ? raw : new Refusal("", "offered | held | going", raw);
+}
+
 export type T_AnswerInput = string & { readonly [brand]: "Service.AnswerInput" };
 
 export function isAnswerInput(raw: unknown): raw is T_AnswerInput {
@@ -778,10 +784,4 @@ export function decodeChangesAsk(raw: unknown): T_ChangesAsk | Refusal {
   const v_base = decodeCallFlag(raw["base"]);
   if (v_base instanceof Refusal) return v_base.at("base");
   return { session: v_session, base: v_base };
-}
-
-export type T_ClearTag = "clear";
-
-export function decodeClearTag(raw: unknown): T_ClearTag | Refusal {
-  return raw === "clear" ? raw : refusal;
 }

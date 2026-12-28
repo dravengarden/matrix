@@ -148,14 +148,14 @@ impl Joined {
                         input_id: format!("worker:{}", v.binding.epoch),
                         state: IssueState::Held,
                         reason: format!(
-                            "Worker crashed, still running. Action {n} has an uncertain outcome. Only a person can acknowledge it by choosing End."
+                            "Worker crashed, still running. Action {n} has an uncertain outcome. Check the workspace. Only a person can acknowledge it: Resume ends the worker."
                         ),
                     }));
                 }
                 return Ok(Some(InputIssue {
                     input_id: format!("worker:{}", v.binding.epoch),
                     state: IssueState::Held,
-                    reason: "Worker crashed, still running. End the worker before resuming.".into(),
+                    reason: "Worker crashed, still running. Resume ends it and starts the session again.".into(),
                 }));
             }
             if !Self::permits_launch(&reg.provider, &v.binding.launch.provider) {

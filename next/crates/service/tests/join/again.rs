@@ -1,0 +1,206 @@
+//! One press of a person ends a dead worker and starts the session again.
+use super::*;
+use idle_recovery::*;
+use trash::{again as kill, change, refused, soon};
+
+const REFUSED: &str = r#"error: Internal error: {"codexErrorInfo":"unauthorized"}"#;
+
+/// The turn is refused with a second prompt behind it, the worker reports its
+/// own crash and stays, and a third prompt comes after that.
+async fn crashed() -> Result<(Lab, Vec<Value>)> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &more("second")).await?;
+    let id = l.start["turn"].clone();
+    event(
+        &mut l.ws,
+        4,
+        json!({"event":"turn_ended","turn_id":id,"stop_reason":REFUSED}),
+    )
+    .await?;
+    event(
+        &mut l.ws,
+        5,
+        json!({"event":"status","state":"crashed","detail":"refused"}),
+    )
+    .await?;
+    let holds = wait_holds(&l.host).await?;
+    let page = wait_again(&l.host, "held").await?;
+    assert_eq!(page["summary"]["holds"][0], holds[0]["reason"], "{page}");
+    api(&l.host, &more("third")).await?;
+    Ok((l, holds))
+}
+async fn wait_again(host: &Process, want: &str) -> Result<Value> {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let page = history(host, "n-a").await?;
+            if page["summary"]["again"] == want {
+                return Ok(page);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .with_context(|| format!("waiting for {want}"))?
+}
+async fn release(host: &Process, holds: &[Value]) -> Result<()> {
+    for h in holds {
+        account_request(
+            host,
+            json!({"tag":"release","id":h["id"],"reason":h["reason"]}),
+        )
+        .await?;
+    }
+    Ok(())
+}
+fn dead(start: &Value) -> Value {
+    let mut w = worker(start, 5);
+    w["state"] = json!("crashed");
+    w
+}
+/// Every waiting prompt once, in order, by the new worker.
+async fn goes_on(l: &mut Lab) -> Result<()> {
+    let next = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(next["session"]["agent_session_id"], "thread");
+    let mut prompt = match workers::ready(&mut l.ws, &next, "w2").await {
+        Ok(prompt) => prompt,
+        Err(e) => anyhow::bail!("{e:#} {}", history(&l.host, "n-a").await?),
+    };
+    assert_eq!(prompt["content"][0]["text"], "second");
+    let mut seq = 1;
+    for last in [false, true] {
+        let id = prompt["command_id"].clone();
+        for body in [
+            json!({"event":"turn_started","command_id":id,"turn_id":id}),
+            json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
+        ] {
+            seq += 1;
+            send(&mut l.ws, json!({"type":"worker_event","session_id":"n-a","worker_epoch":"w2","runtime_seq":seq,"event":body})).await?;
+        }
+        if !last {
+            prompt = match workers::next(&mut l.ws, "prompt").await {
+                Ok(prompt) => prompt,
+                Err(e) => anyhow::bail!("{e:#} {}", history(&l.host, "n-a").await?),
+            };
+            assert_eq!(prompt["content"][0]["text"], "third");
+        }
+    }
+    quiet(&mut l.ws).await?;
+    let page = history(&l.host, "n-a").await?;
+    assert!(page["summary"]["again"].is_null(), "{page}");
+    for item in page["items"].as_array().context("items")? {
+        let tag = &item["state"]["tag"];
+        ensure!(tag == "ended" || tag == "delivered", "{page}");
+    }
+    Ok(())
+}
+
+/// With a kill before one of the steps. Nothing is sent before the press.
+async fn recovers(at: usize) -> Result<()> {
+    let (mut l, holds) = crashed().await?;
+    let resume = change("resume", "again");
+    refused(&l.host, &resume, "look at it with the provider first").await?;
+    let page = history(&l.host, "n-a").await?;
+    for n in [1, 2] {
+        let state = &page["items"][n]["state"];
+        assert_eq!(state["tag"], "held", "{page}");
+        assert!(
+            state["reason"]
+                .as_str()
+                .is_some_and(|r| r.contains("Resume")),
+            "{page}"
+        );
+    }
+    release(&l.host, &holds).await?;
+    wait_again(&l.host, "offered").await?;
+    quiet(&mut l.ws).await?;
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    let (status, body) = l
+        .host
+        .request(
+            service::PATH,
+            Some(&change("resume", "agent").to_string()),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    assert_eq!(status, 409, "{body}");
+    quiet(&mut l.ws).await?;
+    let alive = vec![dead(&l.start)];
+    kill(&mut l, at == 0, alive).await?;
+    let receipt = soon(&l.host, &resume).await?;
+    assert_eq!(api(&l.host, &resume).await?, receipt);
+    let end = workers::next(&mut l.ws, "drain_crashed_worker").await?;
+    assert_eq!(end["worker_epoch"], "w");
+    let gone = vec![slept(&l.start, 5)];
+    kill(&mut l, at == 1, gone.clone()).await?;
+    if at != 1 {
+        send(&mut l.ws, json!({"type":"snapshot","worker":gone[0]})).await?;
+    }
+    goes_on(&mut l).await?;
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn one_resume_ends_a_dead_worker_and_sends_what_waits_once() -> Result<()> {
+    recovers(usize::MAX).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_stored_resume_survives_a_kill() -> Result<()> {
+    for at in 0..2 {
+        recovers(at).await.context(format!("kill {at}"))?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn trash_ends_a_dead_worker_and_restore_offers_resume() -> Result<()> {
+    let (mut l, holds) = crashed().await?;
+    soon(&l.host, &change("trash", "away")).await?;
+    let end = workers::next(&mut l.ws, "drain_crashed_worker").await?;
+    assert_eq!(end["worker_epoch"], "w");
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,5)}),
+    )
+    .await?;
+    api(&l.host, &create("n-b")).await?;
+    quiet(&mut l.ws).await?;
+    release(&l.host, &holds).await?;
+    let other = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(other["session"]["session_id"], "n-b");
+    api(&l.host, &change("restore", "back")).await?;
+    wait_again(&l.host, "offered").await?;
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
+/// Only the release lets another session have the place, and the session that
+/// gave it away waits for its person.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
+    let (mut l, holds) = crashed().await?;
+    api(&l.host, &create("n-b")).await?;
+    quiet(&mut l.ws).await?;
+    release(&l.host, &holds).await?;
+    let end = workers::next(&mut l.ws, "drain_crashed_worker").await?;
+    assert_eq!(end["session_id"], "n-a");
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,5)}),
+    )
+    .await?;
+    let other = workers::next(&mut l.ws, "ensure_session").await?;
+    assert_eq!(other["session"]["session_id"], "n-b");
+    let page = wait_again(&l.host, "offered").await?;
+    assert_eq!(
+        page["queue"]["prompts"],
+        json!(["second", "third"]),
+        "{page}"
+    );
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}

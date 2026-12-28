@@ -1,6 +1,7 @@
 import { Stack, Link, TextField } from "@mui/material";
 import { useState, useRef } from "react";
 import { useServiceSettings, type ProviderRow } from "../service/useServiceSettings";
+import { barsRelease, heldAccountText } from "../service/accountHold";
 import { SERVICE_LATER } from "../service/serviceFunctions";
 import { ConfirmSheet } from "../Sheet";
 import { Action, Text } from "../ui/primitives";
@@ -16,6 +17,57 @@ interface Login {
 }
 type Command = (row: ProviderRow, command: object) => Promise<Login | undefined>;
 
+interface AccountCommand {
+  tag: string;
+  operation?: string;
+  request_id?: string | undefined;
+  generation?: number;
+  code?: string;
+}
+
+async function send(row: ProviderRow, command: object): Promise<Login | undefined> {
+  const run = (globalThis as { matrixAccountAction?: Command }).matrixAccountAction;
+  if (!run) throw new Error();
+  return run(row, command);
+}
+
+function outcome(tag: string, state: string | undefined): string {
+  if (tag === "logout") return "Sign-out requested. Check account state.";
+  if (state === "completed") return "Sign-in complete";
+  if (state === "failed") return "Sign-in failed";
+  if (state === "cancelled") return "Sign-in cancelled";
+  return "Check sign-in to see the next step.";
+}
+
+const releasable = (row: ProviderRow) => (row.release ?? []).map((hold) => hold.reason);
+
+export function ReleaseHold(props: { row: ProviderRow; busy: boolean; release: () => Promise<void> }) {
+  const { row, busy, release } = props;
+  const reasons = releasable(row);
+  const barred = barsRelease(reasons);
+  const [open, setOpen] = useState(false);
+  const confirmed = () => {
+    setOpen(false);
+    return release();
+  };
+  return (
+    <>
+      <Action variant="ghost" disabled={busy || barred} onClick={() => setOpen(true)}>
+        Release
+      </Action>
+      <ConfirmSheet
+        open={open && !barred}
+        onClose={() => setOpen(false)}
+        title="Release the account?"
+        confirm={{ label: "Release", disabled: busy, onConfirm: confirmed }}
+      >
+        {row.provider} · {row.label} is on hold: {row.holds.join(", ")}.{" "}
+        {heldAccountText(reasons, row.provider)}
+      </ConfirmSheet>
+    </>
+  );
+}
+
 function ProviderAccount({ row }: { row: ProviderRow }) {
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
@@ -23,35 +75,13 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
   const [login, setLogin] = useState<Login>();
   const [code, setCode] = useState("");
   const [message, setMessage] = useState("");
-  async function act(command: {
-    tag: string;
-    operation?: string;
-    request_id?: string | undefined;
-    generation?: number;
-    code?: string;
-  }) {
+  // One gesture at a time. What is lost on the way is unknown, never repeated.
+  async function once(work: () => Promise<string>) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
-    setConfirm(false);
-    setCode("");
-    setLogin(undefined);
     try {
-      const run = (globalThis as { matrixAccountAction?: Command }).matrixAccountAction;
-      if (!run) throw new Error();
-      const result = await run(row, command);
-      if (result && ["sending", "sent"].includes(result.state)) setLogin(result);
-      setMessage(
-        command.tag === "logout"
-          ? "Sign-out requested. Check account state."
-          : result?.state === "completed"
-            ? "Sign-in complete"
-            : result?.state === "failed"
-              ? "Sign-in failed"
-              : result?.state === "cancelled"
-                ? "Sign-in cancelled"
-                : "Check sign-in to see the next step.",
-      );
+      setMessage(await work());
     } catch {
       setMessage("Outcome unknown. Check account state before trying again.");
     } finally {
@@ -60,6 +90,21 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
       window.dispatchEvent(new Event("matrix-settings-change"));
     }
   }
+  const act = (command: AccountCommand) =>
+    once(async () => {
+      setConfirm(false);
+      setCode("");
+      setLogin(undefined);
+      const result = await send(row, command);
+      if (result && ["sending", "sent"].includes(result.state)) setLogin(result);
+      return outcome(command.tag, result?.state);
+    });
+  const release = () =>
+    once(async () => {
+      // Exactly the holds that the person saw.
+      for (const { id, reason } of row.release ?? []) await send(row, { tag: "release", id, reason });
+      return "Released. A session that stopped waits for its Resume.";
+    });
   const pending = row.pending || !!login;
   return (
     <Stack spacing={1}>
@@ -78,6 +123,9 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
           On hold · {reason}
         </Text>
       ))}
+      {!!row.release?.length && (
+        <Text role="body">{heldAccountText(releasable(row), row.provider)}</Text>
+      )}
       {(!row.can_logout || !row.can_login) && (
         <Text role="micro" tone="muted">
           {row.signed_in
@@ -104,6 +152,7 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
         <Action variant="ghost" disabled={busy || !row.can_logout} onClick={() => setConfirm(true)}>
           Sign out
         </Action>
+        {!!row.release?.length && <ReleaseHold row={row} busy={busy} release={release} />}
         {login && (
           <Action
             variant="ghost"

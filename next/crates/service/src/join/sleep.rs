@@ -67,6 +67,18 @@ impl Joined {
                 "SELECT EXISTS(SELECT 1 FROM service_ends JOIN service_runs USING(session,epoch) WHERE session=?)",
                 [s],|r|r.get::<_,bool>(0))?)).unwrap_or(true)
         });
+        // The dispatcher ends no crashed worker as an idle one.
+        for s in &leaving {
+            let _ = self.end_dead(s);
+        }
+        if pressure {
+            for s in &owners {
+                if self.abandoned(s).unwrap_or(false) && self.end_dead(s).unwrap_or(false) {
+                    pressure = false;
+                    break;
+                }
+            }
+        }
         for (s, w) in candidates {
             let leaving = leaving.contains(&s);
             if !leaving && self.idle_delay.is_none() && (!pressure || !owners.contains(&s)) {

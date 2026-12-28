@@ -262,6 +262,7 @@ fn contents(db: &Connection) -> Result<()> {
         Registration
     );
     decode!("SELECT session,principal FROM service_ops", Principal);
+    decode!("SELECT session,caller FROM service_again", Principal);
     decode!("SELECT session,body FROM link_views", machine_link::View);
     decode!(
         "SELECT destination,action FROM link_targets JOIN attempts ON id=attempt_id",
@@ -371,6 +372,9 @@ mod tests {
             let person = super::super::Principal::Person("user".into());
             let dismiss = super::super::receipt::Control::Dismiss.encode(&person)?;
             tx.execute("INSERT INTO service_reviews VALUES('n-test','d','input',?)",[dismiss])?;
+            let resume = super::super::receipt::Control::Resume.encode(&person)?;
+            tx.execute("INSERT INTO service_reviews VALUES('n-test','again','resume',?)",[resume])?;
+            tx.execute("INSERT INTO service_again VALUES('n-test',1,'again',?)",[serde_json::to_vec(&person)?])?;
             tx.execute("INSERT INTO service_reviews VALUES('n-test','r','input',?)",[serde_json::to_vec(&person)?])?;
             tx.execute("INSERT INTO link_private VALUES('opaque history')",[])?;
             tx.execute("INSERT INTO side_questions(session,operation,state,created) VALUES('n-test','s','unknown',1)",[])?;

@@ -156,6 +156,17 @@ impl Joined {
             return Ok(false);
         };
         let id = &p.effect.effect_id;
+        // The end of the worker has put this prompt back into the queue.
+        let requeued = p.effect.kind == "write_prompt"
+            && reason == "worker-exited"
+            && !self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND attempt=?)",
+                    (session, id),
+                    |r| r.get::<_, bool>(0),
+                )?)
+            })?;
+        let reason = if requeued { "requeued" } else { reason };
         let reference = a::AttemptRef {
             session: session.into(),
             attempt_id: id.clone(),
@@ -272,7 +283,7 @@ impl Joined {
         self.db.read_with(|tx| {
             Ok(tx
                 .query_row(
-                    "SELECT reason FROM service_retired WHERE session=? AND item=? AND pending=0",
+                    "SELECT reason FROM service_retired WHERE session=? AND item=? AND pending=0 AND reason<>'requeued'",
                     (session, command(op)),
                     |r| r.get(0),
                 )

@@ -17,6 +17,8 @@ struct Host {
     mark: Option<pausing::Mark>,
     /// The prompts behind the one sent now waited for a person.
     others: bool,
+    /// The prompt this end of the worker puts back, with its attempt.
+    unsent: Option<(String, String)>,
 }
 
 impl TurnHost for Host {
@@ -119,6 +121,17 @@ impl TurnHost for Host {
                     "provider changed"
                 );
                 current["provider"]["idle_restart"] = json!(true);
+                state = serde_json::to_string(&current)?;
+            }
+        }
+        if self
+            .event
+            .as_ref()
+            .is_some_and(|e| e.payload["tag"] == "exit")
+        {
+            let mut current: Value = serde_json::from_str(&state)?;
+            self.unsent = db.read_with(|tx| again::unsent(tx, &self.session, &mut current))?;
+            if self.unsent.is_some() {
                 state = serde_json::to_string(&current)?;
             }
         }
@@ -270,6 +283,7 @@ impl Ledger for Host {
             .as_ref()
             .map(|id| (id.clone(), p.effects[0].effect_id.clone()));
         let (mark, others) = (&self.mark, self.others);
+        let unsent = self.unsent.clone();
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             if let Some(i) = &self.intake {
@@ -393,31 +407,30 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
         // An input owns at most one effect. After a refused start and
         // Resume, the original prompt still owns its first start, even
         // though service_runs now points to the Resume command. A prompt
-        // that released a stopped queue owns the write of the first one.
-        let owner = if let Some((id, _)) = &link {
-            let revision: u64 = self.service.db.read_with(|tx| {
+        // that released a stopped queue owns the write of the first one, and
+        // one that returned from a dead worker owns its unsent write.
+        let owned = if let Some((id, _)) = &link {
+            self.service.db.read_with(|tx| {
                 Ok(tx.query_row(
-                    "SELECT revision FROM log WHERE actor=? AND input_id=?",
+                    "SELECT EXISTS(SELECT 1 FROM effects JOIN deliveries d ON d.id=item WHERE d.recipient=? AND d.input_id=?)",
                     (&turn.actor, id),
-                    |r| r.get(0),
+                    |r| r.get::<_, bool>(0),
                 )?)
-            })?;
-            self.service
-                .db
-                .read(&turn.actor, Some(revision))?
-                .filter(|t| !t.proposal.effects.is_empty())
-                .map(|t| t.input_id)
+            })?
         } else {
-            None
+            false
         };
         let binds = link
             .as_ref()
-            .filter(|(id, _)| owner.as_ref() != Some(id))
+            .filter(|_| !owned)
             .map(|(id, effect)| (effect.as_str(), id.as_str()))
             .into_iter()
             .collect::<Vec<_>>();
         self.service.db.commit_for(turn,&binds,|tx|{
             save(tx)?;
+            if let Some((op, attempt)) = &unsent {
+                again::requeue(tx, session, op, attempt)?;
+            }
             let Some(pos)=&self.event else{return Ok(())};
             if let Some(push)=&self.service.push {
                 pos.record_push(tx,session,push)?;
@@ -619,6 +632,7 @@ impl Joined {
             staged: false,
             mark: None,
             others: false,
+            unsent: None,
             service: self.clone(),
             session: session.into(),
             now,

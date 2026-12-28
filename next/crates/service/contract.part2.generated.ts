@@ -1,7 +1,13 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, array, type T_Id, decodeId, record, refusal, newer, type T_ClearTag, decodeClearTag, type T_Detail, decodeDetail, brand, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, type T_Body, decodeBody } from "./contract.part1.generated.ts";
+import { Refusal, refusal, array, type T_Id, decodeId, record, newer, type T_Detail, decodeDetail, brand, type T_Count, decodeCount, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, type T_Body, decodeBody } from "./contract.part1.generated.ts";
 
+
+export type T_ClearTag = "clear";
+
+export function decodeClearTag(raw: unknown): T_ClearTag | Refusal {
+  return raw === "clear" ? raw : refusal;
+}
 
 export type T_StoppedQueue = readonly T_Id[];
 
@@ -768,27 +774,4 @@ export type T_WithdrawTag = "withdraw";
 
 export function decodeWithdrawTag(raw: unknown): T_WithdrawTag | Refusal {
   return raw === "withdraw" ? raw : refusal;
-}
-
-export type T_Withdraw = { readonly tag: T_WithdrawTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly to_draft?: T_CallFlag };
-
-export function decodeWithdraw(raw: unknown): T_Withdraw | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "prompt", "to_draft"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeWithdrawTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
-  const v_prompt = decodeId(raw["prompt"]);
-  if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
-  const v_to_draft = Object.hasOwn(raw, "to_draft") ? decodeCallFlag(raw["to_draft"]) : undefined;
-  if (v_to_draft instanceof Refusal) return v_to_draft.at("to_draft");
-  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt, ...(v_to_draft === undefined ? {} : { to_draft: v_to_draft }) };
 }

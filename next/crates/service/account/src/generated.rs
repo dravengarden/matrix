@@ -955,6 +955,8 @@ pub struct ProviderRow {
     pub signed_in: Flag,
     pub generation: Count,
     pub holds: Reasons,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub release: Option<Holds>,
     pub pending: Flag,
     pub can_login: Flag,
     pub can_logout: Flag,
@@ -971,6 +973,8 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
             signed_in: Flag,
             generation: Count,
             holds: Reasons,
+            #[serde(default, deserialize_with = "present")]
+            release: Option<Holds>,
             pending: Flag,
             can_login: Flag,
             can_logout: Flag,
@@ -1024,6 +1028,14 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
                 )));
             }
         }
+        for value in wire.release.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "ProviderRow.release: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+        }
 
         Ok(Self {
             label: wire.label,
@@ -1032,6 +1044,7 @@ impl<'de> serde::Deserialize<'de> for ProviderRow {
             signed_in: wire.signed_in,
             generation: wire.generation,
             holds: wire.holds,
+            release: wire.release,
             pending: wire.pending,
             can_login: wire.can_login,
             can_logout: wire.can_logout,

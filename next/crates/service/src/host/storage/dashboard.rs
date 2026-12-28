@@ -190,6 +190,18 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
             .into()
         })
         .collect();
+    // What a person may lift. A hold of the sign-in ends with a new sign-in.
+    let release: Vec<AccountHold> = state
+        .holds
+        .iter()
+        .filter(|h| h.lift != ac::Lift::Login)
+        .map(|h| AccountHold {
+            id: h.id.to_string(),
+            reason: h.reason.clone(),
+            releasable: true,
+            group: h.group.clone(),
+        })
+        .collect();
     if state.owner != ac::Owner::New || !a.admitted || state.admitted != Some(true) {
         holds.push("Account not admitted".into());
     }
@@ -209,6 +221,7 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
         signed_in,
         generation,
         holds,
+        release: (!release.is_empty()).then_some(release),
         pending,
         uncertain,
         can_login: available

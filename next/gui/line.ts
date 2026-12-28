@@ -75,6 +75,8 @@ export const questionKey = async (raw: unknown): Promise<string | undefined> => 
 };
 /** The most characters the service takes as the content of a form. */
 const ANSWER_LIMIT = 8192;
+/** The one refusal of the service that asks for the same command again. */
+const BUSY = "not accepted: session busy, retry with the same operation ID";
 /** The GUI puts the content of a form behind its option, the service takes it apart. */
 const chosen = (
   options: readonly string[],
@@ -108,6 +110,10 @@ const row = async (item: T_Entry, service: Service): Promise<Json> => ({
   text: item.text,
   content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
   ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
+  ...(item.state.tag === "held" ? { wait_reason: item.state.reason } : {}),
+  ...(item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
+    ? { wait_reason: item.state.reason.reason }
+    : {}),
   ...(item.origin === undefined
     ? { cmid: item.prompt }
     : { origin: { kind: "cowboy", source: "call" } }),
@@ -160,13 +166,16 @@ export class Matrix {
   #version = Date.now();
   #send: Send | undefined;
   readonly settleMs: number;
+  readonly busyMs: number;
 
   constructor(
     service: Service,
     receipts?: Receipts,
     settleMs = 10_000,
+    busyMs = 300,
   ) {
     this.settleMs = settleMs;
+    this.busyMs = busyMs;
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
@@ -984,18 +993,23 @@ export class Matrix {
       this.#posted.add(key);
       this.#pending.delete(key);
     }
-    const answer = await this.#service.command(
-      already
-        ? { tag: "lookup", operation, session }
-        : {
-            tag: "prompt",
-            operation,
-            session,
-            text: message["text"],
-            ...(refs.length > 0 ? { content: refs } : {}),
-            ...(front ? { front } : {}),
-          },
-    );
+    const request = already
+      ? { tag: "lookup", operation, session }
+      : {
+          tag: "prompt",
+          operation,
+          session,
+          text: message["text"],
+          ...(refs.length > 0 ? { content: refs } : {}),
+          ...(front ? { front } : {}),
+        };
+    let answer = await this.#service.command(request);
+    // The service stored nothing and names the way: the same operation again.
+    // A worker that just started reports for a moment.
+    for (let i = 0; !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+      await new Promise((resolve) => setTimeout(resolve, this.busyMs));
+      answer = await this.#service.command(request);
+    }
     // What the service never accepted may be sent under the same ID, by a person.
     const release = (): void => {
       this.#posted.delete(key);

@@ -15,7 +15,8 @@ fn target(
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
     if !v.unreachable && !v.exited {
         let awaiting = super::answers::all_waiting(tx, &v)?;
-        if !v.permissions.is_empty() && !awaiting {
+        // Nobody can answer the question of a dead worker.
+        if !v.permissions.is_empty() && !awaiting && !v.crashed {
             anyhow::bail!("not accepted: session is waiting for a permission decision");
         }
         if let Some(reason) = &v.end_refusal
@@ -515,6 +516,7 @@ impl Joined {
                     )? == 1,
                     "End changed"
                 );
+                again::drop_wish(tx, s)?;
                 tx.execute(
                     "INSERT INTO service_retired VALUES(?,?,?,?,1)",
                     (&id, s, &id, reason),
@@ -549,15 +551,23 @@ impl Joined {
 // This is the durable hold set by the host's suspension and policy rules.
 // A normal quota hold must never end workers.
 pub(super) fn suspended(tx: &Transaction<'_>, scope: &str) -> Result<bool> {
+    Ok(hold_reasons(tx, scope)?
+        .iter()
+        .any(|reason| reason == "end_account_workers"))
+}
+
+/// The reasons of the holds of one account, each once.
+pub(super) fn hold_reasons(tx: &Transaction<'_>, scope: &str) -> Result<Vec<String>> {
     let bytes: Option<Vec<u8>> = tx
         .query_row("SELECT state FROM snapshots WHERE scope=?", [scope], |r| {
             r.get(0)
         })
         .optional()?;
-    let Some(bytes) = bytes else { return Ok(false) };
+    let Some(bytes) = bytes else {
+        return Ok(Vec::new());
+    };
     let state = account_authority::State::read(&bytes).map_err(anyhow::Error::msg)?;
-    Ok(state
-        .holds
-        .iter()
-        .any(|h| h.reason == "end_account_workers"))
+    let reasons: std::collections::BTreeSet<_> =
+        state.holds.into_iter().map(|h| h.reason).collect();
+    Ok(reasons.into_iter().take(16).collect())
 }

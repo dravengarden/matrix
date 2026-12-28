@@ -508,11 +508,11 @@ export function decodeOpenTag(raw: unknown): T_OpenTag | Refusal {
   return raw === "open" ? raw : refusal;
 }
 
-export type T_ProviderRow = { readonly label: T_Id; readonly provider: T_Id; readonly primary: T_Flag; readonly signed_in: T_Flag; readonly generation: T_Count; readonly holds: T_Reasons; readonly pending: T_Flag; readonly can_login: T_Flag; readonly can_logout: T_Flag; readonly uncertain: T_Flag };
+export type T_ProviderRow = { readonly label: T_Id; readonly provider: T_Id; readonly primary: T_Flag; readonly signed_in: T_Flag; readonly generation: T_Count; readonly holds: T_Reasons; readonly release?: T_Holds; readonly pending: T_Flag; readonly can_login: T_Flag; readonly can_logout: T_Flag; readonly uncertain: T_Flag };
 
 export function decodeProviderRow(raw: unknown): T_ProviderRow | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["label", "provider", "primary", "signed_in", "generation", "holds", "pending", "can_login", "can_logout", "uncertain"];
+  const keys: readonly string[] = ["label", "provider", "primary", "signed_in", "generation", "holds", "release", "pending", "can_login", "can_logout", "uncertain"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
   const v_label = decodeId(raw["label"]);
@@ -532,6 +532,8 @@ export function decodeProviderRow(raw: unknown): T_ProviderRow | Refusal {
   if (!Object.hasOwn(raw, "holds")) return new Refusal("holds", "required");
   const v_holds = decodeReasons(raw["holds"]);
   if (v_holds instanceof Refusal) return v_holds.at("holds");
+  const v_release = Object.hasOwn(raw, "release") ? decodeHolds(raw["release"]) : undefined;
+  if (v_release instanceof Refusal) return v_release.at("release");
   if (!Object.hasOwn(raw, "pending")) return new Refusal("pending", "required");
   const v_pending = decodeFlag(raw["pending"]);
   if (v_pending instanceof Refusal) return v_pending.at("pending");
@@ -544,7 +546,7 @@ export function decodeProviderRow(raw: unknown): T_ProviderRow | Refusal {
   if (!Object.hasOwn(raw, "uncertain")) return new Refusal("uncertain", "required");
   const v_uncertain = decodeFlag(raw["uncertain"]);
   if (v_uncertain instanceof Refusal) return v_uncertain.at("uncertain");
-  return { label: v_label, provider: v_provider, primary: v_primary, signed_in: v_signed_in, generation: v_generation, holds: v_holds, pending: v_pending, can_login: v_can_login, can_logout: v_can_logout, uncertain: v_uncertain };
+  return { label: v_label, provider: v_provider, primary: v_primary, signed_in: v_signed_in, generation: v_generation, holds: v_holds, ...(v_release === undefined ? {} : { release: v_release }), pending: v_pending, can_login: v_can_login, can_logout: v_can_logout, uncertain: v_uncertain };
 }
 
 export type T_ProviderRows = readonly T_ProviderRow[];
