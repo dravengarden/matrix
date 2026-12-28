@@ -95,6 +95,7 @@ export function TurnFailureRecoveryView({
   sessionId,
   status,
   provider,
+  resume,
   onContinue,
 }: {
   itemKey: string;
@@ -102,11 +103,13 @@ export function TurnFailureRecoveryView({
   sessionId: string;
   status: Status;
   provider: string;
+  /** Only a person starts this session again: the bar below has the button. */
+  resume?: string | undefined;
   onContinue?: (sessionId: string, prompt: string) => void;
 }): React.JSX.Element {
   const refusedInput = isRefusedInput(detail);
   const blocked = isBlockedPrompt(detail);
-  const continuable = !refusedInput && !blocked && canContinueFailedTurn(status);
+  const continuable = resume === undefined && !refusedInput && !blocked && canContinueFailedTurn(status);
   useEffect(() => {
     if (reportedTurnFailures.has(itemKey)) return;
     reportedTurnFailures.add(itemKey);
@@ -126,7 +129,7 @@ export function TurnFailureRecoveryView({
           ? BLOCKED_PROMPT_HINT
           : continuable
             ? "The session is still open where it stopped."
-            : "Send a message to continue."}
+            : (resume ?? "Send a message to continue.")}
       </Typography>
       {continuable && (
         <Button

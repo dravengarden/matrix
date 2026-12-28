@@ -108,6 +108,10 @@ const row = async (item: T_Entry, service: Service): Promise<Json> => ({
   text: item.text,
   content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
   ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
+  ...(item.state.tag === "held" ? { wait_reason: item.state.reason } : {}),
+  ...(item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
+    ? { wait_reason: item.state.reason.reason }
+    : {}),
   ...(item.origin === undefined
     ? { cmid: item.prompt }
     : { origin: { kind: "cowboy", source: "call" } }),

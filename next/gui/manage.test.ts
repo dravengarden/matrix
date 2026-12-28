@@ -147,6 +147,17 @@ test("Resume is offered only while the service would take it", async () => {
   expect(shown.slice(1).some((list) => JSON.stringify(list).includes("next_resume"))).toBe(false);
 });
 
+test("a session only a person starts again says so, and its waiting prompt says why", async () => {
+  for (const again of ["offered", "held", "going"] as const) {
+    const matrix = new Matrix(service([], () => ({ ...summary, again })).it);
+    const shown: unknown[] = [];
+    await matrix.connect((message) => {
+      if (message["type"] === "sessions") shown.push(message["sessions"]);
+    });
+    expect(shown).toMatchObject([[{ next_again: again }]]);
+  }
+});
+
 test("the details of a session come from its row and its place", async () => {
   const get = (path: string) => inspect(new Request(`https://matrix.test/api/sessions/${path}/info`));
   expect(await get(SESSION)).toBe("new");

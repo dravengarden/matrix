@@ -59,6 +59,7 @@ import { useTranscriptHistoryPaging } from "./transcript/useTranscriptHistoryPag
 import { useTranscriptPresentation } from "./transcript/useTranscriptPresentation";
 import { useTranscriptSharedRefs } from "./transcript/useTranscriptSharedRefs";
 
+import { useSessionMeta } from "./service/sessionOffers";
 import { UI_FONT_FAMILY, UI_TYPE } from "./ui/tokens/designTokens";
 
 export { ToolCard } from "./TranscriptItems";
@@ -344,6 +345,7 @@ export function Transcript({
   });
 
   const busy = status === "busy";
+  const again = useSessionMeta(sessionId)?.next_again !== undefined;
   const showFreshSessionEmptyState = shouldShowFreshSessionEmptyState({
     loading,
     itemCount: hist.visibleItemCount,
@@ -386,7 +388,7 @@ export function Transcript({
       footer={
         statusBar &&
         emptyPresentation?.kind !== "blocked" &&
-        (status !== "exited" || (optimisticMsgs.length === 0 && emptyPresentation === null)) && (
+        (again || status !== "exited" || (optimisticMsgs.length === 0 && emptyPresentation === null)) && (
           <SessionStatusBar
             sessionId={sessionId}
             status={status}

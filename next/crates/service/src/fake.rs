@@ -337,6 +337,7 @@ impl Session {
             paused: None,
             drafts: None,
             clear: None,
+            again: None,
             files: None,
             tree: None,
             folder: None,

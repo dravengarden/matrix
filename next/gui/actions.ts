@@ -45,6 +45,7 @@ export class Actions {
       ...this.#copies(row),
       ...(row.files === true ? { next_files: true } : {}),
       ...(row.start.tag === "refused" && row.trashed_ms === undefined ? { next_resume: true } : {}),
+      ...(row.again === undefined ? {} : { next_again: row.again }),
       ...(row.tree === true ? { next_tree: true } : {}),
       ...(row.folder === undefined ? {} : { next_folder: row.folder }),
       ...(row.changes === true ? { next_changes: true } : {}),

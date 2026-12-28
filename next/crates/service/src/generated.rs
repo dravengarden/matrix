@@ -130,6 +130,28 @@ impl TryFrom<String> for Activity {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum Again {
+    #[serde(rename = "offered")]
+    Offered,
+    #[serde(rename = "held")]
+    Held,
+    #[serde(rename = "going")]
+    Going,
+}
+impl TryFrom<String> for Again {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "offered" => Ok(Self::Offered),
+            "held" => Ok(Self::Held),
+            "going" => Ok(Self::Going),
+            _ => Err(format!("expected Again, got {:?}", value)),
+        }
+    }
+}
+
 pub type AnswerInput = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -7297,6 +7319,8 @@ pub struct Summary {
     pub drafts: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub clear: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub again: Option<Again>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -7358,6 +7382,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             drafts: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             clear: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            again: Option<Again>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -7576,6 +7602,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             paused: wire.paused,
             drafts: wire.drafts,
             clear: wire.clear,
+            again: wire.again,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,

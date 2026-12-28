@@ -391,6 +391,7 @@ impl Response {
                             paused: None,
                             drafts: None,
                             clear: None,
+                            again: None,
                             forked: None,
                             title: String::new(),
                             created_ms: 0,

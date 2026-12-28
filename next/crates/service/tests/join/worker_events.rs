@@ -660,8 +660,8 @@ async fn cb_crash_is_live_until_drain_proof() -> Result<()> {
         assert!(
             lab.service
                 .execute(
-                    Caller::Person {
-                        subject: "reader".into()
+                    Caller::AgentSession {
+                        session: SESSION.into()
                     },
                     serde_json::from_value(
                         json!({"tag":"resume","operation":"bad","session":SESSION})
@@ -819,7 +819,9 @@ async fn drain_boundary(queued: bool) -> Result<()> {
             json!({"tag":"lookup","session":SESSION,"operation":"queued"}),
         )
         .await?;
-        assert_eq!(receipt["not_written"], "worker-exited");
+        // It never left, so it waits again and goes first after the Resume.
+        assert!(receipt["not_written"].is_null(), "{receipt}");
+        assert_eq!(history(s).await?["queue"]["prompts"], json!(["queued"]));
     }
     assert_eq!(history(s).await?["summary"]["worker"]["state"], "ended");
     if !queued {

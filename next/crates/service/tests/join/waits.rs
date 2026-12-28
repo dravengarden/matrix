@@ -235,6 +235,8 @@ async fn terminal_before_hibernation_snapshot() -> Result<()> {
     sleep_worker(false, true).await
 }
 
+#[path = "again.rs"]
+mod again;
 #[path = "clearing.rs"]
 mod clearing;
 #[path = "commands.rs"]

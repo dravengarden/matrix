@@ -12,6 +12,7 @@ pub(crate) mod project;
 mod side;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
+mod again;
 mod answers;
 mod anyway;
 mod body;
@@ -460,6 +461,17 @@ impl Joined {
                 || self.db.item(&key(session), &command(op))?.is_some(),
             "not accepted: queue control is not available"
         );
+        if let Request::Resume(q) = request
+            && caller.signed_in()
+            && self.resume_dead(&caller, q)?
+        {
+            return Ok(Response::Accepted(Accepted {
+                tag: AcceptedTag::Accepted,
+                session: session.into(),
+                operation: op.into(),
+                start: None,
+            }));
+        }
         let by = caller.sender();
         let more = self.prepare_more(&caller, request)?;
         let reference = more.as_ref().map(uploads::More::reference).transpose()?;

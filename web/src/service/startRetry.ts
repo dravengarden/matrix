@@ -4,6 +4,28 @@ import { reloadSession } from "../sessionReload";
 import { manageSession } from "./manageSession";
 import { useSessionMeta } from "./sessionOffers";
 
+export interface ResumeOffer {
+  readonly text: string;
+  readonly error: string;
+  /** Missing while the person cannot press it. */
+  readonly resume?: () => void;
+  readonly busy: boolean;
+}
+
+/** One press ends a dead worker, and the session goes on with what waits. */
+export function useResumeOffer(sessionId: string): ResumeOffer | undefined {
+  const again = useSessionMeta(sessionId)?.next_again;
+  const { retrying, error, retry } = useStartRetry(sessionId);
+  if (again === undefined || !joinedSession(sessionId)) return undefined;
+  if (again === "held")
+    return { text: RESUME_HELD, error, busy: false };
+  const busy = retrying || again === "going";
+  return { text: busy ? "Starting the agent again…" : RESUME_NEEDED, error, busy, resume: retry };
+}
+export const RESUME_NEEDED = "The agent has stopped. Nothing is sent until you press Resume.";
+export const RESUME_HELD =
+  "The account is on hold. Release it in Settings, Account. Then press Resume here.";
+
 /** Starts a session again that did not start. The new Matrix resumes it, so
  * that its kept prompt runs once. `held` says what to do where it cannot. */
 export function useStartRetry(sessionId: string) {

@@ -60,7 +60,10 @@ fn rank(value: &Value) -> Result<u8> {
 pub(crate) fn offer(provider: &str) -> Option<Value> {
     let rows = list(provider)?.iter().map(|(rank, id, name)| {
         let mut row = json!({"value":id,"name":name});
-        if *rank == FULL {
+        // This provider's worker asks first unless a person chooses otherwise.
+        if (provider == "antigravity" && *id == "default")
+            || (provider != "antigravity" && *rank == FULL)
+        {
             row["default"] = json!(true);
         }
         row

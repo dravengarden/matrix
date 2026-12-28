@@ -7,6 +7,7 @@ import { prettifyCrashDetail } from "./crashDetail";
 import type { Status } from "./protocol";
 import { ErrorDetails } from "./TranscriptItems";
 import { isRecoverableLiveTurnFailure, isRefusedInput, REFUSED_INPUT_HINT } from "./turnRecovery";
+import type { ResumeOffer } from "./service/startRetry";
 import { HintTooltip } from "./HintTooltip";
 import { Text, UI_ICON, UI_RADIUS, uiSize, useUiTokens } from "./ui";
 
@@ -24,6 +25,8 @@ export interface SessionStatusBarViewProps {
   onContinue?: () => void;
   onReload?: (() => void) | undefined;
   putBackAction?: ReactNode;
+  /** Only a person starts this session again. It replaces every other offer. */
+  resume?: ResumeOffer | undefined;
 }
 
 /** Pure presentational status banner for interrupted, crashed, and asleep sessions. */
@@ -39,10 +42,13 @@ export function SessionStatusBarView({
   onContinue,
   onReload,
   putBackAction,
+  resume,
 }: SessionStatusBarViewProps): React.JSX.Element | null {
   const recoverableLiveTurn =
+    !resume &&
     status === "crashed" && recoverableLiveWorker && isRecoverableLiveTurnFailure(crashDetail);
   const canReloadCrash =
+    !resume &&
     status === "crashed" &&
     recoveryEnabled &&
     onReload !== undefined &&
@@ -51,7 +57,11 @@ export function SessionStatusBarView({
   let tone: "warning" | "error" | "neutral";
   let icon: React.JSX.Element;
   let text: string;
-  if (status === "interrupted") {
+  if (resume) {
+    tone = "warning";
+    icon = <WarningAmberRounded fontSize="small" />;
+    text = resume.text;
+  } else if (status === "interrupted") {
     tone = "warning";
     icon = <WarningAmberRounded fontSize="small" />;
     text = queued
@@ -103,6 +113,11 @@ export function SessionStatusBarView({
         <Typography variant="caption" sx={{ fontWeight: 600, lineHeight: 1.3 }}>
           {text}
         </Typography>
+        {resume?.error && (
+          <Typography variant="caption" component="div" role="alert" sx={{ lineHeight: 1.3 }}>
+            {resume.error}
+          </Typography>
+        )}
         {status === "crashed" && crashKey !== null && isRefusedInput(crashDetail) && (
           <Stack direction="row" spacing={0.75} alignItems="center" sx={{ flexWrap: "wrap" }}>
             <Typography variant="caption" component="div" sx={{ lineHeight: 1.3 }}>
@@ -141,6 +156,26 @@ export function SessionStatusBarView({
           <ErrorDetails detail={crashDetail} />
         )}
       </Box>
+      {resume?.resume && (
+        <Button
+          size="small"
+          variant="outlined"
+          color="inherit"
+          disabled={resume.busy}
+          data-session-resume
+          data-desktop-transcript-stop="action"
+          onClick={resume.resume}
+          sx={{
+            minHeight: desktop ? 28 : 34,
+            py: 0.1,
+            px: 1,
+            flexShrink: 0,
+            textTransform: "none",
+          }}
+        >
+          Resume
+        </Button>
+      )}
       {canReloadCrash && (
         <Button
           size="small"

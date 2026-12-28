@@ -14,6 +14,9 @@ export interface ServiceRow {
   next_uploads?: boolean;
   /** Its start was refused and a person can start it again. */
   next_resume?: boolean;
+  /** Its worker is dead or gone and only a person starts it again: now, after
+   * the release of its account, or that is under way. */
+  next_again?: "offered" | "held" | "going";
   /** File names of its checkout can be searched. */
   next_files?: boolean;
   /** Directories and files of its checkout can be read. */

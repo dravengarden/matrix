@@ -15,7 +15,8 @@ fn target(
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
     if !v.unreachable && !v.exited {
         let awaiting = super::answers::all_waiting(tx, &v)?;
-        if !v.permissions.is_empty() && !awaiting {
+        // Nobody can answer the question of a dead worker.
+        if !v.permissions.is_empty() && !awaiting && !v.crashed {
             anyhow::bail!("not accepted: session is waiting for a permission decision");
         }
         if let Some(reason) = &v.end_refusal
@@ -515,6 +516,7 @@ impl Joined {
                     )? == 1,
                     "End changed"
                 );
+                again::drop_wish(tx, s)?;
                 tx.execute(
                     "INSERT INTO service_retired VALUES(?,?,?,?,1)",
                     (&id, s, &id, reason),

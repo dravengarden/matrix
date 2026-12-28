@@ -503,6 +503,8 @@ export type WireDeliveryOrigin =
 export interface WireQueued {
   /** Reason supplied by the joined history for a kept prompt. */
   kept_reason?: string;
+  /** Why the new Matrix keeps this waiting prompt back. */
+  wait_reason?: string;
   /** A draft of the new Matrix as this device shows it. */
   revision?: number;
   id: string;
