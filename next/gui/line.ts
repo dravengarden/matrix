@@ -1,10 +1,11 @@
+import { branches } from "./branches.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
-import { array } from "../crates/service/contract.generated.ts";
+import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
 import { agentId, inventory, places, type Told } from "./placements.ts";
@@ -150,6 +151,7 @@ export class Matrix {
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
   readonly #actions: Actions;
+  #branches = false;
   readonly checkout: Checkout;
   readonly #folders: Folders;
   readonly #commands: Commands;
@@ -436,6 +438,7 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#actions.reset(offered);
+    this.#branches = record(offered) && offered["conversation_branches"] === true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
@@ -629,7 +632,7 @@ export class Matrix {
     return {
       session_id: session,
       hops: lineage((id) => this.#actions.row(id), session),
-      branches: [],
+      branches: this.#branches ? branches(this.#actions.rows, session) : [],
     };
   }
   /** A page of the conversation before this session began, or undefined if it is not its own. */
