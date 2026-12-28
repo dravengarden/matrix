@@ -62,7 +62,7 @@ const answers={
  "/v1/settings/machines":{machines:[{machine:"studio",connected:true,since_ms:1796277000000,used:1,maximum:4,version:"fixture"}]},
  "/v1/settings/capacity":{capacity:[]},
  "/v1/settings/providers":{providers:[{label:"personal",provider:"codex",primary:true,signed_in:true,generation:1,holds:[],pending:false,can_login:false,can_logout:false,uncertain:false}]},
- "/api/cards/query":"agent",
+ "/api/sessions/n-recorded/calls":{calls:[{call_id:"c-test",request_id:"c-test",provider:"codex",purpose:"task",labels:{title:"Check tests"},placement:{parent_session_id:"n-recorded",machine_id:"studio",workspace_id:"demo"},child_session_id:"n-child",state:"completed",created_at_ms:sessions.get("n-child").row.created_at_ms,updated_at_ms:sessions.get("n-child").row.created_at_ms,configuration:null,input_revision:"n-child",has_result:true,runtime_machine_id:null,provider_version:null,cancel_requested:false,error:null}]},
  "/api/project-policies":{schema:1,revision:"fixture",default_runtime_machine_id:null,machines:{}},
  "/api/auth/status":{product_capabilities:["cards_query_v1","agent_placement_v1"],registration:{enabled:false,mode:"disabled",accepts_registration:false},me:who},
  "/api/auth/me":who,
@@ -105,17 +105,19 @@ export function serve(dist,modern,earlier=false){
  }
  if(p.startsWith("/api/")&&!modern){
  if(answers[p])return json(answers[p]);
+ if(p==="/api/cards/query")return json((await req.json()).describe?"agent account machine workspace route skill policy_profile mcp_server automation":{items:[]});
+ if(p.endsWith("/calls"))return json({calls:[]});
  if(p.endsWith("/bootstrap"))return json(sessions.get(p.split("/")[3]).bootstrap);
  if(p.endsWith("/artifacts/tree"))return json({root:"",entries:[file],truncated:false,total_count:null});
  if(p.endsWith("/artifacts/file"))return json({...file,encoding:"utf8",text,truncated:false});
  if(p.endsWith("/diff"))return json({apiVersion:1,path,revision:"m-1",changeFingerprint:"m-1",text:diff,added:1,removed:1,truncated:false,limited:false});
  if(p.endsWith("/tree"))return json({apiVersion:1,path:"",revision:"",entries:[{name:path,path,kind:"file",ignored:false}],truncated:false});
  if(p.endsWith("/file"))return json({apiVersion:1,path,size,revision,text,truncated:false,limited:false});
- if(p.endsWith("/changes"))return json({apiVersion:1,revision,changes:[{path,status:"modified",staged:false,unstaged:false,fingerprint:"m-1",additions:1,deletions:1}],truncated:false,hiddenCount:0,comparisons:[],fetchAvailable:false});
+ if(p.endsWith("/changes"))return json({apiVersion:1,revision,changes:[{path,status:"modified",staged:false,unstaged:true,fingerprint:"m-1",additions:1,deletions:1}],truncated:false,hiddenCount:0,comparisons:[],fetchAvailable:false});
  }
  if(p==="/advance"&&req.method==="POST"){earlier=false;return json({})}
  const asset=Bun.file(dist+(p==="/"?"/index.html":p));
- if(earlier&&(p==="/"||p==="/sw.js"))return new Response((await asset.text()).replace(/cowboy-v(\d+)/g,(_,n)=>"cowboy-v"+(Number(n)-1)),{headers:{"Content-Type":asset.type}});
+ if(earlier&&(p==="/"||p==="/sw.js"))return new Response((await asset.text()).replace('content="development"','content="cowboy-v2108"').replace(/cowboy-v(\d+)/g,(_,n)=>"cowboy-v"+(Number(n)-1)),{headers:{"Content-Type":asset.type}});
  return await asset.exists()?new Response(asset):json({},{status:404});
  }});
 }

@@ -12,15 +12,16 @@ async function capture(browser,phone,theme,i,screen){
  const prefix=[phone?"phone":"desktop",theme,screen].join("-");
  const base=join(out,prefix+(i?"-new":"-old"));
  const viewport=phone?{width:402,height:874}:{width:1440,height:900};
- const context=await browser.newContext({viewport,isMobile:phone,hasTouch:phone,colorScheme:theme,reducedMotion:"reduce",timezoneId:"UTC",locale:"en-US"});
+ const context=await browser.newContext({serviceWorkers:["offline","update"].includes(screen)?"allow":"block",viewport,isMobile:phone,hasTouch:phone,colorScheme:theme,reducedMotion:"reduce",timezoneId:"UTC",locale:"en-US"});
  const page=await context.newPage();
  page.setDefaultTimeout(5000);
  const btn=name=>page.getByRole("button",{name}).filter({visible:true}).first();
  const visible=text=>page.getByText(text,{exact:true}).filter({visible:true}).first();
  const wait=ms=>page.waitForTimeout(ms);
  const shot=async(name=screen)=>{
- await wait(400);
+ await wait(450);
  await page.evaluate(()=>document.fonts.ready);
+ if(await visible("Something went wrong").isVisible())throw Error("Application error");
  await page.screenshot({path:base.replace("-"+screen+"-","-"+name+"-")+".png",animations:"disabled",caret:"hide",style:"*{cursor:none!important}"});
  };
  try{
@@ -30,8 +31,10 @@ async function capture(browser,phone,theme,i,screen){
  await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
  const origin=urls[screen==="update"?2+Number(phone)*4+Number(theme==="dark")*2+i:i];
  await page.goto(origin+"?session=n-"+(ids.has(screen)?screen:"recorded"));
- const ready=async()=>{await page.locator(phone?"textarea:visible":".cm-content:visible").first().waitFor();await wait(650)};
+ const ready=async()=>{await page.locator(phone?"textarea:visible":".cm-content:visible").first().waitFor();await wait(450)};
  await ready();
+ if(screen==="markdown")await page.getByRole("table").first().waitFor();
+ if(!ids.has(screen))await page.getByText("I read the file first.").first().waitFor();
  if(screen==="long")await page.getByText("Finished step 119").first().waitFor();
  if(screen==="running"&&!phone)await btn(/^Queue · messages waiting/).click();
  if(screen==="offline"){await context.setOffline(true);await page.evaluate(()=>dispatchEvent(new Event("offline")));await wait(700)}
@@ -78,11 +81,15 @@ async function capture(browser,phone,theme,i,screen){
  }
  if(screen==="file"||screen==="review"){
  await btn(phone?"Open code":/^New work tab/).click();
- if(phone)await btn("Git changes").click();
+ if(phone)await btn(screen==="file"?"Worktree files":"Git changes").click();
  else{await page.locator("[role=option],[role^=menuitem]").filter({hasText:"Code",visible:true}).first().click();await btn("Show the Navigator").click()}
+ if(screen==="file"){
+ if(!phone)await page.locator("[data-review-navigator-tab=files]").click();
+ else {await wait(450);if(await btn("Open file tree sidebar").isVisible())await btn("Open file tree sidebar").click()}
+ }
  const entry=visible("README.md");
  await entry.waitFor();
- if(screen==="file"){await entry.click();await page.getByText(/The result is five/).first().waitFor()}
+ if(screen==="file"){await entry.click();await page.getByText(/Read this/).first().waitFor()}
  }
  await page.mouse.move(0,0);
  await shot();
