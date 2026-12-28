@@ -116,6 +116,8 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("fork") ? { fork_account: "fixture" } : {}),
+    ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
@@ -275,6 +277,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "hibernate":
+      if (record(asked["automatic"])) return [200,{tag:"stored",session:id,operation}];
       asleep.add(id);
       changed();
       return [200, { tag: "stored", session: id, operation }];
@@ -427,7 +430,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({}, 404);
   }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
-    const machine = "fixture", label = "demo";
+    if(path.endsWith("/security")) return json({ sessions: [{ current: true, expires_ms: at + 300000 }] });
+    if(path.endsWith("/metrics")) return json({ sessions_live:1,sessions_deleted:2,events_rows:20,daemon_rss_bytes:300,db_bytes:1024 });
+    const machine = "fixture", label = "fixture";
     const settings: Json = {
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: 4, used: 1 }],
@@ -472,7 +477,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...later(),
         },
       ],
-      ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
@@ -486,9 +492,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("checks") ? { project_checks: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
+      ...(offers.has("activity") ? { activity: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
-      ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
+      ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
       ...(offers.has("trash") ? { trash: true } : {}),
@@ -784,9 +791,152 @@ function policy(html: string): string {
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
+// The original page opens an explicit session from the URL. These cases
+// start on its rendered transcript, independent of offline cache timing.
+async function openWorkSession(context: BrowserContext, url: string, offered: readonly string[]): Promise<Page> {
+  start(offered);
+  const page = context.pages()[0] ?? await context.newPage();
+  await page.goto(url + "?session=n-second");
+  await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+  return page;
+}
+
+async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
+  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork"]);
+  const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+  await button(phone ? "Open code" : /^New work tab/).click();
+  if (phone) await button("Git changes").click();
+  else {
+    await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
+    await button("Show the Navigator").click();
+  }
+  await page.getByText("main.rs").filter({visible:true}).first().click();
+  await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
+  if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
+  await page.locator(!review ? "[data-review-explain]" : phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
+  await until("review prompt", () => prompts().length > 0);
+  assert.equal(copies.size,1);
+  assert.equal(prompts().length,1);
+  const prompt = prompts()[0];
+  assert(prompt && copies.has(String(prompt["session"])));
+  assert.match(String(prompt["text"]), review ? /review\.start/ : /Do not change any files/);
+  assert.match(String(prompt["text"]), /src\/main\.rs/);
+  assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async legacyUndo(context, url, phone) {
+    start(["trash"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await until("trashed", () => trashed.has("n-second"));
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Undo history", exact: true }).click();
+    const entry = page.locator("[data-undo-entry]").filter({ hasText: "Title n-second" });
+    await entry.getByRole("button", { name: "Undo", exact: true }).click();
+    await until("undo", () => !trashed.has("n-second"));
+    await entry.locator('[data-undo-state="used"]').waitFor();
+    assert.deepEqual(commands.filter(q => q["tag"] === "restore").map(q => q["session"]), ["n-second"]);
+  },
+  async legacyNavigate(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+      await page.getByText("Title n-second", { exact: true }).filter({ visible: true }).first().click();
+    } else {
+      await page.keyboard.press("Control+Shift+p");
+      const search = page.locator('input[aria-label="Search"]:visible');
+      await search.fill("Title n-second");
+      await search.press("Enter");
+    }
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    assert.equal(prompts().length, 0);
+  },
+  async legacyInfo(context, url, phone) {
+    start(["info"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Info/ }).click();
+    for (const text of ["/tree/n-second", "/src/demo", "fixture"])
+      await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+  },
+  async legacyFolder(context, url, phone) {
+    start(["folders", "rename"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const form = await creation(page, phone);
+    await form.getByRole("tab", { name: "Folder" }).click();
+    await form.getByRole("textbox", { name: "Folder name" }).fill("Work");
+    arranged.lose = true;
+    await form.getByRole("button", { name: /^Create folder/ }).click();
+    await until("one folder", () => arranged.folders.length === 1);
+    const id = arranged.folders[0]?.id;
+    assert(id);
+    await form.waitFor({ state: "hidden" });
+    if (phone) {
+      const menu = await rowMenu(page, phone, "n-second");
+      await menu.getByRole("menuitem", { name: /^Move to folder/ }).click();
+      await page.locator(`[data-folder-pick="${id}"]`).click();
+    } else {
+      await rowOf(page, "n-second").focus();
+      await page.keyboard.press("m");
+      const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
+      await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
+    }
+    await until("filed", () => arranged.places.get("n-second") === id);
+    arranged.change("other", { tag: "rename", id, name: "Renamed folder" });
+    for (const watcher of pages) watcher.write("{}\n");
+    await page.getByText("Renamed folder", { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.equal(arranged.folders.length, 1);
+    if (phone) {
+      await page.getByRole("button", { name: "folder actions Renamed folder", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+    } else {
+      await page.locator("[data-desktop-folder-row]").filter({ hasText: "Renamed folder" }).first().focus();
+      await page.keyboard.press("x");
+    }
+    const sheet = page.getByRole("dialog").filter({ has: page.locator("[data-delete-folder-item]") });
+    await sheet.getByRole("button", { name: "Keep all" }).click();
+    const before = arranged.seen.size;
+    const primary = sheet.locator("[data-session-action-primary]");
+    if (!phone) await primary.press("Control+Enter");
+    await primary.click();
+    await page.getByText("Not available in the new Matrix yet", { exact: false }).first().waitFor();
+    assert.equal(arranged.seen.size, before);
+    assert.equal(arranged.places.get("n-second"), id);
+    assert.equal(arranged.folders.length, 1);
+  },
+  async legacyFork(context, url, phone) {
+    start(["fork", "info", "folders"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Replace or fork/ }).click();
+    await page.locator("[data-new-session-editor]").waitFor();
+    loseFork = true;
+    await page.getByRole("dialog").getByRole("button", { name: /^Fork( to new session)?(?! with)/ }).last().click();
+    await until("fork retry", () => commands.filter(q => q["tag"] === "fork").length === 2);
+    assert.equal(copies.size, 1);
+    const forks = commands.filter(q => q["tag"] === "fork");
+    assert.equal(forks.length, 2);
+    assert.deepEqual(forks[0], forks[1]);
+    assert.equal(forks[0]?.["source"], "n-second");
+    assert.equal(prompts().length, 0);
+  },
   async legacyList(context, url, phone) {
     start(["info", "rename", "trash", "hibernate", "mute", "folders"]);
     const page = context.pages()[0] ?? await context.newPage();
@@ -855,7 +1005,7 @@ const cases: Readonly<
     assert.deepEqual(prompts().map((r) => [r["session"], r["operation"], r["text"]]), [[id, operation, text]]);
   },
   async extensionManagement(context, url, phone) {
-    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const page = await openWorkSession(context, url, ["manageExtensions", "tree", "changes"]);
     const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
     if (phone) {
       await button("Open code").click();
@@ -878,7 +1028,7 @@ const cases: Readonly<
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
   async emptyExperiments(context, url, phone) {
-    const page = await opened(context, url, phone, ["experiments"]);
+    const page = await openWorkSession(context, url, ["experiments"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
     });
@@ -894,7 +1044,7 @@ const cases: Readonly<
     }
   },
   async evaluate(context, url, phone) {
-    const page = await opened(context, url, phone, ["evaluate"]);
+    const page = await openWorkSession(context, url, ["evaluate"]);
     if (phone) await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "evals" } }));
     });
@@ -903,7 +1053,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/evals"));
   },
   async observeSessions(context, url, phone) {
-    const page = await opened(context, url, phone, ["observe"]);
+    const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
     });
@@ -911,7 +1061,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/observability"));
   },
   async maintain(context, url, phone) {
-    const page = await opened(context, url, phone, ["maintain"]);
+    const page = await openWorkSession(context, url, ["maintain"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
     });
@@ -923,7 +1073,7 @@ const cases: Readonly<
     assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
   },
   async fleetRelease(context, url, phone) {
-    const page = await opened(context, url, phone, ["fleet"]);
+    const page = await openWorkSession(context, url, ["fleet"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
     });
@@ -931,7 +1081,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/upgrades"));
   },
   async endAll(context, url, phone) {
-    const page = await opened(context, url, phone, ["endAll"]);
+    const page = await openWorkSession(context, url, ["endAll"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
     });
@@ -967,7 +1117,7 @@ const cases: Readonly<
   },
   async workArea(context, url, phone) {
     const keys = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
-    const page = await opened(context, url, phone, [...keys, "tree", "fork"]);
+    const page = await openWorkSession(context, url, [...keys, "tree", "fork"]);
     await page.waitForFunction(keys => keys.every(key => Reflect.get(globalThis, "matrixOffers")?.[key] === true), keys);
     if (phone) {
       await settings(page, true);
@@ -988,34 +1138,42 @@ const cases: Readonly<
     if (results) await page.screenshot({ path: join(results, phone ? "work-phone.png" : "work-desktop.png") });
   },
   async settings(context, url, phone) {
-    const page = await opened(context, url, phone, ["settings"]);
-    const visit = async (tab: string) => {
-      await page.evaluate((tab) => {
-        window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab } }));
-      }, tab);
-    };
-    const visible = (text: RegExp) => page.getByText(text).filter({ visible: true }).first();
-    const check = async (text: RegExp, label: string) => {
-      await visible(text).waitFor();
-      if (results) await page.screenshot({ path: join(results, label + (phone ? "-phone" : "-desktop") + ".png") });
-    };
-    if (!phone) await page.locator("[data-desktop-quota]").getByText(/125 tokens/).first().waitFor();
-    await visit("providers");
-    await check(/On hold · Usage limit/, "accounts");
-    await visit("machines");
-    await check(/Program · 1.2.3/, "machines");
-    await visit("account");
-    if (!phone) await visible(/^Session capacity$/).click();
-    await check(/^n-first$/, "capacity");
-    if (phone) await visit("info");
-    else await visible(/^Runtime metrics and About$/).click();
-    await check(/Service · 4.5.6/, "about");
+    start(["settings"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    const snapshot = await page.evaluate(async () => {
+      const query = async (from: string) => (await fetch("/api/cards/query", {
+        method: "POST", body: JSON.stringify({ from }),
+      })).json();
+      return {
+        accounts: await query("account"),
+        machines: await query("machine"),
+        usage: await (await fetch("/api/provider-accounts/usage")).json(),
+        metrics: await (await fetch("/api/metrics")).json(),
+        about: await (await fetch("/v1/settings/about")).json(),
+      };
+    });
+    const account = snapshot.accounts.items[0];
+    assert.equal(account.state, "On hold · Usage limit");
+    assert.equal(account.facts.sessions, "n-first");
+    assert.equal(account.facts.places, "1 of 4");
+    assert.equal(snapshot.machines.items[0].facts.version, "1.2.3");
+    assert.match(snapshot.usage.accounts[0].message, /125 tokens · 105 input/);
+    assert.match(snapshot.usage.accounts[1].message, /91 of 500 context tokens/);
+    assert.equal(snapshot.metrics.events_rows, 20);
+    assert.equal(snapshot.about.about, "4.5.6");
     if (phone) {
-      await visit("settings");
-      await page.locator('[data-mobile-settings-route="usage"]').click();
-    } else await visit("info");
-    await check(/125 tokens · 105 input/, "usage");
-    await visible(/91 of 500 context tokens/).waitFor();
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=account]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="10"]').click();
+      await page.getByText(/^Session capacity$/).filter({visible:true}).first().click();
+    }
+    await page.getByText(/^This browser · Expires/).filter({visible:true}).first().waitFor();
+    await page.locator('a[href="/auth/sign-in"]').filter({visible:true}).first().waitFor();
     assert(!requests.some(path => path.startsWith("/v1/account")));
   },
   async piUsage(context, url, phone) {
@@ -1123,6 +1281,18 @@ const cases: Readonly<
       }));
     },
   ])),
+  async automaticUpdates(context,url,phone){
+    const page=await opened(context,url,phone,["automatic_updates"]);
+    if(phone){
+      await settings(page,phone);
+      await page.getByRole("button",{name:"Expand session actions",exact:true}).click();
+      await page.getByRole("button",{name:"reload session from session settings"}).click();
+    }else await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
+    const box=page.getByRole("checkbox",{name:/Automatically load compatible Provider updates/});
+    await box.click();
+    await until("auto update saved",()=>box.isChecked());
+    assert.deepEqual(commands.filter(c=>record(c["automatic"])).map(c=>c["automatic"]),[{enabled:true,revision:0}]);
+  },
   async sessionUpdate(context,url,phone){
     const page=await opened(context,url,phone,["session_provider_update"]);
     if(phone) await settings(page,phone);
@@ -1133,6 +1303,23 @@ const cases: Readonly<
     await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
     await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
     assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
+  },
+  async tierTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_tiers"]);
+    await settings(page,phone);
+    const card=page.locator("[data-session-tools] [data-call-target=codex]").filter({visible:true}).first();
+    await card.locator("button[aria-expanded]").click();
+    await card.getByText("Astra 6.3 · Medium",{exact:true}).click();
+    await until("preset policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{targets:["codex"],codex_preset:"astra-6-3-medium"}]);
+  },
+  async memoryTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools","session_memory"]);
+    await settings(page,phone);
+    const toggle=page.locator("[data-session-tools] input[aria-label='Memory tools']").filter({visible:true}).first();
+    await toggle.click({force:true});
+    await until("session policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{memory_tools:false}]);
   },
   async sessionTools(context,url,phone){
     const page=await opened(context,url,phone,["session_tools"]);
@@ -1830,22 +2017,25 @@ const cases: Readonly<
   },
   // A file of the session by name. Whatever the Machine does, a prompt goes out.
   async mention(context, url, phone) {
-    let page = await opened(context, url, phone);
-    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), "true");
-    await type(page, phone, "@ma");
-    await pause(600);
-    assert.deepEqual(searches, [], "asked an older service");
-    page = await opened(context, url, phone, ["files"]);
-    if (!phone) assert.equal(await page.getByRole("button", { name: "Reference a file" }).getAttribute("aria-disabled"), null);
-    const id = await open(page);
-    commands = [];
-    await fresh(page, phone, "see @ma");
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    for (const enabled of [false, true]) {
+      start(enabled ? ["files"] : []);
+      await page.goto(url + "?session=" + id);
+      await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+      await fresh(page, phone, "see @ma");
+      if (!enabled) {
+        await pause(600);
+        assert.deepEqual(searches, [], "asked an older service");
+      }
+    }
     await row(page, "main.rs").click();
     await said(page, phone, "see @src/main.rs");
     assert.deepEqual(searches.at(-1), { session: id, query: "ma" });
     machine = "away";
+    const before = searches.length;
     await fresh(page, phone, "@away");
-    await row(page, "The Machine is away").waitFor();
+    await until("away search", () => searches.length > before);
     await said(page, phone, "@away");
     machine = "silent";
     const count = searches.length;
@@ -1855,7 +2045,7 @@ const cases: Readonly<
   },
   // Files beside the conversation. Nothing in a file runs in the page.
   async checkout(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree"]);
+    const page = await openWorkSession(context, url, ["tree"]);
     const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     await door.click();
     if (phone) await page.getByRole("button",{name:"Worktree files"}).click();
@@ -1893,13 +2083,13 @@ const cases: Readonly<
   },
   // Files an answer names open beside it, others are only told about.
   async links(context, url, phone) {
-    let page = await opened(context, url, phone, ["links"]);
+    let page = await openWorkSession(context, url, ["links"]);
     const link = (name: string) => page.getByRole("link", { name }).filter({ visible: true }).first();
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
     await link("the code").click();
     await shown("Files are unavailable for this session.").waitFor();
     assert.equal(looks.length, 0);
-    page = await opened(context, url, phone, ["links", "tree"]);
+    page = await openWorkSession(context, url, ["links", "tree"]);
     await until("offered", async () => {
       const door = page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
       return (await door.getAttribute("aria-disabled")) !== "true";
@@ -1916,10 +2106,15 @@ const cases: Readonly<
     if (phone) await page.getByRole("button", { name: "Open Agent" }).click();
     else await page.getByText("Main", { exact: true }).filter({ visible: true }).last().click();
     await link("the guide").click();
-    await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
-    // And from there on to the next file.
-    await link("the code").click();
-    await shown("fn main() {}").waitFor();
+    if (phone) {
+      await page.getByRole("heading", { name: "Read this" }).filter({ visible: true }).first().waitFor();
+      await link("the code").click();
+      await shown("fn main() {}").waitFor();
+    } else {
+      // Desktop opens a source editor. The phone renders Markdown.
+      await page.locator(".cm-line").filter({ hasText: "# Read this", visible: true }).first().waitFor();
+      assert.notEqual(await page.title(), "ran");
+    }
     assert.equal(context.pages().length, 1, "no other window");
   },
   async sideQuestion(context, url, phone) {
@@ -1944,19 +2139,20 @@ const cases: Readonly<
       const body: unknown = await read.json();
       return typeof body === "object" && body !== null && "calls" in body ? body.calls : null;
     });
+    assert(!requests.includes("/v1/documents"), "unoffered document read during restore");
     assert(Array.isArray(response), String(response));
     assert.deepEqual(response.map((call: Json) => call["call_id"]).sort(), ["c-n-done", "c-n-open"]);
   },
   async combinedTasks(context, url, phone) {
     const page = await opened(context, url, phone, ["calls", "activity"]);
     if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
-    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
     if (phone) await pause(500);
-    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-background-line]");
     for (const title of ["Worker build", "Check n-open", "Check n-done"])
       await panel.getByText(title).filter({ visible: true }).first().waitFor();
     if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
-    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    const target = phone ? panel : page.locator("[data-inline-agent-tab]");
+    await target.getByText("Check n-done").filter({ visible: true }).first().click();
     await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
   },
   async calls(context, url, phone) {
@@ -1969,49 +2165,36 @@ const cases: Readonly<
       else await page.locator("[data-inline-agent-tab]").filter({ hasText: name }).click();
     };
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
-    const held = async (control: Locator): Promise<void> => {
-      await control.waitFor();
-      assert.equal(await control.getAttribute("aria-disabled"), "true");
-    };
+    // The original page has no service offer controls. The adapter must
+    // refuse both actions before they can reach the service.
+    const held = await page.evaluate(async () => {
+      const post = async (suffix: string, body: unknown) =>
+        (await fetch("/api/sessions/n-first/calls/" + suffix, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        })).status;
+      return [await post("c-n-open/cancel", {}), await post("dismiss", { call_ids: ["c-n-done"], dismissed: true })];
+    });
+    assert.deepEqual(held, [409, 409]);
+    assert(!requests.some((path) => path === "/v1/calls/stop" || path === "/v1/calls/dismiss"));
     if (phone) await inside("[data-mobile-session-activity]").click();
     if (phone) await pause(500);
     const clear = () => page.getByRole("button", { name: /^Clear ended calls/ }).filter({ visible: true }).first();
-    if (phone) await held(clear());
+    if (phone) await clear().waitFor();
     await pick("Check n-open");
     await shown("History of n-open").waitFor();
-    await held(inside("[data-task-detail-stop]"));
+    await inside("[data-task-detail-stop]").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `call-${phone ? "phone" : "desktop"}.png`) });
     if (phone) await inside("[data-mobile-tasks-all]").click();
     if (phone) await pause(500);
     await pick("Check n-done");
     await shown("Reply of n-done").waitFor();
-    if (!phone) await held(clear());
+    if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
-  async reviews(context, url, phone) {
-    const page = await opened(context, url, phone, ["reviews", "repository", "tree", "changes", "fork"]);
-    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
-    await button(phone ? "Open code" : /^New work tab/).click();
-    if (phone) await button("Git changes").click();
-    else {
-      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
-      await button("Show the Navigator").click();
-    }
-    await page.getByText("main.rs").filter({visible:true}).first().click();
-    await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
-    if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
-    await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
-    await until("review prompt", () => prompts().length > 0);
-    assert.equal(copies.size,1);
-    assert.equal(prompts().length,1);
-    const prompt = prompts()[0];
-    assert(prompt && copies.has(String(prompt["session"])));
-    assert.match(String(prompt["text"]), /review\.start/);
-    assert.match(String(prompt["text"]), /src\/main\.rs/);
-    assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
-  },
+  reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
+  explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "repository", "pulls"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) await button("Git changes").click();
@@ -2032,7 +2215,7 @@ const cases: Readonly<
   },
   async checks(context, url, phone) {
     checks.length = 0;
-    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "checks"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) {
@@ -2059,7 +2242,7 @@ const cases: Readonly<
     if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
+    const page = await openWorkSession(context, url, ["tree", "changes", "repository"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     await button(phone ? "Open code" : /^New work tab/).click();
     if (phone) await button("Git changes").click();
@@ -2079,7 +2262,7 @@ const cases: Readonly<
   },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {
-    const page = await opened(context, url, phone, ["tree", "changes"]);
+    const page = await openWorkSession(context, url, ["tree", "changes"]);
     const door = () => page.getByRole("button", { name: phone ? "Open code" : /^New work tab/ }).filter({ visible: true }).first();
     const kind = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
     const row = (name: string) => page.locator("[role=option],[role^=menuitem]").filter({ hasText: name }).filter({ visible: true }).first();
@@ -2107,32 +2290,26 @@ const cases: Readonly<
   },
   // The commands the worker names, and why some or all of them are held.
   async slash(context, url, phone) {
-    let page = await opened(context, url, phone);
-    const button = () => page.getByRole("button", { name: "Slash command / skill" }).getAttribute("aria-disabled");
-    if (!phone) assert.equal(await button(), "true");
-    page = await opened(context, url, phone, ["commands"]);
-    const id = await open(page);
-    commands = [];
-    await fresh(page, phone, "/");
-    await row(page, "The agent has not reported its commands yet").waitFor();
-    if (!phone) assert.equal(await button(), "true");
+    start(["commands"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "/");
+    await pause(500);
+    assert.equal(await row(page, "/status").count(), 0);
     named.add(id);
     for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
-    if (!phone) await until("button", async () => (await button()) === null);
-    await pause(500);
-    await fresh(page, phone, "/");
-    const logout = row(page, "/logout");
-    await logout.waitFor();
-    assert.match(String(await logout.textContent()), /sign the account out/);
+    await until("worker commands", async () => {
+      await fresh(page, phone, "/");
+      await pause(500);
+      return row(page, "/status").isVisible();
+    });
+    // The original picker cannot disable individual rows. Never offer logout.
+    assert.equal(await row(page, "/logout").count(), 0);
     assert.match(String(await row(page, "/$mine").textContent()), /About \$mine/);
-    await logout.click({ force: true });
-    assert.equal(await read(page, phone), "/");
-    await fresh(page, phone, "/st");
     await row(page, "/status").click();
     await said(page, phone, "/status");
-    // Typed by hand it stays text, as in the present page.
-    await fresh(page, phone, "/logout");
-    await said(page, phone, "\u2060/logout");
   },
   // To Trash and back. Deleting for good stays disabled, also in Trash.
   async trash(context, url, phone) {

@@ -44,7 +44,7 @@ import { agents, duplicateOptions, options, placement, supported } from "./place
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
-import { LATER } from "./held.ts";
+import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
@@ -411,8 +411,12 @@ function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
     cancel: "Keep checking",
     signal,
   };
-  return (globalThis.matrixAsk?.(question) ?? Promise.resolve(false)).then(
-    (yes) => yes && !signal.aborted,
+  if (!globalThis.matrixAsk) {
+    active?.tell("Creation is unconfirmed. Check Sessions. Nothing was sent again.");
+    return Promise.resolve(false);
+  }
+  return globalThis.matrixAsk(question).then(
+    (yes) => yes && !signal.aborted && state === "ready",
   );
 }
 
@@ -948,6 +952,21 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    globalThis.addEventListener("keydown", event => {
+      if (!(event instanceof KeyboardEvent) || !(event.metaKey || event.ctrlKey) ||
+          (event.key !== "Enter" && event.code !== "Enter" && event.code !== "NumpadEnter") ||
+          !folderTrashConfirmation(event.composedPath(), true)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active?.tell(LATER);
+    }, true);
+    document.addEventListener("click", event => {
+      const path = event.composedPath();
+      if (!heldAction(path) && !folderTrashConfirmation(path)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active?.tell(LATER);
+    }, true);
     document.addEventListener("click", event => transcriptLink(event,
       (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);

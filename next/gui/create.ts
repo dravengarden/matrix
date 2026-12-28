@@ -1,3 +1,5 @@
+import { selectProfile } from "./profiles.ts";
+import { agents } from "./placements.ts";
 // A saved operation has exactly one destination. A lost answer permits
 // receipt reads only, even if the provider policy changes before restart.
 import {
@@ -76,6 +78,15 @@ export class Creation {
     }
   }
 
+  async #resolve(raw: Json, signal:AbortSignal):Promise<Json|undefined> {
+    if(typeof raw["agent_id"]!=="string"||!raw["agent_id"].startsWith("agt_"))return wanted(raw);
+    const r=await this.#ports.call("/v1/projects",{signal,cache:"no-store",redirect:"error"});
+    if(!r.ok)return undefined;
+    const picked=selectProfile(agents(await r.json()),raw);
+    if(!picked)return undefined;
+    return {...wanted(picked),profile:{id:raw["agent_id"],revision:raw["agent_revision"]}};
+  }
+
   async #handle(req: Request): Promise<Response> {
     const operation = req.headers.get("idempotency-key");
     if (operation === null || decodeId(operation) instanceof Refusal)
@@ -105,7 +116,7 @@ export class Creation {
         if (read) return refuse("No session was created. Check the project and submit again.");
         const raw = strictJson(text, 8_388_608, 64);
         const provider = entry["provider"];
-        const body = record(raw) ? wanted(raw) : undefined;
+        const body = record(raw) ? await this.#resolve(raw, req.signal) : undefined;
         if (body === undefined || typeof provider !== "string") return pending();
         return this.#place(req, body, provider, key, operation, hash);
       }
@@ -126,7 +137,8 @@ export class Creation {
         : pending();
     const raw = strictJson(text, 8_388_608, 64);
     if (!record(raw)) return refuse("Invalid session request.");
-    const body = wanted(raw);
+    const body = await this.#resolve(raw,req.signal);
+    if (!body) return refuse("Agent unavailable or changed. Check the selection.");
     const provider = await providerOf(body, req, this.#ports).catch(() => undefined);
     if (provider === undefined) return refuse("Cannot verify this agent. Check the selection.");
     const side = this.#ports.side(provider);
@@ -212,6 +224,7 @@ export class Creation {
       provider,
       project: placement.project,
       ...(sources.length ? { sources } : {}),
+      ...(body["profile"]===undefined?{}:{agent:body["profile"]}),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(mode === undefined ? {} : { mode }),

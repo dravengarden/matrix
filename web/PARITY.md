@@ -12,9 +12,8 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `auth/authTypes.ts` | Accept the service sign-in route and avoid inventing account metadata. |
 | `auth/nativeOidcFlow.ts` | Keep the service sign-in in its current browser. |
 | `auth/probeLater.ts` | Resume delayed authentication probes and identify the active sign-in boundary. |
-| `auth/sessionProtection.test.ts` | Check expiration with the issuer as the source of identity. |
+| `auth/sessionProtection.test.ts` | Check issuer deadlines, callback handling and address cleanup. |
 | `auth/sessionProtection.ts` | Only show confirmed sign-in deadlines for Cardea. |
-| `auth/signInAnswer.test.ts` | Test callback handling and address cleanup. |
 | `auth/signInAnswer.ts` | Consume sign-in errors once and remove them from the address. |
 | `authNavigation.test.ts` | Test service worker sign-in handoff. |
 | `authNavigation.ts` | Coordinate sign-in navigation with the controlling worker. |
@@ -22,6 +21,7 @@ Compared with main at 68e580ad7a. Paths are relative to web/src.
 | `bundleRecovery.ts` | Recover a failed application bundle. |
 | `clientUpdateLifecycle.test.ts` | Check delayed startup and the worker update listener. |
 | `crashRecovery.ts` | Recover the last usable shell on a failed load. |
+| `localStorageInventory.txt` | Register the startup and crash recovery messages and the tab restored by the adapter. |
 | `main.tsx` | Register the worker after a deferred start and detect stalled surface imports. |
 | `moduleRecovery.test.ts` | Check shell recovery after deferred imports. |
 | `readingParts.test.ts` | Check Markdown readiness before replacing readable content. |

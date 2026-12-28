@@ -271,6 +271,12 @@ impl View {
                     .clone_from(&self.binding.launch.provider_behavior);
                 // Only the start names it. The ledger of the session keeps it.
                 l.native_fork = None;
+                // The resident writes the extension descriptor separately.
+                // The worker omits it from its launch snapshot. Retain the
+                // ledger grant and reject any contradictory declaration.
+                if l.extensions.is_none() {
+                    l.extensions.clone_from(&self.binding.launch.extensions);
+                }
                 l == self.binding.launch
             })
     }

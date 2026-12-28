@@ -82,6 +82,12 @@ pub struct Config {
     #[serde(default)]
     pub(super) delivery_steer: bool,
     #[serde(default)]
+    pub(super) automatic_updates: bool,
+    #[serde(default)]
+    pub(super) session_memory: bool,
+    #[serde(default)]
+    pub(super) memory_home: Option<String>,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
@@ -145,7 +151,13 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_about: bool,
     #[serde(default)]
+    pub(super) settings_layout: bool,
+    #[serde(default)]
     pub(super) settings_agents: bool,
+    #[serde(default)]
+    pub(super) agent_profiles: bool,
+    #[serde(default)]
+    pub(super) review_routing: bool,
     #[serde(default)]
     pub(super) settings_integration: bool,
     pub(super) settings_translation: Option<super::translation::Settings>,
@@ -161,6 +173,8 @@ pub struct Config {
     pub(super) session_login: bool,
     #[serde(default)]
     pub(super) session_tools: bool,
+    #[serde(default)]
+    pub(super) session_tiers: bool,
     #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
@@ -384,6 +398,19 @@ impl Config {
             "invalid Machine floor placement"
         );
         anthropic_machine(&cfg.floors)?;
+        ensure!(
+            !cfg.session_tiers || (cfg.tools_enabled() && cfg.session_options),
+            "session tiers require tools and worker options"
+        );
+        ensure!(
+            !cfg.session_memory
+                || (cfg.tools_enabled()
+                    && cfg
+                        .memory_home
+                        .as_ref()
+                        .is_some_and(|h| cfg.machines.contains_key(h))),
+            "memory needs tools and a configured home Machine"
+        );
         for (id, token) in &cfg.machines {
             ensure!(
                 crate::id("machine", id).is_ok() && digest(token) && used.insert(token),

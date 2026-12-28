@@ -58,6 +58,7 @@ interface Known {
   projection: Projection;
   pending: Promise<void>;
   notices: Map<string, T_Entry>;
+  memoryNotice?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
   /** The last report of the worker, and when a compaction made it history. */
@@ -168,6 +169,7 @@ export class Matrix {
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
+  #automatic=false;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -343,7 +345,7 @@ export class Matrix {
       ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
       provider: summary.provider,
-      ...updateMeta(this.#updates ? summary.update : undefined),
+      ...updateMeta(this.#updates ? summary.update : undefined,this.#automatic && summary.automatic?.enabled===true),
       ...(summary.login_scope === undefined ? {} : {
         provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
       }),
@@ -491,6 +493,7 @@ export class Matrix {
     this.#branches = record(offered) && offered["conversation_branches"] === true;
     this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
+    this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
@@ -591,9 +594,11 @@ export class Matrix {
 
   async #prior(session: string, from: number, missing: Set<string>) {
     const projection = new Projection();
+    let previous: Page | undefined;
     let before = from;
     while (missing.size !== 0) {
       const page = await this.#service.transcript(session, { before });
+      previous ??= page;
       for (const frame of page.events.toReversed()) {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
@@ -604,11 +609,30 @@ export class Matrix {
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
     }
-    return projection;
+    return { projection, previous };
+  }
+
+  // The reader sizes its controls before trimming long histories. Reuse
+  // complete text turns from the boundary read, with no extra request.
+  // Stop at any clear, permission, tool or other stateful frame.
+  #textTail(session: string, previous: Page): Page | undefined {
+    let start = previous.events.length;
+    for (let i = start - 1; i >= 0; --i) {
+      const frame = previous.events[i];
+      if (!frame) break;
+      const result = shown(session, frame);
+      if (result.tag !== "envelope" || result.notice !== undefined) break;
+      const row = result.envelope;
+      if (row.kind === "turn_end") start = i + 1;
+      else if (row.kind !== "lifecycle" && updateOf(row) !== "user_message_chunk" &&
+        updateOf(row) !== "agent_message_chunk") break;
+    }
+    if (start === previous.events.length) return;
+    return { ...previous, events: previous.events.slice(start) };
   }
 
   // A metadata-only page must not make earlier rows unreachable.
-  async #window(session: string, before?: number) {
+  async #window(session: string, before?: number, bootstrap = false) {
     const pages: Page[] = [];
     for (;;) {
       const read = await this.#service.transcript(session, before === undefined ? {} : { before });
@@ -627,7 +651,15 @@ export class Matrix {
       });
       if (reached) return { pages, from, reached, projection: new Projection() };
       if (rows.length > 0) {
-        const projection = await this.#prior(session, from, priorEdges(rows));
+        const missing = priorEdges(rows);
+        const phaseOnly = missing.size === 1 && missing.has("phase");
+        const { projection, previous } = await this.#prior(session, from, missing);
+        if (bootstrap && phaseOnly && before === undefined && page.events.length === 128 && previous) {
+          const tail = this.#textTail(session, previous);
+          const first = tail?.events[0];
+          if (tail && first && tail.events.length + rows.length > 200)
+            return { pages: [tail, ...pages], from: first.position, reached, projection: new Projection() };
+        }
         const check = projection.copy();
         if (rows.some((row) => check.keep(row))) return { pages, from, reached, projection };
       }
@@ -667,7 +699,9 @@ export class Matrix {
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "available_commands_update") {
       const position = this.#known(session).record?.summary.commands;
-      const update = completionUpdate(result.envelope.update, position === event.position);
+      // Live frames arrive before changed() refreshes the summary. An older
+      // advertised position (including zero) still permits the newer report.
+      const update = completionUpdate(result.envelope.update, position !== undefined && event.position >= position);
       return { ...result, envelope: { ...result.envelope, update } };
     }
     if (result.tag === "envelope") this.replies.observe(result.envelope);
@@ -689,11 +723,22 @@ export class Matrix {
       if (summary) this.#send?.({ type: "session_updated", session: this.#meta(summary) });
     });
   }
+  // Use the page's general notice. A resource wait would incorrectly mark
+  // the session as blocked, and a turn error would sound a failure alert.
+  #memoryNotice(known: Known, summary: T_Summary): Json[] {
+    if (!summary.memory_notice) {
+      delete known.memoryNotice;
+      return [];
+    }
+    if (known.memoryNotice === summary.memory_notice) return [];
+    known.memoryNotice = summary.memory_notice;
+    return [{ type: "error", message: summary.memory_notice }];
+  }
 
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
-      const { pages, reached, projection } = await this.#window(session);
+      const { pages, reached, projection } = await this.#window(session, undefined, true);
       await this.#noticeHistory(session, pages);
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
@@ -720,6 +765,7 @@ export class Matrix {
             : [{ type: "config_options", session_id: session, options }]),
           await this.#queue(history, []),
           { type: "session_updated", session: row },
+          ...this.#memoryNotice(known, history.summary),
         ],
       };
     });
@@ -745,6 +791,7 @@ export class Matrix {
     return {
       ...meta,
       agent_id: agentId(history.summary.provider, account),
+      ...(history.summary.agent ? {agent_id:history.summary.agent.id,agent_revision:history.summary.agent.revision}:{}),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
       drafts_count: history.items.filter(kept).length + (await this.#drafts(history.summary)).length,
@@ -761,7 +808,7 @@ export class Matrix {
   async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
     const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
-      : await fork(this.#service, source, body, linked);
+      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
@@ -924,6 +971,9 @@ export class Matrix {
       this.#send?.({ type: "session_updated", session: row });
       this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
+      if (this.#opened.has(session)) {
+        for (const message of this.#memoryNotice(known, summary)) this.#send?.(message);
+      }
     });
   }
 
@@ -1034,7 +1084,9 @@ export class Matrix {
         return;
       }
       case "set_paused": {
-        const paused = message["paused"] === true;
+        const paused = message["paused"];
+        if (!this.#actions.queueControl || typeof paused !== "boolean")
+          return this.#error(session, "Queue control is unavailable.");
         const { reason } = await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
@@ -1075,7 +1127,7 @@ export class Matrix {
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
   async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
-    return delivery(this.#service, this.#actions.row(session), path, operation, req);
+    return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
@@ -1093,9 +1145,15 @@ export class Matrix {
     }
     if (!this.#reload) return new Response(LATER, { status: 409 });
     const plan=this.#updates ? this.#actions.row(session)?.update : undefined;
-    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) return updateProvider(this.#service,session,req,plan);
-    if (method==="GET" && plan) return Response.json({current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
-    if (method === "GET") return Response.json({ current_version: "", upgrade_available: false });
+    const policy=this.#automatic ? this.#actions.row(session)?.automatic : undefined;
+    const automatic_updates=policy?.enabled;
+    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) {
+      const answer=await updateProvider(this.#service,session,req,plan,policy);
+      if(answer.ok) await this.changed(session).catch(()=>undefined);
+      return answer;
+    }
+    if (method==="GET" && plan) return Response.json({automatic_updates,current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
+    if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
     return reload(this.#service, session, confirm, prompt, () => this.#history(session))
@@ -1177,6 +1235,9 @@ export class Matrix {
     const { record, drafts } = this.#known(session);
     await this.#serial(session, async () => {
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      if (!posted && this.#actions.row(session)?.holds?.length &&
+          (message["type"] === "activate_draft" || message["type"] === "request_send_queued"))
+        return reject("Account on hold. Check the account before retrying.");
       const edit = posted ? { kind: "check" as const, operation } :
         await pageEdit(message, record, drafts.items, this.#actions);
       if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
@@ -1247,6 +1308,10 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    if (!sent() && this.#actions.row(session)?.holds?.length)
+      return reject("Account on hold. Check the account before retrying.");
+    if (!sent() && front && !this.#actions.sendFirst)
+      return reject("Sending first is unavailable. Nothing sent.");
     // Mark an attachment synchronously, before hashing yields to another
     // outbox replay. A replay missing any block must not post just the text.
     const pending = (): string | undefined =>

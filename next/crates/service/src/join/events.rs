@@ -17,10 +17,12 @@ impl Joined {
         db.write_with(|tx|{
             transcript::install(tx)?;
             usage::install(tx)?;
+            tx.execute_batch("CREATE TABLE IF NOT EXISTS service_about_layout(owner TEXT PRIMARY KEY,revision INTEGER NOT NULL,request TEXT NOT NULL,body TEXT NOT NULL) STRICT;")?;
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;
             agent_defaults::install(tx)?;
+            profiles::install(tx)?;
             skills::install(tx)?;
             steer::install(tx)?;
             obsolete::install(tx)?;

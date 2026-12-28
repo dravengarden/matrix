@@ -1,5 +1,6 @@
 //! A person's call defaults can only narrow the installed gateway policy.
 //! Admission and the budget increment share the call receipt transaction.
+use super::calls::ToolLimit;
 use crate::preferences::{AgentPolicy, CallDefaults};
 use anyhow::{Result, ensure};
 use rusqlite::{OptionalExtension, Transaction};
@@ -19,7 +20,8 @@ fn supported(provider: &str) -> bool {
 }
 
 fn valid(s: &CallDefaults) -> bool {
-    (1..=3).contains(&s.concurrent)
+    super::route_review::valid(s)
+        && (1..=3).contains(&s.concurrent)
         && matches!(s.per_turn, 4 | 8 | 16 | 32 | 64 | 128)
         && s.targets.len() <= 2
         && s.targets.iter().all(|v| supported(v))
@@ -37,6 +39,8 @@ pub(crate) fn read(tx: &Transaction<'_>, owner: &str, provider: &str) -> Result<
         .optional()?;
     let Some(bytes) = bytes else {
         return Ok(AgentPolicy {
+            memory_tools: None,
+            memory_recall: None,
             provider: provider.into(),
             revision: 0,
             settings: None,
@@ -58,9 +62,16 @@ pub(crate) fn change(
     mut row: AgentPolicy,
     open: u32,
     offered: &[&str],
+    recent: bool,
 ) -> Result<Option<AgentPolicy>> {
     ensure!(supported(&row.provider), "invalid provider");
     let before = read(tx, owner, &row.provider)?;
+    if !recent
+        && ((row.memory_tools == Some(true) && before.memory_tools != Some(true))
+            || (row.memory_recall == Some(true) && before.memory_recall != Some(true)))
+    {
+        return Ok(None);
+    }
     if row
         .settings
         .as_ref()
@@ -73,6 +84,8 @@ pub(crate) fn change(
     // Unconfirmed edits may only turn calls off or reduce a limit. Match
     // the existing defaults document under the same CAS as the write.
     let default = CallDefaults {
+        codex_preset: None,
+        antigravity_preset: None,
         enabled: true,
         targets: offered.iter().map(|s| (*s).to_owned()).collect(),
         preferred: "auto".into(),
@@ -81,12 +94,15 @@ pub(crate) fn change(
     };
     let prior = before.settings.as_ref().unwrap_or(&default);
     let next = row.settings.as_ref().unwrap_or(&default);
-    if (next.enabled && !prior.enabled)
-        || next.preferred != prior.preferred
-        || next.targets != prior.targets
-        || next.concurrent > prior.concurrent
-        || next.per_turn > prior.per_turn
-        || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2)
+    if !recent
+        && ((next.enabled && !prior.enabled)
+            || next.codex_preset != prior.codex_preset
+            || next.antigravity_preset != prior.antigravity_preset
+            || next.preferred != prior.preferred
+            || next.targets != prior.targets
+            || next.concurrent > prior.concurrent
+            || next.per_turn > prior.per_turn
+            || (row.settings.is_none() && before.settings.is_some() && offered.len() != 2))
     {
         return Ok(None);
     }
@@ -104,6 +120,8 @@ pub(crate) fn effective(
     let s = read(tx, owner, provider)?
         .settings
         .unwrap_or_else(|| CallDefaults {
+            codex_preset: None,
+            antigravity_preset: None,
             enabled: true,
             targets: vec!["codex".into(), "antigravity".into()],
             preferred: "auto".into(),
@@ -137,7 +155,7 @@ pub(super) fn admit(
             && calls["targets"]
                 .as_array()
                 .is_some_and(|a| a.iter().any(|t| t["agent"] == target)),
-        "target disabled"
+        ToolLimit("target disabled")
     );
     let active: u64 = tx.query_row(
         "SELECT count(*) FROM agent_calls WHERE caller=? AND state='open'",
@@ -146,7 +164,7 @@ pub(super) fn admit(
     )?;
     ensure!(
         Some(active) < calls["max_concurrent"].as_u64(),
-        "call limit"
+        ToolLimit("call limit")
     );
     // Only a delivered human prompt opens another budget. A queued prompt,
     // agent notice or restart must not replenish it.
@@ -160,7 +178,7 @@ pub(super) fn admit(
       WHERE attempt<>excluded.attempt OR used<?",
             (caller, attempt, calls["max_per_turn"].as_u64().unwrap_or(0))
         )? == 1,
-        "turn limit"
+        ToolLimit("turn limit")
     );
     Ok(())
 }
@@ -209,14 +227,16 @@ mod tests {
         };
         let mut row = read(&tx, "owner", "codex")?;
         row.settings = Some(CallDefaults {
+            codex_preset: None,
+            antigravity_preset: None,
             enabled: true,
             targets: vec!["antigravity".into()],
             preferred: "auto".into(),
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"])?.is_some());
-        assert!(change(&tx, "owner", row, 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", row.clone(), 2, &["antigravity"], false)?.is_some());
+        assert!(change(&tx, "owner", row, 2, &["antigravity"], false)?.is_none());
         assert_eq!(blocked()?, ["provider codex"]);
         for name in ["owner", "other"] {
             tx.execute(
@@ -230,34 +250,43 @@ mod tests {
         assert_eq!(blocked()?, ["owner"]);
         assert_eq!(read(&tx, "other", "codex")?.revision, 0);
         let ask = |target| admit(&tx, "owner", "codex", "s", target, 2);
-        assert!(ask("codex").is_err());
+        assert!(ask("codex").unwrap_err().is::<ToolLimit>());
         assert!(ask("claude-code").is_err());
         tx.execute("INSERT INTO agent_calls VALUES('s','open')", [])?;
-        assert!(ask("antigravity").is_err());
+        assert!(ask("antigravity").unwrap_err().is::<ToolLimit>());
         tx.execute("UPDATE agent_calls SET state='finished'", [])?;
         tx.execute("INSERT INTO service_session_tools VALUES(?,?)",("s",json!({"session":"s","provider":"codex","base":1,"revision":1,"rules":{"enabled":false}}).to_string()))?;
-        assert!(ask("antigravity").is_err());
+        assert!(ask("antigravity").unwrap_err().is::<ToolLimit>());
         tx.execute("DELETE FROM service_session_tools", [])?;
         for _ in 0..4 {
             ask("antigravity")?
         }
-        assert!(ask("antigravity").is_err());
+        assert!(ask("antigravity").unwrap_err().is::<ToolLimit>());
         tx.execute(
             "INSERT INTO service_ops VALUES('s','next',?,'command:x')",
             [serde_json::to_vec(&super::super::Principal::Person(
                 "owner".into(),
             ))?],
         )?;
-        assert!(ask("antigravity").is_err());
+        assert!(ask("antigravity").unwrap_err().is::<ToolLimit>());
         tx.execute("INSERT INTO service_begin VALUES('s','next')", [])?;
         ask("antigravity")?;
         let mut reset = read(&tx, "owner", "codex")?;
         reset.settings.as_mut().unwrap().per_turn = 8;
-        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
         reset.settings = None;
-        assert!(change(&tx, "owner", reset, 2, &["antigravity"])?.is_none());
+        assert!(change(&tx, "owner", reset.clone(), 2, &["antigravity"], false)?.is_none());
         assert_eq!(blocked()?, ["owner"]);
-        assert!(ask("codex").is_err());
+        assert!(ask("codex").unwrap_err().is::<ToolLimit>());
+        assert!(change(&tx, "owner", reset, 2, &["antigravity"], true)?.is_some());
+        assert!(blocked()?.is_empty());
+        let mut policy = read(&tx, "owner", "codex")?;
+        policy.memory_tools = Some(true);
+        assert!(change(&tx, "owner", policy.clone(), 2, &["antigravity"], false)?.is_none());
+        let mut policy = change(&tx, "owner", policy, 2, &["antigravity"], true)?.unwrap();
+        assert_eq!(blocked()?, ["owner"]);
+        policy.memory_tools = Some(false);
+        assert!(change(&tx, "owner", policy, 2, &["antigravity"], false)?.is_some());
         Ok(())
     }
 }

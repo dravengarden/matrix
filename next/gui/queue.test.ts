@@ -139,7 +139,7 @@ test("pause, clear and send now are one command each", async () => {
     body["tag"] === "pause"
       ? Response.json({ tag: "stored", session, operation: body["operation"] })
       : accept(body);
-  const { line, sent, messages, ready, history } = open(three, { prompts: ["a", "b"] }, stored);
+  const { line, sent, messages, ready, history } = open(three, { prompts: ["a", "b"] }, stored, { queue_control: true });
   await ready;
   for (const edit of [
     { kind: "send_now", prompt: "b" },
@@ -165,7 +165,7 @@ test("pause, clear and send now are one command each", async () => {
 });
 
 test("a prompt which goes first says so, one which cuts a turn stays refused", async () => {
-  const { line, sent, messages, ready } = open(three, { prompts: ["a"] }, accept);
+  const { line, sent, messages, ready } = open(three, { prompts: ["a"] }, accept, { send_first: true });
   await ready;
   const submit = { type: "submit", session_id: session, text: "words", content: [] };
   await line.receive({ ...submit, cmid: "x", front: true });
@@ -331,7 +331,7 @@ test("a scheduled draft has its own offer and confirms the original operation", 
 });
 
 test("wrap-up requires a front prompt and the exact delivery target", async () => {
-  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept);
+  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept, { send_first: true });
   await ready;
   const submit = { type: "submit", session_id: session, text: "words", content: [], wrap_up: true };
   const wrap = {worker_epoch:"w",turn_id:"a"};
@@ -429,4 +429,26 @@ test("edit_draft stores the visible revision only after every attachment has a r
   }
   expect(sent[0]).toMatchObject({ draft: { id: "d", revision: 3 }, operation: "edit", text: "new",
     content: [{ name: "one.txt", type: "file" }] });
+});
+
+test("missing offers and malformed pause frames never promote or release waiting prompts", async () => {
+  for (const offers of [{}, { queue_control: true }]) {
+    const { line, sent, ready } = open(three, { prompts: ["a"] }, accept, offers);
+    await ready;
+    await line.receive({ type: "submit", session_id: session, cmid: "c-first", text: "one", front: true });
+    await line.receive({ type: "set_paused", session_id: session });
+    if (!offers.queue_control) await line.receive({ type: "set_paused", session_id: session, paused: false });
+    expect(sent).toEqual([]);
+  }
+});
+
+test("a held account cannot send or promote from the original page", async () => {
+  const { line, sent, ready, history, messages } = open(three, { prompts: ["a"] }, accept, { queue_control: true });
+  await ready;
+  history.summary = { ...summary, holds: ["suspended"] } as typeof summary;
+  await line.changed(session);
+  await line.receive({ type: "submit", session_id: session, cmid: "c-held", text: "one" });
+  await line.receive({ type: "request_send_queued", session_id: session, cmid: "c-now", id: "a" });
+  expect(sent).toEqual([]);
+  expect(messages.filter(m => m["outcome"] === "rejected")).toHaveLength(2);
 });

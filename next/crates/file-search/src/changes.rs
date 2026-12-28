@@ -662,6 +662,50 @@ mod tests {
     }
 
     #[test]
+    fn history_keeps_commits_with_non_utf8_messages() {
+        use crate::history::{commit, log};
+        let p = place("--object-format=sha1");
+        // A normal Git commit may recode the message. Write the exact bytes
+        // without an encoding header, as found in older repositories.
+        let output = |args: &[&str]| {
+            let out = Command::new("git")
+                .current_dir(&p.root)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(out.status.success());
+            String::from_utf8(out.stdout).unwrap().trim().to_owned()
+        };
+        let parent = output(&["rev-parse", "HEAD"]);
+        let tree = output(&["rev-parse", "HEAD^{tree}"]);
+        let who = "Test <test@example.invalid> 1700000000 +0000";
+        let mut raw =
+            format!("tree {tree}\nparent {parent}\nauthor {who}\ncommitter {who}\n\n").into_bytes();
+        raw.extend_from_slice(b"before \xff after\n\nbody \xfe\n");
+        fs::write(p.root.join("raw"), raw).unwrap();
+        let id = output(&["hash-object", "-t", "commit", "-w", "raw"]);
+        git(&p.root, &["update-ref", "HEAD", &id]);
+        git(&p.root, &["commit", "--allow-empty", "-m", "latest"]);
+
+        let page = log(&p.root, &p.roots, None).unwrap();
+        let rows = page["commits"].as_array().unwrap();
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0]["subject"], "latest");
+        assert_eq!(rows[1]["oid"], id);
+        assert_eq!(rows[1]["subject"], "before \u{fffd} after");
+        assert_eq!(rows[2]["oid"], parent);
+        let detail = commit(&p.root, &p.roots, &id).unwrap();
+        assert_eq!(
+            detail["message"].as_str().unwrap().trim_end(),
+            "before \u{fffd} after\n\nbody \u{fffd}"
+        );
+        assert_eq!(
+            log(&p.root, &p.roots, Some(&id)).unwrap()["commits"][0]["oid"],
+            parent
+        );
+    }
+
+    #[test]
     fn history_stays_in_this_checkout() {
         use crate::history::{commit, log, patch};
         for format in ["--object-format=sha1", "--object-format=sha256"] {

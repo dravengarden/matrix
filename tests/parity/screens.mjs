@@ -67,6 +67,14 @@ async function capture(browser, phone, theme, i, screen) {
     if (name !== "update-arrival")
       await page.locator("[data-transcript-viewport-restore]").waitFor({ state: "hidden" });
     await page.evaluate(() => document.fonts.ready);
+    if (name.startsWith("composer-")) {
+      // A scrollable transcript casts a shadow on the phone composer. Record
+      // its geometry so a shadow change can be traced to the scroll range.
+      const scroller = page.locator('[data-transcript-session="n-recorded"]:visible').first();
+      console.log(name, prefix, i, await scroller.evaluate((el) => ({
+        height: el.clientHeight, content: el.scrollHeight, scroll: el.scrollTop,
+      })));
+    }
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
     const path = base.replace("-" + screen + "-", "-" + name + "-");
     const options = {
@@ -141,6 +149,7 @@ async function capture(browser, phone, theme, i, screen) {
     if (screen === "running" && !phone) {
       await shot("queue-closed");
       await btn(/^Queue · messages waiting/).click();
+      await page.getByText("Check the report", { exact: true }).filter({visible: true}).first().waitFor();
     }
     if (screen === "offline") {
       await context.setOffline(true);
@@ -162,6 +171,7 @@ async function capture(browser, phone, theme, i, screen) {
         await page.close();
         page = await context.newPage();
         page.setDefaultTimeout(12000);
+        page.setDefaultNavigationTimeout(45000);
         await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
         await page.goto(origin + "?session=n-recorded", { waitUntil: "domcontentloaded" });
         await ready();
@@ -193,7 +203,12 @@ async function capture(browser, phone, theme, i, screen) {
         }
         await page.getByRole("menu").first().waitFor();
       }
-      if (screen === "create") await btn(phone ? "Create" : /^New session/i).click();
+      if (screen === "create") {
+        await btn(phone ? "Create" : /^New session/i).click();
+        await btn(/^Start/).waitFor();
+        // The phone sheet slides in after the drawer has closed.
+        if (phone) await wait(900);
+      }
       if (screen.startsWith("settings")) {
         await (phone
           ? page.getByRole("button", { name: "Settings", exact: true }).last()
@@ -235,6 +250,7 @@ async function capture(browser, phone, theme, i, screen) {
       }
     }
     if (screen === "composer") {
+      await page.getByText("Check tests", { exact: true }).filter({visible: true}).first().waitFor();
       await shot("composer-closed");
       await page
         .locator(phone ? "textarea:visible" : ".cm-content:visible")
@@ -279,7 +295,9 @@ async function capture(browser, phone, theme, i, screen) {
     await page.mouse.move(0, 0);
     await shot();
     if (screen === "running" && phone) {
-      await page.getByText("2 Queued Messages", { exact: true }).first().tap();
+      await btn(/^Expand queued messages$/i).tap();
+      await btn(/^Collapse queued messages$/i).waitFor();
+      await page.getByText("Check the report", { exact: true }).filter({visible: true}).first().waitFor();
       await shot("queue-open");
     }
     console.log(

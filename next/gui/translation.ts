@@ -64,7 +64,11 @@ export async function translationRequest(
     req.method === "POST" &&
     (path === "/api/doc-translation/cached" || path === "/api/doc-translation/blocks")
   ) {
-    const q = decodeDocuments(await req.json());
+    const body: unknown = await req.json();
+    if (!record(body) || Object.hasOwn(body, "retry")) return unavailable();
+    const retry = req.headers.get("x-matrix-translation-retry");
+    if (retry !== null && path.endsWith("/cached")) return unavailable();
+    const q = decodeDocuments(retry === null ? body : { ...body, retry });
     if (q instanceof Refusal) return unavailable();
     const response = await send(
       path.endsWith("/cached") ? "/v1/translation/cached" : "/v1/translation/blocks",

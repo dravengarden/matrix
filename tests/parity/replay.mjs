@@ -206,7 +206,7 @@ add("notices", "Workspace notice", [
   end,
 ]);
 const all = [...sessions.values()];
-const expires = Date.now() + 3600000;
+const expires = Date.UTC(2026, 11, 3, 7, 3);
 const who = { account: "Signed in", user_id: "demo", role: "operator", auth_enabled: true,
   primary_auth_method: "matrix", primary_reauth_due_at_ms: expires, session_reauth_kind: null };
 const cards = {
@@ -235,7 +235,8 @@ const studio = {
   connected: true,
   schedulable: true,
   workspaces: [{ id: "demo", display_name: "demo", canonical_path: "demo" }],
-  components: [],
+  components: [{ id: { kind: "machine_host" }, state: "active", version: "fixture",
+    generation: "", active_leases: 1 }],
   plugins: [],
   capacity: { max_sessions: 4, draining: false },
   active_sessions: 1,
@@ -364,8 +365,26 @@ const answers = {
     product_capabilities: ["cards_query_v1", "agent_placement_v1"],
     registration: { enabled: false, mode: "disabled", accepts_registration: false },
     me: who,
+    providers: [{ id: "matrix", display_name: "Matrix", button_label: "Sign in", start_url: "/auth/sign-in" }],
+    password_enabled: false,
+    login_method_order: ["matrix"],
+    logout: { provider_logout: "never", backchannel_logout: false },
+    session: {
+      activity_sliding_enabled: false, idle_timeout_ms: 86400000,
+      passkey_max_age_ms: 86400000, passkey_warning_ms: 0,
+      primary_max_age_ms: 86400000, primary_warning_ms: 0,
+    },
   },
   "/api/auth/me": who,
+  "/api/auth/sessions": {
+    sessions: [{
+      id: "fixture-browser", current: true, client_kind: "browser", principal_class: "human",
+      created_at_ms: Date.UTC(2026, 11, 3, 6), last_seen_at_ms: Date.UTC(2026, 11, 3, 6, 3),
+      expires_at_ms: expires, primary_auth_method: "matrix",
+    }],
+    active_clients: [], authorized_clients: 1, limit: 4, active_limit: 4, enforcement: "observe",
+  },
+  "/v1/settings/security": { sessions: [{ current: true, expires_ms: expires }] },
   "/api/sync/dataset": {
     schema: "dravengarden.cowboy.product-sync-dataset/v1",
     dataset_id: "dataset-" + "0".repeat(64),

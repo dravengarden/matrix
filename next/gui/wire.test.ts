@@ -906,3 +906,44 @@ test("a partial window asks the page to reconcile only with child observation of
     } : undefined);
   }
 });
+
+test("a long conversation lets the reader trim its existing boundary read and pages back without a gap", async () => {
+  const question = { ...update, update: { ...update.update, sessionUpdate: "user_message_chunk" } };
+  const turn = [{ event: "turn_started" }, question, update, { event: "turn_ended", stop_reason: "EndTurn" }];
+  let reads = 0;
+  const line = client((body) => {
+    if (body["tag"] === "history") return history;
+    ++reads;
+    const end = Number(body["before"] ?? 481) - 1;
+    const length = Math.min(128, end);
+    return page(Array.from({ length }, (_, i) => frame(end - length + 1 + i, turn[i % 4] ?? update)), 480);
+  });
+  const messages = (await line.bootstrap(session))?.["messages"];
+  if (!Array.isArray(messages)) throw new Error("missing snapshot");
+  const events = object(messages[0])["events"];
+  if (!Array.isArray(events)) throw new Error("missing events");
+  expect(reads).toBe(2);
+  expect(events).toHaveLength(252);
+  expect(events[0]).toMatchObject({ seq: 229 });
+  const previous = (await line.older(session, 229))["events"];
+  if (!Array.isArray(previous)) throw new Error("missing older events");
+  expect(previous.at(-1)).toMatchObject({ seq: 228 });
+});
+
+test("the bootstrap boundary read never extends the snapshot across a clear", async () => {
+  const turn = [{ event: "turn_started" }, update, update, { event: "turn_ended", stop_reason: "EndTurn" }];
+  const line = client((body) => {
+    if (body["tag"] === "history") return history;
+    const end = Number(body["before"] ?? 257) - 1;
+    return page(Array.from({ length: 128 }, (_, i) => {
+      const seq = end - 127 + i;
+      return frame(seq, seq === 115 ? { event: "update", update: { sessionUpdate: "context_cleared" } }
+        : turn[i % 4] ?? update);
+    }), 256);
+  });
+  const messages = (await line.bootstrap(session))?.["messages"];
+  if (!Array.isArray(messages)) throw new Error("missing snapshot");
+  const events = object(messages[0])["events"];
+  if (!Array.isArray(events)) throw new Error("missing events");
+  expect(events[0]).toMatchObject({ seq: 129 });
+});

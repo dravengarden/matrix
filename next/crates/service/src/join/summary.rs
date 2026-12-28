@@ -88,6 +88,8 @@ impl Joined {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
             row.update = self.update_plan(tx, &row.session, reg)?;
+            row.automatic = self.auto_policy(tx, &row.session, reg)?;
+            row.memory_notice = self.memory_notice(tx, &row.session, reg)?;
             if self.offers.session_login {
                 row.login_scope = Some(reg.account().unwrap_or(&self.original).to_owned());
             }
