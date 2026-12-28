@@ -3808,6 +3808,228 @@ impl TryFrom<String> for SetOptionTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SideAsk {
+    pub session: Id,
+    pub operation: Id,
+    pub worker: Detail,
+    pub question: Body,
+}
+impl<'de> serde::Deserialize<'de> for SideAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            operation: Id,
+            worker: Detail,
+            question: Body,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SideAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SideAsk.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.worker.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "SideAsk.worker: expected length <= 512, got {:?}",
+                wire.worker.chars().count()
+            )));
+        }
+        if wire.question.chars().count() > 8192 {
+            return Err(serde::de::Error::custom(format!(
+                "SideAsk.question: expected length <= 8192, got {:?}",
+                wire.question.chars().count()
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+            worker: wire.worker,
+            question: wire.question,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SideRead {
+    pub session: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<Id>,
+}
+impl<'de> serde::Deserialize<'de> for SideRead {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            #[serde(default, deserialize_with = "present")]
+            operation: Option<Id>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "SideRead.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        for value in wire.operation.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SideRead.operation: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            session: wire.session,
+            operation: wire.operation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SideReply {
+    pub state: SideState,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub worker: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub question: Option<Body>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub answer: Option<PromptText>,
+}
+impl<'de> serde::Deserialize<'de> for SideReply {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            state: SideState,
+            #[serde(default, deserialize_with = "present")]
+            worker: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            operation: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            question: Option<Body>,
+            #[serde(default, deserialize_with = "present")]
+            answer: Option<PromptText>,
+        }
+        let wire: Wire = object(d)?;
+
+        for value in wire.worker.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "SideReply.worker: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.operation.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SideReply.operation: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.question.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "SideReply.question: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.answer.as_slice() {
+            if value.chars().count() > 262144 {
+                return Err(serde::de::Error::custom(format!(
+                    "SideReply.answer: expected length <= 262144, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            state: wire.state,
+            worker: wire.worker,
+            operation: wire.operation,
+            question: wire.question,
+            answer: wire.answer,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum SideState {
+    #[serde(rename = "ready")]
+    Ready,
+    #[serde(rename = "pending")]
+    Pending,
+    #[serde(rename = "answered")]
+    Answered,
+    #[serde(rename = "refused")]
+    Refused,
+    #[serde(rename = "unclear")]
+    Unclear,
+}
+impl TryFrom<String> for SideState {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "ready" => Ok(Self::Ready),
+            "pending" => Ok(Self::Pending),
+            "answered" => Ok(Self::Answered),
+            "refused" => Ok(Self::Refused),
+            "unclear" => Ok(Self::Unclear),
+            _ => Err(format!("expected SideState, got {:?}", value)),
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Start {

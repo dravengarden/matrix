@@ -21,6 +21,8 @@ pub struct Config {
     pub(super) reviews: bool,
     #[serde(default)]
     pub(super) activity: bool,
+    #[serde(default)]
+    pub(super) side_questions: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,

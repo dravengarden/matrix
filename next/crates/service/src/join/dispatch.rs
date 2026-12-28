@@ -5,13 +5,13 @@ use machine_link::Action;
 /// A checked candidate. Only the link can claim it, after checking line,
 /// worker and account. A concurrent claim can invalidate the preview number.
 pub struct Reservation {
-    request: machine_link::Request,
-    by: account_authority::By,
+    pub(super) request: machine_link::Request,
+    pub(super) by: account_authority::By,
     pub(super) actor: String,
     pub(super) item: String,
     pub(super) target: Option<String>,
-    scope: String,
-    db: Journal,
+    pub(super) scope: String,
+    pub(super) db: Journal,
 }
 
 impl Reservation {
@@ -28,6 +28,7 @@ impl Reservation {
     ) -> Result<Outcome> {
         let attempt = self.request.attempt;
         let result = match self.request.action {
+            Action::Aside { worker, question } => link.aside(&attempt, worker, question).await,
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write_prompt(&attempt, text).await,
             Action::Steer { worker, turn, text } => {

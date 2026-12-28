@@ -451,6 +451,7 @@ impl Joined {
                 if let Some(session) = actor
                     .strip_prefix("end:")
                     .or_else(|| actor.strip_prefix("steer:"))
+                    .or_else(|| actor.strip_prefix("aside:"))
                     && self.owns(session)?
                     && self.drain_control(&actor, now).is_err()
                 {

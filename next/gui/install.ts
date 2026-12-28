@@ -1,3 +1,4 @@
+import { side } from "./side.ts";
 import { activity } from "./activity.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
@@ -329,6 +330,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call) });
 Object.assign(globalThis, { matrixActivity: activity(call) });
+Object.assign(globalThis, { matrixSide: side(call) });
 
 /** How long the service may take for one answer while a line is opened. The
  *  joined page has two sides to wait for and keeps its one short limit. */

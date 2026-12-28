@@ -85,6 +85,15 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn side_result(
+        &self,
+        _session: &str,
+        _worker: &str,
+        _id: &str,
+        _event: &machine_wire::SideEvent,
+    ) -> Result<(), Error> {
+        Ok(())
+    }
     fn calls_allowed(&self, _session: &Session) -> bool {
         false
     }
@@ -269,6 +278,9 @@ impl<L: Ledger> Link<L> {
     }
     pub fn hibernate(&self, attempt: &Attempt) -> Outcome {
         self.perform(attempt, Action::Hibernate)
+    }
+    pub async fn aside(&self, a: &Attempt, worker: String, question: String) -> Outcome {
+        self.deliver(a, Action::Aside { worker, question }).await
     }
     pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
         self.deliver(

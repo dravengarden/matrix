@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash" | "reviews" | "activity";
+type PageOffer = "rename" | "trash" | "reviews" | "activity" | "side_questions";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -46,7 +46,7 @@ export const SERVICE_RULES = {
   "composer.sendAndPause": session,
   "composer.saveDraft": session,
   "composer.drafts": session,
-  "composer.sideQuestion": session,
+  "composer.sideQuestion": { scope:"session", offer:"side_questions" },
   "composer.activity": { scope:"session", offer:"activity" },
   // Queue rows
   "queue.edit": { scope: "session", offer: "queue" },
@@ -139,7 +139,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "activity" || rule.offer === "reviews" || rule.offer === "rename" || rule.offer === "trash") {
+  if (rule.offer === "side_questions" || rule.offer === "activity" || rule.offer === "reviews" || rule.offer === "rename" || rule.offer === "trash") {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

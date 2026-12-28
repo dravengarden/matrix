@@ -342,8 +342,11 @@ impl<L: Ledger> Inner<L> {
         {
             return Ok(());
         }
-        let report = matches!(r.request.action, Action::Prompt(_) | Action::Steer { .. })
-            .then(|| Self::report(&view, a, Reported::NotWritten));
+        let report = matches!(
+            r.request.action,
+            Action::Prompt(_) | Action::Steer { .. } | Action::Aside { .. }
+        )
+        .then(|| Self::report(&view, a, Reported::NotWritten));
         self.ledger.settle(
             a,
             &super::delivery::not_written(&a.attempt_id),

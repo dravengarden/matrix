@@ -696,6 +696,40 @@ impl<L: Ledger> Inner<L> {
     fn handle(&mut self, frame: Frame, text: &str) -> Result<(), Error> {
         match frame {
             Frame::Snapshot { worker } => self.snapshot(*worker, false),
+            Frame::BtwEvent {
+                session_id,
+                worker_epoch,
+                request_id,
+                conversation_id,
+                event,
+            } => {
+                if request_id == conversation_id
+                    && request_id.starts_with("aside:")
+                    && self
+                        .workers
+                        .get(&session_id)
+                        .is_some_and(|w| w.worker_epoch == worker_epoch)
+                    && matches!(
+                        event,
+                        machine_wire::SideEvent::Completed { .. }
+                            | machine_wire::SideEvent::Cancelled
+                            | machine_wire::SideEvent::Error { .. }
+                    )
+                {
+                    self.ledger
+                        .side_result(&session_id, &worker_epoch, &request_id, &event)?;
+                    self.retry_reports()?;
+                    self.send(wire::runtime(Frame::CoreCommand {
+                        command: machine_wire::CoreCommand::BtwDiscard {
+                            session_id,
+                            worker_epoch,
+                            command_id: format!("discard:{request_id}"),
+                            conversation_id,
+                        },
+                    }))?;
+                }
+                Ok(())
+            }
             Frame::CrashedWorkerDrained {
                 session_id,
                 worker_epoch,

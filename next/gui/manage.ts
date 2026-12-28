@@ -23,6 +23,7 @@ const NAMES = ["rename", "trash"] as const satisfies readonly (Change["kind"] & 
 export function offered(offers: unknown): Json {
   return Object.fromEntries(
     [...NAMES.map((name) => [name, record(offers) && offers[name] === true]),
+    ...(record(offers) && offers["side_questions"] === true ? [["side_questions",true]] : []),
     ...(record(offers) && offers["activity"] === true ? [["activity",true]] : []),
     ...(record(offers) && offers["reviews"] === true ? [["reviews",true]] : [])],
   );

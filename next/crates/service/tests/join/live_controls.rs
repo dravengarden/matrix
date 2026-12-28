@@ -69,3 +69,48 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
     assert_eq!(post(&host, path, stale).await?.0, 409);
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn side_question_only_on_advertised_worker() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, start) = start(root.path(), "side_questions").await?;
+    let q = json!({"session":"n-a","operation":"side1","worker":"w","question":"why?"});
+    let query = json!({"session":"n-a"});
+    assert_eq!(post(&host, "/v1/side", q.clone()).await?.0, 409);
+    event(
+        &mut ws,
+        2,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    let mut w = snapshot(&start);
+    w["agent_session_id"] = json!("thread");
+    w["last_runtime_seq"] = json!(2);
+    w["generation"] = start["session"]["generation"].clone();
+    w["btw"] = json!({"supported":true,"streaming":true,"multi_turn":true,"cancel":true,"promote_native":false});
+    send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+    timeout(Duration::from_secs(3), async {
+        while !post(&host, "/v1/side/read", query.clone())
+            .await
+            .unwrap()
+            .1
+            .contains("\"worker\"")
+        {
+            tokio::time::sleep(Duration::from_millis(20)).await
+        }
+    })
+    .await?;
+    let reply = post(&host, "/v1/side", q.clone()).await?;
+    assert_eq!(reply.0, 202, "{reply:?}");
+    let status = post(&host, "/v1/side/read", query.clone()).await?;
+    assert!(status.1.contains("pending"), "{status:?}");
+    let cmd = workers::next(&mut ws, "btw_ask").await?;
+    assert_eq!(cmd["question"], "why?");
+    assert_ne!(post(&host, "/v1/side", q).await?.0, 202);
+    send(&mut ws,json!({"type":"btw_event","worker_epoch":"w","session_id":"n-a","request_id":cmd["request_id"],"conversation_id":cmd["conversation_id"],"event":{"kind":"completed","answer":"because","synthetic":false}})).await?;
+    workers::next(&mut ws, "btw_discard").await?;
+    let status = post(&host, "/v1/side/read", query).await?;
+    assert!(status.1.contains("because"), "{status:?}");
+    host.stop().await
+}

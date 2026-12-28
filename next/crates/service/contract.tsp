@@ -106,6 +106,10 @@ model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose
 model ReviewStart { session: Id; operation: Id; request: CallStart; }
 model ReviewRead { session: Id; before?: Count; result?: CallResult; }
 model WorkRead { session: Id; }
+model SideAsk { session: Id; operation: Id; worker: Detail; question: Body; }
+model SideRead { session: Id; operation?: Id; }
+enum SideState { ready, pending, answered, refused, unclear }
+model SideReply { state: SideState; worker?: Detail; operation?: Id; question?: Body; answer?: PromptText; }
 model WorkStop { session: Id; operation: Id; worker: Detail; position: Count; slot: Count; }
 enum WorkKind { tool, terminal, subagent }
 model WorkRow { kind: WorkKind; position: Count; slot: Count; title: Detail; changed: Count; fresh: CallFlag; stop: CallFlag; }

@@ -297,7 +297,7 @@ impl<L: Ledger> Inner<L> {
     pub(crate) fn control(&mut self, req: &Request) -> Result<Outcome, Error> {
         if matches!(
             req.action,
-            Action::Prompt(_) | Action::Start | Action::Steer { .. }
+            Action::Prompt(_) | Action::Start | Action::Steer { .. } | Action::Aside { .. }
         ) {
             return Err(Error::Protocol);
         }
@@ -347,6 +347,7 @@ impl<L: Ledger> Inner<L> {
             Action::Start => Some(Kind::Start),
             Action::Prompt(_) => Some(Kind::Turn),
             Action::Steer { .. } => Some(Kind::More),
+            Action::Aside { .. } => Some(Kind::Aside),
             _ => None,
         };
         if self.phase != Phase::Online {
@@ -366,7 +367,7 @@ impl<L: Ledger> Inner<L> {
                 return Ok(Err(not_written("waiting-worker-limit")));
             }
         }
-        if matches!(kind, Some(Kind::Turn | Kind::More)) && stream.ready.is_none() {
+        if matches!(kind, Some(Kind::Turn | Kind::More | Kind::Aside)) && stream.ready.is_none() {
             return Ok(Err(not_written("waiting-worker")));
         }
         // Initial preferences exist only on the outbound Ensure. The broker

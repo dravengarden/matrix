@@ -8,6 +8,10 @@ use std::collections::BTreeSet;
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub enum Action {
+    Aside {
+        worker: String,
+        question: String,
+    },
     Start,
     Prompt(Prompt),
     Steer {
