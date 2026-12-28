@@ -94,6 +94,18 @@ export function SessionContextSettings({
     if (open) void reload();
   }, [reload, session.status]);
   const stagedAgent = Boolean(data?.next_agent) && data?.revision !== data?.applied_revision;
+  const links = data && (
+    <ServiceGate fn="session.context" session={session.id} block>
+      <LinkedSessions
+        session={session}
+        context={data}
+        draft={draft}
+        onDraft={setDraft}
+        onSettled={reload}
+        inline={inlineLinks}
+      />
+    </ServiceGate>
+  );
   return (
     <Box data-session-context sx={{ minWidth: 0, pb: inlineLinks ? 0 : open ? 2 : 0 }}>
       {provenance && <SessionProvenance sessionId={session.id} />}
@@ -123,17 +135,7 @@ export function SessionContextSettings({
         {data && !handedOff && (
           <>
             <ContextDelivery session={session} context={data} onResolved={onSaved} compact={inlineLinks} />
-            {!inlineLinks && (
-              <ServiceGate fn="session.context" session={session.id} block>
-                <LinkedSessions
-                  session={session}
-                  context={data}
-                  draft={draft}
-                  onDraft={setDraft}
-                  onSettled={reload}
-                />
-              </ServiceGate>
-            )}
+            {!inlineLinks && links}
           </>
         )}
         <Box ref={actions} data-session-new-from-section>
@@ -186,18 +188,7 @@ export function SessionContextSettings({
               onRestart={() => setFormGeneration((value) => value + 1)}
             />
           )}
-          {data && inlineLinks && !handedOff && (
-            <ServiceGate fn="session.context" session={session.id} block>
-              <LinkedSessions
-                session={session}
-                context={data}
-                draft={draft}
-                onDraft={setDraft}
-                onSettled={reload}
-                inline
-              />
-            </ServiceGate>
-          )}
+          {inlineLinks && !handedOff && links}
         </Box>
       </Stack>
     </Box>
