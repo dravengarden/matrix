@@ -231,6 +231,7 @@ const studio = {
 };
 const dataset = { dataset_id: "dataset-" + "0".repeat(64), user_id: "demo" };
 const answers = {
+  "/api/admission/profiles": { profiles: [] },
   "/api/metrics": {
     db_bytes: 0, events_rows: all.reduce((n, s) => n + s.transcript.length, 0),
     sessions_live: all.length, sessions_deleted: 0, daemon_rss_bytes: 0,
