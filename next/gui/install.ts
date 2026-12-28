@@ -15,7 +15,6 @@ import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
-import { side } from "./side.ts";
 import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
@@ -516,7 +515,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */

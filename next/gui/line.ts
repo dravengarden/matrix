@@ -324,6 +324,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      btw: this.#service.questions.capabilities(summary.session),
       ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
@@ -468,6 +469,7 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
+    this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
     this.#actions.reset(offered);
     this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
     this.#branches = record(offered) && offered["conversation_branches"] === true;
@@ -519,6 +521,7 @@ export class Matrix {
   }
 
   close(): void {
+    this.#service.questions.reset(false);
     for (const timer of this.#taskTimers.values()) clearTimeout(timer);
     this.#taskTimers.clear();
     this.#generation++;
@@ -644,6 +647,13 @@ export class Matrix {
     return result;
   }
 
+  #probeSide(session: string): void {
+    void this.#service.questions.probe(session, () => {
+      const summary = this.#sessions.get(session)?.record?.summary;
+      if (summary) this.#send?.({ type: "session_updated", session: this.#meta(summary) });
+    });
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
@@ -652,6 +662,7 @@ export class Matrix {
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
+      this.#probeSide(session);
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
@@ -830,6 +841,7 @@ export class Matrix {
     return this.#serial(session, async () => {
       const known = this.#known(session);
       if (this.#opened.has(session)) {
+        this.#probeSide(session);
         let until: number | undefined;
         for (;;) {
           const page = await this.#service.transcript(session, { after: known.position });
@@ -871,6 +883,10 @@ export class Matrix {
 
   async #receive(session: string, message: Json): Promise<void> {
     switch (message["type"]) {
+      case "btw_discard":
+        return this.#service.questions.discard(session, message["conversation_id"]);
+      case "btw_ask":
+        return this.#service.questions.ask(session, message, (event) => this.#send?.(event));
       case "cancel_subagent":
         return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
