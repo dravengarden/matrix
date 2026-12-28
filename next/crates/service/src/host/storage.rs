@@ -364,6 +364,9 @@ fn choices(
     if cfg.settings_upgrades {
         list["settings_upgrades"] = json!(true);
     }
+    if cfg.settings_maintenance {
+        list["settings_maintenance"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }

@@ -261,7 +261,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
-  const report = await operationalRead(req, network).catch(() => no("Settings could not be read."));
+  const report = await operationalRead(req, network, () => active?.connected()?.located()).catch(() => no("Settings could not be read."));
   if (report) return report;
   return form(req, path);
 }

@@ -346,6 +346,9 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("maintain") && path === "/v1/settings/maintenance") {
+    return json({ machines: [{ machine: "fixture", connected: true, since_ms: 1, maximum: 4, used: 1 }] });
+  }
   if (offers.has("fleet") && path === "/v1/settings/upgrades") {
     return json({ about: "3.2.1 " + "a".repeat(64), machines: [
       { machine: "fixture", connected: true, since_ms: 1, version: "2.1", maximum: 4, used: 1 },
@@ -375,6 +378,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -588,6 +592,18 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async maintain(context, url, phone) {
+    const page = await opened(context, url, phone, ["maintain"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    if (!phone) {
+      await page.getByText(/^Session maintenance$/).filter({ visible: true }).first().click();
+      await page.locator("[data-machine-resources=fixture]").waitFor();
+      assert.equal(await page.locator("[data-session-maintenance] input:enabled").count(), 0);
+    }
+    assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
+  },
   async fleetRelease(context, url, phone) {
     const page = await opened(context, url, phone, ["fleet"]);
     await page.evaluate(() => {

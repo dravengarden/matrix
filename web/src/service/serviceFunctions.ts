@@ -17,6 +17,7 @@ type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "
 type SettingsOffer =
   | "settings_sign_out_all"
   | "settings_upgrades"
+  | "settings_maintenance"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -133,7 +134,7 @@ export const SERVICE_RULES = {
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
   "account.signOutAll": { scope: "page", offer: "settings_sign_out_all" },
-  "settings.maintenance": page,
+  "settings.maintenance": { scope: "page", offer: "settings_maintenance" },
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
   "settings.translation": page,
 } satisfies Record<string, Rule>;

@@ -5,6 +5,7 @@ import { decodeSettingsSnapshot, Refusal, type T_LoginView, type T_SettingsSnaps
 const SETTINGS_KEYS = [
   "settings_sign_out_all",
   "settings_upgrades",
+  "settings_maintenance",
   "settings_about",
   "settings_capacity",
   "settings_machines",

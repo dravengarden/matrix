@@ -16,3 +16,16 @@ test("release evidence comes from the running programs only", async () => {
   await expect(operationalRead(request, async () => Response.json({}))).rejects.toThrow();
   await expect(operationalRead(request, async () => new Response(null, { status: 403 }))).rejects.toThrow();
 });
+
+test("maintenance keeps policies read-only, shows real occupancy and fails closed offline", async () => {
+  const request = new Request("https://example.test/api/session-maintenance");
+  const read = async () => Response.json({ machines: [
+    { machine: "demo", connected: true, maximum: 3, used: 2, since_ms: 1 },
+  ] });
+  await expect(operationalRead(request, read)).rejects.toThrow();
+  const response = await operationalRead(request, read, async () => []);
+  expect(await response?.json()).toMatchObject([{
+    can_configure: false, machine: { active_sessions: 2, capacity: { max_sessions: 3 } },
+  }]);
+  expect(await operationalRead(new Request(request, { method: "PUT" }), read)).toBeUndefined();
+});
