@@ -174,7 +174,7 @@ alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
 union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
-model Notice { session?: Id; }
+model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
 alias SessionOptions = Json<8192>;

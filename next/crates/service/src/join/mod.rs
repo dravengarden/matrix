@@ -5,6 +5,7 @@ mod activity;
 pub mod calls;
 mod calls_notice;
 mod direct;
+mod library;
 mod paid_models;
 mod pins;
 mod placement;

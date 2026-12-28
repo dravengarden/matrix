@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_FolderFile, decodeFolderFile, type T_FolderRemove, decodeFolderRemove, type T_SortSessions, decodeSortSessions, type T_SortRows, decodeSortRows, newer, type T_Id, decodeId, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_DraftMark, decodeDraftMark, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_FolderFile, decodeFolderFile, type T_FolderRemove, decodeFolderRemove, type T_SortSessions, decodeSortSessions, type T_SortRows, decodeSortRows, newer, type T_Id, decodeId, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_DraftMark, decodeDraftMark, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
 
 export type T_FolderChange = T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;
@@ -123,15 +123,17 @@ export function decodeMoveDraft(raw: unknown): T_MoveDraft | Refusal {
   return { session: v_session, to_session: v_to_session, draft: v_draft, operation: v_operation };
 }
 
-export type T_Notice = { readonly session?: T_Id };
+export type T_Notice = { readonly session?: T_Id; readonly library?: T_CallFlag };
 
 export function decodeNotice(raw: unknown): T_Notice | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session"];
+  const keys: readonly string[] = ["session", "library"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   const v_session = Object.hasOwn(raw, "session") ? decodeId(raw["session"]) : undefined;
   if (v_session instanceof Refusal) return v_session.at("session");
-  return { ...(v_session === undefined ? {} : { session: v_session }) };
+  const v_library = Object.hasOwn(raw, "library") ? decodeCallFlag(raw["library"]) : undefined;
+  if (v_library instanceof Refusal) return v_library.at("library");
+  return { ...(v_session === undefined ? {} : { session: v_session }), ...(v_library === undefined ? {} : { library: v_library }) };
 }
 
 export type T_PinMeta = { readonly id: T_Id; readonly session: T_Id; readonly first: T_Count; readonly last: T_Count; readonly digest: T_UploadDigest; readonly title: T_Detail; readonly created: T_Count };

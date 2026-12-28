@@ -263,6 +263,10 @@ export class Service {
           const row = fromService(() => decodeNotice(strictJson(line, 4096, 3)));
           if (row instanceof Refusal || (row.session !== undefined && !newSession(row.session)))
             throw new Error("Invalid notice.");
+          if (row.library === true) {
+            yield "library";
+            continue;
+          }
           yield row.session ?? null;
         }
       }

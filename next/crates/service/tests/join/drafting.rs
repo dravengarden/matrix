@@ -311,3 +311,121 @@ async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
     assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn library_preserves_conflicts_and_purged_identity() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    async fn request(host: &Process, path: &str, q: Option<Value>, code: u16) -> Result<Value> {
+        let binding = format!("{:x}", Sha256::digest("matrix.gui.off:person"));
+        let headers = format!(
+            "Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: {binding}\r\n"
+        );
+        let (status, body) = host
+            .request(
+                &format!("/v1/drafts/library{path}"),
+                q.map(|v| v.to_string()).as_deref(),
+                &headers,
+            )
+            .await?;
+        ensure!(status == code, "{status} {body}");
+        Ok(serde_json::from_str(&body)?)
+    }
+    let op = |operation: &str, rev: u64, change: Value| {
+        Some(
+            json!({"document_id":"doc","operation_id":operation,"expected_revision":rev,"change":change}),
+        )
+    };
+    let create = op(
+        "create",
+        0,
+        json!({"type":"create","kind":"document","body":"one","title":"Draft","parent_id":null,"attachments":[]}),
+    );
+    let m = "/mutations";
+    assert_eq!(
+        request(&l.host, m, create.clone(), 200).await?["revision"],
+        1
+    );
+    let write = op(
+        "write",
+        1,
+        json!({"type":"write","body":"two","attachments":[]}),
+    );
+    request(&l.host, m, write.clone(), 200).await?;
+    kill_host(&mut l, true, 3).await?;
+    assert_eq!(request(&l.host, m, write, 200).await?["revision"], 2);
+    let rename = op("name", 1, json!({"type":"rename","title":"Renamed"}));
+    assert_eq!(request(&l.host, m, rename, 200).await?["body"], "two");
+    let stale = op(
+        "stale",
+        1,
+        json!({"type":"write","body":"stale","attachments":[]}),
+    );
+    assert_eq!(
+        request(&l.host, m, stale, 409).await?["current"]["body"],
+        "two"
+    );
+    assert_eq!(
+        request(&l.host, "/doc/history/index", None, 200).await?[0]["preview"],
+        "one"
+    );
+    assert_eq!(
+        request(&l.host, "/doc/history/1", None, 200).await?["body"],
+        "one"
+    );
+    assert_eq!(
+        request(&l.host, "", None, 200).await?["entries"][0]["title"],
+        "Renamed"
+    );
+    let deleted = request(&l.host, m, op("trash", 3, json!({"type":"trash"})), 200).await?;
+    let purge = json!({"targets":[{"id":"doc","expected_revision":4,"expected_trashed_at_ms":deleted["trashed_at_ms"]}]});
+    request(&l.host, "/purge", Some(purge), 200).await?;
+    request(&l.host, m, create, 410).await?;
+    request(&l.host, "/doc/history/1", None, 404).await?;
+    let denied=l.host.request("/v1/drafts/library",None,&format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Library: other\r\n")).await?;
+    assert_eq!(denied.0, 403);
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn timer_follows_a_move_but_stale_cancellation_cannot_change_it() -> Result<()> {
+    let l = lab_with(600_000, false, true).await?;
+    api(&l.host, &create("n-b")).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let schedule = json!({"fire_at_ms":Time.now().day_ms+60000,"delivery":"front"});
+    let q = json!({"operation":"plan","session":"n-a","text":"plan","schedule":schedule});
+    let time = "/v1/drafts/time";
+    assert_eq!(
+        l.host
+            .request(time, Some(&q.to_string()), &headers)
+            .await?
+            .0,
+        200
+    );
+    let edit = with(save("change", "new plan"), "draft", mark("plan", 1));
+    api(&l.host, &edit).await?;
+    let mv = json!({"operation":"go","session":"n-a","to_session":"n-b","draft":mark("plan",2)});
+    assert_eq!(
+        l.host
+            .request("/v1/drafts/move", Some(&mv.to_string()), &headers)
+            .await?
+            .0,
+        200
+    );
+    let stale = json!({"operation":"late","session":"n-a","draft":mark("plan",2)});
+    assert_eq!(
+        l.host
+            .request(time, Some(&stale.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    let page = api(&l.host, &json!({"tag":"drafts","session":"n-b"})).await?;
+    assert_eq!(
+        page["items"],
+        json!([{"id":"plan","text":"new plan","revision":1,"schedule":schedule}])
+    );
+    assert_eq!(drafts(&l).await?, json!([]));
+    l.host.stop().await
+}

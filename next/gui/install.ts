@@ -1,3 +1,4 @@
+import { Library } from "./library.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -51,6 +52,7 @@ const no = (error: string, status = 503): Response => new Response(error, { stat
 let active: Line | undefined;
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
+const library = new Library(call);
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
@@ -250,6 +252,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
+    if (choice === undefined) await readChoice(req.signal);
+    return library.request(req, choice);
+  }
   return form(req, path);
 }
 
@@ -298,6 +304,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
       return false;
     }
     descriptor = await deviceDataset(localStorage, raw["person"]);
+    await library.bind(raw["person"], descriptor["dataset_id"]);
     bind(descriptor);
   }
   const next = access(saved(), raw, Date.now());
@@ -694,10 +701,13 @@ class Line extends EventTarget {
         offers.finally(() => this.#answered()),
       );
       this.#connected();
+      const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
+      if (!migrating) void draftsChanged();
       this.#heard = Date.now();
       for await (const session of watch) {
         this.#heard = Date.now();
         if (session === null) this.#both.receive("new", { type: "ping" });
+        else if (session === "library" && !migrating) void draftsChanged();
         else if (session.startsWith("n-")) {
           this.#reading = Date.now();
           await this.#matrix.changed(session);

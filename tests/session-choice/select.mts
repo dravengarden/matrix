@@ -305,6 +305,9 @@ const types: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
 };
+let libraryText = "Notes for later";
+let libraryRevision = 1;
+
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -341,6 +344,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("draft_library") && path.startsWith("/v1/drafts/library")) {
+    if (path.endsWith("/mutations")) {
+      const mutation: unknown = JSON.parse(body);
+      assert(record(mutation) && mutation["document_id"] === "memo" && mutation["expected_revision"] === libraryRevision);
+      const edit = mutation["change"];
+      assert(record(edit) && edit["type"] === "write" && typeof edit["body"] === "string");
+      libraryText = edit["body"];
+      libraryRevision++;
+    }
+    const metadata = { id: "memo", title: "Trip", kind: "document", parent_id: null, revision: libraryRevision,
+      body_revision: libraryRevision, metadata_revision: 1, updated_at_ms: at, deleted: false };
+    if (path.endsWith("/library")) return json({ entries: [metadata], purged: [] });
+    if (path.endsWith("/memo") || path.endsWith("/mutations"))
+      return json({ ...metadata, body: libraryText, attachments: [] });
+    return json({}, 404);
+  }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
     const machine = "fixture", label = "demo";
     const settings: Json = {
@@ -365,6 +384,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         },
       ],
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -576,6 +596,29 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async drafts(context, url, phone) {
+    libraryText = "Notes for later";
+    libraryRevision = 1;
+    const page = await opened(context, url, phone, ["draft_library"]);
+    await page.evaluate(() => { location.hash = "drafts"; });
+    const editor = page.locator(phone
+      ? "[data-draft-body] textarea[data-mobile-native-textarea]"
+      : "[data-draft-body] .cm-content").filter({ visible: true }).first();
+    const body = () => editor.evaluate((el) => el instanceof HTMLTextAreaElement ? el.value : el.textContent ?? "");
+    await until("draft opened", async () => (await body()).includes("Notes for later"));
+    assert.equal(new URL(page.url()).hash, "#drafts/memo");
+    await editor.click();
+    if (!phone) {
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("i");
+    }
+    await page.keyboard.insertText("packed");
+    await until("draft persisted", () => libraryText.includes("packed"));
+    if (results) await page.screenshot({ path: join(results, "drafts-" + (phone ? "phone" : "desktop") + ".png") });
+    await page.reload();
+    await until("draft restored", async () => (await body()).includes("packed"));
+    assert.deepEqual(prompts(), []);
+  },
   async settings(context, url, phone) {
     const page = await opened(context, url, phone, ["settings"]);
     const visit = async (tab: string) => {

@@ -235,6 +235,7 @@ fn apply(tx: &Transaction<'_>, change: &FolderChange) -> Result<()> {
                 "UPDATE service_places SET folder=? WHERE folder=?",
                 (TOP, &q.id),
             )?;
+            library::unfile(tx, &q.id)?;
             tx.execute("DELETE FROM service_folders WHERE id=?", [&q.id])?;
         }
         FolderChange::SortSessions(q) => sort(tx, "sessions", &q.order)?,

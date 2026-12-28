@@ -117,6 +117,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
         .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))
+        .merge(service.library_routes(cfg.draft_library))
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)
@@ -149,10 +150,12 @@ fn requests(
             let path = req.uri().path();
             let max = if uploads && path.starts_with("/v1/uploads/") {
                 crate::join::uploads::LIMIT
-            } else if uploads && path.ends_with(crate::PATH) {
+            } else if uploads && (path.ends_with(crate::PATH) || path == "/v1/drafts/time") {
                 crate::http::COMMAND_LIMIT
-            } else if uploads && path == "/v1/drafts/time" {
-                crate::http::COMMAND_LIMIT
+            } else if path == "/v1/drafts/library/mutations" {
+                16 * 1024 * 1024
+            } else if path == "/v1/drafts/library/purge" {
+                256 * 1024
             } else if path == folders::PATH {
                 folders::LIMIT
             } else {
