@@ -179,6 +179,8 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
 
 type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
 
+class DraftRevisionChanged extends Error {}
+
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
@@ -471,6 +473,8 @@ export class Matrix {
           session,
           ...(after === undefined ? {} : { after }),
         });
+        if (this.#actions.draftOrder && answer.tag === "refused")
+          throw new DraftRevisionChanged("Drafts changed while reading the queue.");
         if (
           answer.tag !== "ok" ||
           answer.response.tag !== "drafts" ||
@@ -504,7 +508,16 @@ export class Matrix {
   }
 
   async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
-    const drafts = await this.#drafts(record.summary, opening);
+    // A steer can reserve or return the draft between the two reads.
+    // Refresh both once without dropping the receipt line or replaying a write.
+    let drafts: readonly Json[];
+    try {
+      drafts = await this.#drafts(record.summary, opening);
+    } catch (error) {
+      if (!(error instanceof DraftRevisionChanged)) throw error;
+      record = await this.#history(record.summary.session);
+      drafts = await this.#drafts(record.summary, opening);
+    }
     this.#version += 1;
     return {
       type: "sync_patch",
