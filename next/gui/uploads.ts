@@ -179,7 +179,7 @@ export async function restore(call: Call, part: T_UploadPart, session: string, c
     },
   } : init());
   cache?.check();
-  if (cache && [403, 404, 429].includes(reply.status))
+  if (cache !== undefined && [403, 404, 429].includes(reply.status))
     throw new UnavailablePicture("Attachment unavailable");
   const same = local !== undefined && reply.status === 304;
   if (cache !== undefined ? !same && reply.status !== 200 : !reply.ok)

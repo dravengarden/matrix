@@ -175,7 +175,14 @@ test("busy refusal under the scoped offer never resubmits the prompt", async () 
 });
 
 const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
-if (!file) throw new Error();
+if (file === undefined) throw new Error();
+
+function requestTag(body: unknown): unknown {
+  if (typeof body !== "string") throw new Error("Expected a JSON request");
+  const parsed: unknown = JSON.parse(body);
+  if (typeof parsed !== "object" || parsed === null || !("tag" in parsed)) throw new Error("Missing tag");
+  return parsed.tag;
+}
 test("right cached bytes stay closed on 401/403/404/429", async () => {
   for (const status of [401, 403, 404, 429, 500]) {
     const cache = new Attachments(); cache.remember("n-a", file);
@@ -190,7 +197,7 @@ for (const status of [200, 403, 404, 429]) test(state.tag + " picture GET " + st
   const s = new Service(async (path, init) => {
     if (path.startsWith("/v1/uploads/")) return new Response(status === 200 ? file.bytes : null, { status, headers: { "content-type": file.media } });
     if (path === "/v1/transcript") return Response.json({ first: 0, last: 0, events: [] });
-    const tag = JSON.parse(String(init.body)).tag;
+    const tag = requestTag(init.body);
     if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
     return Response.json({ tag: "record", summary, items: [{ prompt: "p", text: "look", content: [file.part], state }] });
   });
@@ -211,7 +218,7 @@ for (const failures of [1, 3]) test("only hash PUT repeats after " + failures + 
       if (puts.length <= failures) throw new Error("cut");
       return Response.json({digest:file.part.digest, bytes:3, media:file.media});
     }
-    const tag = JSON.parse(String(init.body)).tag;
+    const tag = requestTag(init.body);
     if (tag === "list") return Response.json({tag:"listing",sessions:[]});
     if (tag === "prompt") prompts++;
     throw new Error("lost answer");
@@ -219,7 +226,7 @@ for (const failures of [1, 3]) test("only hash PUT repeats after " + failures + 
   await m.connect(() => {}, {link_v2:table, uploads:true});
   await m.receive({type:"submit", session_id:"n-a", cmid:"once", text:"look",
     content:[{type:"image",mimeType:"image/png",data:"AQID"}]});
-  expect(puts).toEqual(Array(Math.min(3, failures + 1)).fill("/v1/uploads/" + file.part.digest));
+  expect(puts).toEqual(Array<string>(Math.min(3, failures + 1)).fill("/v1/uploads/" + file.part.digest));
   expect(prompts).toBe(failures === 1 ? 1 : 0);
 });
 

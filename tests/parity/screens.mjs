@@ -88,6 +88,16 @@ async function capture(browser, phone, theme, i, screen) {
       if ((await cards.count()) !== (i ? 2 : 1)) throw Error("Unexpected Account section");
       await cards.last().getByText("Sign out", { exact: true }).waitFor();
     }
+    if (screen === "update") {
+      // Keep the immediate picture even when the two builds are at different
+      // stages. Record what was ready without waiting for a later frame.
+      console.log(name, prefix, i, await page.evaluate(() => ({
+        elapsedMs: Math.round(performance.now()),
+        restoring: Boolean(document.querySelector("[data-transcript-viewport-restore]")),
+        transcript: document.body.innerText.includes("I read the file first."),
+        table: Boolean(document.querySelector("table")?.getClientRects().length),
+      })));
+    }
     const path = base.replace("-" + screen + "-", "-" + name + "-");
     const options = {
       animations: "disabled",
@@ -353,7 +363,13 @@ for (const [engine, phone] of [
               [phone ? "phone" : "desktop", theme, screen].join("-"),
             )
           )
-            jobs.push(capture(browser, phone, theme, i, screen));
+            if (screen === "update") {
+              // A second simultaneous worker update competes for the same
+              // browser process during the first paint.
+              await capture(browser, phone, theme, i, screen);
+            } else {
+              jobs.push(capture(browser, phone, theme, i, screen));
+            }
       await Promise.all(jobs);
     }
   } finally {
