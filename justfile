@@ -84,8 +84,12 @@ dev *ARGS:
 dev-web:
     cd web && bun run dev
 
+parity-sources:
+    python3 -B tests/parity/inventory_test.py
+    python3 -B tests/parity/inventory.py
+
 # Build the independently deployed frontend bundle.
-build-web:
+build-web: parity-sources
     cd web && bun run build
 
 # Optional real IndexedDB gate. Build .#matrix-idb-test-browser and pass its

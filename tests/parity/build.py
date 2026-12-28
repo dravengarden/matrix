@@ -10,10 +10,12 @@ def run(*args, cwd=None):
     subprocess.run(args, cwd=cwd, check=True)
 
 
-def build(base, output):
+def build(base, output, gate):
     if output.exists():
         sys.exit("Choose a fresh directory so previous pictures cannot enter this comparison")
     old = subprocess.check_output(["git", "rev-parse", "--verify", base + "^{commit}"], text=True).strip()
+    if gate:
+        run("just", "parity-sources")
     parent = subprocess.check_output(["bash", "tools/gate-tmpdir.sh"], text=True).strip()
     with TemporaryDirectory(dir=parent) as temp:
         root = Path(temp)
@@ -38,9 +40,11 @@ def build(base, output):
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         (output / "commits.txt").write_text(f"original {old}\ncandidate {revision}\n")
         run("bash", "tests/parity/check.sh", root / "web/dist", page, output)
+        if gate:
+            run("node", "tests/parity/compare.mjs", output, "--gate")
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 2 or "FILTER" in os.environ:
-        sys.exit("usage: python3 tests/parity/build.py OUTPUT_DIRECTORY (full matrix only)")
-    build("origin/main", Path(sys.argv[1]).resolve())
+    if (len(sys.argv) != 2 and sys.argv[2:] != ["--gate"]) or "FILTER" in os.environ:
+        sys.exit("usage: python3 tests/parity/build.py OUTPUT_DIRECTORY [--gate] (full matrix only)")
+    build("origin/main", Path(sys.argv[1]).resolve(), len(sys.argv) == 3)

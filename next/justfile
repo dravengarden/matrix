@@ -39,6 +39,10 @@ typescript: setup
 gate:
     bash tools/with-c-cache python3 -B tools/measure gate
 
+# Combined page releases require both the service gate and the Web comparison.
+release-gate output: gate
+    cd .. && python3 -B tests/parity/build.py {{quote(output)}} --gate
+
 measure:
     bash tools/with-c-cache python3 -B tools/measure rust
 

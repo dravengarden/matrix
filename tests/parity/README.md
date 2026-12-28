@@ -25,3 +25,19 @@ The update case starts a fresh context one shell generation behind with the
 same assets and checks promotion on reload. Every case uses a fresh browser context with
 service workers. The pixel counter includes disabled controls and every other
 visible difference. Identical dimensions are required.
+
+## Release check
+
+From the repository root, after fetching main, run
+`nix develop -c just -f next/justfile release-gate /absolute/fresh/directory`.
+This runs the isolated service gate and then checks the Web inventory, builds
+both pages, runs every capture and enforces pixel parity. The ordinary Web
+build also runs the inventory check. Use a full Git checkout with the
+first-parent history of the migration and the fetched reference.
+
+The report still counts every raw difference. The last numeric column
+counts changed pixels that also differ when the central disabled opacity
+filter is removed in a second capture. No area of the screen is masked.
+Any such pixel, incomplete pair or failed interaction blocks release.
+The plain comparison command above remains useful for collecting evidence
+while the migration is incomplete.
