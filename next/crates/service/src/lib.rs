@@ -391,6 +391,7 @@ impl Response {
                             trash_version: None,
                             trash_waited_ms: None,
                             trash_content: None,
+                            automation: None,
                             login_scope: None,
                             update: None,
                             agent: None,

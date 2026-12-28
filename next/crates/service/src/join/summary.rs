@@ -108,6 +108,9 @@ impl Joined {
     pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            if self.offers.automations {
+                row.automation = automations::title(tx, &row.session)?;
+            }
             row.update = self.update_plan(tx, &row.session, reg)?;
             row.automatic = self.auto_policy(tx, &row.session, reg)?;
             row.memory_notice = self.memory_notice(tx, &row.session, reg)?;

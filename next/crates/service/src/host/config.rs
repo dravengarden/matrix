@@ -143,6 +143,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) schedule_draft: bool,
     #[serde(default)]
+    pub(super) settings_automations: bool,
+    #[serde(default)]
     pub(super) draft_library: bool,
     /// The exact context figures a worker reports.
     #[serde(default)]
@@ -325,6 +327,7 @@ impl Config {
             drafts: self.drafts,
             delivery_policy: self.delivery_policy,
             schedule_draft: self.drafts && self.schedule_draft,
+            automations: self.settings_automations && self.access_modes,
             clear: self.clear_conversation,
             commands: self.slash_commands,
             usage: self.settings_usage,

@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+mod automations;
 mod call_presets;
 mod call_visibility;
 pub mod calls;
@@ -151,6 +152,7 @@ pub struct Joined {
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
+    pub(crate) automation_account: Option<(String, String)>,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -292,6 +294,7 @@ impl Joined {
             steering: false,
             uploads: false,
             link_owner: None,
+            automation_account: None,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),

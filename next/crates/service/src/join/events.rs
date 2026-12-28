@@ -57,6 +57,7 @@ tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY
             purge::install(tx)?;
             library::install(tx)?;
             timers::install(tx)?;
+            automations::install(tx)?;
             draft_move::install(tx)?;
             draft_order::install(tx)?;
             linked::install(tx)?;

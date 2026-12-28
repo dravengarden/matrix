@@ -15,6 +15,7 @@ function domains(raw: Json) {
   return [
     "agent",
     "workspace",
+    ...(raw["settings_automations"] === true ? ["automation"] : []),
     ...(raw["settings_providers"] === true ? ["account"] : []),
     ...(raw["settings_machines"] === true ? ["machine"] : []),
     ...(raw["settings_integration"] === true ? ["skill"] : []),

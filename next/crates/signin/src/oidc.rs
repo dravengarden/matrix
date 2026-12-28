@@ -598,3 +598,32 @@ impl SignIn {
         Ok(PushSlot(self.0.clone(), key))
     }
 }
+
+impl SignIn {
+    /// As for ending other browsers, require recent approval by the issuer
+    /// for this exact browser. A bearer credential has no browser approval.
+    pub fn recent_browser(&self, headers: &HeaderMap, owner: &str) -> bool {
+        let Ok(crate::Who::Person { subject }) = self.identify(&axum::http::Method::POST, headers)
+        else {
+            return false;
+        };
+        let Ok(address) = self.address(headers) else {
+            return false;
+        };
+        let Ok(tokens) = cookies(headers, SESSION_COOKIE) else {
+            return false;
+        };
+        let [token] = tokens.as_slice() else {
+            return false;
+        };
+        let key = browser_key(self.0.scope(address), token);
+        let now = (self.0.clock)();
+        subject == owner
+            && self
+                .0
+                .starts()
+                .approvals
+                .get(&key)
+                .is_some_and(|at| *at <= now.saturating_add(60) && at.saturating_add(300) > now)
+    }
+}

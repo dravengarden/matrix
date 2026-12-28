@@ -1,0 +1,339 @@
+//! Owner-approved, read-only jobs. Definitions, due cursors and run receipts
+//! live in the same journal as the ordinary session intake.
+use super::*;
+use AutomationAction as A;
+use axum::{
+    Extension, Json, Router,
+    http::{HeaderMap, StatusCode},
+    routing::post,
+};
+use rusqlite::{OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+mod schedule;
+#[cfg(test)]
+mod tests;
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(include_str!("schema.sql"))?;
+    Ok(())
+}
+pub(super) fn title(tx: &Transaction<'_>, session: &str) -> Result<Option<String>> {
+    Ok(tx
+        .query_row(
+            "SELECT title FROM automation_runs WHERE session=?",
+            [session],
+            |r| r.get(0),
+        )
+        .optional()?)
+}
+fn random() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
+    Ok(format!("{:032x}", u128::from_le_bytes(bytes)))
+}
+fn digest(data: &[u8]) -> String {
+    format!("{:x}", Sha256::digest(data))
+}
+
+impl Joined {
+    pub(crate) fn automation_routes(
+        &self,
+        enabled: bool,
+        auth: signin::SignIn,
+        owner: String,
+    ) -> Router {
+        if !enabled {
+            return Router::new();
+        }
+        let service = self.clone();
+        Router::new().route(
+            "/v1/automations",
+            post(
+                move |Extension(who): Extension<Caller>,
+                      headers: HeaderMap,
+                      Json(q): Json<AutomationCommand>| async move {
+                    if !matches!(who,Caller::Person{subject} if subject==owner) {
+                        return Err(StatusCode::FORBIDDEN);
+                    }
+                    tokio::task::spawn_blocking(move || {
+                        let fresh = auth.recent_browser(&headers, &owner);
+                        service.automation(&owner, q, fresh)
+                    })
+                    .await
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                    .map(Json)
+                    .map_err(|_| StatusCode::CONFLICT)
+                },
+            ),
+        )
+    }
+
+    fn automation(
+        &self,
+        owner: &str,
+        q: AutomationCommand,
+        fresh: bool,
+    ) -> Result<AutomationResult> {
+        ensure!(
+            !self.db.needs_review() && self.offers.automations,
+            "unavailable"
+        );
+        let now = (self.now)();
+        if matches!(q.action, A::List | A::Show) {
+            return self.db.read_with(|tx| read(tx, owner, &q, fresh));
+        }
+        let id = q.id.as_deref().context("missing id")?;
+        ensure!(
+            id.bytes()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_')),
+            "invalid slug"
+        );
+        let op = q.operation.as_deref().context("missing operation")?;
+        let hash = digest(&serde_json::to_vec(&q)?);
+        let binding = if q.action == A::Stage {
+            let plan = q.plan.as_ref().context("missing plan")?;
+            let (provider, service) = self.members.get(&plan.account).context("unknown account")?;
+            ensure!(provider == "codex", "unsupported provider");
+            Some(service.binding(plan)?)
+        } else {
+            None
+        };
+        let result = self.db.write_with(|tx| {
+            if let Some((old, bytes)) = tx
+                .query_row(
+                    "SELECT digest,result FROM automation_ops WHERE owner=? AND operation=?",
+                    (owner, op),
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?)),
+                )
+                .optional()?
+            {
+                ensure!(hash == old, "operation conflict");
+                let mut saved: AutomationResult = serde_json::from_slice(&bytes)?;
+                saved.fresh = fresh;
+                return Ok(saved);
+            }
+            let token = change(tx, owner, id, &q, now, fresh, binding)?;
+            let mut reply = read(tx, owner, &q, fresh)?;
+            reply.token = token;
+            if !matches!(q.action, A::Challenge | A::ChallengeReject) {
+                // A write receipt needs neither prompt text nor past runs.
+                reply.plan = None;
+                reply.runs.truncate(1);
+                tx.execute(
+                    "INSERT INTO automation_ops VALUES(?,?,?,?)",
+                    (owner, op, hash, serde_json::to_vec(&reply)?),
+                )?;
+            }
+            Ok(reply)
+        })?;
+        for (_, service) in self.members.values() {
+            service.wake_dispatch()
+        }
+        Ok(result)
+    }
+    fn binding(&self, p: &AutomationPlan) -> Result<String> {
+        let project = self
+            .projects
+            .as_ref()
+            .and_then(|m| m.get(&p.project))
+            .context("unknown project")?;
+        let pin = self.catalog.pin("codex")?;
+        ensure!(
+            self.scope == p.account
+                && project.machine == p.machine
+                && self.access_modes
+                && self.provider_kinds.get(pin.digest()) == Some(&ProviderKind::Codex)
+                && !self.person_only_account("codex"),
+            "unknown placement"
+        );
+        ensure!(
+            !p.title.trim().is_empty()
+                && !p.text.trim().is_empty()
+                && !p.text.trim_start().starts_with('/')
+                && (p.every_ms == 0 || (60_000..=31_536_000_000).contains(&p.every_ms))
+                && p.window_ms <= 604_800_000,
+            "invalid plan"
+        );
+        Ok(digest(&serde_json::to_vec(&(
+            self.automation_account
+                .as_ref()
+                .context("account unavailable")?,
+            &project.source_path,
+            pin.digest(),
+            (self.login_generation)(),
+        ))?))
+    }
+}
+
+fn read(
+    tx: &Transaction<'_>,
+    owner: &str,
+    q: &AutomationCommand,
+    fresh: bool,
+) -> Result<AutomationResult> {
+    let id = if q.action == A::List {
+        None
+    } else {
+        Some(q.id.as_deref().context("missing id")?)
+    };
+    let mut stmt=tx.prepare("SELECT id,title,revision,state,due FROM automations WHERE owner=?1 AND (?2 IS NULL OR id=?2) ORDER BY id LIMIT 64")?;
+    let rows = stmt
+        .query_map((owner, id), |r| {
+            Ok(AutomationInfo {
+                id: r.get(0)?,
+                title: r.get(1)?,
+                revision: r.get(2)?,
+                state: r.get(3)?,
+                due: r.get(4)?,
+            })
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut result = AutomationResult {
+        rows,
+        runs: vec![],
+        token: None,
+        plan: None,
+        digest: None,
+        fresh,
+    };
+    if let Some(id) = id {
+        let bytes: Vec<u8> = tx.query_row(
+            "SELECT plan FROM automations WHERE owner=? AND id=?",
+            (owner, id),
+            |r| r.get(0),
+        )?;
+        result.digest = Some(digest(&bytes));
+        result.plan = Some(serde_json::from_slice(&bytes)?);
+        let mut runs=tx.prepare("SELECT session,title,revision,created,due,state,seen,rowid FROM automation_runs WHERE owner=?1 AND id=?2 AND (?3 IS NULL OR session=?3) AND rowid<?4 ORDER BY rowid DESC LIMIT 32")?;
+        result.runs = runs
+            .query_map(
+                (owner, id, &q.run, q.before.unwrap_or(i64::MAX as u64)),
+                |r| {
+                    Ok(AutomationRun {
+                        session: r.get(0)?,
+                        title: r.get(1)?,
+                        revision: r.get(2)?,
+                        created: r.get(3)?,
+                        due: r.get(4)?,
+                        state: r.get(5)?,
+                        seen: r.get(6)?,
+                        position: r.get(7)?,
+                    })
+                },
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+    }
+    Ok(result)
+}
+
+fn change(
+    tx: &Transaction<'_>,
+    owner: &str,
+    id: &str,
+    q: &AutomationCommand,
+    now: u64,
+    fresh: bool,
+    binding: Option<String>,
+) -> Result<Option<String>> {
+    let key = (owner, id);
+    if q.action == A::Seen {
+        ensure!(tx.execute("UPDATE automation_runs SET seen=coalesce(seen,?) WHERE owner=? AND id=? AND session=?",(now,owner,id,&q.run))?==1,"missing run");
+        return Ok(None);
+    }
+    ensure!(q.run.is_none() && q.before.is_none(), "invalid command");
+    let old = tx
+        .query_row(
+            "SELECT revision,state,every_ms FROM automations WHERE owner=? AND id=?",
+            key,
+            |r| {
+                Ok((
+                    r.get::<_, u64>(0)?,
+                    r.get::<_, String>(1)?,
+                    r.get::<_, u64>(2)?,
+                ))
+            },
+        )
+        .optional()?;
+    let (rev, state, every) = old.unwrap_or_default();
+    ensure!(Some(rev) == q.expected, "stale revision");
+    match q.action {
+        A::Stage => {
+            let p = q.plan.as_ref().context("missing plan")?;
+            ensure!(
+                rev > 0
+                    || tx.query_row(
+                        "SELECT count(*) FROM automations WHERE owner=?",
+                        [owner],
+                        |r| r.get::<_, usize>(0)
+                    )? < 64,
+                "definition limit"
+            );
+            tx.execute("INSERT INTO automations(owner,id,title,revision,state,account,plan,every_ms,window_ms,binding)
+            VALUES(?,?,?,?,'pending',?,?,?,?,?) ON CONFLICT(owner,id) DO UPDATE SET title=excluded.title,revision=excluded.revision,state='pending',account=excluded.account,plan=excluded.plan,every_ms=excluded.every_ms,window_ms=excluded.window_ms,binding=excluded.binding,due=NULL,challenge=NULL",
+                (owner,id,&p.title,rev+1,&p.account,serde_json::to_vec(p)?,p.every_ms,p.window_ms,binding))?;
+            tx.execute("INSERT INTO automation_revisions SELECT owner,id,revision,plan,binding FROM automations WHERE owner=? AND id=?",key)?;
+        }
+        A::Challenge | A::ChallengeReject if state == "pending" && fresh => {
+            let token = random()?;
+            tx.execute(
+                "UPDATE automations SET challenge=?,expires=?,operation=? WHERE owner=? AND id=?",
+                (
+                    digest(&serde_json::to_vec(&(q.action == A::Challenge, &token))?),
+                    now + 120_000,
+                    &q.operation,
+                    owner,
+                    id,
+                ),
+            )?;
+            return Ok(Some(token));
+        }
+        A::Approve | A::Reject if state == "pending" && fresh => {
+            let token = digest(&serde_json::to_vec(&(
+                q.action == A::Approve,
+                q.token.as_deref().context("challenge required")?,
+            ))?);
+            let approve = q.action == A::Approve;
+            ensure!(tx.execute("UPDATE automations SET state=?,due=?,revision=revision+1,challenge=NULL WHERE owner=? AND id=? AND challenge=? AND operation=? AND expires>? AND expires<=?",
+                (if approve{"active"}else{"rejected"},(approve && every>0).then_some(now+every),owner,id,token,&q.operation,now,now+120_000))?==1,"expired challenge");
+        }
+        A::Pause if state == "active" => {
+            tx.execute("UPDATE automations SET state='paused',due=NULL,revision=revision+1 WHERE owner=? AND id=?",key)?;
+        }
+        A::Resume if state == "paused" && fresh => {
+            tx.execute("UPDATE automations SET state='active',due=?,revision=revision+1 WHERE owner=? AND id=?",((every>0).then_some(now+every),owner,id))?;
+        }
+        A::Run if state == "active" && fresh => {
+            ensure!(schedule::enqueue(tx, owner, id, now, None)?, "run limit")
+        }
+        _ => bail!("unavailable"),
+    }
+    Ok(None)
+}
+
+// A person can change a session mode while the worker is starting. The
+// automation's first turn must still use its approved read-only policy.
+pub(super) fn claim(
+    tx: &Transaction<'_>,
+    request: &machine_link::Request,
+    by: account_authority::By,
+) -> Result<()> {
+    let s = &request.attempt.session;
+    if by != account_authority::By::Program || !s.starts_with("n-auto-") || title(tx, s)?.is_none()
+    {
+        return Ok(());
+    }
+    if matches!(
+        request.action,
+        machine_link::Action::Start | machine_link::Action::Prompt(_)
+    ) {
+        ensure!(
+            tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM service_modes WHERE session=? AND desired=?)",
+                (s, json!("read-only").to_string()),
+                |r| r.get::<_, bool>(0)
+            )?,
+            "automation mode changed"
+        );
+    }
+    Ok(())
+}

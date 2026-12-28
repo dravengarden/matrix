@@ -160,6 +160,11 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.draft_order_routes(cfg.drafts && cfg.draft_order))
         .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
         .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))
+        .merge(service.automation_routes(
+            cfg.settings_automations && cfg.access_modes,
+            auth.clone(),
+            cfg.signin.owner.clone(),
+        ))
         .merge(service.library_routes(cfg.draft_library))
         .merge(service.child_routes(cfg.worker_subagents))
         .merge(service.document_routes(cfg.documents && cfg.message_pins))

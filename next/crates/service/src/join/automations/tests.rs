@@ -1,0 +1,133 @@
+use super::*;
+
+fn command(value: Value) -> AutomationCommand {
+    serde_json::from_value(value).unwrap()
+}
+
+fn stage(tx: &Transaction<'_>, id: &str, window: u64) -> Result<()> {
+    let q = command(
+        json!({"action":"stage","id":id,"expected":0,"operation":"stage","plan":{
+        "title":"Morning","account":"one","project":"demo","machine":"local","text":"report",
+        "every_ms":3600000,"window_ms":window}}),
+    );
+    change(tx, "owner", id, &q, 0, false, Some("pin".into()))?;
+    let mut challenge = command(json!({"action":"challenge","expected":1,"operation":"accept"}));
+    assert!(change(tx, "owner", id, &challenge, 0, false, None).is_err());
+    challenge.token = change(tx, "owner", id, &challenge, 0, true, None)?;
+    challenge.action = A::Reject;
+    assert!(change(tx, "owner", id, &challenge, 1, true, None).is_err());
+    challenge.action = A::Approve;
+    assert!(change(tx, "owner", id, &challenge, 120000, true, None).is_err());
+    change(tx, "owner", id, &challenge, 0, true, None)?;
+    assert!(change(tx, "owner", id, &challenge, 1, true, None).is_err());
+    assert!(change(tx, "owner", id, &q, 1, true, Some("x".into())).is_err());
+    Ok(())
+}
+
+#[test]
+fn latest_due_once_across_restart_and_clock_steps() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let path = dir.path().join("clock");
+    let hour = 3_600_000;
+    for now in [
+        48 * hour + hour / 2,
+        48 * hour + hour / 2,
+        42 * hour,
+        49 * hour,
+        49 * hour,
+    ] {
+        let mut db = rusqlite::Connection::open(&path)?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        if tx.query_row("SELECT count(*) FROM automations", [], |r| {
+            r.get::<_, usize>(0)
+        })? == 0
+        {
+            stage(&tx, "skip", 0)?;
+            stage(&tx, "catch", hour)?;
+        }
+        schedule::tick(&tx, "one", now)?;
+        tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+        let n = tx.query_row("SELECT count(*) FROM automation_runs", [], |r| {
+            r.get::<_, usize>(0)
+        })?;
+        assert_eq!(n, if now >= 49 * hour { 3 } else { 1 });
+        assert_eq!(
+            tx.query_row(
+                "SELECT due FROM automation_runs WHERE id='catch' ORDER BY due LIMIT 1",
+                [],
+                |r| r.get::<_, u64>(0)
+            )?,
+            48 * hour
+        );
+        assert!(!schedule::enqueue(
+            &tx,
+            "owner",
+            "catch",
+            now,
+            Some(48 * hour)
+        )?);
+        tx.commit()?;
+    }
+    Ok(())
+}
+
+#[test]
+fn pause_limits_and_overlap_are_per_definition() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    stage(&tx, "one", 0)?;
+    stage(&tx, "two", 0)?;
+    for _ in 0..24 {
+        assert!(schedule::enqueue(&tx, "owner", "one", 10, None)?);
+        assert!(!schedule::enqueue(&tx, "owner", "one", 10, None)?);
+        tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+    }
+    assert!(!schedule::enqueue(&tx, "owner", "one", 1, None)?);
+    assert!(schedule::enqueue(&tx, "owner", "two", 10, None)?);
+    let pause = command(json!({"action":"pause","expected":2}));
+    change(&tx, "owner", "one", &pause, 10, false, None)?;
+    assert!(!schedule::enqueue(&tx, "owner", "one", 90_000_000, None)?);
+    assert!(
+        read(
+            &tx,
+            "foreign",
+            &command(json!({"action":"show","id":"one"})),
+            false
+        )
+        .is_err()
+    );
+    Ok(())
+}
+
+#[tokio::test]
+async fn removed_account_keeps_the_run_without_starting_or_repeating() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    db.write_with(|tx| {
+        stage(tx, "report", 0)?;
+        assert!(schedule::enqueue(tx, "owner", "report", 1, None)?);
+        Ok(())
+    })?;
+    let mut service = Joined::new(db.clone(), Arc::default(), "one".into()).with_clock(|| 2);
+    let run = command(json!({"action":"run","id":"report","expected":2,"operation":"again"}));
+    assert!(service.automation("owner", run.clone(), true).is_err());
+    service.offers.automations = true;
+    service.automation_tick().await?;
+    service.automation_tick().await?;
+    let show = command(json!({"action":"show","id":"report"}));
+    let result = service.automation("owner", show, false)?;
+    assert_eq!(result.runs.len(), 1);
+    assert_eq!(result.runs[0].state, "blocked");
+    assert!(
+        service
+            .find_registration(&result.runs[0].session)?
+            .is_none()
+    );
+    assert!(service.automation("owner", run.clone(), false).is_err());
+    let sent = service.automation("owner", run.clone(), true)?;
+    assert_eq!(sent, service.automation("owner", run, true)?);
+    Ok(())
+}

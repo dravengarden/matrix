@@ -38,6 +38,7 @@ pub(crate) struct Offers {
     pub drafts: bool,
     pub delivery_policy: bool,
     pub schedule_draft: bool,
+    pub automations: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
     /// The commands a worker names.

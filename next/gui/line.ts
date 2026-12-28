@@ -436,6 +436,10 @@ export class Matrix {
       ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
+      ...(summary.automation === undefined ? {} : {
+        title: summary.automation + " · " + title,
+        trigger: { kind: "automation", source: summary.automation, correlation_key: summary.session, outcome: summary.activity },
+      }),
       ...(needsPerson
         ? { attention: { approvals, questions, other: 1 } }
         : approvals + questions === 0

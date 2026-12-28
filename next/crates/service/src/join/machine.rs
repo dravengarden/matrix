@@ -987,6 +987,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     super::steer::claim(tx, request, v)?;
                     super::side::claim(tx, request)?;
                     super::linked::claim(tx, request, candidate.by)?;
+                    super::automations::claim(tx, request, candidate.by)?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(

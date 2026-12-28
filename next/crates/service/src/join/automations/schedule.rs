@@ -1,0 +1,189 @@
+use super::*;
+
+// Consume the whole backlog, retaining at most its newest slot. The old
+// scheduler treats a dispatch up to a minute late as on time even for skip.
+fn advance(due: u64, every: u64, window: u64, now: u64) -> Option<(u64, Option<u64>)> {
+    if due > now || every == 0 {
+        return None;
+    }
+    let latest = now - (now - due) % every;
+    Some((
+        latest.checked_add(every)?,
+        (now - latest <= window.max(60_000)).then_some(latest),
+    ))
+}
+
+pub(super) fn enqueue(
+    tx: &Transaction<'_>,
+    owner: &str,
+    id: &str,
+    now: u64,
+    due: Option<u64>,
+) -> Result<bool> {
+    // One outstanding start, at most 24 attempts in a rolling day. A clock
+    // step backwards cannot clear the budget or reuse a consumed due time.
+    let session = format!("n-auto-{}", random()?);
+    Ok(tx.execute("INSERT INTO automation_runs(owner,id,session,title,account,revision,created,due,state,plan,binding)
+        SELECT owner,id,?3,title,account,revision,?4,?5,'queued',plan,binding FROM automations
+        WHERE owner=?1 AND id=?2 AND state='active'
+        AND NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND state IN ('queued','starting','running','unknown'))
+        AND (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24
+        ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
+}
+
+pub(super) fn tick(tx: &Transaction<'_>, account: &str, now: u64) -> Result<()> {
+    let mut stmt=tx.prepare("SELECT owner,id,due,every_ms,window_ms FROM automations WHERE account=? AND state='active' AND due<=? ORDER BY due LIMIT 4")?;
+    let due = stmt
+        .query_map((account, now), |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+            ))
+        })?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for (owner, id, at, every, window) in due {
+        let (next, slot) = advance(at, every, window, now).context("invalid cursor")?;
+        if let Some(slot) = slot {
+            enqueue(tx, &owner, &id, now, Some(slot))?;
+        }
+        tx.execute(
+            "UPDATE automations SET due=? WHERE owner=? AND id=?",
+            (next, owner, id),
+        )?;
+    }
+    Ok(())
+}
+
+impl Joined {
+    pub(in crate::join) fn automation_input(&self, session: &str, item: &str) -> Result<bool> {
+        if item != command(session.strip_prefix("n-").unwrap_or("")) {
+            return Ok(false);
+        }
+        let stored = self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT plan,binding FROM automation_runs WHERE session=?",
+                    [session],
+                    |r| Ok((r.get::<_, Vec<u8>>(0)?, r.get::<_, String>(1)?)),
+                )
+                .optional()?)
+        })?;
+        let Some((plan, pin)) = stored else {
+            return Ok(false);
+        };
+        ensure!(
+            self.offers.automations && self.binding(&serde_json::from_slice(&plan)?)? == pin,
+            "automation unavailable"
+        );
+        Ok(true)
+    }
+
+    // The bounded account dispatcher is the only consumer. A crash between
+    // claiming a run and normal intake leaves an unknown receipt, never a
+    // second create. A later tick reconciles the original operation only.
+    pub(in crate::join) async fn automation_tick(&self) -> Result<()> {
+        let now = (self.now)();
+        let pending=self.db.read_with(|tx|Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM automations WHERE account=?1 AND due<=?2) OR EXISTS(SELECT 1 FROM automation_runs WHERE account=?1 AND state IN ('queued','starting','running','unknown'))",(&self.scope,now),|r|r.get::<_,bool>(0))?))?;
+        if !pending {
+            return Ok(());
+        }
+        let rows=self.db.read_with(|tx|{
+            let mut stmt=tx.prepare("SELECT session,state FROM automation_runs WHERE account=? AND state IN ('starting','running','unknown')")?;
+            Ok(stmt.query_map([&self.scope],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)))?.collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        for (session, state) in rows {
+            let next = self.run_status(&session).unwrap_or("unknown");
+            if next != state {
+                self.set_run(&session, &state, next)?
+            }
+        }
+        let job=self.db.write_with(|tx|{
+            tick(tx,&self.scope,now)?;
+            let row=tx.query_row("SELECT r.owner,r.session,r.plan,r.binding,a.revision=r.revision AND a.state='active'
+                FROM automation_runs r JOIN automations a USING(owner,id)
+                WHERE r.account=? AND r.state='queued' ORDER BY r.rowid LIMIT 1",[&self.scope],|r|Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?,r.get::<_,Vec<u8>>(2)?,r.get::<_,String>(3)?,r.get::<_,bool>(4)?))).optional()?;
+            if let Some((_,s,_,_,current))=&row{
+                ensure!(tx.execute("UPDATE automation_runs SET state=? WHERE session=? AND state='queued'",(if *current{"starting"}else{"cancelled"},s))?==1,"already taken");
+            }
+            Ok(row)
+        })?;
+        if let Some((owner, s, bytes, pin, true)) = job {
+            let plan: AutomationPlan = serde_json::from_slice(&bytes)?;
+            if self
+                .automation_account
+                .as_ref()
+                .is_none_or(|(who, _)| who != &owner)
+                || self.binding(&plan).ok().as_ref() != Some(&pin)
+                || !matches!((self.gate)(&s), StartGate::Open)
+            {
+                self.set_run(&s, "starting", "blocked")?;
+                return Ok(());
+            }
+            let request = Request::Create(Create {
+                tag: CreateTag::Create,
+                sources: None,
+                operation: s[2..].into(),
+                session: s.clone(),
+                provider: "codex".into(),
+                project: Some(plan.project),
+                first: Some(plan.text),
+                model: None,
+                effort: None,
+                mode: Some("read-only".into()),
+            });
+            let state = if request.validate().is_err() {
+                "blocked"
+            } else if Box::pin(self.execute_here(Principal::Person(owner), request))
+                .await
+                .is_ok()
+            {
+                "running"
+            } else {
+                "unknown"
+            };
+            self.set_run(&s, "starting", state)?;
+        }
+        Ok(())
+    }
+    fn set_run(&self, s: &str, old: &str, new: &str) -> Result<()> {
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE automation_runs SET state=? WHERE session=? AND state=?",
+                (new, s, old),
+            )?;
+            Ok(())
+        })?;
+        self.changed(s);
+        Ok(())
+    }
+    fn run_status(&self, s: &str) -> Result<&'static str> {
+        let reg = self.registration(s)?;
+        use a::Outcome;
+        use ledger::Status;
+        Ok(match self.prompt_status(s, &command(&reg.creation))? {
+            Status::Recorded(_, Outcome::NotWritten(_)) => "failed",
+            Status::Recorded(_, Outcome::Unknown(_)) => "unknown",
+            Status::Recorded(attempt, Outcome::Written(_)) => {
+                let id = &attempt.attempt_id;
+                let ended = self.db.read_with(|tx| {
+                    Ok(tx.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM service_end WHERE session=? AND attempt=?)",
+                        (s, id),
+                        |r| r.get::<_, bool>(0),
+                    )?)
+                })?;
+                if !ended {
+                    "running"
+                } else if self.answer(s, id, 0)?.is_some() {
+                    "completed"
+                } else {
+                    "ended"
+                }
+            }
+            _ => "running",
+        })
+    }
+}

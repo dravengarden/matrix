@@ -586,6 +586,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("pending") ? { queue_control: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
+      ...(offers.has("automations") ? { settings_automations:true } : {}),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
@@ -625,6 +626,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     assert(record(asked["choices"]));
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
+  }
+  if (offers.has("automations") && path === "/v1/automations") {
+    assert.equal(asked["id"],"morning");
+    return json({rows:[{id:"morning",title:"Morning",state:"active",revision:2}],fresh:false,
+      runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
+        ...(asked["action"]==="seen"?{seen:2}:{})}]});
   }
   if (offers.has("reviews") && path === "/v1/repository/explain") {
     assert(sessions.has(String(asked["session"])));
@@ -3292,6 +3299,17 @@ const cases: Readonly<
   reviewWaitAfter: (context, url, phone) => reviewWait(context, url, phone, "after"),
   reviewWaitRefused: (context, url, phone) => reviewWait(context, url, phone, "refused"),
   reviewWaitTimeout: (context, url, phone) => reviewWait(context, url, phone, "timeout"),
+  async automations(context, url, phone) {
+    const page = await opened(context, url, phone, ["automations"]);
+    await page.goto(url + "?automation=morning&run=n-second");
+    await page.getByText("Automation Run · Morning",{exact:true}).waitFor();
+    await page.getByRole("button",{name:"Mark Seen"}).click();
+    await page.getByText("Run marked as seen.").waitFor();
+    await page.getByRole("button",{name:"Continue in Session"}).click();
+    await page.waitForURL(/session=n-second/);
+    await editorOf(page,phone).waitFor();
+    assert.equal(commands.filter(c=>c["tag"]==="create").length,0);
+  },
   reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
   explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {
