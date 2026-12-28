@@ -27,6 +27,10 @@ pub(crate) type Evaluation<T> = Result<T, (Cause, anyhow::Error)>;
 /// Ledger::commit must recheck admission and revision, deduplicate the input
 /// and atomically store the entire turn. Only native code asserts delivery.
 pub trait TurnHost: Ledger + Send + 'static {
+    /// Bind any version-specific preparation to the exact pin selected after
+    /// waiting. Publication can race this callback, so do not look it up again.
+    fn selected(&mut self, _pin: &crate::Pinned) {}
+
     /// Check authority, the selected version and the operation receipt.
     /// None means already committed. Refuse missing or invalid data with Err.
     fn prepare(&mut self, key: &str, digest: &str) -> Result<Option<Snapshot>>;
@@ -70,6 +74,7 @@ impl Catalog {
             let pin = catalog.pin(&plugin)?;
             pin.check_actor(&actor)?;
             let (mut host, lane, pin, key, snapshot) = spawn_blocking(move || {
+                host.selected(&pin);
                 let snapshot = host.prepare(&key, pin.digest())?;
                 Ok::<_, anyhow::Error>((host, lane, pin, key, snapshot))
             })

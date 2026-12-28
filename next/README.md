@@ -118,3 +118,21 @@ The outcome does not matter, and neither do later turns. The older version
 cannot read these records and can close the Machine's line for all its
 sessions. The check then always refuses and names the sessions. The only way
 is forward to a corrected new version.
+
+## Development measurements
+
+Run `nix develop -c just --justfile next/justfile dev-speed` from the
+repository root with the same Wasm toolchain and runtime as the gate.
+Add `--web /path/to/prebuilt/shell` for the installed page and
+`--cold-crates` for a separate empty target per crate. The latter is slow.
+Each JSON line reports seconds, initial one-minute system load, the largest
+child's peak RSS in KiB on Linux and Cargo's local rebuilds. Caches outside
+the disposable workspace remain warm. Check, build and test run in order,
+so later steps can reuse earlier work.
+
+The workspace runs first without edits, then unchanged, then after adding
+a unit test to each crate in turn. Nextest builds the workspace and runs the
+edited package's tests. The optional cold pass uses Cargo for each package
+in isolation. Browser timings distinguish the small web client from assembly
+of the installed page with the supplied shell. Run the normal gate for
+release evidence.

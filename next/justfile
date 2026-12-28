@@ -52,3 +52,7 @@ preview-stability crate="actor-contract":
     python3 -B tools/stability_test.py
     bash tools/with-c-cache python3 -B tools/stability.py preview
     bash tools/with-c-cache python3 -B tools/measure crate {{quote(crate)}}
+
+[positional-arguments]
+dev-speed *args:
+    bash tools/with-c-cache python3 -B tools/dev-speed.py "$@"
