@@ -4520,6 +4520,10 @@ async function renamed(page: Page, before: string, after: string): Promise<void>
   await until("rename", () => commands.slice(count).some((row) => row["tag"] === "rename" && row["title"] === after));
   await field.waitFor({ state: "detached" });
   await page.getByText(after).filter({ visible: true }).first().waitFor();
+  // The optimistic title precedes acknowledgement. Until then the page
+  // refuses a second edit of this session, including the R shortcut.
+  await page.locator("[data-rename-pending]").waitFor({ state: "detached" });
+  assert.equal(titles.get("n-second"), after);
   assert.equal(commands.filter((row) => row["title"] === after).length, 1);
 }
 /** The conversation that is open now. */
