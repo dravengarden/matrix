@@ -316,15 +316,69 @@ async fn pausing_holds_the_first_prompt() -> Result<()> {
     let mut w = snapshot(&start);
     w["generation"] = start["session"]["generation"].clone();
     send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
-    told(
-        &mut ws,
-        "w",
-        1,
-        json!({"event":"status","state":"running"}),
-    )
-    .await?;
+    told(&mut ws, "w", 1, json!({"event":"status","state":"running"})).await?;
     quiet(&mut ws).await?;
     soon(&host, &pause("on", false)).await?;
     sent(&mut ws, "hello").await?;
     host.stop().await
+}
+
+fn first(operation: &str) -> Value {
+    json!({"tag":"prompt","session":"n-a","operation":operation,"text":operation,"front":true})
+}
+
+/// Before the waiting prompts, behind the running turn, and held by a pause.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sending_first_changes_only_the_order() -> Result<()> {
+    for kill in 0..3 {
+        let mut l = lab_with(600_000, false, true).await?;
+        api(&l.host, &more("second")).await?;
+        api(&l.host, &first("third")).await?;
+        kill_host(&mut l, kill == 1, 3).await?;
+        api(&l.host, &first("third")).await?;
+        refused(&l.host, &more("third"), "operation conflict").await?;
+        assert_eq!(queue(&l).await?, json!(["third", "second"]));
+        api(&l.host, &pause("hold", true)).await?;
+        finish(&mut l).await?;
+        quiet(&mut l.ws).await?;
+        soon(&l.host, &first("fourth")).await?;
+        quiet(&mut l.ws).await?;
+        kill_host(&mut l, kill == 2, 4).await?;
+        assert_eq!(queue(&l).await?, json!(["fourth", "third", "second"]));
+        soon(&l.host, &pause("on", false)).await?;
+        for (seq, text) in [(5, "fourth"), (7, "third"), (9, "second")] {
+            let prompt = sent(&mut l.ws, text).await?;
+            begins(&mut l.ws, "w", seq, &prompt).await?;
+            ends(&mut l.ws, "w", seq + 1, &prompt).await?;
+        }
+        quiet(&mut l.ws).await?;
+        // Nothing waits, so it goes at once.
+        soon(&l.host, &first("fifth")).await?;
+        sent(&mut l.ws, "fifth").await?;
+        l.host.stop().await?;
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn sending_first_belongs_to_a_person_and_an_offer() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    let (status, body) = l
+        .host
+        .request(
+            service::PATH,
+            Some(&first("a").to_string()),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    ensure!(status != 200, "{body}");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    settings["send_first"] = json!(false);
+    fs::write(&l.cfg, settings.to_string())?;
+    kill_host(&mut l, true, 3).await?;
+    refused(&l.host, &first("a"), "not available").await?;
+    l.host.stop().await
 }

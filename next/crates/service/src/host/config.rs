@@ -39,6 +39,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) queue_control: bool,
     #[serde(default)]
+    pub(super) send_first: bool,
+    #[serde(default)]
     pub(super) steer: bool,
     #[serde(default)]
     pub(super) slash_commands: bool,
@@ -103,6 +105,7 @@ impl Config {
             rename: self.rename,
             trash: self.trash,
             queue_control: self.queue_control,
+            send_first: self.send_first,
             commands: self.slash_commands,
             files: self.file_search.clone(),
         }

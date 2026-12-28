@@ -106,6 +106,10 @@ describe("in the page of the new service", () => {
     for (const id of ["prompt.pauseQueue", "pending.queued.clear-all"])
       expect(commandHeld(id, "n-1")).toBeUndefined();
     expect(heldReason("queue.sendNow", "n-1")).toBeUndefined();
+    expect(heldDelivery("pause", "n-1")).toBeUndefined();
+    expect(heldDelivery("front", "n-1")).toBe(SERVICE_LATER);
+    offer({ send_first: true });
+    expect(heldDelivery("front", "n-1")).toBeUndefined();
     expect(heldReason("queue.toDraft", "n-1")).toBe(SERVICE_LATER);
     offer({ trash: true });
     expect(heldRow("trash", "n-1")).toBeUndefined();

@@ -477,6 +477,15 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if c.front == Some(true) {
+                    ensure!(by == "person", "person required");
+                    ensure!(
+                        self.offers.send_first
+                            || self.db.item(&key(session), &command(op))?.is_some(),
+                        "not accepted: sending first is not available"
+                    );
+                    body["front"] = json!(true);
+                }
                 if let Some(choice) = &c.after_stop {
                     ensure!(by == "person", "person required");
                     body["after_stop"] = json!(choice);

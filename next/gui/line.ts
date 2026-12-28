@@ -696,7 +696,8 @@ export class Matrix {
         message: reason,
       });
     const content = message["content"];
-    if (message["force"] === true || message["front"] === true || message["wrap_up"] === true)
+    const front = message["front"] === true;
+    if (message["force"] === true || message["wrap_up"] === true)
       return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
@@ -760,6 +761,7 @@ export class Matrix {
             session,
             text: message["text"],
             ...(refs.length > 0 ? { content: refs } : {}),
+            ...(front ? { front } : {}),
           },
     );
     if (!already && answer.tag === "signed_out") {

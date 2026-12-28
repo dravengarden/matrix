@@ -27,7 +27,7 @@ alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; }
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; }
 alias WithdrawTag = "withdraw";
 model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; }
 alias ReplaceTag = "replace";

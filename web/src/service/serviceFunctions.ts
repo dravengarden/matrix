@@ -14,7 +14,7 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash" | "queue_control";
+type PageOffer = "rename" | "trash" | "queue_control" | "send_first";
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -41,9 +41,9 @@ export const SERVICE_RULES = {
   "delivery.steer": { scope: "session", reason: "Use the Steer button beside the message" },
   "composer.slash": { scope: "session", offer: "commands" },
   "composer.mention": { scope: "session", offer: "files" },
-  "composer.sendFirst": session,
+  "composer.sendFirst": { scope: "session", offer: "send_first" },
   "composer.checkpoint": session,
-  "composer.sendAndPause": session,
+  "composer.sendAndPause": { scope: "session", offer: "queue_control" },
   "composer.saveDraft": session,
   "composer.drafts": session,
   "composer.sideQuestion": session,
@@ -113,7 +113,7 @@ export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
 }
 
-const PAGE_OFFERS: readonly string[] = ["rename", "trash", "queue_control"] satisfies PageOffer[];
+const PAGE_OFFERS: readonly string[] = ["rename", "trash", "queue_control", "send_first"] satisfies PageOffer[];
 const forPage = (offer: Offer): offer is PageOffer => PAGE_OFFERS.includes(offer);
 function pageOffered(offer: PageOffer): boolean {
   return (

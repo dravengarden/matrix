@@ -188,6 +188,10 @@ spite of the pause. When it leaves others behind which a stop had held, these
 stay paused. `--check-call-rollback` names paused sessions, because an
 earlier release would send what waits in them.
 
+The optional top-level `send_first` flag defaults to false. A person's
+`prompt` with `front` true then goes before the waiting ones. It cuts no turn
+and passes no pause.
+
 ## Access modes
 
 The optional top-level `access_modes` flag defaults to false. When enabled,

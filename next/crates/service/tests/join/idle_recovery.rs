@@ -72,6 +72,7 @@ pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab>
         }
         settings["trash"] = json!(trash);
         settings["queue_control"] = json!(trash);
+        settings["send_first"] = json!(trash);
         fs::write(&cfg, settings.to_string())?;
     }
     let host = Process::start(&cfg).await?;

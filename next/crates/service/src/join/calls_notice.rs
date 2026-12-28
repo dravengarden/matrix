@@ -174,6 +174,7 @@ impl Joined {
             session: parent.into(),
             text: n.text.clone(),
             after_stop: None,
+            front: None,
         });
         let by = Principal::Agent(n.child.clone());
         let _submission = self

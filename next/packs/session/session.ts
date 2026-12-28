@@ -140,7 +140,12 @@ function advance(
     return change(s, reasons[r.code]);
   return apply(s, r);
 }
-function submit(ctx: Context, s: S.T_State, prompt: S.T_Submission): Result {
+function submit(
+  ctx: Context,
+  s: S.T_State,
+  prompt: S.T_Submission,
+  front = false,
+): Result {
   if (s.prompts.some((p) => p.id === prompt.id))
     return decline(s, "Prompt ID already used.");
   if (prompt.text.trim() === "") return decline(s, "A prompt needs text.");
@@ -159,7 +164,19 @@ function submit(ctx: Context, s: S.T_State, prompt: S.T_Submission): Result {
   const r = decide(ctx, next, { operation: "submit", item: prompt.id });
   if (r instanceof S.Refusal) return r;
   if (r.code !== "accepted") return decline(s, reasons[r.code]);
-  const accepted = apply(next, r);
+  const { queue } = r.state;
+  const accepted = apply(
+    next,
+    front && queue.includes(prompt.id)
+      ? {
+          ...r,
+          state: {
+            ...r.state,
+            queue: [prompt.id, ...queue.filter((id) => id !== prompt.id)],
+          },
+        }
+      : r,
+  );
   // Control and terminal events must still fit at the intake boundary.
   if (
     !(accepted instanceof S.Refusal) &&
@@ -276,7 +293,7 @@ function startWorker(ctx: Context, s: S.T_State, c: S.T_RestartGate): Result {
 
 // Resume only inside this proposal. A denied start keeps the original hold.
 function afterIdle(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
-  const queued = submit(ctx, s, c.prompt);
+  const queued = submit(ctx, s, c.prompt, c.front);
   if (
     queued instanceof S.Refusal ||
     queued.declined === true ||
@@ -336,7 +353,7 @@ function afterStop(ctx: Context, s: S.T_State, c: S.T_Submit): Result {
           cursor: { ...s.cursor, queue: [] },
         }
       : s;
-  const queued = submit(ctx, base, c.prompt);
+  const queued = submit(ctx, base, c.prompt, c.front);
   if (queued instanceof S.Refusal) return queued;
   if (queued.declined === true) return decline(s, queued.reason);
   const resumed = advance(
@@ -382,7 +399,7 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
         return decline(s, "Worker changed during hibernation.");
       // Queue through the usual core limits without dispatching to a worker
       // whose final state is unknown. Preserve the person's Stop decision.
-      const queued = submit(ctx, { ...s, cursor: { ...s.cursor, stopped: true } }, c.prompt);
+      const queued = submit(ctx, { ...s, cursor: { ...s.cursor, stopped: true } }, c.prompt, c.front);
       if (queued instanceof S.Refusal || queued.declined === true) return queued;
       return change({ ...queued.state, cursor: { ...queued.state.cursor, stopped: s.cursor.stopped } },
         "Waiting for worker hibernation evidence.");

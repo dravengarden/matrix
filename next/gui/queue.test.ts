@@ -163,3 +163,16 @@ test("pause, clear and send now are one command each", async () => {
   expect((await line.edit(session, { kind: "clear", expected: ["c"] })).state).toBe("refused");
   expect(sent).toHaveLength(4);
 });
+
+test("a prompt which goes first says so, one which cuts a turn stays refused", async () => {
+  const { line, sent, messages, ready } = open(three, { prompts: ["a"] }, accept);
+  await ready;
+  const submit = { type: "submit", session_id: session, text: "words", content: [] };
+  await line.receive({ ...submit, cmid: "x", front: true });
+  await line.receive({ ...submit, cmid: "y", force: true });
+  expect(sent).toEqual([{ tag: "prompt", operation: "x", session, text: "words", front: true }]);
+  expect(messages.findLast((m) => m["type"] === "command_result")).toMatchObject({
+    cmid: "y",
+    outcome: "rejected",
+  });
+});

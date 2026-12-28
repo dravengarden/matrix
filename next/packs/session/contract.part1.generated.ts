@@ -345,15 +345,17 @@ export function decodeQueueChoice(raw: unknown): T_QueueChoice | Refusal {
   return { action: v_action, prompts: v_prompts };
 }
 
-export type T_Submit = { readonly tag: T_SubmitTag; readonly defer?: T_Count; readonly prompt: T_Submission; readonly start?: T_RestartGate; readonly after_stop?: T_QueueChoice };
+export type T_Submit = { readonly tag: T_SubmitTag; readonly front?: T_Flag; readonly defer?: T_Count; readonly prompt: T_Submission; readonly start?: T_RestartGate; readonly after_stop?: T_QueueChoice };
 
 export function decodeSubmit(raw: unknown): T_Submit | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "defer", "prompt", "start", "after_stop"];
+  const keys: readonly string[] = ["tag", "front", "defer", "prompt", "start", "after_stop"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeSubmitTag(raw["tag"]);
   if (v_tag instanceof Refusal) return v_tag.at("tag");
+  const v_front = Object.hasOwn(raw, "front") ? decodeFlag(raw["front"]) : undefined;
+  if (v_front instanceof Refusal) return v_front.at("front");
   const v_defer = Object.hasOwn(raw, "defer") ? decodeCount(raw["defer"]) : undefined;
   if (v_defer instanceof Refusal) return v_defer.at("defer");
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
@@ -363,7 +365,7 @@ export function decodeSubmit(raw: unknown): T_Submit | Refusal {
   if (v_start instanceof Refusal) return v_start.at("start");
   const v_after_stop = Object.hasOwn(raw, "after_stop") ? decodeQueueChoice(raw["after_stop"]) : undefined;
   if (v_after_stop instanceof Refusal) return v_after_stop.at("after_stop");
-  return { tag: v_tag, ...(v_defer === undefined ? {} : { defer: v_defer }), prompt: v_prompt, ...(v_start === undefined ? {} : { start: v_start }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }) };
+  return { tag: v_tag, ...(v_front === undefined ? {} : { front: v_front }), ...(v_defer === undefined ? {} : { defer: v_defer }), prompt: v_prompt, ...(v_start === undefined ? {} : { start: v_start }), ...(v_after_stop === undefined ? {} : { after_stop: v_after_stop }) };
 }
 
 export type T_WakeTag = "idle_wake";

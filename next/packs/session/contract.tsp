@@ -21,7 +21,7 @@ enum QueueAction { send_all, drop }
 model QueueChoice { action: QueueAction; prompts: Keys; }
 alias WakeTag = "idle_wake";
 model IdleWake { tag: WakeTag; epoch: Count; head: Key; start?: RestartGate; }
-model Submit { tag: SubmitTag; defer?: Count; prompt: Submission; start?: RestartGate; after_stop?: QueueChoice; }
+model Submit { tag: SubmitTag; front?: Flag; defer?: Count; prompt: Submission; start?: RestartGate; after_stop?: QueueChoice; }
 alias StartTag = "start";
 model Start { tag: StartTag; admission: Admission; provider: Provider; }
 alias StopTag = "stop";

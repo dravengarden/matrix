@@ -42,7 +42,12 @@ function service(replies: ((asked: Json) => Response)[], row: () => Json = () =>
 const cut = (): Response => new Response("", { status: 502 });
 
 test("an older service offers nothing", () => {
-  expect(offered(undefined)).toEqual({ rename: false, trash: false, queue_control: false });
+  expect(offered(undefined)).toEqual({
+    rename: false,
+    trash: false,
+    queue_control: false,
+    send_first: false,
+  });
   expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });
 

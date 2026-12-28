@@ -2583,6 +2583,8 @@ pub struct Prompt {
     pub content: Option<Attachments>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub after_stop: Option<QueueChoice>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub front: Option<CallFlag>,
 }
 impl<'de> serde::Deserialize<'de> for Prompt {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2597,6 +2599,8 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             content: Option<Attachments>,
             #[serde(default, deserialize_with = "present")]
             after_stop: Option<QueueChoice>,
+            #[serde(default, deserialize_with = "present")]
+            front: Option<CallFlag>,
         }
         let wire: Wire = object(d)?;
 
@@ -2640,6 +2644,7 @@ impl<'de> serde::Deserialize<'de> for Prompt {
                 )));
             }
         }
+
         Ok(Self {
             tag: wire.tag,
             operation: wire.operation,
@@ -2647,6 +2652,7 @@ impl<'de> serde::Deserialize<'de> for Prompt {
             text: wire.text,
             content: wire.content,
             after_stop: wire.after_stop,
+            front: wire.front,
         })
     }
 }
