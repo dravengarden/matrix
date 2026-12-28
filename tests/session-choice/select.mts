@@ -27,6 +27,7 @@ const newest = process.env["PAGE"] ?? "";
 assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
 const before = process.env["PAGE_BEFORE"];
+const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
@@ -329,6 +330,16 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     cutAt.times--;
     pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
     if (cutAt.after === 0) return;
+  }
+  if (transition === "offline" && file === "/sw.js" && dist === before) {
+    // WebKit has no stop-worker protocol. Recreate the bundle closure from
+    // the installed worker source, losing exactly its volatile bindings.
+    const init = bytes.toString().match(/^self\.matrixBundle = verifiedBundle\(.*$/m)?.[0];
+    assert(init);
+    return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString() +
+      `\nself.addEventListener("message", e => {
+        if (e.data === "reset-installed-bundle") { ${init} e.ports[0].postMessage(true); }
+      });`);
   }
   if (bundle && file === "/sw.js" && dist === newest) {
     const host = fault === "dns" ? missing : remote;
@@ -1034,6 +1045,45 @@ const cases: Readonly<
     assert.equal(await page.getByText(/\{"error"/).count(), 0);
   },
   // The service restarts with a newer page while the page is open and idle.
+  async updateInstalled(context, url, phone) {
+    assert(bundle && before);
+    const page = await old(context, url, phone);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    requests = [];
+    edgeRequests.length = 0;
+    renew();
+    await until("the replacement shell", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    await page.waitForFunction(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return r?.waiting?.state === "installed" && r.active === navigator.serviceWorker.controller;
+    });
+    if (transition === "off") {
+      const adapter = (await readFile(join(newest, "index.html"), "utf8")).match(/src="(\/assets\/adapter-[^"]+)"/)?.[1];
+      assert(adapter && requests.includes(adapter));
+      assert.deepEqual(edgeRequests, []);
+      return;
+    }
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    if (phone) {
+      await page.evaluate(() => new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        navigator.serviceWorker.controller?.postMessage("reset-installed-bundle", [channel.port2]);
+      }));
+    } else {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("ServiceWorker.enable");
+      await cdp.send("ServiceWorker.stopAllWorkers");
+      await pause(1000);
+    }
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    assert(await runs(page, newest));
+  },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
     let loads = 0;
@@ -1510,6 +1560,7 @@ try {
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
         if (bundle && phone !== (engine === "webkit")) continue;
+        if ((name === "updateInstalled") !== Boolean(transition)) continue;
         scenario("");
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
         if (name.startsWith("update") && before === undefined) continue;
