@@ -1,12 +1,30 @@
 """Release retention and filename collisions."""
+import hashlib
 import tempfile
 import unittest
 from pathlib import Path
 
 from bundle.history import retain
+from bundle.release import bind_entry
 
 
 class Retention(unittest.TestCase):
+    def test_switch_with_identical_web_build(self):
+        with tempfile.TemporaryDirectory() as root:
+            page = Path(root)
+            (page / "assets").mkdir()
+            main = "/assets/main-12345678.js"
+            original = page / main[1:]
+            original.write_bytes(b"same code")
+            index = page / "index.html"
+            index.write_text(f'<script src="{main}"></script><script data-main="{main}"></script>["{main}"]')
+            bind_entry(page, main)
+            entry = "/assets/main-" + hashlib.sha256(b"same code").hexdigest() + ".js"
+            self.assertNotIn(main, index.read_text())
+            self.assertEqual(index.read_text().count(entry), 3)
+            self.assertEqual(original.read_bytes(), b"same code")
+            self.assertEqual((page / entry[1:]).read_bytes(), original.read_bytes())
+
     def test_window(self):
         with tempfile.TemporaryDirectory() as root:
             previous = []

@@ -10,6 +10,23 @@ from .publish import TYPES, files, origin
 HERE = Path(__file__).parent
 
 
+def bind_entry(page, main):
+    """An open client compares the entry URL. Switching to verified delivery
+    must be visible even if the web build is identical to its predecessor."""
+    data = (page / main[1:]).read_bytes()
+    entry = "/assets/main-" + hashlib.sha256(data).hexdigest() + ".js"
+    target = page / entry[1:]
+    if target.exists():
+        if target.read_bytes() != data:
+            raise ValueError(f"two contents for {entry}")
+    else:
+        target.write_bytes(data)
+    # Preserve the original URL for readers of earlier pages. Change the
+    # template, adapter and boot manifest together before computing integrity.
+    index = page / "index.html"
+    index.write_text(index.read_text().replace(f'"{main}"', f'"{entry}"'))
+
+
 def enable(page, remote):
     origin(remote)
     html = (page / "index.html").read_text()

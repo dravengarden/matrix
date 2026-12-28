@@ -91,7 +91,8 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
         file.write_bytes(contents)
     if bundle:
         from bundle.history import retain
-        from bundle.release import enable
+        from bundle.release import bind_entry, enable
+        bind_entry(output, main)
         retain(output, earlier)
         enable(output, bundle)
     else:
