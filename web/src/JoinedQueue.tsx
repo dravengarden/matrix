@@ -1,5 +1,6 @@
 import { JoinedQueueActions, JoinedQueueEditor, JoinedQueueHeader, useOpenEdit } from "./JoinedQueueRow";
 import { keptRows } from "./service/savedDrafts";
+import { waitingText } from "./service/accountHold";
 import { useSessionMeta } from "./service/sessionOffers";
 import { Box, Button, Stack, Typography } from "@mui/material";
 import { useContext, useEffect, useState } from "react";
@@ -47,12 +48,12 @@ export function CopyPrompt({ text }: { text: string }) {
 const HOLD = /account is on hold/;
 
 /** Messages the service keeps back, each with its text and why. */
-function WaitingMessages({ rows }: { rows: readonly QueuedMessage[] }) {
+function WaitingMessages({ rows, holds }: { rows: readonly QueuedMessage[]; holds: readonly string[] | undefined }) {
   return (
     <Box aria-label="Waiting messages" role="region" sx={{ flexShrink: 0, maxHeight: "20vh", overflow: "auto", px: 1 }}>
       {rows.map((item) => (
         <Box key={item.id} sx={{ overflowWrap: "anywhere" }}>
-          <Typography variant="caption" component="p" color="text.secondary">Waiting: {item.waitReason}</Typography>
+          <Typography variant="caption" component="p" color="text.secondary">Waiting: {waitingText(item.waitReason ?? "", holds)}</Typography>
           <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", userSelect: "text" }}>{item.text}</Typography>
         </Box>
       ))}
@@ -100,10 +101,10 @@ export function JoinedQueue({ session, items: rows, retained = false }: {
   // An empty queue has no list, and a pause must still be seen and ended.
   const idle = retained && row?.paused === true && offer?.prompts.length === 0;
   if (!items.length && !gone && !idle && !(retained && stuck.length)) return null;
-  if (!items.length && !gone && !idle) return <WaitingMessages rows={stuck} />;
+  if (!items.length && !gone && !idle) return <WaitingMessages rows={stuck} holds={row?.next_holds} />;
   const title = retained ? "Kept messages" : "Queued messages";
   return (
-    <>{retained && stuck.length > 0 && <WaitingMessages rows={stuck} />}
+    <>{retained && stuck.length > 0 && <WaitingMessages rows={stuck} holds={row?.next_holds} />}
     <Box aria-label={title} role="region" sx={{ flexShrink: 0, maxHeight: "20vh", overflow: "auto", px: 1 }}>
       {idle && <Box><Typography variant="caption" color="text.secondary">Queue paused</Typography><JoinedQueueHeader session={session} /></Box>}
       {(items.length > 0 || gone) && <Typography variant="caption" color="text.secondary">{title} ({items.length}){!retained && row?.paused ? " · Queue paused" : ""}</Typography>}

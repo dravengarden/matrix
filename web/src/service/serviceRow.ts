@@ -17,6 +17,8 @@ export interface ServiceRow {
   /** Its worker is dead or gone and only a person starts it again: now, after
    * the release of its account, or that is under way. */
   next_again?: "offered" | "held" | "going";
+  /** Why its account is on hold, while something of it waits for that. */
+  next_holds?: readonly string[];
   /** File names of its checkout can be searched. */
   next_files?: boolean;
   /** Directories and files of its checkout can be read. */

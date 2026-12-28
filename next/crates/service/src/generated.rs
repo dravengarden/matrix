@@ -3904,6 +3904,8 @@ impl TryFrom<String> for HistoryTag {
     }
 }
 
+pub type HoldReasons = Vec<Detail>;
+
 pub type Id = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -7334,6 +7336,8 @@ pub struct Summary {
     pub clear: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub again: Option<Again>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub holds: Option<HoldReasons>,
     pub title: Detail,
     pub created_ms: Count,
     pub changed_ms: Count,
@@ -7397,6 +7401,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             clear: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             again: Option<Again>,
+            #[serde(default, deserialize_with = "present")]
+            holds: Option<HoldReasons>,
             title: Detail,
             created_ms: Count,
             changed_ms: Count,
@@ -7510,6 +7516,22 @@ impl<'de> serde::Deserialize<'de> for Summary {
             }
         }
 
+        for value in wire.holds.as_slice() {
+            if value.len() > 16 {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.holds: expected length <= 16, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.chars().count() > 512 {
+                    return Err(serde::de::Error::custom(format!(
+                        "Summary.holds[]: expected length <= 512, got {:?}",
+                        item.chars().count()
+                    )));
+                }
+            }
+        }
         if wire.title.chars().count() > 512 {
             return Err(serde::de::Error::custom(format!(
                 "Summary.title: expected length <= 512, got {:?}",
@@ -7616,6 +7638,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             drafts: wire.drafts,
             clear: wire.clear,
             again: wire.again,
+            holds: wire.holds,
             title: wire.title,
             created_ms: wire.created_ms,
             changed_ms: wire.changed_ms,

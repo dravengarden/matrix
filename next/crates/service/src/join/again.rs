@@ -7,7 +7,7 @@ use machine_link::View;
 use rusqlite::{OptionalExtension, Transaction};
 
 pub(super) const RELEASE: &str =
-    "not accepted: the account is on hold, look at it and release it first";
+    "not accepted: the account is on hold, look at it with the provider first";
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
@@ -330,14 +330,19 @@ impl Joined {
             && !self.rested(s)?
             && !v.missing_conversation()
             && matches!(row.start, Start::Ready(_));
+        let asks = stopped || (dead(&v) && !ends);
+        let gate = (asks || row.queued > 0).then(|| (self.gate)(s));
+        if matches!(gate, Some(StartGate::AccountHold)) {
+            let reasons = self
+                .db
+                .read_with(|tx| super::end::hold_reasons(tx, &self.scope))?;
+            row.holds = (!reasons.is_empty()).then_some(reasons);
+        }
         row.again = if wish {
             Some(Again::Going)
-        } else if !(stopped || (dead(&v) && !ends)) {
+        } else if !asks {
             None
-        } else if matches!(
-            (self.gate)(s),
-            StartGate::AccountHold | StartGate::LoginPending
-        ) {
+        } else if matches!(gate, Some(StartGate::AccountHold | StartGate::LoginPending)) {
             Some(Again::Held)
         } else {
             Some(Again::Offered)

@@ -1,7 +1,22 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, array, type T_Folder, decodeFolder, record, refusal, newer, type T_Id, decodeId, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
+
+export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
+
+export function decodeFolderAsk(raw: unknown): T_FolderAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation", "change"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "change")) return new Refusal("change", "required");
+  const v_change = decodeFolderChange(raw["change"]);
+  if (v_change instanceof Refusal) return v_change.at("change");
+  return { operation: v_operation, change: v_change };
+}
 
 export type T_FolderList = readonly T_Folder[];
 

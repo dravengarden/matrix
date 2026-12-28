@@ -1,6 +1,7 @@
 import { Stack, Link, TextField } from "@mui/material";
 import { useState, useRef } from "react";
 import { useServiceSettings, type ProviderRow } from "../service/useServiceSettings";
+import { barsRelease, heldAccountText } from "../service/accountHold";
 import { SERVICE_LATER } from "../service/serviceFunctions";
 import { ConfirmSheet } from "../Sheet";
 import { Action, Text } from "../ui/primitives";
@@ -38,8 +39,12 @@ function outcome(tag: string, state: string | undefined): string {
   return "Check sign-in to see the next step.";
 }
 
-function ReleaseHold(props: { row: ProviderRow; busy: boolean; release: () => Promise<void> }) {
+const releasable = (row: ProviderRow) => (row.release ?? []).map((hold) => hold.reason);
+
+export function ReleaseHold(props: { row: ProviderRow; busy: boolean; release: () => Promise<void> }) {
   const { row, busy, release } = props;
+  const reasons = releasable(row);
+  const barred = barsRelease(reasons);
   const [open, setOpen] = useState(false);
   const confirmed = () => {
     setOpen(false);
@@ -47,18 +52,17 @@ function ReleaseHold(props: { row: ProviderRow; busy: boolean; release: () => Pr
   };
   return (
     <>
-      <Action variant="ghost" disabled={busy} onClick={() => setOpen(true)}>
+      <Action variant="ghost" disabled={busy || barred} onClick={() => setOpen(true)}>
         Release
       </Action>
       <ConfirmSheet
-        open={open}
+        open={open && !barred}
         onClose={() => setOpen(false)}
         title="Release the account?"
         confirm={{ label: "Release", disabled: busy, onConfirm: confirmed }}
       >
-        {row.provider} · {row.label} is on hold: {row.holds.join(", ")}. Look at the account with the
-        provider first. After a suspension, a verification request or a policy notice stop using it
-        everywhere else too.
+        {row.provider} · {row.label} is on hold: {row.holds.join(", ")}.{" "}
+        {heldAccountText(reasons, row.provider)}
       </ConfirmSheet>
     </>
   );
@@ -119,6 +123,9 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
           On hold · {reason}
         </Text>
       ))}
+      {!!row.release?.length && (
+        <Text role="body">{heldAccountText(releasable(row), row.provider)}</Text>
+      )}
       {(!row.can_logout || !row.can_login) && (
         <Text role="micro" tone="muted">
           {row.signed_in

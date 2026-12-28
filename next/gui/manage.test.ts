@@ -149,12 +149,12 @@ test("Resume is offered only while the service would take it", async () => {
 
 test("a session only a person starts again says so, and its waiting prompt says why", async () => {
   for (const again of ["offered", "held", "going"] as const) {
-    const matrix = new Matrix(service([], () => ({ ...summary, again })).it);
+    const matrix = new Matrix(service([], () => ({ ...summary, again, holds: ["suspended"] })).it);
     const shown: unknown[] = [];
     await matrix.connect((message) => {
       if (message["type"] === "sessions") shown.push(message["sessions"]);
     });
-    expect(shown).toMatchObject([[{ next_again: again }]]);
+    expect(shown).toMatchObject([[{ next_again: again, next_holds: ["suspended"] }]]);
   }
 });
 

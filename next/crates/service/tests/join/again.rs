@@ -24,7 +24,8 @@ async fn crashed() -> Result<(Lab, Vec<Value>)> {
     )
     .await?;
     let holds = wait_holds(&l.host).await?;
-    wait_again(&l.host, "held").await?;
+    let page = wait_again(&l.host, "held").await?;
+    assert_eq!(page["summary"]["holds"][0], holds[0]["reason"], "{page}");
     api(&l.host, &more("third")).await?;
     Ok((l, holds))
 }
@@ -97,7 +98,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
 async fn recovers(at: usize) -> Result<()> {
     let (mut l, holds) = crashed().await?;
     let resume = change("resume", "again");
-    refused(&l.host, &resume, "release it first").await?;
+    refused(&l.host, &resume, "look at it with the provider first").await?;
     let page = history(&l.host, "n-a").await?;
     for n in [1, 2] {
         let state = &page["items"][n]["state"];

@@ -1,8 +1,11 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { fromWire } from "./queueWire";
-import { RESUME_HELD, RESUME_NEEDED } from "./service/startRetry";
+import { heldAccountText, heldSessionText, waitingText } from "./service/accountHold";
+import { ReleaseHold } from "./settings/ServiceAccounts";
+import { RESUME_NEEDED } from "./service/startRetry";
 import { SessionStatusBarView } from "./SessionStatusBarView";
+import { SurfaceContext, type SurfaceProfile } from "./surface/SurfaceProfile";
 import { TurnFailureRecoveryView } from "./transcript/TranscriptRecoveryPrimitives";
 
 const bar = (resume?: React.ComponentProps<typeof SessionStatusBarView>["resume"], status: "running" | "exited" = "running") =>
@@ -19,7 +22,7 @@ test("a session that only a person starts again has one Resume, also while it se
 });
 
 test("while the account is held nobody can press it", () => {
-  const html = bar({ text: RESUME_HELD, error: "", busy: false });
+  const html = bar({ text: heldSessionText([], "codex"), error: "", busy: false });
   expect(html).toContain("Release it in Settings");
   expect(html).not.toContain("data-session-resume");
 });
@@ -36,4 +39,39 @@ test("the failed turn asks for Resume, not for a message or Continue", () => {
 
 test("a waiting prompt keeps the reason of the service", () => {
   expect(fromWire([{ id: "a", content: [], text: "later", wait_reason: "on hold" }])[0]?.waitReason).toBe("on hold");
+});
+
+const release = (reason: string, provider = "antigravity") => {
+  const row = { label: "main", provider, primary: false, signed_in: true, generation: 1, pending: false, uncertain: false, can_login: false, can_logout: false, holds: ["x"], release: [{ id: "1", reason }] };
+  return renderToStaticMarkup(
+    <SurfaceContext.Provider value={{ kind: "desktop" } as SurfaceProfile}>
+      <ReleaseHold row={row} busy={false} release={async () => {}} />
+    </SurfaceContext.Provider>,
+  );
+};
+const DECISION = "Do not release this account here. Google asks for a decision by the account holder; check it in the provider's own program first.";
+
+for (const reason of ["verification_required", "suspended", "policy_violation", "end_account_workers"])
+  test(`${reason}: nobody is told to release or resume, and Release stays in place but closed`, () => {
+    expect(heldSessionText([reason], "antigravity")).toBe(DECISION);
+    expect(heldAccountText([reason, "unknown_refusal"], "antigravity")).toBe(DECISION);
+    expect(heldSessionText([reason], "codex")).toBe(DECISION.replace("Google", "The provider"));
+    expect(waitingText("Resume ends it", [reason])).toBe("The account is on hold. Nothing is sent.");
+    expect(release(reason)).toMatch(/<button[^>]* disabled=""[^>]*><span>Release</);
+  });
+
+test("unknown_refusal: the account is checked first, then Release is possible", () => {
+  const first = "Check the account in the provider's own program before you release it.";
+  expect(heldAccountText(["unknown_refusal"], "antigravity")).toBe(first);
+  expect(heldSessionText(["unknown_refusal"], "antigravity")).toBe(
+    `The account is on hold. ${first} Release it in Settings, Accounts & sign-in, then press Resume here.`,
+  );
+  expect(release("unknown_refusal")).not.toMatch(/<button[^>]* disabled=/);
+});
+
+test("unlisted_signal: as before", () => {
+  expect(heldSessionText(["unlisted_signal"], "codex")).toBe(
+    "The account is on hold. Release it in Settings, Accounts & sign-in. Then press Resume here.",
+  );
+  expect(release("unlisted_signal", "codex")).not.toMatch(/<button[^>]* disabled=/);
 });
