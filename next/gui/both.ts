@@ -2,6 +2,7 @@
 // A session belongs to one side for good, and its ID says which.
 import { array, record } from "../crates/service/contract.generated.ts";
 import { namesNew, sessionRefs } from "./paths.ts";
+import { listMessage } from "./sessionList.ts";
 import { arranges } from "./folders.ts";
 import { LATER } from "./held.ts";
 import type { Json } from "./wire.ts";
@@ -38,7 +39,7 @@ export function route(message: Json, up: ReadonlySet<Side>, alone = false): Rout
   const type = message["type"];
   // Without an old side the list is arranged here. The page keeps a change it could
   // not send and offers it again under the same ID on its next line.
-  if (alone && arranges(message))
+  if (alone && (arranges(message) || listMessage(message)))
     return up.has("new")
       ? { tag: "to", side: "new" }
       : {

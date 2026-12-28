@@ -487,6 +487,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[4] === "hibernate") {
+        if (!record(choice) || choice["hibernate"] !== true) return no(LATER, 409);
+        const result = await matrix.manage(session, { kind: "hibernate" });
+        return result.state === "done"
+          ? new Response(null, { status: 204 })
+          : no(result.reason ?? LATER, result.state === "refused" ? 409 : 503);
+      }
       if (parts[4] === "sidebar-detach")
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
