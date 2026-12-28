@@ -264,6 +264,7 @@ export class Matrix {
       (session, query) => this.files(session, query),
     );
     this.#folders = new Folders(service, (message) => this.#send?.(message));
+    this.#trash.folders = () => this.#folders.trashSnapshot();
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)
@@ -567,6 +568,7 @@ export class Matrix {
     this.#places = places(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
     this.#trash.deletes = this.#deletes;
+    this.#trash.empty = record(offered) && offered["empty_trash"] === true;
     this.#library = record(offered) && offered["draft_library"] === true;
     const arranged = await this.#folders.open(offered);
     const lost = await this.#lost(shelf, rows);
@@ -612,6 +614,10 @@ export class Matrix {
       view: this.#trash,
       title: (session) => this.#actions.row(session)?.title || session,
       removed: (items) => this.#removed(items),
+      refreshFolders: () => this.#folders.read(),
+      again: (sessions) => {
+        for (const session of sessions) void this.changed(session).catch(() => undefined);
+      },
     });
   }
   trashWaits(dataset: unknown): Promise<Response | undefined> {

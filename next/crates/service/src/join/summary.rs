@@ -193,6 +193,9 @@ impl Joined {
             row.trash_version = version;
             row.trash_waited_ms = waited;
         }
+        if row.trashed_ms.is_none() || !self.erases() {
+            row.trash_content = None;
+        }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
         row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {
             Activity::Stopping

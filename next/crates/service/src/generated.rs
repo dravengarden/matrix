@@ -3558,6 +3558,8 @@ pub struct Erase {
     pub sessions: TrashItems,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub drafts: Option<TrashDrafts>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub folders: Option<FolderPlan>,
 }
 impl<'de> serde::Deserialize<'de> for Erase {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -3569,6 +3571,8 @@ impl<'de> serde::Deserialize<'de> for Erase {
             sessions: TrashItems,
             #[serde(default, deserialize_with = "present")]
             drafts: Option<TrashDrafts>,
+            #[serde(default, deserialize_with = "present")]
+            folders: Option<FolderPlan>,
         }
         let wire: Wire = object(d)?;
 
@@ -3604,6 +3608,7 @@ impl<'de> serde::Deserialize<'de> for Erase {
             operation: wire.operation,
             sessions: wire.sessions,
             drafts: wire.drafts,
+            folders: wire.folders,
         })
     }
 }
@@ -5054,6 +5059,39 @@ impl<'de> serde::Deserialize<'de> for FolderPlace {
 }
 
 pub type FolderPlaces = Vec<FolderPlace>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FolderPlan {
+    pub revision: Count,
+    pub items: TrashFolders,
+}
+impl<'de> serde::Deserialize<'de> for FolderPlan {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            revision: Count,
+            items: TrashFolders,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "FolderPlan.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        if wire.items.len() > 256 {
+            return Err(serde::de::Error::custom(format!(
+                "FolderPlan.items: expected length <= 256, got {:?}",
+                wire.items.len()
+            )));
+        }
+        Ok(Self {
+            revision: wire.revision,
+            items: wire.items,
+        })
+    }
+}
 
 pub type FolderProject = String;
 
@@ -11580,6 +11618,8 @@ pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_version: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_content: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub trash_waited_ms: Option<Count>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub policy_revision: Option<Count>,
@@ -11684,6 +11724,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trash_kept_reason: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             trash_version: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            trash_content: Option<Count>,
             #[serde(default, deserialize_with = "present")]
             trash_waited_ms: Option<Count>,
             #[serde(default, deserialize_with = "present")]
@@ -11798,6 +11840,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             if !(0..=9007199254740991).contains(value) {
                 return Err(serde::de::Error::custom(format!(
                     "Summary.trash_version: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.trash_content.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.trash_content: expected 0..=9007199254740991, got {:?}",
                     value
                 )));
             }
@@ -12095,6 +12145,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
             trash_kept: wire.trash_kept,
             trash_kept_reason: wire.trash_kept_reason,
             trash_version: wire.trash_version,
+            trash_content: wire.trash_content,
             trash_waited_ms: wire.trash_waited_ms,
             policy_revision: wire.policy_revision,
             memory_notice: wire.memory_notice,
@@ -12467,9 +12518,68 @@ impl<'de> serde::Deserialize<'de> for TrashDraft {
 pub type TrashDrafts = Vec<TrashDraft>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TrashFolder {
+    pub id: Id,
+    pub batch: Id,
+    pub trashed_ms: Count,
+}
+impl<'de> serde::Deserialize<'de> for TrashFolder {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: Id,
+            batch: Id,
+            trashed_ms: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "TrashFolder.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if wire.batch.len() > 128
+            || !wire.batch.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.batch.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "TrashFolder.batch: expected Id token up to 128, got {:?}",
+                wire.batch
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.trashed_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "TrashFolder.trashed_ms: expected 0..=9007199254740991, got {:?}",
+                wire.trashed_ms
+            )));
+        }
+        Ok(Self {
+            id: wire.id,
+            batch: wire.batch,
+            trashed_ms: wire.trashed_ms,
+        })
+    }
+}
+
+pub type TrashFolders = Vec<TrashFolder>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct TrashItem {
     pub session: Id,
     pub version: Count,
+    pub content: Count,
 }
 impl<'de> serde::Deserialize<'de> for TrashItem {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -12478,6 +12588,7 @@ impl<'de> serde::Deserialize<'de> for TrashItem {
         struct Wire {
             session: Id,
             version: Count,
+            content: Count,
         }
         let wire: Wire = object(d)?;
         if wire.session.len() > 128
@@ -12499,9 +12610,16 @@ impl<'de> serde::Deserialize<'de> for TrashItem {
                 wire.version
             )));
         }
+        if !(0..=9007199254740991).contains(&wire.content) {
+            return Err(serde::de::Error::custom(format!(
+                "TrashItem.content: expected 0..=9007199254740991, got {:?}",
+                wire.content
+            )));
+        }
         Ok(Self {
             session: wire.session,
             version: wire.version,
+            content: wire.content,
         })
     }
 }

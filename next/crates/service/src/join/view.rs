@@ -56,6 +56,8 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        // Before all that is told of it. A later change makes this number old.
+        let seen = self.db.read_with(|tx| content::version(tx, session))?;
         let first = self
             .db
             .read(&key(session), Some(self.run_revision(session)?))?;
@@ -174,6 +176,7 @@ impl Joined {
             trash_kept_reason: None,
             trash_version: None,
             trash_waited_ms: None,
+            trash_content: seen,
             login_scope: None,
             update: None,
             agent: if self.agent_profiles {
