@@ -27,3 +27,15 @@ for (const operation of ["op-one", "different"]) {
       event: operation === "op-one" ? { kind: "completed", answer: "Because" } : { kind: "error" } }]);
   });
 }
+
+test("a disconnect settles the matching panel once and the later reply cannot change it", async () => {
+  const events: Json[] = [];
+  const side = new SideQuestions(async (path) =>
+    path === "/v1/side" ? new Response(null, { status: 202 }) : Response.json({ state: "ready", worker: "one" }));
+  side.reset(true);
+  await side.probe("n-a", () => {});
+  const sent = side.ask("n-a", request, (event) => events.push(event));
+  side.reset(false);
+  await sent;
+  expect(events).toMatchObject([{ request_id: "op-one", event: { kind: "error" } }]);
+});

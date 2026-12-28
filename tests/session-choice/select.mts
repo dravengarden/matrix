@@ -52,7 +52,7 @@ const modes = [
 ];
 /** Offers for every session alike which the page reads by the same name. */
 const wide = ["info", "hibernate", "mute", "folders", "fork"];
-const area = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
+const area = ["activity", "side_questions", "conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -64,6 +64,7 @@ const trashed = new Map<string, number>();
 const asleep = new Set<string>();
 const muted = new Set<string>();
 let pushChoices: Json = {};
+let sideRequest: Json | undefined;
 let pushRefuses = false;
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
@@ -415,6 +416,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({session:cmd["session"],provider:"codex",base:0,revision:0});
   }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
+  if (offers.has("activity") && path === "/v1/activity")
+    return json({
+      worker: "w", position: 2, truncated: false,
+      rows: [{ kind: "terminal", title: "Worker build", status: "running",
+        slot: 0, changed: at, position: 2, fresh: true, stop: false }],
+    });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -456,6 +463,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
+  if (offers.has("side_questions") && path === "/v1/side/read") {
+    if (!asked["operation"]) return json({ state: "ready", worker: "live" });
+    assert.equal(asked["operation"], sideRequest?.["operation"]);
+    return json({ state: "answered", operation: asked["operation"], question: sideRequest?.["question"], answer: "Side response" });
+  }
+  if (offers.has("side_questions") && path === "/v1/side") {
+    sideRequest = asked;
+    return json({}, 503);
+  }
   if (path === "/v1/push") {
     if (body === "") return json({ public_key: pushKey });
     if (asked["tag"] !== "chosen" && asked["tag"] !== "choose") {
@@ -1652,7 +1668,11 @@ const cases: Readonly<
   async notices(context, url, phone) {
     const key = Buffer.from(pushKey, "base64url");
     await context.addInitScript((bytes: number[]) => {
+      localStorage.setItem("matrix:system-notifications", JSON.stringify({
+        schema: 2, enabled: true, categories: { input: true, completed: true, error: true },
+      }));
       const it = {
+        unsubscribe: async () => true,
         endpoint: "https://push.invalid/one",
         options: { applicationServerKey: new Uint8Array(bytes).buffer },
         toJSON: () => ({ endpoint: "https://push.invalid/one", keys: { auth: "a", p256dh: "b" } }),
@@ -1676,27 +1696,31 @@ const cases: Readonly<
       await page
         .locator(phone ? "[data-mobile-settings-route=notifications]" : "[data-settings-section='3']")
         .click();
-      const shown = page.getByRole("switch", { name: "Session notifications" });
-      await until("subscribed", async () => (await shown.count()) === 1 && (await shown.isChecked()));
+      await page.getByRole("button", { name: "Remove browser subscription" }).waitFor();
       return page;
     };
     pushChoices = { input: true, error: true, completed: true };
-    let page = await panel([]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isDisabled(), true);
-    page = await panel(["choices"]);
-    const finished = page.getByRole("switch", { name: "Turns finished" });
-    await until("choices loaded", () => finished.isEnabled());
+    const page = await panel(["choices"]);
+    const finished = page.getByRole("switch", { name: "Tasks finished" });
     assert.equal(await finished.isChecked(), true);
     await finished.click();
     await until("choice", () => pushChoices["completed"] === false);
-    page = await panel(["choices"]);
-    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isChecked(), false);
-    // The service refuses this one, so the switch goes back to what is true.
+    assert.deepEqual(pushChoices, { input: true, error: true, completed: false });
     pushRefuses = true;
-    const failures = page.getByRole("switch", { name: "Failures" });
-    await failures.click();
-    await page.getByText("Not confirmed. Check the choices").waitFor();
-    assert.equal(await failures.isChecked(), true);
+    const failed = await page.evaluate(async () => (await fetch("/api/web-push/subscription", {
+      method: "PUT", body: JSON.stringify({ endpoint: "https://push.invalid/one",
+        preferences: { schema: 2, categories: { input: false, error: false, completed: false } } }),
+    })).status);
+    assert.equal(failed, 409);
+    assert.equal(pushChoices["error"], true);
+    const refused = await page.evaluate(async () => (await fetch("/api/web-push/subscription", {
+      method: "DELETE", body: JSON.stringify({ endpoint: "https://push.invalid/another" }),
+    })).status);
+    assert.equal(refused, 409);
+    assert(!devices.some((d) => d["tag"] === "remove"));
+    await page.getByRole("button", { name: "Remove browser subscription" }).click();
+    await until("removed", () => devices.some((d) => d["tag"] === "remove"));
+    await page.getByRole("button", { name: "Remove browser subscription" }).waitFor({state:"detached"});
   },
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);
@@ -1813,7 +1837,43 @@ const cases: Readonly<
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
   },
-  // The calls of the session. They open here, a person cannot stop or clear one.
+  async sideQuestion(context, url, phone) {
+    const page = await opened(context, url, phone, ["side_questions"]);
+    await page.getByRole("button", { name: /side question/i }).filter({ visible: true }).first().click();
+    const box = page.getByRole("textbox", { name: "Side question", exact: true });
+    await box.fill("Temporary query");
+    await page.locator(phone ? "[role=dialog]" : "[data-btw-panel]").getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByText("Side response", { exact: true }).first().waitFor();
+    assert.equal(requests.filter((path) => path === "/v1/side").length, 1);
+    assert.equal(sideRequest?.["worker"], "live");
+    assert.equal(sideRequest?.["question"], "Temporary query");
+    assert.equal(prompts().length, 0);
+  },
+  async callsReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    held = 2000;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const response = await page.evaluate(async () => {
+      const read = await fetch("/api/sessions/n-first/calls");
+      if (!read.ok) return read.status;
+      const body: unknown = await read.json();
+      return typeof body === "object" && body !== null && "calls" in body ? body.calls : null;
+    });
+    assert(Array.isArray(response), String(response));
+    assert.deepEqual(response.map((call: Json) => call["call_id"]).sort(), ["c-n-done", "c-n-open"]);
+  },
+  async combinedTasks(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
+    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
+    if (phone) await pause(500);
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    for (const title of ["Worker build", "Check n-open", "Check n-done"])
+      await panel.getByText(title).filter({ visible: true }).first().waitFor();
+    if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
+    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
+  },
   async calls(context, url, phone) {
     let page = await opened(context, url, phone);
     const inside = (selector: string) => page.locator(selector).filter({ visible: true }).first();

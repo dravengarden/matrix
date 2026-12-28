@@ -67,10 +67,9 @@ test("a browser chooses its kinds, and only a receipt confirms them", async () =
       endpoint,
       { ...all, completed: false },
     );
-  const stored = (body: Record<string, unknown>) =>
-    Response.json({ tag: "stored", operation: body["operation"] });
-  expect(await answer([() => new Response("", { status: 502 }), stored])).toBe(true);
-  expect(asked[1]).toEqual(asked[0]);
+  const observed = () => Response.json({ tag: "chosen", choices: { ...all, completed: false } });
+  expect(await answer([() => new Response("", { status: 502 }), observed])).toBe(true);
+  expect(asked[1]).toEqual({ tag: "chosen", endpoint });
   expect(asked[0]).toMatchObject({ tag: "choose", endpoint, choices: { completed: false } });
   expect(await answer([])).toBe(false);
 });

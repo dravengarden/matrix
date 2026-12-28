@@ -82,7 +82,6 @@ Object.assign(globalThis, {
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
     (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
-  matrixNotices: notices,
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -196,14 +195,22 @@ function offerRead(list: unknown): void {
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }
-async function readChoice(signal: AbortSignal): Promise<boolean> {
-  // A form can be opened before the live list. It waits for the line, not for a retry.
-  if (active?.connected() === undefined)
+async function waitForList(signal: AbortSignal): Promise<void> {
+  if (!signal.aborted && active?.connected() === undefined)
     await new Promise<void>((resolve) => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
       end.addEventListener("abort", () => resolve(), { once: true });
-      globalThis.addEventListener(CONNECTED, () => resolve(), { once: true, signal: end });
+      // A superseded line can finish its list while its replacement is opening.
+      const ready = (): void => {
+        if (!active?.connected()) return;
+        globalThis.removeEventListener(CONNECTED, ready);
+        resolve();
+      };
+      globalThis.addEventListener(CONNECTED, ready, { signal: end });
     });
+}
+async function readChoice(signal: AbortSignal): Promise<boolean> {
+  await waitForList(signal);
   // The line has just read them. A creation reads them again before it is sent.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -465,6 +472,17 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
+  if (!migrating && !url.search && url.pathname === "/api/web-push/subscription") {
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
+    const answer = await notices.existing(req);
+    if (!answer.ok) active?.tell("Notification change unconfirmed. Check this browser’s settings.");
+    return answer;
+  }
+  if (!migrating && !url.search && url.pathname === "/api/notifications/presence" &&
+      (req.method === "PUT" || req.method === "DELETE")) {
+    await waiting.show().catch(() => undefined);
+    return new Response(null, { status: 204 });
+  }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) return document;
   const allowLinks = !migrating && linksOffered(choice);
@@ -486,6 +504,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      const path = decodeURIComponent(url.pathname);
+      const called = callRead(path);
+      if (req.method === "GET" && (called || taskMethod(path) || pageRequest(path, url.searchParams))) {
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+      }
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
@@ -496,12 +521,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
-      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
+      if (stopPath(path)) return record(choice) && choice["call_stop"] === true
+        ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
-      const called = callRead(decodeURIComponent(url.pathname));
-      if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
+      if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);
       if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
@@ -825,6 +850,9 @@ class Line extends EventTarget {
 
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
+    // Resolve any open side panel as unconfirmed while the page still
+    // accepts its matched event. A new connection must not resend it.
+    this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
     clearInterval(this.#alive);
@@ -832,7 +860,6 @@ class Line extends EventTarget {
       active = undefined;
       clearTimeout(timer);
     }
-    this.#matrix.close();
     this.#end.abort();
     this.#old?.close();
     this.onclose?.(new CloseEvent("close", { code, wasClean }));

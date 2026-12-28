@@ -49,12 +49,15 @@ export class SideQuestions {
   readonly #api: ReturnType<typeof side>;
   readonly #workers = new Map<string, string>();
   readonly #checking = new Map<string, number>();
-  readonly #pending = new Map<string, string>();
+  readonly #pending = new Map<string, { operation: string; interrupt: () => void }>();
+  #generation = 0;
   #enabled = false;
   constructor(call: Call) {
     this.#api = side(call);
   }
   reset(enabled: boolean): void {
+    ++this.#generation;
+    for (const request of this.#pending.values()) request.interrupt();
     this.#enabled = enabled;
     this.#workers.clear();
     this.#checking.clear();
@@ -69,9 +72,10 @@ export class SideQuestions {
   // Probe only opened conversations. Optional worker reads never delay the transcript.
   async probe(session: string, changed: () => void): Promise<void> {
     if (!this.#enabled || Date.now() < (this.#checking.get(session) ?? 0)) return;
+    const generation = this.#generation;
     this.#checking.set(session, Infinity);
     const result = await this.#api.read(session).catch(() => undefined);
-    if (!this.#enabled || this.#checking.get(session) !== Infinity) return;
+    if (generation !== this.#generation) return;
     this.#checking.set(session, Date.now() + 10000);
     const before = this.#workers.get(session);
     if (result?.worker) this.#workers.set(session, result.worker);
@@ -90,10 +94,11 @@ export class SideQuestions {
         typeof question !== "string" || !question.trim() || question.length > 2048 ||
         (history !== undefined && (!array(history) || history.length !== 0))) return fail(unavailable);
     const key = JSON.stringify([session, conversation]);
-    if (this.#pending.get(key) === operation) return;
+    if (this.#pending.get(key)?.operation === operation) return;
     if (this.#pending.has(key) || this.#pending.size >= 32) return fail(unavailable);
-    this.#pending.set(key, operation);
-    const current = () => this.#pending.get(key) === operation;
+    const request = { operation, interrupt: () => fail(uncertain) };
+    this.#pending.set(key, request);
+    const current = () => this.#pending.get(key) === request;
     try {
       // A lost submission response permits only a read of the same operation.
       const accepted = await this.#api.ask({ session, operation, worker, question }).catch(() => undefined);
