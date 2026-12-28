@@ -101,6 +101,10 @@ async function capture(browser, phone, theme, i, screen) {
     };
     await ready();
     if (screen === "markdown") await page.getByRole("table").first().waitFor();
+    if (screen === "question") await page.getByText("SQLite", { exact: true }).first().waitFor();
+    if (screen === "error") await page.getByText("Build failed").first().waitFor();
+    if (screen === "notices") await page.getByText("Workspace changed").first().waitFor();
+    if (screen === "running") await page.getByText("Running the checks").first().waitFor();
     if (!ids.has(screen)) await page.getByText("I read the file first.").first().waitFor();
     if (screen === "long") await page.getByText("Finished step 119").first().waitFor();
     if (screen === "running" && !phone) await btn(/^Queue · messages waiting/).click();
@@ -154,6 +158,8 @@ async function capture(browser, phone, theme, i, screen) {
           .locator("[" + attr + "]")
           .first()
           .waitFor();
+        // The initial settings list is replaced after domain discovery.
+        await page.locator(phone ? "[data-mobile-settings-route=usage]" : '[data-settings-section="12"]').waitFor({state:"attached"});
         if (screen === "settings")
           console.log(
             prefix,
@@ -171,7 +177,7 @@ async function capture(browser, phone, theme, i, screen) {
               (phone ? (key === "editor" ? "code" : key) : settings.indexOf(key) + 1) +
               '"]',
           );
-          if (!(await target.count())) throw Error("missing " + key);
+          await target.waitFor({ state: "attached" });
           if (
             await target.evaluate(
               (e) => e.closest("[data-service-later],[disabled],[aria-disabled=true]") !== null,
