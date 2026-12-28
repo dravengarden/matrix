@@ -331,7 +331,7 @@ impl Joined {
             && !v.missing_conversation()
             && matches!(row.start, Start::Ready(_));
         let asks = stopped || (dead(&v) && !ends);
-        let gate = (asks || row.queued > 0).then(|| (self.gate)(s));
+        let gate = (asks || row.queued > 0 || !v.exited).then(|| (self.gate)(s));
         if matches!(gate, Some(StartGate::AccountHold)) {
             let reasons = self
                 .db

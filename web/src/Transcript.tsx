@@ -59,6 +59,7 @@ import { useTranscriptHistoryPaging } from "./transcript/useTranscriptHistoryPag
 import { useTranscriptPresentation } from "./transcript/useTranscriptPresentation";
 import { useTranscriptSharedRefs } from "./transcript/useTranscriptSharedRefs";
 
+import { heldBack } from "./service/accountHold";
 import { useSessionMeta } from "./service/sessionOffers";
 import { UI_FONT_FAMILY, UI_TYPE } from "./ui/tokens/designTokens";
 
@@ -345,7 +346,7 @@ export function Transcript({
   });
 
   const busy = status === "busy";
-  const again = useSessionMeta(sessionId)?.next_again !== undefined;
+  const again = heldBack(useSessionMeta(sessionId));
   const showFreshSessionEmptyState = shouldShowFreshSessionEmptyState({
     loading,
     itemCount: hist.visibleItemCount,

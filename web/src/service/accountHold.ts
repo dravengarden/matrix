@@ -1,3 +1,5 @@
+import type { ServiceRow } from "./serviceRow";
+
 /** The provider wants a decision of the account holder. These never offer a
  * release here. The workers of the account are ended for the same reasons. */
 const DECISION = new Set([
@@ -11,6 +13,11 @@ const PLACE = "Release it in Settings, Accounts & sign-in";
 
 export const barsRelease = (reasons: readonly string[]): boolean =>
   reasons.some((reason) => DECISION.has(reason));
+
+/** Only a person goes on here. With a decision open at the provider this is
+ * so for a living worker too, and nothing on the page asks to continue. */
+export const heldBack = (row: ServiceRow | undefined): boolean =>
+  row?.next_again !== undefined || barsRelease(row?.next_holds ?? []);
 
 const barred = (provider: string): string =>
   `Do not release this account here. ${provider === "antigravity" ? "Google" : "The provider"} asks for a decision by the account holder; check it in the provider's own program first.`;

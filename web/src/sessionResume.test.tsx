@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { renderToStaticMarkup } from "react-dom/server";
 import { fromWire } from "./queueWire";
-import { heldAccountText, heldSessionText, waitingText } from "./service/accountHold";
+import { heldAccountText, heldBack, heldSessionText, waitingText } from "./service/accountHold";
 import { ReleaseHold } from "./settings/ServiceAccounts";
 import { RESUME_NEEDED } from "./service/startRetry";
 import { SessionStatusBarView } from "./SessionStatusBarView";
@@ -53,6 +53,7 @@ const DECISION = "Do not release this account here. Google asks for a decision b
 
 for (const reason of ["verification_required", "suspended", "policy_violation", "end_account_workers"])
   test(`${reason}: nobody is told to release or resume, and Release stays in place but closed`, () => {
+    expect(heldBack({ next_holds: [reason] })).toBe(true);
     expect(heldSessionText([reason], "antigravity")).toBe(DECISION);
     expect(heldAccountText([reason, "unknown_refusal"], "antigravity")).toBe(DECISION);
     expect(heldSessionText([reason], "codex")).toBe(DECISION.replace("Google", "The provider"));
@@ -62,6 +63,7 @@ for (const reason of ["verification_required", "suspended", "policy_violation", 
 
 test("unknown_refusal: the account is checked first, then Release is possible", () => {
   const first = "Check the account in the provider's own program before you release it.";
+  expect(heldBack({ next_holds: ["unknown_refusal"] })).toBe(false);
   expect(heldAccountText(["unknown_refusal"], "antigravity")).toBe(first);
   expect(heldSessionText(["unknown_refusal"], "antigravity")).toBe(
     `The account is on hold. ${first} Release it in Settings, Accounts & sign-in, then press Resume here.`,
