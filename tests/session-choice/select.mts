@@ -1442,7 +1442,7 @@ const cases: Readonly<
     await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
     const item = async (name: RegExp) =>
       (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
-    await (await item(/^Rename/)).click();
+    await clickRename(await item(/^Rename/));
     await renamed(page, "Title n-second", "Second session");
     await (await item(/^Hibernate/)).click();
     await until("hibernate", () => asleep.has("n-second"));
@@ -3086,8 +3086,9 @@ const cases: Readonly<
     assert(!commands.some(q => q["tag"] === "rename"));
     page = await opened(context, url, phone, ["rename"]);
     menu = await rowMenu(page, phone, "n-second");
+    if (!phone) assert.equal(await menu.getAttribute("aria-label"), "Title n-second actions");
     commands = [];
-    await menu.getByRole("menuitem", { name: /^Rename/ }).click();
+    await clickRename(menu.getByRole("menuitem", { name: /^Rename/ }));
     await renamed(page, "Title n-second", "From the menu");
     if (phone) return;
     const row = rowOf(page, "n-second");
@@ -3098,7 +3099,7 @@ const cases: Readonly<
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     // The tab of the open session.
     await page.getByRole("tab").filter({ hasText: "From a key" }).click({ button: "right" });
-    await page.getByRole("menuitem", { name: /^Rename/ }).click();
+    await clickRename(page.getByRole("menuitem", { name: /^Rename/ }));
     await renamed(page, "From a key", "From its tab");
   },
   // A file of the session by name. Whatever the Machine does, a prompt goes out.
@@ -4502,6 +4503,11 @@ async function heldMenu(item: Locator): Promise<void> {
   // The keyboard shortcut uses click(), which must also be refused.
   await item.evaluate(element => (element as HTMLElement).click());
   assert(await item.isVisible());
+}
+
+async function clickRename(item: Locator): Promise<void> {
+  await settledControl(item);
+  await item.click();
 }
 
 async function renamed(page: Page, before: string, after: string): Promise<void> {
