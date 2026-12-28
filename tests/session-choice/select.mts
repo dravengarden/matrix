@@ -1006,7 +1006,7 @@ const cases: Readonly<
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
   async emptyExperiments(context, url, phone) {
-    const page = await opened(context, url, phone, ["experiments"]);
+    const page = await openWorkSession(context, url, ["experiments"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
     });
@@ -1022,7 +1022,7 @@ const cases: Readonly<
     }
   },
   async evaluate(context, url, phone) {
-    const page = await opened(context, url, phone, ["evaluate"]);
+    const page = await openWorkSession(context, url, ["evaluate"]);
     if (phone) await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "evals" } }));
     });
@@ -1031,7 +1031,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/evals"));
   },
   async observeSessions(context, url, phone) {
-    const page = await opened(context, url, phone, ["observe"]);
+    const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
     });
@@ -1039,7 +1039,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/observability"));
   },
   async maintain(context, url, phone) {
-    const page = await opened(context, url, phone, ["maintain"]);
+    const page = await openWorkSession(context, url, ["maintain"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
     });
@@ -1051,7 +1051,7 @@ const cases: Readonly<
     assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
   },
   async fleetRelease(context, url, phone) {
-    const page = await opened(context, url, phone, ["fleet"]);
+    const page = await openWorkSession(context, url, ["fleet"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
     });
@@ -1059,7 +1059,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/upgrades"));
   },
   async endAll(context, url, phone) {
-    const page = await opened(context, url, phone, ["endAll"]);
+    const page = await openWorkSession(context, url, ["endAll"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
     });
