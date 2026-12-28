@@ -50,7 +50,7 @@ fn table(name: &str) -> &'static str {
     }
 }
 
-fn valid(value: &Value) -> bool {
+pub(super) fn valid(value: &Value) -> bool {
     value.is_boolean()
         || value.as_str().is_some_and(|s| {
             !s.trim().is_empty() && s.len() <= 256 && !s.contains(char::is_control)
@@ -59,6 +59,19 @@ fn valid(value: &Value) -> bool {
 
 // Both tables have the same columns.
 const ALL: &str = "(SELECT * FROM service_modes UNION ALL SELECT * FROM service_options)";
+
+pub(super) fn stored(name: &str, text: &str) -> Result<Value> {
+    let value: Value = serde_json::from_str(text)?;
+
+    ensure!(
+        matches!(
+            name,
+            modes::OPTION | "model" | "reasoning_effort" | "thought_level"
+        ) && valid(&value),
+        "invalid stored option"
+    );
+    Ok(value)
+}
 
 fn desired(
     tx: &Transaction<'_>,
@@ -74,15 +87,8 @@ fn desired(
     let mut out = Map::new();
     while let Some(row) = rows.next()? {
         if let Some(text) = row.get::<_, Option<String>>(1)? {
-            let value: Value = serde_json::from_str(&text)?;
             let name: String = row.get(0)?;
-            ensure!(
-                matches!(
-                    name.as_str(),
-                    modes::OPTION | "model" | "reasoning_effort" | "thought_level"
-                ) && valid(&value),
-                "invalid stored option"
-            );
+            let value = stored(&name, &text)?;
             out.insert(name, value);
         }
     }

@@ -431,7 +431,7 @@ impl Joined {
             (&q.session,call),|r|r.get::<_,bool>(0))?))? {return Ok(None)}
         ensure!(!self.db.needs_review(), "review required");
         let s = &q.session;
-        let principal = serde_json::to_vec(&("withdraw_notice", owner))?;
+        let principal = receipt::Control::WithdrawNotice.encode(owner)?;
         let child=self.db.write_with(|tx|{
             if let Some((id,by))=tx.query_row("SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
                 (s,&q.operation),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()? {

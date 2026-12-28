@@ -46,7 +46,7 @@ fn list(provider: &str) -> Option<Modes> {
     }
 }
 
-fn rank(value: &Value) -> Result<u8> {
+pub(super) fn rank(value: &Value) -> Result<u8> {
     CODEX
         .iter()
         .chain(ANTIGRAVITY)

@@ -1,7 +1,7 @@
 use super::*;
 use rusqlite::{OptionalExtension, params};
 
-pub(super) const SCHEMA: &str = "
+pub(crate) const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS execution_recovery(
  session TEXT PRIMARY KEY, previous BLOB NOT NULL, operation TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS execution_pending(
@@ -12,7 +12,8 @@ CREATE TABLE IF NOT EXISTS execution_sessions(
  state BLOB NOT NULL, binding BLOB, epoch TEXT, stored INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE IF NOT EXISTS execution_operations(
  session TEXT NOT NULL, epoch TEXT NOT NULL, operation TEXT NOT NULL, body BLOB NOT NULL,
- PRIMARY KEY(session,operation));";
+ PRIMARY KEY(session,operation));
+CREATE TABLE IF NOT EXISTS execution_routes(session TEXT PRIMARY KEY, target BLOB NOT NULL, request TEXT NOT NULL, reason BLOB);";
 
 impl Relay {
     pub(super) fn reserve(&self) -> Result<()> {

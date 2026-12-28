@@ -14,6 +14,7 @@ use std::{
 };
 
 mod storage;
+pub(crate) use storage::SCHEMA;
 #[cfg(test)]
 mod tests;
 
