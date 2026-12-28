@@ -69,6 +69,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) send_first: bool,
     #[serde(default)]
+    pub(super) create_context: bool,
+    #[serde(default)]
     pub(super) drafts: bool,
     /// The exact context figures a worker reports.
     #[serde(default)]
@@ -180,6 +182,7 @@ impl Config {
             trash: self.trash,
             queue_control: self.queue_control,
             send_first: self.send_first,
+            create_context: self.create_context,
             drafts: self.drafts,
             clear: self.clear_conversation,
             commands: self.slash_commands,

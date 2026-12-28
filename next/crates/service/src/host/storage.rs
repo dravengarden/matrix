@@ -418,6 +418,9 @@ fn choices(
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }
+    if cfg.create_context {
+        list["create_context"] = json!(true);
+    }
     if cfg.send_first {
         list["send_first"] = json!(true);
     }

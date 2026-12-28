@@ -22,7 +22,11 @@ alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
+alias LinkedSources = List<Id, 32>;
+model LinkedSource { session: Id; before: Count; available: CallFlag; }
+alias SourceRows = List<LinkedSource, 32>;
+model LinkedView { sources: SourceRows; claimed: CallFlag; }
+model Create { tag: CreateTag; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }

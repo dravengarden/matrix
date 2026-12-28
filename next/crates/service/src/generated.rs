@@ -1470,6 +1470,8 @@ pub type Count = u64;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Create {
     pub tag: CreateTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sources: Option<LinkedSources>,
     pub operation: Id,
     pub session: Id,
     pub provider: Id,
@@ -1490,6 +1492,8 @@ impl<'de> serde::Deserialize<'de> for Create {
         #[serde(deny_unknown_fields)]
         struct Wire {
             tag: CreateTag,
+            #[serde(default, deserialize_with = "present")]
+            sources: Option<LinkedSources>,
             operation: Id,
             session: Id,
             provider: Id,
@@ -1506,6 +1510,30 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         let wire: Wire = object(d)?;
 
+        for value in wire.sources.as_slice() {
+            if value.len() > 32 {
+                return Err(serde::de::Error::custom(format!(
+                    "Create.sources: expected length <= 32, got {:?}",
+                    value.len()
+                )));
+            }
+            for item in value {
+                if item.len() > 128
+                    || !item.starts_with(|c: char| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                    })
+                    || !item.chars().skip(1).all(|c| {
+                        "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-"
+                            .contains(c)
+                    })
+                {
+                    return Err(serde::de::Error::custom(format!(
+                        "Create.sources[]: expected Id token up to 128, got {:?}",
+                        item
+                    )));
+                }
+            }
+        }
         if wire.operation.len() > 128
             || !wire.operation.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -1601,6 +1629,7 @@ impl<'de> serde::Deserialize<'de> for Create {
         }
         Ok(Self {
             tag: wire.tag,
+            sources: wire.sources,
             operation: wire.operation,
             session: wire.session,
             provider: wire.provider,
@@ -4062,6 +4091,78 @@ impl TryFrom<String> for KeptTag {
             "kept" => Ok(Self::Kept),
             _ => Err(format!("expected KeptTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkedSource {
+    pub session: Id,
+    pub before: Count,
+    pub available: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for LinkedSource {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            before: Count,
+            available: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "LinkedSource.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.before) {
+            return Err(serde::de::Error::custom(format!(
+                "LinkedSource.before: expected 0..=9007199254740991, got {:?}",
+                wire.before
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            before: wire.before,
+            available: wire.available,
+        })
+    }
+}
+
+pub type LinkedSources = Vec<Id>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkedView {
+    pub sources: SourceRows,
+    pub claimed: CallFlag,
+}
+impl<'de> serde::Deserialize<'de> for LinkedView {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            sources: SourceRows,
+            claimed: CallFlag,
+        }
+        let wire: Wire = object(d)?;
+        if wire.sources.len() > 32 {
+            return Err(serde::de::Error::custom(format!(
+                "LinkedView.sources: expected length <= 32, got {:?}",
+                wire.sources.len()
+            )));
+        }
+        Ok(Self {
+            sources: wire.sources,
+            claimed: wire.claimed,
+        })
     }
 }
 
@@ -6856,6 +6957,8 @@ impl TryFrom<String> for SortSessionsTag {
         }
     }
 }
+
+pub type SourceRows = Vec<LinkedSource>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]

@@ -114,6 +114,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let api = http::router(service.clone())
         .merge(service.upload_routes())
         .merge(reviews::routes(cfg, service.clone()))
+        .merge(service.linked_routes(cfg.create_context))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)

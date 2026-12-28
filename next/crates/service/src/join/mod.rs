@@ -5,6 +5,7 @@ mod activity;
 pub mod calls;
 mod calls_notice;
 mod direct;
+mod linked;
 mod paid_models;
 mod pins;
 mod placement;
@@ -170,6 +171,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    sources: LinkedSources,
     more: Option<uploads::More>,
     draft: Option<DraftMark>,
     answer: Option<String>,
@@ -366,6 +368,8 @@ impl Joined {
         };
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && (!command.create
+                    || self.db.read_with(|tx| linked::ids(tx, session))? == command.sources)
                 && previous.input == command.input
                 && self
                     .db
@@ -632,6 +636,16 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            sources: match request {
+                Request::Create(c) if c.sources.is_some() => {
+                    ensure!(
+                        caller.signed_in() && self.offers.create_context,
+                        "not accepted: context unavailable"
+                    );
+                    c.sources.clone().unwrap_or_default()
+                }
+                _ => vec![],
+            },
             more,
             draft: match request {
                 Request::Prompt(c) => c.draft.clone(),

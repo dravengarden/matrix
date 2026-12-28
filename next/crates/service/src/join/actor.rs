@@ -350,6 +350,7 @@ impl Ledger for Host {
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
                     )?;
+                    linked::save(tx, session, &i.caller, &i.sources)?;
                     options::create(tx, session, &i.initial)?;
                     service.pin_project(tx,session,&i.registration)?;
                     if let Some(order) = &i.fork {

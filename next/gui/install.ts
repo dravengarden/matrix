@@ -1,4 +1,5 @@
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
+import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
 import { activity } from "./activity.ts";
@@ -413,7 +414,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
-  switch (await inspect(req.clone())) {
+  const allowLinks = !migrating && linksOffered(choice);
+  if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
+    return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
+  switch (await inspect(req.clone(), allowLinks)) {
     case "old":
       return old(req);
     case "refused":
