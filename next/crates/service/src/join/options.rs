@@ -138,10 +138,15 @@ impl Joined {
                 let name = self.option_name(caller, reg, name)?;
                 if name == modes::OPTION {
                     self.db
-                        .read_with(|tx| modes::check(tx, &c.session, &value, &reg.provider))?;
+                        .read_with(|tx| modes::check(tx, &c.session, &reg.provider, &value))?;
                 }
                 map.insert(name, value);
             }
+        }
+        if self.session_options
+            && self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Antigravity)
+        {
+            models::complete(&mut map);
         }
         if self.find_registration(&c.session)?.is_some() {
             ensure!(
@@ -158,7 +163,7 @@ impl Joined {
         ensure!(valid(&q.value), "not accepted: invalid option value");
         self.store_once(caller, ("set_option", &q.operation, s), q, |tx| {
             if name == modes::OPTION {
-                modes::check(tx, s, &q.value, &reg.provider)?;
+                modes::check(tx, s, &reg.provider, &q.value)?;
             }
             tx.execute(
                 &format!(

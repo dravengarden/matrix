@@ -168,7 +168,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
     // The older reader ignores this choice and runs every session with the
     // widest mode. Only a person may choose that.
     let modes = named(
-        "SELECT session FROM service_modes WHERE desired<>'\"agent-full-access\"' ORDER BY 1",
+        "SELECT session FROM service_modes WHERE desired NOT IN ('\"agent-full-access\"','\"bypassPermissions\"') ORDER BY 1",
         &[],
     )?;
     // The older reader has no Trash. It would send what waits here or keep

@@ -58,7 +58,7 @@
         "lift": "person",
         "least_ms": 0,
         "untold_ms": 0,
-        "by_group": false
+        "by_group": true
       }
     ],
     "serverOverloaded": [

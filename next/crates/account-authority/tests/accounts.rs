@@ -306,7 +306,11 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
         assert!(world.accounts.release(ACCOUNT, hold, By::Program).is_err());
         world.accounts.release(ACCOUNT, hold, By::Person).unwrap();
         if world.state().holds.is_empty() && hosts()[&name].limits.sessions_at_once == 1 {
-            assert_eq!(world.ask(&start("b", 2)).unwrap_err().why, Reason::SessionsAtOnce, "{name}");
+            assert_eq!(
+                world.ask(&start("b", 2)).unwrap_err().why,
+                Reason::SessionsAtOnce,
+                "{name}"
+            );
             continue;
         }
         world.worker("b", 2);

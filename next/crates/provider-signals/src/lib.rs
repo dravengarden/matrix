@@ -81,7 +81,7 @@ const CODEX: &[Rule] = &[
 const ANTIGRAVITY: &[Rule] = &[
     ("location_unsupported", signal("location_unsupported")),
     ("verification_required", signal("verification_required")),
-    ("rate_limited", UNKNOWN),
+    ("rate_limited", signal("rate_limited")),
     ("image_answer", Conversation),
     ("provider_model_not_found", Conversation),
     ("invalid_argument_400", Conversation),
@@ -98,7 +98,7 @@ const ANTIGRAVITY: &[Rule] = &[
         "antigravity-location-unsupported",
         signal("location_unsupported"),
     ),
-    ("antigravity-rate-limited", UNKNOWN),
+    ("antigravity-rate-limited", signal("rate_limited")),
     ("antigravity-suspended", SUSPENSION),
     ("antigravity-policy-violation", VIOLATION),
     ("antigravity-unknown-refusal", UNKNOWN),
