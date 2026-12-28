@@ -781,6 +781,29 @@ function policy(html: string): string {
 const comesBack = (page: Page): Promise<boolean> =>
   page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
 
+async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
+  const page = await opened(context, url, phone, ["reviews", "repository", "tree", "changes", "fork"]);
+  const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+  await button(phone ? "Open code" : /^New work tab/).click();
+  if (phone) await button("Git changes").click();
+  else {
+    await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
+    await button("Show the Navigator").click();
+  }
+  await page.getByText("main.rs").filter({visible:true}).first().click();
+  await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
+  if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
+  await page.locator(!review ? "[data-review-explain]" : phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
+  await until("review prompt", () => prompts().length > 0);
+  assert.equal(copies.size,1);
+  assert.equal(prompts().length,1);
+  const prompt = prompts()[0];
+  assert(prompt && copies.has(String(prompt["session"])));
+  assert.match(String(prompt["text"]), review ? /review\.start/ : /Do not change any files/);
+  assert.match(String(prompt["text"]), /src\/main\.rs/);
+  assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
@@ -1993,28 +2016,8 @@ const cases: Readonly<
     if (!phone) await held(clear());
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
-  async reviews(context, url, phone) {
-    const page = await opened(context, url, phone, ["reviews", "repository", "tree", "changes", "fork"]);
-    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
-    await button(phone ? "Open code" : /^New work tab/).click();
-    if (phone) await button("Git changes").click();
-    else {
-      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code", visible:true }).first().click();
-      await button("Show the Navigator").click();
-    }
-    await page.getByText("main.rs").filter({visible:true}).first().click();
-    await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
-    if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
-    await page.locator(phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
-    await until("review prompt", () => prompts().length > 0);
-    assert.equal(copies.size,1);
-    assert.equal(prompts().length,1);
-    const prompt = prompts()[0];
-    assert(prompt && copies.has(String(prompt["session"])));
-    assert.match(String(prompt["text"]), /review\.start/);
-    assert.match(String(prompt["text"]), /src\/main\.rs/);
-    assert.equal(commands.filter(c => c["tag"] === "fork")[0]?.["message"],"m-2");
-  },
+  reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
+  explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
