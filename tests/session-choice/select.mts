@@ -1945,13 +1945,13 @@ const cases: Readonly<
   async combinedTasks(context, url, phone) {
     const page = await opened(context, url, phone, ["calls", "activity"]);
     if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
-    else await page.getByRole("button", { name: "Tasks", exact: true }).first().click();
     if (phone) await pause(500);
-    const panel = phone ? page.getByRole("dialog") : page.locator("[data-desktop-tasks-view]");
+    const panel = phone ? page.getByRole("dialog") : page.locator("[data-background-line]");
     for (const title of ["Worker build", "Check n-open", "Check n-done"])
       await panel.getByText(title).filter({ visible: true }).first().waitFor();
     if (results) await page.screenshot({ path: join(results, phone ? "combined-phone.png" : "combined-desktop.png") });
-    await panel.getByText("Check n-done").filter({ visible: true }).first().click();
+    const target = phone ? panel : page.locator("[data-inline-agent-tab]");
+    await target.getByText("Check n-done").filter({ visible: true }).first().click();
     await page.getByText("Reply of n-done").filter({ visible: true }).first().waitFor();
   },
   async calls(context, url, phone) {
