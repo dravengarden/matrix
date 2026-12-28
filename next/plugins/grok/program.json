@@ -2,6 +2,7 @@
   "publisher": "cowboy-first-party",
   "release": "release.json",
   "method": "xai-account",
+  "portable_fingerprint": "sha256:b150dd54708a22a816fa320d96a255e85e67ff50acc68ee06744154c950ad6ee",
   "portable_schema": "grok-auth-v1",
   "projection_schema": "grok-home-v1"
 }

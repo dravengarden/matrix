@@ -318,6 +318,15 @@ impl Pending<'_> {
         let mut nonce = [0; 24];
         getrandom::fill(&mut nonce).map_err(|_| "randomness unavailable")?;
         let auth_generation = expected.spec.generation;
+        // The candidate above proves the full signed login contract. The
+        // Machine verifies the sealed projection against the contract with
+        // native-only recipes removed, pinned in the approved program.
+        let auth_contract_fingerprint = self
+            .package
+            .program
+            .portable_fingerprint
+            .clone()
+            .unwrap_or(auth_contract_fingerprint);
         let projection_schema = self.package.program.projection_schema.clone();
         let aad = format!(
             "2\n{provider_id}\n{auth_generation}\n{auth_contract_fingerprint}\n{projection_schema}\napply\n{}\n",

@@ -1024,7 +1024,8 @@ fn login_delivery() -> impl Fn(Out) -> Value {
         "type":"welcome","protocol":13,"controller_epoch":1,"workers":[]
     }});
     peer.deliver(&link, conn, &hello.to_string(), 1).unwrap();
-    peer.deliver(&link, conn, &inventory.to_string(), 2).unwrap();
+    peer.deliver(&link, conn, &inventory.to_string(), 2)
+        .unwrap();
     move |command| {
         let before = peer.sent().len();
         link.login(conn, command).unwrap();
@@ -1153,6 +1154,12 @@ fn device_login_requires_person_matching_code_cleanup_and_application() -> Resul
     let id = frames.borrow()[1]["request_id"].clone();
     receive(json!({"event":"command_result","accepted":true,"request_id":id}))?;
     assert_eq!(frames.borrow()[2]["command"], "apply_provider_auth");
+    let program: Value =
+        serde_json::from_str(include_str!("../../../../../plugins/grok/program.json"))?;
+    assert_eq!(
+        frames.borrow()[2]["envelope"]["auth_contract_fingerprint"],
+        program["portable_fingerprint"]
+    );
     assert_eq!(login.current(), None);
     let id = frames.borrow()[2]["request_id"].clone();
     receive(

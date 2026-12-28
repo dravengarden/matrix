@@ -31,6 +31,8 @@ pub(crate) struct Program {
     release: String,
     pub method: String,
     pub portable_schema: String,
+    #[serde(default)]
+    pub portable_fingerprint: Option<String>,
     pub projection_schema: String,
 }
 
@@ -130,6 +132,9 @@ impl Policy {
             .all(|s| token(s))
         {
             return Err("program: invalid release or publisher");
+        }
+        if let Some(pin) = &program.portable_fingerprint {
+            hex(pin)?;
         }
         let release = read(&dir.join(&program.release), MAX_FRAME_BYTES)?;
         let identity = [digest(&bytes), digest(&spec), digest(&release)];
