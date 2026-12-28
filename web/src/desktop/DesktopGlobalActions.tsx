@@ -1,4 +1,3 @@
-import { ServiceGate } from "../service/ServiceGate";
 import { ExtensionOutlined, SettingsOutlined } from "@mui/icons-material";
 import { Box, Stack } from "@mui/material";
 import { useSyncExternalStore } from "react";
@@ -40,7 +39,7 @@ export function DesktopRailGlobalActions({
       // The 56 px rail fits a glyph and its slot up to about 3.25rem.
       sx={{ alignSelf: "stretch", ...sidebarSlotFitSx(3.25) }}
     >
-      <ServiceGate fn="session.extensions" session={sessionId}><WorkspaceExtensionsButton
+      <WorkspaceExtensionsButton
         context={sessionId}
         machineId={machineId}
         renderTrigger={({ disabled, open }) => (
@@ -56,7 +55,7 @@ export function DesktopRailGlobalActions({
             <ExtensionOutlined />
           </DesktopSidebarAction>
         )}
-      /></ServiceGate>
+      />
       <DesktopSidebarAction
         data-desktop-global-action="settings"
         label="Settings"
@@ -81,7 +80,7 @@ export function DesktopExtensionsActivity({
   topbar?: boolean;
 }): React.JSX.Element {
   return (
-    <ServiceGate fn="session.extensions" session={sessionId}><WorkspaceExtensionsButton
+    <WorkspaceExtensionsButton
       context={sessionId}
       machineId={machineId}
       renderTrigger={({ disabled, open }) => (
@@ -97,7 +96,7 @@ export function DesktopExtensionsActivity({
           <ExtensionOutlined />
         </DesktopSidebarAction>
       )}
-    /></ServiceGate>
+    />
   );
 }
 

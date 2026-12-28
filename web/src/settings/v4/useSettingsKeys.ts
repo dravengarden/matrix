@@ -1,4 +1,3 @@
-import { heldSection } from "../../service/serviceFunctions";
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { regionClaimsKey } from "../../desktop/commands/desktopKeyOwnership";
 import {
@@ -29,7 +28,7 @@ const CHOICE = "[data-settings-choice], [data-settings-select-trigger]";
 function reachable(node: HTMLElement): boolean {
   return (
     Boolean(node.getClientRects().length) &&
-    !node.matches(":disabled, [aria-disabled='true']:not([data-service-later])") &&
+    !node.matches(":disabled, [aria-disabled='true']") &&
     !node.closest("[hidden], [inert], [aria-hidden='true']")
   );
 }
@@ -309,8 +308,6 @@ function settingsKey(
     if (key !== "Enter" || active !== props.search.current || event.repeat) return false;
     moveRow(body, null, "first");
     if (document.activeElement === active) body.focus({ preventScroll: true });
-  } else if (digitSection !== null && heldSection(digitSection)) {
-    focusSection(own, digitSection);
   } else if (digitSection !== null || key === "[" || key === "]") {
     props.setQuery("");
     const next =

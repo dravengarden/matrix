@@ -1,5 +1,3 @@
-import { ServiceAccounts } from "../ServiceAccounts";
-import { newServiceOnly } from "../../service/serviceFunctions";
 import {
   ComputerOutlined,
   ExtensionOutlined,
@@ -198,13 +196,12 @@ export function Section5ProvidersAccounts({
       }
     | undefined;
 }): React.JSX.Element {
-  const managed = !newServiceOnly() && supplyProps === undefined && supplyStatus === undefined;
+  const managed = supplyProps === undefined && supplyStatus === undefined;
   const supplyController = useSupplyController({ enabled: managed });
   const resolvedSupplyProps = supplyProps ?? supplyController.supplyProps;
   const supplyLoading = supplyStatus ? supplyStatus.loading : supplyController.loading;
   const supplyLoadError = supplyStatus ? supplyStatus.loadError : supplyController.loadError;
   const supplyRefresh = supplyStatus ? supplyStatus.refresh : supplyController.refresh;
-  if (newServiceOnly()) return <ServiceAccounts />;
   return (
     <Stack spacing={0} data-section-5-providers-accounts>
       <SettingsGroup title="Accounts" shortcuts="as">

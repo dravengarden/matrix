@@ -7,9 +7,6 @@ import type { QueuedMessage } from "./store";
 export function fromWire(list: WireQueued[]): QueuedMessage[] {
   return list.map((m) => ({
     id: m.id,
-    ...(typeof m.wait_reason === "string" && { waitReason: m.wait_reason }),
-    ...(typeof m.kept_reason === "string" && { retainedReason: m.kept_reason }),
-    ...(m.revision !== undefined && { revision: m.revision }),
     text: m.text,
     attachments: blocksToAttachments(m.content, m.text),
     ...(Array.isArray(m.content) && { rawContent: m.content }),

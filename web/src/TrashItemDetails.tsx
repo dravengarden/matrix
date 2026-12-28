@@ -1,10 +1,8 @@
 import { Button, Stack, Typography } from "@mui/material";
-import { serviceMark } from "./service/serviceFunctions";
 import { sessionListProjectLabel } from "./sessionProject";
 import {
   describeTrashAge,
   describeTrashRemaining,
-  staysInTrash,
   TRASH_URGENT_MS,
   type TrashRow,
 } from "./trashModel";
@@ -68,12 +66,7 @@ export function TrashItemDetails({
           deleted automatically. To delete it, restore it first, then delete it.
         </Typography>
       )}
-      {row.kind === "trash-session" && !kept && staysInTrash(row.session) && (
-        <Typography variant="body2" color="text.secondary">
-          Kept with its waiting prompts until you restore it. Nothing is deleted.
-        </Typography>
-      )}
-      {deadline !== null && !(row.kind === "trash-session" && staysInTrash(row.session)) && (
+      {deadline !== null && !kept && (
         <Typography
           variant="body2"
           color={deadline - now < TRASH_URGENT_MS ? "warning.main" : "text.secondary"}
@@ -119,13 +112,7 @@ export function TrashItemDetails({
           )}
         {row.kind === "trash-pinned-doc" && onOpenPinnedDoc && <Button size="small" disabled={busy} onClick={onOpenPinnedDoc}>Open snapshot</Button>}
         {!kept && (
-          <Button
-            size="small"
-            color="error"
-            disabled={busy}
-            {...(row.kind === "trash-session" ? serviceMark("session.deletePermanently", row.session.id) : {})}
-            onClick={onConfirmDelete}
-          >
+          <Button size="small" color="error" disabled={busy} onClick={onConfirmDelete}>
             Delete permanently…
           </Button>
         )}

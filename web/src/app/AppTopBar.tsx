@@ -1,6 +1,3 @@
-import { reviewsAvailable } from "../service/ReviewCalls";
-import { JoinedAccess } from "../JoinedAccess";
-import { serviceMark } from "../service/serviceFunctions";
 import { useAppSessionsLoaded } from "./useAppChromeStore";
 import { requestDraftRename, requestSessionRename } from "../rename/renameTargets";
 import { RenameLabel, renameSlot, renameSlotSx } from "../rename/renameSlots";
@@ -223,7 +220,6 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
   } = props;
   return (
     <>
-      <JoinedAccess />
       {surface === "desktop" ? (
         // Session controls may fill leftover width; an empty
         // toolbar does not reserve space without a session.
@@ -300,7 +296,6 @@ function AppTopBarTrailingActions(props: AppTopBarProps): React.JSX.Element {
             <HintTooltip title="Code">
               <IconButton
                 data-mobile-open-code="true"
-                {...(reviewsAvailable(active?.id) ? {} : serviceMark("session.code", active?.id, active ?? undefined))}
                 onPointerDown={(event): void => {
                   if (event.pointerType === "touch") {
                     event.currentTarget.dataset.touchActivated = "true";
@@ -650,7 +645,6 @@ export function AppCockpitTopBar(props: AppCockpitTopBarProps) {
             },
           }}
         >
-          <JoinedAccess />
           <CockpitTopBarAction
             label={sidebarOpen ? "Fold Sessions" : "Expand Sessions"}
             shortcut={desktopShortcutCaps(DESKTOP_SHORTCUTS.toggleSessions).join(" ")}

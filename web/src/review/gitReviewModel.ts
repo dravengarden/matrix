@@ -45,16 +45,11 @@ export function groupGitChanges(
   const conflicts: GitReviewEntry[] = [];
   const unstaged: GitReviewEntry[] = [];
   const staged: GitReviewEntry[] = [];
-  const either: GitReviewEntry[] = [];
 
   for (const change of changes) {
     if (change.status === "conflicted") {
       conflicts.push({ change, scope: "combined" });
       continue;
-    }
-    // The new Matrix does not tell the two apart.
-    if (!change.unstaged && !change.staged) {
-      either.push({ change, scope: "combined" });
     }
     if (change.unstaged) {
       unstaged.push({ change, scope: "unstaged" });
@@ -66,7 +61,6 @@ export function groupGitChanges(
 
   const sections: GitReviewSection[] = [
     { kind: "conflicts", label: "Conflicts", entries: conflicts },
-    { kind: "comparison", label: "Since the last commit", entries: either },
     { kind: "unstaged", label: "Unstaged", entries: unstaged },
     { kind: "staged", label: "Staged", entries: staged },
   ];
@@ -92,11 +86,4 @@ export function limitGitSections(
     remaining -= entries.length;
   }
   return visible;
-}
-
-/** Files that are hidden, ignored or links changed too, but stay unlisted. */
-export function hiddenChanges(result: { readonly hiddenCount?: number }): string {
-  const count = result.hiddenCount ?? 0;
-  if (count === 0) return "";
-  return ` · ${count} hidden ${count === 1 ? "file" : "files"} changed`;
 }

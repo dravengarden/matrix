@@ -31,7 +31,7 @@ import { loginMethodLabel } from "./productReauthMethods";
 import { ExternalSignInButton } from "./ExternalSignInButton";
 import { CardeaPasskeyAction, CardeaShieldIcon } from "./CardeaPasskeyAction";
 import { SegmentedTabs } from "../SegmentedTabs";
-import { lastSignInAnswer } from "../service/signInAnswer";
+import { lastSignInAnswer } from "./signInAnswer";
 
 export type OidcLoginContext = {
   kind: "oidc";

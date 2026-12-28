@@ -1,5 +1,4 @@
 import { waitingBackgroundTasks } from "../backgroundActivity";
-import { joinedSession } from "../joinedSession";
 import { isManagedChild } from "../managedCalls";
 import { isTriggerSession } from "../triggerModel";
 import type { SessionMeta, SessionChildRelation } from "../protocol";
@@ -128,14 +127,12 @@ export function groupSessionChildren(
 
 /** Count the exact live subtree the session Trash confirmation describes.
  * A nested selection still includes its descendants even though the sidebar
- * presents the whole group flattened under its root. The new Matrix moves
- * only the session itself. */
+ * presents the whole group flattened under its root. */
 export function sidebarDescendantCount(
   rootId: string,
   sessions: readonly SessionMeta[],
   folders: SessionFoldersValue,
 ): number {
-  if (joinedSession(rootId)) return 0;
   const byId = new Map(sessions.filter(eligibleSidebarSession).map((session) => [session.id, session]));
   const projects = projectFolderIndex(folders);
   const folderOf = new Map([...byId.values()].map((session) => [

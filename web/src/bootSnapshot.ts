@@ -17,8 +17,9 @@ import { isUiTelemetryBusy } from "./uiTelemetry";
 // snapshot and must never open the product socket.
 
 export const BOOT_SNAPSHOT_CACHE = "cowboy-boot-snapshot-v1";
-/** Version 3 excludes Desktop Review stream patches; version 2 excluded editable content. */
-export const BOOT_SNAPSHOT_VERSION = 3;
+/** Version 4 excludes conversations still shown as source text; version 3
+ * excluded Desktop Review stream patches; version 2 editable content. */
+export const BOOT_SNAPSHOT_VERSION = 4;
 export const BOOT_SNAPSHOT_URL = "/__boot/snapshot.json";
 /** What the document can learn about the saved screen SYNCHRONOUSLY, before
  *  Cache Storage answers: enough to decide whether one is coming, so the
@@ -168,12 +169,12 @@ function restingScreen(root: HTMLElement): boolean {
         "[role='dialog'][aria-modal='true'], [data-mobile-pager-modal='true']",
     )
   ) return false;
-  // A boot, setup or loading screen; a drawer; a surface mid-gesture; the
+  // A boot, setup or loading screen; text whose Markdown has not arrived; a drawer; a surface mid-gesture; the
   // keyboard; or the Review page, whose content is the workspace read over the
   // network (the boot script never shows a snapshot for it either).
   if (
     root.querySelector(
-      "#app-splash, [data-boot-loading], [data-machine-setup-gate], " +
+      "#app-splash, [data-boot-loading], [data-markdown-fallback], [data-machine-setup-gate], " +
         "[data-mobile-drawer-open='true'], [data-mobile-drawer-moving='true'], " +
         "[data-mobile-product-moving='true'], [data-mobile-keyboard-open='true'], " +
         "[data-mobile-product='review'], [data-review-all-stream]",
@@ -507,13 +508,21 @@ export function rememberBootTheme(
   }
 }
 
+const PLAIN_TEXT_RETRY_MS = 2_500;
+
 /** Start background work only when the browser has an idle opportunity.
  * Re-read the context at dispatch and between phases, not at scheduling time. */
 export function scheduleBootSnapshot(context: () => BootSnapshotContext | null): () => void {
   const abort = new AbortController();
+  let later: ReturnType<typeof setTimeout> | undefined;
   const run = (): void => {
     const current = context();
     if (abort.signal.aborted || document.visibilityState !== "visible" || !current || current.busy) return;
+    // Nothing else tells that the Markdown of this screen has arrived.
+    if (document.querySelector("#root [data-markdown-fallback]")) {
+      later = setTimeout(run, PLAIN_TEXT_RETRY_MS);
+      return;
+    }
     void captureBootSnapshot(current, {
       cooperative: true,
       signal: abort.signal,
@@ -535,6 +544,7 @@ export function scheduleBootSnapshot(context: () => BootSnapshotContext | null):
     })();
   return () => {
     abort.abort();
+    clearTimeout(later);
     cancel();
   };
 }

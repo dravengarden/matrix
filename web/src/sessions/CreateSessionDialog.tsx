@@ -1,6 +1,3 @@
-import { AccessField, useAccessMode } from "../agents/AccessField";
-import { ServiceGate } from "../service/ServiceGate";
-import { heldReason } from "../service/serviceFunctions";
 import { useCardAccess } from "../useCardAccess";
 import { useCreationPlacement } from "../agents/useCreationPlacement";
 import { AgentFields } from "../agents/AgentPicker";
@@ -113,7 +110,6 @@ export function CreateDialog({
     const choice = useAgentChoice(open && access?.mode !== "denied", directoryDefaults.values.default_agent_id, directory, true, { preset: directoryDefaults.values.preset });
     const sourcePlacement = useProjectPlacement(open && !folderOnly, machines, choice.agent ? { ...directoryDefaults.values, provider: agentProvider(choice.agent) } : directoryDefaults.values, sessionHints, Boolean(choice.agent), variant === "session" && access?.mode !== "legacy");
     const { placement, provider, derived, retry } = useCreationPlacement(open && variant === "session", directory, sourcePlacement, choice, access);
-    const accessMode = useAccessMode(open, choice.agent);
     const [presetOverride, setPresetOverride] = useState<string | undefined>();
     const fullInstallation = placement.installations.find((installation) => installation.full);
     const machineId = placement.machineId;
@@ -190,8 +186,7 @@ export function CreateDialog({
         setFocusZone("text");
         setVariant(folderOnly ? "folder" : browserRequested.current && browser.available ? "browser" : initialVariant);
         browserRequested.current = false;
-        // A title nobody can store is not offered.
-        const initialTitle = heldReason("session.rename") ? "" : `New session ${sessionCountRef.current + 1}`;
+        const initialTitle = `New session ${sessionCountRef.current + 1}`;
         openedDefaults.current = { title: initialTitle };
         setConfirmDiscard(false);
         creatingRef.current = false;
@@ -318,7 +313,6 @@ export function CreateDialog({
                     payload: {
                         ...(choice.selection ?? { provider, provider_account_id: subscription.value || undefined, preset: selectedPreset }),
                         ...(derived ? { agent_revision: choice.agent!.revision, agent_id: choice.agent!.id } : {}),
-                        ...accessMode.payload,
                         context_sources: contextSources,
                         machine_id: machineId,
                         runtime_machine_id: placement.runtimeMachineId,
@@ -453,7 +447,7 @@ export function CreateDialog({
                     disabled={creating}
                     keyboard={desktop}
                     cockpit={desktop}
-                    browser={desktop && (browser.available || heldReason("page.browsers") !== undefined)}
+                    browser={desktop && browser.available}
                     digitsAvailable={focusZone !== "text" && !creating}
                     onChange={(next, source): void => {
                         if (source === "roving") {
@@ -486,7 +480,7 @@ export function CreateDialog({
                     <Stack spacing={desktop ? uiSize(8) : 1.5} sx={{ display: editingFolderDefault ? "none" : "flex" }}>
                     {variant === "session" && placement.error ? <Alert severity="error">{placement.error}</Alert> : null}
                     <CreateFormPane desktop={desktop} pane="title" label={variant === "session" ? "Title" : "Name"} entry="input" entryMode="input">
-                    <ServiceGate fn={variant === "session" ? "session.rename" : undefined}><CockpitTextField
+                    <CockpitTextField
                         cockpit={desktop}
                         fullWidth={desktop}
                         size={desktop ? "small" : "medium"}
@@ -501,7 +495,7 @@ export function CreateDialog({
                         // (FolderNameShell, physical iPad 2026-09-17).
                         autoComplete={variant === "session" ? undefined : "off"}
                         name={variant === "folder" ? "matrix-session-folder" : undefined}
-                        disabled={creating || (variant === "session" && heldReason("session.rename") !== undefined)}
+                        disabled={creating}
                         inputRef={titleRef}
                         autoFocus
                         onFocus={(e): void => {
@@ -532,7 +526,7 @@ export function CreateDialog({
                             ? "Organize your sessions."
                             : variant === "browser" ? "A remote browser, not tied to any account."
                             : "Clear to auto-name from the first message"}
-                    /></ServiceGate>
+                    />
                     </CreateFormPane>
                     {variant === "browser" ? <CreateFormPane desktop={desktop} pane="browser" label="Browser" entry="input" entryMode="input">
                         <CreateBrowserFields state={browser} disabled={creating} desktop={desktop} />
@@ -552,7 +546,7 @@ export function CreateDialog({
                             <CreateFormPane desktop={desktop} pane="placement" label="Directory & Project" section="Workspace">
                             <Stack spacing={desktop ? uiSize(12) : 1.5} sx={{ minWidth: 0 }}>
                                 {/* The directory decides every default below, so it is chosen first. */}
-                                <ServiceGate fn="page.folders"><WorkspacePicker
+                                <WorkspacePicker
                                     cockpit={desktop}
                                     label="Directory (optional)"
                                     clearable
@@ -561,7 +555,7 @@ export function CreateDialog({
                                     entries={directoryChoices}
                                     value={directory}
                                     onChange={(next): void => { setDirectory(next); choice.reset(); setPresetOverride(undefined); }}
-                                /></ServiceGate>
+                                />
                                 {directory && (
                                     <Stack direction="row" alignItems="center" flexWrap="wrap" data-create-defaults-summary sx={{ gap: desktop ? uiSize(4) : 1, mt: desktop ? 0 : "4px !important" }}>
                                         <Typography variant="caption" color="text.secondary" sx={{ mr: "auto" }}>
@@ -634,8 +628,7 @@ export function CreateDialog({
                                 <SessionSubscription cockpit={desktop} state={subscription} disabled={creating} desktop={desktop} helperText={subscription.hinted ? `Same as “${sessionHints?.session.title ?? "latest session"}”` : undefined} />
                                 <SessionPresetPicker cockpit={desktop} provider={provider} presets={availablePresets} value={selectedPreset} onChange={setPresetOverride} helperText={effectivePresetOverride === undefined && inheritedPreset && directoryDefaults.sources.preset ? `Inherited from ${sessionFolderById(sessionDirectories, directoryDefaults.sources.preset)?.name ?? "directory"}` : "Applied before the first prompt"} />
                                 </AgentFields>
-                                <AccessField state={accessMode} disabled={creating} />
-                                <ServiceGate fn="create.context" block><SessionContextPicker cockpit={desktop} value={contextSources} onChange={setContextSources} disabled={creating} /></ServiceGate>
+                                <SessionContextPicker cockpit={desktop} value={contextSources} onChange={setContextSources} disabled={creating} />
                                 <Typography variant="caption" color="text.secondary">
                                     Git projects open in a session worktree. Other directories are shared in place.
                                 </Typography>
@@ -647,7 +640,6 @@ export function CreateDialog({
                     {variant === "folder" && <>
                         {!editingFolderDefault && folderPresetMismatch && <Alert severity="warning" action={<Button onClick={(): void => { setFolderDefaultsExpanded(true); setFolderDefaultField("preset"); }}>Choose preset</Button>}>The preset belongs to another agent. Choose a compatible preset or use the agent default.</Alert>}
                         <CreateFormPane desktop={desktop} pane="defaults" label="Folder defaults">
-                        <ServiceGate fn="folder.defaults" block>
                         <FolderCreationDefaults
                             cockpit={desktop}
                             name={folderName}
@@ -663,7 +655,6 @@ export function CreateDialog({
                             catalog={folderCatalog}
                             error={folderCatalogError}
                         />
-                        </ServiceGate>
                         </CreateFormPane>
                     </>}
                 </Stack>
@@ -695,7 +686,7 @@ export function CreateDialog({
                     onClose={creating ? (): void => {} : closeLevel}
                     title={dialogTitle}
                     paperRef={createPaperRef}
-                    threeTabs={!folderOnly && (browser.available || heldReason("page.browsers") !== undefined) && !editingFolderDefault}
+                    threeTabs={!folderOnly && browser.available && !editingFolderDefault}
                     wide={variant === "session" && !editingFolderDefault}
                     editingFolderDefault={editingFolderDefault}
                     creating={creating}
@@ -792,3 +783,14 @@ export function CreateDialog({
         </>
     );
 }
+
+// Prefills the textfield with the current title; Save is disabled while empty
+// or unchanged (server-side also rejects empty). The real Title input is mounted
+// and focused synchronously inside the rename tap below.
+
+// The connecting/loading placeholder — SKELETONS that mirror the real layout
+// (a settling list of items in the sidebar, a settling transcript in the main
+// pane) instead of a bare spinner: it reads as "content arriving", not "stuck".
+// If the WS snapshot still hasn't landed after a stall (a wedged socket / SW), it
+// reveals a manual reload so a session never sits dead forever. NOT auto-reload:
+// an auto-loop could spin if the reload also stalls.

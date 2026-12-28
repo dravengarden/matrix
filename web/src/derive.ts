@@ -3,16 +3,8 @@
 // latest plan, and unresolved permission requests. This is the multi-agent
 // transcript model — no code editor / file tree / git, just the conversation.
 
-import { elicitationOf } from "./elicitation";
-import { answerLines } from "./questionDraft";
 import { CALL_ANCHOR_UPDATE } from "./streamFold";
-import {
-  assistantMessage,
-  deriveStreaming,
-  rememberStreamEnd,
-  type StreamCursor,
-  visibleRow,
-} from "./deriveStreaming";
+import { assistantMessage, deriveStreaming, rememberStreamEnd, type StreamCursor, visibleRow } from "./deriveStreaming";
 import { docCardOfNotice } from "./pinnedDocs/docCard";
 import { placeNotice, widgetOfNotice } from "./widgets/widgetRows";
 import { crashDetailsMatch, prettifyCrashDetail, rpcErrorKind } from "./crashDetail";
@@ -169,20 +161,16 @@ export function derive(timeline: Envelope[]): RenderItem[] {
               last.lastSeq = env.seq;
             } else {
               const text = chunk.type === "text" ? chunk.text : "";
-              items.push(
-                role === "assistant"
-                  ? assistantMessage(env.seq, chunk, messageId)
-                  : {
-                      kind: "message",
-                      role,
-                      chunks: [chunk],
-                      key: String(env.seq),
-                      lastSeq: env.seq,
-                      origin: resolvePromptOrigin(u, text),
-                      ...(userCmid !== undefined ? { cmid: userCmid } : {}),
-                      ...(isSteeringEcho(u) ? { steered: true } : {}),
-                    },
-              );
+              items.push(role === "assistant" ? assistantMessage(env.seq, chunk, messageId) : {
+                kind: "message",
+                role,
+                chunks: [chunk],
+                key: String(env.seq),
+                lastSeq: env.seq,
+                origin: resolvePromptOrigin(u, text),
+                ...(userCmid !== undefined ? { cmid: userCmid } : {}),
+                ...(isSteeringEcho(u) ? { steered: true } : {}),
+              });
               cursor = { kind: "message", role, ...(messageId ? { messageId } : {}) };
             }
             if (role === "user") {
@@ -235,8 +223,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
               // The request's own resolution row can be missing; a tool that
               // reached a terminal status is no longer asking.
               const tKey = scopedToolKey(u, id);
-              for (const asked of (tKey !== null ? nativeTools.permissions.get(tKey) : undefined) ??
-                []) {
+              for (const asked of (tKey !== null ? nativeTools.permissions.get(tKey) : undefined) ?? []) {
                 const marker = items[asked];
                 if (marker?.kind === "permission" && !marker.resolved) marker.resolved = true;
               }
@@ -290,8 +277,7 @@ export function derive(timeline: Envelope[]): RenderItem[] {
           case "_cowboy.doc_card":
           case "notice": {
             const docCard = docCardOfNotice(u);
-            const title =
-              (typeof u.title === "string" ? u.title.trim() : "") || docCard?.title || "";
+            const title = (typeof u.title === "string" ? u.title.trim() : "") || docCard?.title || "";
             if (!title) break;
             const description = typeof u["description"] === "string" ? u["description"].trim() : "";
             placeNotice(items, {
@@ -352,14 +338,24 @@ export function derive(timeline: Envelope[]): RenderItem[] {
         break;
       }
       case "permission_request": {
-        items.push(permissionRow(env));
+        const subagent = requestingSubagent(env.tool_call);
+        items.push({
+          kind: "permission",
+          key: String(env.seq),
+          requestId: env.request_id,
+          requestKind: permissionRequestKind(env.tool_call),
+          title: titleOfToolCall(env.tool_call),
+          options: env.options,
+          resolved: false,
+          chosen: null,
+          ...(subagent ? { subagent } : {}),
+        });
         permIndex.set(env.request_id, items.length - 1);
         const asking = scopedToolKey(env.tool_call, toolCallIdOf(env.tool_call));
         if (asking !== null) {
-          (
-            nativeTools.permissions.get(asking) ??
-            nativeTools.permissions.set(asking, []).get(asking)!
-          ).push(items.length - 1);
+          (nativeTools.permissions.get(asking) ?? nativeTools.permissions.set(asking, []).get(asking)!).push(
+            items.length - 1,
+          );
         }
         break;
       }
@@ -369,18 +365,14 @@ export function derive(timeline: Envelope[]): RenderItem[] {
         if (p && p.kind === "permission") {
           p.resolved = true;
           p.chosen = env.option_id;
-          if (p.questions && env.answer && env.option_id === "accept")
-            p.answer = answerLines(env.answer, new Map(p.questions));
         }
         break;
       }
       case "lifecycle": {
-        if (permissionWaiterGone(env.status)) closePermissions(items, permIndex, true);
         workerBoundarySeq = foldLifecycleEnvelope(env, items, runtimeFailures, workerBoundarySeq);
         break;
       }
       case "turn_end": {
-        closePermissions(items, permIndex, false);
         foldTurnEndEnvelope(env, items);
         break;
       }
@@ -625,41 +617,4 @@ export function isCompactingTail(timeline: Envelope[]): boolean {
   const text = messageText(last);
   if (text === null) return false;
   return last.role === "assistant" ? text === COMPACTING_NOTICE : isCompactionCommandText(text);
-}
-
-function closePermissions(
-  items: RenderItem[],
-  permIndex: Map<string, number>,
-  workerGone: boolean,
-) {
-  for (const [id, index] of permIndex) {
-    const row = items[index];
-    if (row?.kind !== "permission" || (!workerGone && row.subagent !== undefined)) continue;
-    if (!row.resolved || row.chosen === null) {
-      row.resolved = true;
-      row.endedUnanswered = true;
-    }
-    permIndex.delete(id);
-  }
-}
-
-function permissionRow(env: Extract<Envelope, { kind: "permission_request" }>): RenderItem {
-  const subagent = requestingSubagent(env.tool_call);
-  const form = elicitationOf(env.tool_call);
-  const questions =
-    form?.mode === "form" && !form.fields.some((field) => field.secret)
-      ? form.fields.map((field): [string, string] => [field.id, field.title])
-      : [];
-  return {
-    kind: "permission",
-    key: String(env.seq),
-    requestId: env.request_id,
-    requestKind: permissionRequestKind(env.tool_call),
-    title: titleOfToolCall(env.tool_call),
-    ...(questions.length ? { questions } : {}),
-    options: env.options,
-    resolved: false,
-    chosen: null,
-    ...(subagent ? { subagent } : {}),
-  };
 }

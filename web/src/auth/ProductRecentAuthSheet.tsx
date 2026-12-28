@@ -1,4 +1,4 @@
-import { newServiceOnly } from "../service/serviceFunctions";
+import { newServiceOnly } from "./probeLater";
 import { desktopSize } from "../surface/desktopSize";
 import {
   Alert,

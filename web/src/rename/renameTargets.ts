@@ -1,7 +1,5 @@
-import { heldReason } from "../service/serviceFunctions";
 import type { DraftMetadata } from "../documents/model";
 import { draftRepository } from "../documents/store";
-import { joinedSession } from "../joinedSession";
 import type { SessionMeta } from "../protocol";
 import { productSessionSignal } from "../productSessionEnd";
 import { normalizeSessionFolderName, type SessionFolder } from "../sessionFolders";
@@ -17,14 +15,12 @@ export function requestSessionRename(
   surface: RenameSurface = "sidebar",
   anchor?: HTMLElement | null,
 ) {
-  if (heldReason("session.rename", session.id)) return;
   requestRename({
     key: session.id,
     kind: "session",
     surface,
     anchor: anchor ?? null,
-    title: session.next_title ?? session.title,
-    ...(joinedSession(session.id) ? { normalize: normalizeDraftName } : {}),
+    title: session.title,
     save: (title) => renameSessionAcknowledged(session.id, title),
   });
 }
