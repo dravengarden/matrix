@@ -722,6 +722,28 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  // A real page with only the service behind it. Lose the acceptance reply
+  // and reopen the page. Any outbox replay must look up the same operation.
+  async legacyPrompt(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    const text = "remember this exact prompt";
+    await type(page, phone, text);
+    assert.equal(await read(page, phone), text);
+    dropped = true;
+    await send(page, phone, 5000);
+    await until("one prompt", () => prompts().length > 0);
+    const operation = prompts()[0]?.["operation"];
+    assert(typeof operation === "string" && operation.length > 0);
+    dropped = false;
+    await page.reload();
+    await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+    await until("reconnected", () => commands.filter((row) => row["tag"] === "list").length >= 2);
+    assert.deepEqual(prompts().map((r) => [r["session"], r["operation"], r["text"]]), [[id, operation, text]]);
+  },
   async emptyExperiments(context, url, phone) {
     const page = await opened(context, url, phone, ["experiments"]);
     await page.evaluate(() => {
@@ -1236,7 +1258,7 @@ const cases: Readonly<
     }, build).catch(() => false), 120_000);
     gap = { file: /^\/assets\//, times: 1000, how: "silent" };
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-    assert(await looks(page, 20_000) < 3000, "plain text for too long");
+    assert(await readingDelay(page, 20_000) < 3000, "plain text for too long");
     assert(await runs(page, newest));
   },
   // A picture of the last screen is not taken from a conversation without its look.
@@ -2211,7 +2233,7 @@ const version = async (): Promise<string> =>
   /name="cowboy-web-build" content="([^"]+)"/.exec(await readFile(join(newest, "index.html"), "utf8"))?.[1] ?? "";
 /** Watches the prompt until it is Markdown. It never loses its bubble, its wrap
  *  or the reading font meanwhile. Tells how long it was source text. */
-async function looks(page: Page, within: number): Promise<number> {
+async function readingDelay(page: Page, within: number): Promise<number> {
   let since: number | undefined;
   const fonts = new Set<string>();
   const end = Date.now() + within;
@@ -2255,7 +2277,7 @@ async function reads(context: BrowserContext, url: string, phone: boolean, missi
   let loads = 0;
   page.on("domcontentloaded", () => loads++);
   await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-  const plain = await looks(page, 150_000);
+  const plain = await readingDelay(page, 150_000);
   console.log(`   plain text for ${String(plain)} ms`);
   assert.equal(gap?.times ?? 0, 0, "the file was missed");
   assert.equal(loads, 1, "no reload");
