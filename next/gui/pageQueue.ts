@@ -35,7 +35,8 @@ export async function pageEdit(
     if ((front && !offers.sendFirst) || message["wrap_up"] === true) return;
     return { kind: "send_draft", draft, text: source.text, ...(front ? { front } : {}) };
   }
-  const expected = history?.queue?.prompts;
+  if (history === undefined) return;
+  const expected = history.queue?.prompts;
   if (expected === undefined) return;
   const fixed = new Set<string>(history.items.filter((item) => item.origin !== undefined).map((item) => item.prompt));
   if (type === "clear_queue")
