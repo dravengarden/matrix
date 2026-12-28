@@ -2356,6 +2356,45 @@ const cases: Readonly<
     await pause(1500);
     assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [[id, text]]);
   },
+  // A second tap can land between the two keyboard dismissals of the first
+  // Send. Hold the next paint until the fresh tap, then run every callback.
+  async typeAfterSend(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const editor = editorOf(page, phone);
+    lost = true;
+    try {
+      await type(page, phone, "first text");
+      if (phone) await editor.evaluate(input => {
+        const frame = window.requestAnimationFrame;
+        input.addEventListener("blur", () => {
+          const waiting: FrameRequestCallback[] = [];
+          window.requestAnimationFrame = callback => waiting.push(callback);
+          window.addEventListener("pointerup", () => {
+            window.requestAnimationFrame = frame;
+            for (const callback of waiting) frame.call(window, callback);
+          }, { once: true, capture: true });
+        }, { once: true });
+      });
+      await send(page, phone, 5000);
+      await until("first prompt", () => prompts().length === 1);
+      if (phone) {
+        await until("keyboard dismissed", () => editor.evaluate(el => el !== document.activeElement));
+        const box = await editor.boundingBox();
+        assert(box);
+        await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
+        await page.evaluate(() => new Promise<void>(resolve => requestAnimationFrame(() => resolve())));
+        await page.keyboard.insertText("second text");
+      } else await type(page, phone, "second text");
+      assert.equal(await read(page, phone), "second text");
+      await pause(500);
+      assert.equal(await read(page, phone), "second text");
+      await page.reload();
+      await until("second text restored", async () => await read(page, phone) === "second text");
+      assert.deepEqual(prompts().map(row => row["text"]), ["first text"]);
+    } finally {
+      lost = false;
+    }
+  },
   earlyStay: (...it) => early(...it, "stay", false),
   earlyReload: (...it) => early(...it, "reload", false),
   earlyClose: (...it) => early(...it, "close", false),
@@ -3563,12 +3602,8 @@ const cases: Readonly<
     await type(page, phone, "answer lost");
     await send(page, phone, 5000);
     await until("prompt", () => prompts().length === 1);
-    // The editor is drawn anew right after a prompt was sent, and one insertion
-    // at that moment goes nowhere. Only text that was there can get lost.
-    for (const end = Date.now() + 12_000; (await read(page, phone)) !== "still typing"; await pause(300)) {
-      assert(Date.now() < end, "nothing can be typed");
-      if (!(await read(page, phone))?.includes("still typing")) await type(page, phone, "still typing");
-    }
+    await type(page, phone, "still typing");
+    assert.equal(await read(page, phone), "still typing");
     let loads = 0;
     page.on("domcontentloaded", () => loads++);
     renew();
