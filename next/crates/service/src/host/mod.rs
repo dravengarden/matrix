@@ -238,8 +238,9 @@ async fn connection(
             tokio::pin!(connection);
             tokio::select! {
                 _ = &mut connection => {},
-                _ = closing.wait_for(|stop| *stop) => {
-                    if *running.borrow_and_update() {
+                _ = closing.changed() => {
+                    let admitted = *running.borrow_and_update();
+                    if admitted {
                         connection.as_mut().graceful_shutdown();
                         tokio::select! {
                             _ = &mut connection => {},
