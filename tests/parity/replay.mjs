@@ -206,7 +206,18 @@ add("notices", "Workspace notice", [
   end,
 ]);
 const all = [...sessions.values()];
-const who = { account: "demo", user_id: "demo", role: "owner", auth_enabled: false };
+const expires = Date.now() + 3600000;
+const who = { account: "Signed in", user_id: "demo", role: "operator", auth_enabled: true,
+  primary_auth_method: "matrix", primary_reauth_due_at_ms: expires, session_reauth_kind: null };
+const cards = {
+  account: { ref: "account:personal", name: "personal", state: "Signed in", rev: "1",
+    facts: { provider: "codex", machine: "studio", places: "1 of 4", sessions: "n-running" } },
+  machine: { ref: "machine:studio", name: "studio", state: "online", rev: "1796277000000",
+    facts: { since: new Date(1796277000000).toISOString(), used: 1, maximum: 4, version: "fixture" } },
+  workspace: { ref: "workspace:demo", name: "demo", state: "configured", rev: "studio", facts: { machine: "studio" } },
+  agent: { ref: "agent:service:codex:personal", name: "Codex", state: "ready", rev: "1",
+    facts: { runtime: "codex", account: "personal", model: "Default" } },
+};
 const path = "README.md",
   text = "# Read this\n\nThe result is **five**.\n",
   size = text.length,
@@ -241,14 +252,18 @@ const answers = {
   },
   "/api/preferences/about": {
     dataset,
-    choices: { usage_order: [{id:"codex",name:"Codex"}], machine_order: [{id:"studio",name:"studio"}] },
-    preferences: { scope:"about", revision:1, values:{usage_order:["codex"],machine_order:["studio"],usage_top_bar_hidden:[]} },
+    choices: { usage_order: [{id:"bound-personal",name:"personal"}], machine_order: [{id:"studio",name:"studio"}] },
+    preferences: { scope:"about", revision:1, values:{usage_order:["bound-personal"],machine_order:["studio"],usage_top_bar_hidden:[]} },
   },
   "/api/provider-accounts": {
-    dataset, session_admission: "not_enabled",
-    registry: {revision:1, defaults:{codex:"personal"}, accounts:[{id:"personal",label:"personal",enabled:true,provider_id:"codex"}]},
+    dataset, session_admission: "enabled",
+    account_controls: { loaded: true, accounts: [{ account_id: "bound-personal", provider_id: "codex",
+      admitted: true, requires_admission: false, supports_logout: false, state: "ok", revision: 1,
+      fences: [], stop_confirmed: false, uncertain_effects: [] }] },
+    registry: {revision:1, defaults:{codex:"bound-personal"}, accounts:[{id:"bound-personal",label:"personal",enabled:true,provider_id:"codex"}]},
   },
-  "/api/provider-accounts/usage": { accounts: [] },
+  "/api/provider-accounts/usage": { accounts: [{ account_id: "bound-personal", provider_id: "codex",
+    machine_id: "studio", refreshing: false, signed_in: true }] },
   "/api/usage": { refreshed_at_ms: 1796277000000, next_refresh_at_ms: 1796280600000, refresh_interval_ms: 3600000, providers: [] },
   "/api/usage/executors": { providers: {}, machines:[{id:"studio",name:"studio",status:"online"}] },
   "/api/agents": {
@@ -295,7 +310,7 @@ const answers = {
       },
     ],
   },
-  "/v1/settings/capacity": { capacity: [] },
+  "/v1/settings/capacity": { capacity: [{ label: "personal", machine: "studio", maximum: 4, holders: ["n-running"] }] },
   "/v1/settings/providers": {
     providers: [
       {
@@ -363,7 +378,7 @@ const answers = {
   "/api/workspaces": {
     workspaces: [{ id: "demo", name: "demo", path: "demo", machine_id: "studio" }],
   },
-  "/v1/me": { person: "demo", expires_ms: Date.now() + 3600000 },
+  "/v1/me": { person: "demo", expires_ms: expires },
   "/v1/projects": {
     accounts: [{ machine: "studio", provider: "codex", scope: "personal" }],
     projects: [{ machine: "studio", name: "demo" }],
@@ -489,12 +504,13 @@ export function serve(dist, modern, earlier = false) {
       }
       if (p.startsWith("/api/") && !modern) {
         if (answers[p]) return json(answers[p]);
-        if (p === "/api/cards/query")
-          return json(
-            (await req.json()).describe
-              ? "agent account machine workspace route skill policy_profile mcp_server automation"
-              : { items: [] },
-          );
+        if (p === "/api/cards/query") {
+          const query = await req.json();
+          if (query.describe) return json("agent workspace account machine");
+          if (query.ref) return json(Object.values(cards).find((c) => c.ref === query.ref) ?? { error: "not_found" });
+          const card = cards[query.from];
+          return json({ items: card ? [card] : [] });
+        }
         if (p.endsWith("/calls")) return json({ calls: [] });
         if (p.endsWith("/bootstrap")) return json(sessions.get(p.split("/")[3]).bootstrap);
         if (p.endsWith("/artifacts/tree"))
