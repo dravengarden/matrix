@@ -1,3 +1,4 @@
+import { pageRequest } from "./pages.ts";
 import { taskMethod } from "./tasks.ts";
 import { dismissPath, dismissInput } from "./callVisibility.ts";
 import { stopPath } from "./callStop.ts";
@@ -129,6 +130,7 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
       return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
     if (stopPath(path))
       return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
+    if (pageRequest(path, url.searchParams)) return req.method === "GET" ? "new" : "refused";
     const task = taskMethod(path);
     if (task) return req.method === task && !url.search ? "new" : "refused";
     const child = childPath(path);

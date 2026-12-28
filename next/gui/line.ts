@@ -1,3 +1,4 @@
+import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT } from "./questions.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
@@ -760,11 +761,28 @@ export class Matrix {
     );
   }
 
+  async pages(request: PageRequest, signal: AbortSignal): Promise<Json | undefined> {
+    const { session, source } = request;
+    if (!this.#actions.row(session)) return;
+    const edge = lineage((id) => this.#actions.row(id), session).find(
+      (hop) => hop["session_id"] === source && hop["history_state"] === "live",
+    );
+    const end = edge?.["before_seq"];
+    if (source !== session && typeof end !== "number") return;
+    return questionPages(request, typeof end === "number" ? end : undefined,
+      (before) => this.#projected(source, before), signal);
+  }
+
   async older(session: string, before: number): Promise<Json> {
+    const { rows, reached, from } = await this.#projected(session, before);
+    return { events: rows, next_before_seq: reached ? null : from, reached_start: reached };
+  }
+
+  async #projected(session: string, before?: number) {
     const { pages, from, reached, projection } = await this.#window(session, before);
     await this.#noticeHistory(session, pages);
     return {
-      events: pages.flatMap((page) =>
+      rows: pages.flatMap((page) =>
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
@@ -772,8 +790,7 @@ export class Matrix {
             : [];
         }),
       ),
-      next_before_seq: reached ? null : from,
-      reached_start: reached,
+      from, reached,
     };
   }
 
