@@ -51,7 +51,7 @@ export async function delivery(
   id: string | undefined, req: Request, posted: Set<string>,
   receipts?: Pick<Storage, "getItem" | "setItem">,
   saved?: Saved, editing?: T_Editing,
-  shared = false,
+  shared = false, canSubmit?: (session: string) => boolean,
 ): Promise<Response> {
   if (row === undefined) return new Response(null, { status: 404 });
   if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
@@ -82,7 +82,7 @@ export async function delivery(
     const storage = receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     // Check before checking the current turn. A replay can arrive after it ended.
     if (posted.has(key) || storage?.getItem(key) === "1") return receipt(service, row.session, operation);
-    if (hold !== null || typeof text !== "string" || text.trim() === "" || text.trimStart().startsWith("/") ||
+    if (canSubmit?.(row.session) === false || hold !== null || typeof text !== "string" || text.trim() === "" || text.trimStart().startsWith("/") ||
         (body["consume_source"] !== undefined && !consume) || !array(content) || content.length > 1 ||
         content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
       return reject();
