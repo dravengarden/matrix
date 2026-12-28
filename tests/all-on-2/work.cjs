@@ -128,13 +128,24 @@ module.exports = async function work({ N, U, u, p, at, shot, signedIn, make, err
   await step("edit", async () => {
     await row(/^Edit( message)?$/i);
     await capture("edit");
-    await key("End");
+    const editor = m ? loc("[data-mobile-pending-editor] textarea") : u.ed();
+    await editor.click();
+    if (!m) {
+      await key("Escape");
+      await key("i");
+    }
+    await key("Control+End");
     await p.keyboard.insertText("-edited");
     await pause(500);
     await capture("editing");
     await btn(/^Save changes to pending message|^Save changes$|^Save$/i).click();
     await pause(700);
     await capture("edited");
+    await until(
+      async () => (await N.hist(s)).items.some((x) => x.text.endsWith("-edited")),
+      "saved queue edit",
+      4000,
+    );
   });
   await step("remove", async () => {
     await row(/^Remove( message)?$/i);
@@ -198,32 +209,6 @@ module.exports = async function work({ N, U, u, p, at, shot, signedIn, make, err
     await capture("reviewed");
     return result;
   });
-  await step("hotkeys", async () => {
-    await at(s);
-    if (m) {
-      await btn(/^Open sessions/).click();
-      await pause(500);
-      await btn(/^Focus current session/).click();
-      await capture("focus");
-      return;
-    }
-    for (const [k, id] of [
-      ["Control+/", "help"],
-      ["Control+Shift+p", "palette"],
-      ["Space", "leader"],
-    ]) {
-      await key(k);
-      await pause(350);
-      await capture(id);
-      await key("Escape");
-    }
-    await btn(/^Layout:/).click();
-    await capture("layout");
-    await key("Escape");
-    await btn(/^Zoom pane/).click();
-    await pause(400);
-    await capture("zoom");
-  });
   if (!m)
     for (const [label, k] of [
       ["document", "Shift+l"],
@@ -250,6 +235,32 @@ module.exports = async function work({ N, U, u, p, at, shot, signedIn, make, err
         }
       });
     }
+  await step("hotkeys", async () => {
+    await at(s);
+    if (m) {
+      await btn(/^Open sessions/).click();
+      await pause(500);
+      await btn(/^Focus current session/).click();
+      await capture("focus");
+      return;
+    }
+    for (const [k, id] of [
+      ["Control+/", "help"],
+      ["Control+Shift+p", "palette"],
+      ["Space", "leader"],
+    ]) {
+      await key(k);
+      await pause(350);
+      await capture(id);
+      await key("Escape");
+    }
+    await btn(/^Layout:/).click();
+    await capture("layout");
+    await key("Escape");
+    await btn(/^Zoom pane/).click();
+    await pause(400);
+    await capture("zoom");
+  });
   console.log("TRACE", JSON.stringify((await N.ran(s)).map((x) => x.slice(0, 55))));
   record();
 };

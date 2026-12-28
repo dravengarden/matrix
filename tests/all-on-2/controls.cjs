@@ -23,8 +23,8 @@ module.exports = async function controls({
   let session, second;
   const drawer = async () => {
     if (m && (await btn(/^Open sessions$/).isVisible())) {
-      await btn(/^Open sessions$/).click();
-      await pause(550);
+      await btn(/^Open sessions$/).tap();
+      await pause(920);
     }
   };
   const menu = async () => {
@@ -83,7 +83,9 @@ module.exports = async function controls({
   });
   await step("folder", async () => {
     await drawer();
-    await btn(/new session|^create$/i).click();
+    const create = btn(m ? /^Create$/i : /^New session \(/i);
+    if (m) await create.tap();
+    else await create.click();
     const form = p.getByRole("dialog", { name: "Create" });
     await form.getByRole("tab", { name: "Folder" }).click();
     await form.getByRole("textbox", { name: "Folder name" }).fill("Work");
@@ -229,8 +231,11 @@ module.exports = async function controls({
     await pause(500);
     await capture("approval");
     const answers = p.locator('[role="radiogroup"] input[type="radio"]');
-    if (m) await answers.nth(2).check();
-    else {
+    if (m) {
+      await answers.nth(2).tap();
+      await pause(450);
+      if (!(await answers.nth(2).isChecked())) await answers.nth(2).press("Space");
+    } else {
       await answers.first().focus();
       await key("3");
       await pause(300);
@@ -238,7 +243,9 @@ module.exports = async function controls({
     }
     if (await btn(/^Submit/).isVisible()) await btn(/^Submit/).click();
     await N.over(session, 8000);
-    return await N.cx("replies", session);
+    const replies = await N.cx("replies", session);
+    assert.deepEqual(replies.at(-1)?.reply.answers.pick.answers, ["Plain"]);
+    return replies;
   });
   if (
     (await N.sum(session)).activity !== "idle" &&
