@@ -1,5 +1,8 @@
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT } from "./questions.ts";
+import { fileLink } from "./fileLinks.ts";
+import { ReplyRanges } from "./documents.ts";
+import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
@@ -161,6 +164,7 @@ export class Matrix {
   #branches = false;
   #observeChildren = false;
   readonly checkout: Checkout;
+  readonly replies: ReplyRanges = new ReplyRanges();
   readonly #folders: Folders;
   #reload = false;
   #updates=false;
@@ -176,11 +180,9 @@ export class Matrix {
   // once, never replay an empty workspace on reconnect or refresh.
   readonly #reviewReady = new Set<string>();
   #review(row: T_Summary, send: Send): void {
-    if (!row.pulls || this.#reviewReady.has(row.session)) return;
+    if (this.#reviewReady.has(row.session)) return;
     this.#reviewReady.add(row.session);
-    send({ type: "sync_patch", state: "mobile-review:" + row.session, version: 1,
-      value: { mode: "git", tabs: [], progress: {}, positions: {}, remote_selected: false },
-      confirmed: [], resync: true });
+    send(this.review.seed(row.session, !!row.tree && !row.changes));
   }
   readonly #list = new SessionList();
   #generation = 0;
@@ -190,15 +192,18 @@ export class Matrix {
   #send: Send | undefined;
   readonly settleMs: number;
   readonly busyMs: number;
+  readonly review: ReviewState;
 
   constructor(
     service: Service,
     receipts?: Receipts,
     settleMs = 10_000,
     busyMs = 300,
+    review: ReviewState = new ReviewState(),
   ) {
     this.settleMs = settleMs;
     this.busyMs = busyMs;
+    this.review = review;
     this.#receipts = receipts;
     this.#service = service;
     this.#actions = new Actions(service);
@@ -497,6 +502,19 @@ export class Matrix {
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
   }
+  followFile(session: string, href: string): boolean {
+    const row = this.#actions.row(session);
+    const link = fileLink(session, row?.folder ?? "", href, row?.worktree);
+    if (!link) return false;
+    if (!row?.tree) this.#error(session, "Files are unavailable for this session.");
+    else if (link === "outside") this.#error(session, "This file is not in the checkout of this session.");
+    else {
+      const patch = this.review.reveal(session,link.path,link.line);
+      if (patch) this.#send?.(patch);
+    }
+    return true;
+  }
+
   reviewOffer(session: string, name: string): boolean {
     const row = this.#actions.row(session);
     if (!row?.repository) return false;
@@ -639,6 +657,7 @@ export class Matrix {
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope") this.replies.observe(result.envelope);
     if (result.tag === "envelope" && result.envelope.kind === "update" &&
         result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
       const raw: unknown = JSON.parse(event.frame);
@@ -895,6 +914,13 @@ export class Matrix {
     if (listMessage(message))
       return this.#list.receive(message, (id) => this.#actions.row(id) !== undefined,
         (id, wish, operation) => this.manage(id, wish, operation), (m) => this.#send?.(m));
+    const state = message["state"];
+    if (message["type"] === "sync" && typeof state === "string" && state.startsWith("mobile-review:")) {
+      if (!this.#reviewReady.has(state.slice(14))) return;
+      const patch = this.review.apply(message);
+      if (patch) this.#send?.(patch);
+      return;
+    }
     if (arranges(message)) return this.#folders.receive(message);
     if (typeof session !== "string" || !newSession(session)) return;
     try {

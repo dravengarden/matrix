@@ -1,5 +1,7 @@
+import { pins } from "./pins.ts";
+import type { Envelope } from "./wire.ts";
 import {
-  decodeDocumentList, decodeDocumentRead, fromService, Refusal, type T_PinMeta,
+  decodeDocumentList, decodeDocumentRead, fromService, Refusal, type T_PinMeta, type T_PinDetail, record,
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
@@ -38,4 +40,85 @@ export async function documents(call: Call, request: Request): Promise<Response>
     before = list.before;
   }
   return Response.json({ error: "Could not read the complete document list." }, { status: 409 });
+}
+
+// The legacy page identifies a reply by the worker message ID. Resolve it
+// only against observed text, including pages arriving in reverse order.
+// The service verifies completion, identity and every intervening frame.
+export class ReplyRanges {
+  readonly #ranges = new Map<string,{first:number;last:number}>();
+  observe(envelope: Envelope): void {
+    if (envelope.kind !== "update") return;
+    const {sessionUpdate,messageId,content} = envelope.update;
+    if (sessionUpdate !== "agent_message_chunk" || typeof messageId !== "string" ||
+        !messageId || !record(content) || content["type"] !== "text") return;
+    const key = JSON.stringify([envelope.session_id,messageId]);
+    const seq = envelope.seq;
+    const range = this.#ranges.get(key);
+    if (range) {
+      range.first = Math.min(range.first,seq);
+      range.last = Math.max(range.last,seq);
+    } else {
+      this.#ranges.set(key,{first:seq,last:seq});
+      if (this.#ranges.size > 8192) this.#ranges.delete(this.#ranges.keys().next().value ?? "");
+    }
+  }
+  find(session:string,id:string): {first:number;last:number} | undefined {
+    return this.#ranges.get(JSON.stringify([session,id]));
+  }
+}
+
+function detail(snapshot:T_PinDetail, message?:string) {
+  return {
+    doc: {...metadata(snapshot.doc),...(message ? {message_id:message} : {})},
+    state:"live", text:snapshot.text, previous_text:null, snapshot_truncated:false,
+    disk_changed:false, provenance:{machine_id:null,branch:null,head_sha:null},
+    spec:null, closed_in:null, living_spec_targets:[], originating_session_status:null, diagnostic:null,
+  };
+}
+
+export async function documentRequest(req:Request, call:Call, offers:unknown, ranges?:ReplyRanges): Promise<Response | undefined> {
+  const url = new URL(req.url);
+  const list = /^\/api\/sessions\/(n-[\w.:-]+)\/(pinned-docs|delegated-reviews)$/.exec(url.pathname);
+  const item = /^\/api\/pinned-docs\/(n-pin-[a-z0-9]+)(\/reload)?$/.exec(url.pathname);
+  const get = req.method === "GET";
+  if (get && url.pathname === "/api/review-recognizers" && url.searchParams.get("session_id")?.startsWith("n-"))
+    return Response.json({scan_cap_bytes:0,recognizers:[]});
+  if (!list && !item) return;
+  const unavailable = () => Response.json({error:"This document action is unavailable."},{status:409});
+  if (url.search) return unavailable();
+  const enabled = record(offers) && offers["message_pins"] === true;
+  const client = pins(call);
+  try {
+    const session = list?.[1];
+    if (session) {
+      if (list?.[2] === "delegated-reviews")
+        return get ? Response.json({planner_session_id:session,children:[]}) : unavailable();
+      if (get) return Response.json({
+        docs:enabled ? (await client.list(session,req.signal)).map(metadata) : [],active_spec_id:null,
+      });
+      if (!enabled || req.method !== "POST") return unavailable();
+      const body:unknown = await req.json();
+      if (!record(body) || Object.keys(body).length !== 2 || body["source_kind"] !== "session_message" ||
+          typeof body["message_id"] !== "string") return unavailable();
+      const range = ranges?.find(session,body["message_id"]);
+      if (!range) return unavailable();
+      return Response.json(detail(await client.save(session,range.first,range.last,req.signal),body["message_id"]));
+    }
+    const id = item?.[1];
+    if (!enabled || !id) return unavailable();
+    if (item?.[2] ? req.method === "POST" && !req.body : get)
+      return Response.json(detail(await client.get(id,false,req.signal)));
+    if (item?.[2]) return unavailable();
+    if (req.method === "PATCH") {
+      const body:unknown = await req.json();
+      if (!record(body) || body["status"] !== "unpinned" || Object.keys(body).length !== 1) return unavailable();
+    } else if (req.method !== "DELETE" || req.body) return unavailable();
+    const removed = await client.get(id,true,req.signal);
+    return req.method === "DELETE" ? new Response(null,{status:204}) :
+      Response.json({...metadata(removed.doc),status:"unpinned"});
+  } catch {
+    req.signal.throwIfAborted();
+    return Response.json({error:"Document unconfirmed. Check the list before trying again."},{status:409});
+  }
 }
