@@ -1,3 +1,5 @@
+import { ExtensionManagement } from "./extensionManagement.ts";
+const extensionManager = new ExtensionManagement();
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -218,6 +220,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (record(choice) && choice["settings_extension_management"] === true) {
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    if (reply !== undefined) return reply;
+  }
   if (req.method === "GET")
     switch (path) {
       case "/api/auth/me":

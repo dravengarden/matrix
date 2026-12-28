@@ -53,6 +53,7 @@ fn schema(db: &Connection) -> Result<()> {
         session_push::SCHEMA,
         crate::execution::SCHEMA,
         crate::host::ROUTES_SCHEMA,
+        crate::host::extension::SCHEMA,
         crate::host::UPGRADE_SCHEMA,
     ] {
         expected.execute_batch(installer)?;

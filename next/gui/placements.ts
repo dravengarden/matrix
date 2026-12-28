@@ -1,3 +1,4 @@
+import { extensionInventory } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
@@ -21,7 +22,7 @@ export interface Model extends Named {
 }
 function modelList(given: unknown): { models?: readonly Model[] } {
   const list = models(given);
-  return list ? { models: list } : {};
+  return list !== undefined ? { models: list } : {};
 }
 function named(raw: unknown): Named[] {
   if (!array(raw)) return [];
@@ -179,6 +180,7 @@ export function machines(raw: unknown): Json[] {
       .map((p) => ({ id: p.name, display_name: p.name, canonical_path: p.name })),
     components: [],
     plugins: [],
+    ...extensionInventory(raw, name),
     ...(record(raw) && raw["fork"] === true ? { capabilities: { native_fork: true } } : {}),
     capacity: { max_sessions: 0, draining: false },
     active_sessions: 0,

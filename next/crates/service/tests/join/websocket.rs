@@ -1052,3 +1052,29 @@ async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
     assert_eq!(host.request(end, Some(""), &browser).await?.0, 428);
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn extension_management_is_dark_without_signed_host_pins() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = prepare(root.path())?;
+    let host = Process::start(&file).await?;
+    let browser = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    assert_eq!(
+        host.request("/v1/extension-management", None, &browser)
+            .await?
+            .0,
+        404
+    );
+    assert_eq!(
+        host.request(
+            "/v1/extension-management/demo/tools/install",
+            Some("{}"),
+            &browser
+        )
+        .await?
+        .0,
+        404
+    );
+    host.stop().await
+}

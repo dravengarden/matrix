@@ -309,6 +309,55 @@ export function decodeExperimentRegistry(raw: unknown): T_ExperimentRegistry | R
   return { enabled: v_enabled, total: v_total };
 }
 
+export type T_ExtensionAction = { readonly target: T_Id; readonly install?: T_ExtensionInstall; readonly removal?: T_ExtensionRemoval };
+
+export function decodeExtensionAction(raw: unknown): T_ExtensionAction | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["target", "install", "removal"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "target")) return new Refusal("target", "required");
+  const v_target = decodeId(raw["target"]);
+  if (v_target instanceof Refusal) return v_target.at("target");
+  const v_install = Object.hasOwn(raw, "install") ? decodeExtensionInstall(raw["install"]) : undefined;
+  if (v_install instanceof Refusal) return v_install.at("install");
+  const v_removal = Object.hasOwn(raw, "removal") ? decodeExtensionRemoval(raw["removal"]) : undefined;
+  if (v_removal instanceof Refusal) return v_removal.at("removal");
+  return { target: v_target, ...(v_install === undefined ? {} : { install: v_install }), ...(v_removal === undefined ? {} : { removal: v_removal }) };
+}
+
+export type T_ExtensionInstall = { readonly operation_id: T_Id; readonly version: T_Detail; readonly digest: T_Id };
+
+export function decodeExtensionInstall(raw: unknown): T_ExtensionInstall | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["operation_id", "version", "digest"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "operation_id")) return new Refusal("operation_id", "required");
+  const v_operation_id = decodeId(raw["operation_id"]);
+  if (v_operation_id instanceof Refusal) return v_operation_id.at("operation_id");
+  if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
+  const v_version = decodeDetail(raw["version"]);
+  if (v_version instanceof Refusal) return v_version.at("version");
+  if (!Object.hasOwn(raw, "digest")) return new Refusal("digest", "required");
+  const v_digest = decodeId(raw["digest"]);
+  if (v_digest instanceof Refusal) return v_digest.at("digest");
+  return { operation_id: v_operation_id, version: v_version, digest: v_digest };
+}
+
+export type T_ExtensionRemoval = { readonly plan_id: T_Id; readonly confirm_active_sessions: T_Flag };
+
+export function decodeExtensionRemoval(raw: unknown): T_ExtensionRemoval | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["plan_id", "confirm_active_sessions"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "plan_id")) return new Refusal("plan_id", "required");
+  const v_plan_id = decodeId(raw["plan_id"]);
+  if (v_plan_id instanceof Refusal) return v_plan_id.at("plan_id");
+  if (!Object.hasOwn(raw, "confirm_active_sessions")) return new Refusal("confirm_active_sessions", "required");
+  const v_confirm_active_sessions = decodeFlag(raw["confirm_active_sessions"]);
+  if (v_confirm_active_sessions instanceof Refusal) return v_confirm_active_sessions.at("confirm_active_sessions");
+  return { plan_id: v_plan_id, confirm_active_sessions: v_confirm_active_sessions };
+}
+
 export type T_Flag = boolean;
 
 export function decodeFlag(raw: unknown): T_Flag | Refusal {

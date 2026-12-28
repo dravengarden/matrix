@@ -14,6 +14,8 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     #[serde(default)]
+    pub(super) extension_catalog: Vec<super::extension::Pin>,
+    #[serde(default)]
     pub(super) uploads: bool,
     #[serde(default)]
     pub(super) pi_openai: bool,

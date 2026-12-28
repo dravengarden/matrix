@@ -2150,6 +2150,7 @@ dependencies = [
  "provider-plugins",
  "provider-signals",
  "rusqlite",
+ "semver",
  "serde",
  "serde_json",
  "session-push",
