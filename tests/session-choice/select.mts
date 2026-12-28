@@ -818,6 +818,41 @@ async function askAboutSelection(context: BrowserContext, url: string, phone: bo
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async legacyUndo(context, url, phone) {
+    start(["trash"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await until("trashed", () => trashed.has("n-second"));
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).click();
+    await page.getByRole("dialog").getByRole("button", { name: "Undo history", exact: true }).click();
+    const entry = page.locator("[data-undo-entry]").filter({ hasText: "Title n-second" });
+    await entry.getByRole("button", { name: "Undo", exact: true }).click();
+    await until("undo", () => !trashed.has("n-second"));
+    await entry.locator('[data-undo-state="used"]').waitFor();
+    assert.deepEqual(commands.filter(q => q["tag"] === "restore").map(q => q["session"]), ["n-second"]);
+  },
+  async legacyNavigate(context, url, phone) {
+    start([]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", { name: "Open sessions", exact: true }).click();
+      await page.getByText("Title n-second", { exact: true }).filter({ visible: true }).first().click();
+    } else {
+      await page.keyboard.press("Control+Shift+p");
+      const search = page.locator('input[aria-label="Search"]:visible');
+      await search.fill("Title n-second");
+      await search.press("Enter");
+    }
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    assert.equal(prompts().length, 0);
+  },
   async legacyInfo(context, url, phone) {
     start(["info"]);
     const page = context.pages()[0] ?? await context.newPage();
