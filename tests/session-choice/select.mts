@@ -116,6 +116,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("fork") ? { fork_account: "fixture" } : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
@@ -784,6 +785,64 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async legacyInfo(context, url, phone) {
+    start(["info"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Info/ }).click();
+    for (const text of ["/tree/n-second", "/src/demo", "fixture"])
+      await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
+  },
+  async legacyFolder(context, url, phone) {
+    start(["folders", "rename"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const form = await creation(page, phone);
+    await form.getByRole("tab", { name: "Folder" }).click();
+    await form.getByRole("textbox", { name: "Folder name" }).fill("Work");
+    arranged.lose = true;
+    await form.getByRole("button", { name: /^Create folder/ }).click();
+    await until("one folder", () => arranged.folders.length === 1);
+    const id = arranged.folders[0]?.id;
+    assert(id);
+    await form.waitFor({ state: "hidden" });
+    if (phone) {
+      const menu = await rowMenu(page, phone, "n-second");
+      await menu.getByRole("menuitem", { name: /^Move to folder/ }).click();
+      await page.locator(`[data-folder-pick="${id}"]`).click();
+    } else {
+      await rowOf(page, "n-second").focus();
+      await page.keyboard.press("m");
+      const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
+      await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
+    }
+    await until("filed", () => arranged.places.get("n-second") === id);
+    arranged.change("other", { tag: "rename", id, name: "Renamed folder" });
+    for (const watcher of pages) watcher.write("{}\n");
+    await page.getByText("Renamed folder", { exact: true }).filter({ visible: true }).first().waitFor();
+    assert.equal(arranged.folders.length, 1);
+  },
+  async legacyFork(context, url, phone) {
+    start(["fork", "info", "folders"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Replace or fork/ }).click();
+    await page.locator("[data-new-session-editor]").waitFor();
+    loseFork = true;
+    await page.getByRole("dialog").getByRole("button", { name: /^Fork( to new session)?(?! with)/ }).last().click();
+    await until("fork retry", () => commands.filter(q => q["tag"] === "fork").length === 2);
+    assert.equal(copies.size, 1);
+    const forks = commands.filter(q => q["tag"] === "fork");
+    assert.equal(forks.length, 2);
+    assert.deepEqual(forks[0], forks[1]);
+    assert.equal(forks[0]?.["source"], "n-second");
+    assert.equal(prompts().length, 0);
+  },
   async legacyList(context, url, phone) {
     start(["info", "rename", "trash", "hibernate", "mute", "folders"]);
     const page = context.pages()[0] ?? await context.newPage();
