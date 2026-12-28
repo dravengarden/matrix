@@ -85,7 +85,11 @@ impl Journal {
         File::open(&directory)?.sync_all()?;
         let completed = now_ms()?;
         self.lock()?.write(|tx| {
-            tx.execute_batch(BACKUP_SCHEMA)?;
+            tx.execute_batch(
+                "CREATE TABLE IF NOT EXISTS backup_history (
+                singleton INTEGER PRIMARY KEY CHECK(singleton=1), completed_ms INTEGER NOT NULL
+            ) STRICT",
+            )?;
             tx.execute(
                 "INSERT OR REPLACE INTO backup_history VALUES(1,?)",
                 [completed],
@@ -125,7 +129,3 @@ fn copy_pages(
         );
     }
 }
-
-pub const BACKUP_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS backup_history (
-                singleton INTEGER PRIMARY KEY CHECK(singleton=1), completed_ms INTEGER NOT NULL
-            ) STRICT";

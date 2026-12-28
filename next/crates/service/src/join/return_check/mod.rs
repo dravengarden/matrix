@@ -45,11 +45,11 @@ fn schema(db: &Connection) -> Result<()> {
     let dir = tmp.path().join("empty");
     let fresh = Journal::create(&dir, &tmp.path().join("generation"))?;
     Joined::install_events(&fresh)?;
+    fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
     expected.execute_batch(include_str!("../../host/login/schema.sql"))?;
     for installer in [
-        ledger::BACKUP_SCHEMA,
         session_push::SCHEMA,
         crate::execution::SCHEMA,
         crate::host::ROUTES_SCHEMA,
