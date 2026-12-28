@@ -30,12 +30,14 @@ const BROKER_RECONNECT_INITIAL_DELAY: Duration = Duration::from_millis(100);
 mod crashed_drain;
 mod execution_launch;
 mod mcp_launch;
+mod prompt_content;
 mod remote_sink;
 mod request_observation;
 mod sandbox_extensions;
 pub mod startup_gate;
 mod task_controls;
 mod workspace;
+use prompt_content::{decoded_prompt, parse_steer_blocks, turn_prompt_command};
 pub use remote_sink::RemoteSink;
 use workspace::{WorkspaceIdentity, workspace_identity};
 const BROKER_RECONNECT_MAX_DELAY: Duration = Duration::from_secs(5);
@@ -1151,34 +1153,6 @@ pub async fn send_outbox<W: tokio::io::AsyncWrite + Unpin>(
     Ok(())
 }
 
-fn turn_prompt_command(
-    turn_id: &str,
-    command_id: &str,
-    acknowledged_uncertain_sequence: Option<u64>,
-    blocks: Vec<agent_client_protocol::v1::schema::ContentBlock>,
-    cmid: Option<String>,
-) -> AgentCommand {
-    AgentCommand::TurnPrompt {
-        turn_id: turn_id.to_owned(),
-        command_id: command_id.to_owned(),
-        acknowledged_uncertain_sequence,
-        blocks,
-        cmid,
-    }
-}
-
-fn parse_steer_blocks(content: Vec<serde_json::Value>) -> Result<Vec<ContentBlock>, &'static str> {
-    let blocks = content
-        .into_iter()
-        .map(serde_json::from_value)
-        .collect::<Result<Vec<ContentBlock>, _>>()
-        .map_err(|_| "invalid steering content")?;
-    if blocks.is_empty() {
-        return Err("empty steering content");
-    }
-    Ok(blocks)
-}
-
 pub fn handle_command(
     shared: &Arc<Shared>,
     cmd_tx: &mut Option<mpsc::UnboundedSender<AgentCommand>>,
@@ -1403,23 +1377,6 @@ pub fn handle_command(
         };
     let _ = turn;
     task_controls::forward(shared, cmd_tx.as_ref(), command_id, agent_command)
-}
-
-fn decoded_prompt(
-    shared: &Shared,
-    content: Vec<serde_json::Value>,
-    echo_artifacts: bool,
-) -> Vec<ContentBlock> {
-    if echo_artifacts {
-        shared.remember_echo_artifacts(&content);
-    }
-    if let Some(observer) = &shared.request_observer {
-        observer.prompt(&content);
-    }
-    content
-        .into_iter()
-        .filter_map(|value| serde_json::from_value(value).ok())
-        .collect()
 }
 
 use task_controls::command_ack;

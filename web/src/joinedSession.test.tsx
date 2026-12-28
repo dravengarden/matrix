@@ -3,7 +3,7 @@ import { recoveryDraftCmid } from "./localFirstDelivery";
 import { test, expect } from "bun:test";
 import { DesktopSessionMenu, MobileSessionMenu } from "./sessions/SessionListMenus";
 import { renderToStaticMarkup } from "react-dom/server";
-import { JoinedQueue, promptReason } from "./JoinedQueue";
+import { JoinedQueue, UnsentPrompt, promptReason } from "./JoinedQueue";
 import { unavailableLabel } from "./joinedSession";
 import { SurfaceContext, type SurfaceProfile } from "./surface/SurfaceProfile";
 
@@ -65,4 +65,15 @@ test("only a known body refusal above the scalar limit explains the length limit
   expect(promptReason("text: Body", limit)).toBe("text: Body");
   expect(promptReason("text: Body", limit + "!")).toContain("8192 characters");
   expect(promptReason(undefined, limit + "!")).toContain("Not confirmed");
+});
+
+test("only the phone offers to send again below a prompt that never arrived", () => {
+  const shown = (kind: string, failure: string) =>
+    renderToStaticMarkup(<SurfaceContext.Provider value={{ kind } as SurfaceProfile}>
+      <UnsentPrompt message={{ text: "kept", failure }} retry={() => undefined} />
+    </SurfaceContext.Provider>).includes("Retry send");
+  const missing = "Your message did not arrive. Nothing was sent.";
+  expect(shown("mobile", missing)).toBe(true);
+  expect(shown("desktop", missing)).toBe(false);
+  expect(shown("mobile", "Delivery unconfirmed. Check the conversation first.")).toBe(false);
 });

@@ -447,7 +447,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
               ? matrix.lineage(session)
               : await matrix.inherited(session, parts[5], Number(url.searchParams.get("before_seq")))
             : parts[4] === "info"
-            ? await matrix.info(session)
+            ? infoOffered ? await matrix.info(session) : undefined
             : parts[2] === "history"
             ? await matrix.older(session, Number(url.searchParams.get("before_seq")))
             : await matrix.bootstrap(session);
@@ -464,6 +464,8 @@ Object.assign(globalThis, { matrixActivity: activity(call) });
 Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 
+/** The page asks for the details of its session by itself. An older service is not asked. */
+let infoOffered = false;
 /** Sent on the page's global scope whenever the live line is complete. */
 const CONNECTED = "matrix-connected";
 /** How long the service may take for one answer while a line is opened. The
@@ -660,7 +662,9 @@ class Line extends EventTarget {
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
-          Object.assign(globalThis, { matrixOffers: { ...offered(list, !migrating), ...settingsOffers(list) } });
+          const told = offered(list, !migrating);
+          infoOffered = told["info"] === true;
+          Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           offerRead(list);
           return list;
         });

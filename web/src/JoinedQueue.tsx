@@ -1,8 +1,8 @@
 import { JoinedQueueActions, JoinedQueueEditor, JoinedQueueHeader, useOpenEdit } from "./JoinedQueueRow";
 import { keptRows } from "./service/savedDrafts";
 import { useSessionMeta } from "./service/sessionOffers";
-import { Box, Button, Typography } from "@mui/material";
-import { useEffect, useState } from "react";
+import { Box, Button, Stack, Typography } from "@mui/material";
+import { useContext, useEffect, useState } from "react";
 import { copyText } from "./clipboard";
 import type { QueuedMessage } from "./store/types";
 import { useStoreSelector } from "./store";
@@ -10,6 +10,7 @@ import { useStoreSelector } from "./store";
 const NONE: readonly QueuedMessage[] = [];
 const useQueuedMessages = (session: string): readonly QueuedMessage[] =>
   useStoreSelector((snapshot) => snapshot.queues.get(session)) ?? NONE;
+import { SurfaceContext } from "./surface/SurfaceProfile";
 
 export const delivery = {
   committing: "Saving on this device",
@@ -17,6 +18,10 @@ export const delivery = {
   sending: "Waiting for confirmation",
   failed: "Delivery unconfirmed",
 };
+
+/** The words of `next/gui/line.ts` for a prompt the service says it never got.
+ * Only then does a retry send, once and under the same ID. */
+const NOT_ARRIVED = "Your message did not arrive. Nothing was sent.";
 
 export function promptReason(reason: string | undefined, text: string): string {
   if (reason === "text: Body" && Array.from(text).length > 8192) {
@@ -52,6 +57,24 @@ function WaitingMessages({ rows }: { rows: readonly QueuedMessage[] }) {
         </Box>
       ))}
     </Box>
+  );
+}
+
+/** Below a prompt in the conversation that was not sent. */
+export function UnsentPrompt({ message, retry }: {
+  message: Pick<QueuedMessage, "failure" | "text">;
+  retry: () => void;
+}) {
+  // The desktop offers the retry in its own notice.
+  const desktop = useContext(SurfaceContext)?.kind === "desktop";
+  return (
+    <Stack direction="row" spacing={0.5} alignItems="center">
+      <Typography variant="caption" color="error">{promptReason(message.failure, message.text)}</Typography>
+      <CopyPrompt text={message.text} />
+      {!desktop && message.failure === NOT_ARRIVED && (
+        <Button size="small" onClick={retry}>Retry send</Button>
+      )}
+    </Stack>
   );
 }
 
