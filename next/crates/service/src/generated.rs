@@ -4242,6 +4242,10 @@ impl<'de> serde::Deserialize<'de> for FilesAsk {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Folder {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trashed_ms: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trash_batch: Option<Id>,
     pub id: Id,
     pub name: FolderName,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -4256,6 +4260,10 @@ impl<'de> serde::Deserialize<'de> for Folder {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            trashed_ms: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            trash_batch: Option<Id>,
             id: Id,
             name: FolderName,
             #[serde(default, deserialize_with = "present")]
@@ -4266,6 +4274,29 @@ impl<'de> serde::Deserialize<'de> for Folder {
             defaults: Option<FolderSettings>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.trashed_ms.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Folder.trashed_ms: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.trash_batch.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Folder.trash_batch: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         if wire.id.len() > 128
             || !wire.id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -4329,6 +4360,8 @@ impl<'de> serde::Deserialize<'de> for Folder {
             }
         }
         Ok(Self {
+            trashed_ms: wire.trashed_ms,
+            trash_batch: wire.trash_batch,
             id: wire.id,
             name: wire.name,
             parent: wire.parent,
@@ -4445,6 +4478,8 @@ impl TryFrom<String> for FolderBindTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum FolderChange {
+    FolderTrash(FolderTrash),
+    FolderRestore(FolderRestore),
     SidebarDetach(SidebarDetach),
     FolderDefaults(FolderDefaults),
     FolderCreate(FolderCreate),
@@ -4974,6 +5009,86 @@ impl TryFrom<String> for FolderRenameTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FolderRestore {
+    pub tag: FolderRestoreTag,
+    pub id: Id,
+    pub revision: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub receipt: Option<Id>,
+}
+impl<'de> serde::Deserialize<'de> for FolderRestore {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: FolderRestoreTag,
+            id: Id,
+            revision: Count,
+            #[serde(default, deserialize_with = "present")]
+            receipt: Option<Id>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FolderRestore.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "FolderRestore.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        for value in wire.receipt.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "FolderRestore.receipt: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            id: wire.id,
+            revision: wire.revision,
+            receipt: wire.receipt,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum FolderRestoreTag {
+    #[serde(rename = "folder_restore")]
+    FolderRestore,
+}
+impl TryFrom<String> for FolderRestoreTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "folder_restore" => Ok(Self::FolderRestore),
+            _ => Err(format!("expected FolderRestoreTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct FolderSetting {
     pub field: DefaultField,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -5093,7 +5208,74 @@ impl TryFrom<String> for FolderSortTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FolderTrash {
+    pub tag: FolderTrashTag,
+    pub id: Id,
+    pub revision: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub only: Option<CallFlag>,
+}
+impl<'de> serde::Deserialize<'de> for FolderTrash {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: FolderTrashTag,
+            id: Id,
+            revision: Count,
+            #[serde(default, deserialize_with = "present")]
+            only: Option<CallFlag>,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FolderTrash.id: expected Id token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "FolderTrash.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            id: wire.id,
+            revision: wire.revision,
+            only: wire.only,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum FolderTrashTag {
+    #[serde(rename = "folder_trash")]
+    FolderTrash,
+}
+impl TryFrom<String> for FolderTrashTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "folder_trash" => Ok(Self::FolderTrash),
+            _ => Err(format!("expected FolderTrashTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Folders {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub lifted_drafts: Option<LiftedDrafts>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub detached: Option<PlacedSessions>,
     pub revision: Count,
@@ -5108,6 +5290,8 @@ impl<'de> serde::Deserialize<'de> for Folders {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            lifted_drafts: Option<LiftedDrafts>,
+            #[serde(default, deserialize_with = "present")]
             detached: Option<PlacedSessions>,
             revision: Count,
             folders: FolderList,
@@ -5116,6 +5300,14 @@ impl<'de> serde::Deserialize<'de> for Folders {
             rows: RowKeys,
         }
         let wire: Wire = object(d)?;
+        for value in wire.lifted_drafts.as_slice() {
+            if value.len() > 4096 {
+                return Err(serde::de::Error::custom(format!(
+                    "Folders.lifted_drafts: expected length <= 4096, got {:?}",
+                    value.len()
+                )));
+            }
+        }
         for value in wire.detached.as_slice() {
             if value.len() > 4096 {
                 return Err(serde::de::Error::custom(format!(
@@ -5199,6 +5391,7 @@ impl<'de> serde::Deserialize<'de> for Folders {
             }
         }
         Ok(Self {
+            lifted_drafts: wire.lifted_drafts,
             detached: wire.detached,
             revision: wire.revision,
             folders: wire.folders,
@@ -6164,6 +6357,59 @@ impl TryFrom<String> for LeaseAction {
         }
     }
 }
+
+pub type LibraryDraftId = String;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LiftedDraft {
+    pub id: LibraryDraftId,
+    pub revision: Count,
+    pub metadata_revision: Count,
+}
+impl<'de> serde::Deserialize<'de> for LiftedDraft {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            id: LibraryDraftId,
+            revision: Count,
+            metadata_revision: Count,
+        }
+        let wire: Wire = object(d)?;
+        if wire.id.len() > 128
+            || !wire.id.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".contains(c)
+            })
+            || !wire.id.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "LiftedDraft.id: expected LibraryDraftId token up to 128, got {:?}",
+                wire.id
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.revision) {
+            return Err(serde::de::Error::custom(format!(
+                "LiftedDraft.revision: expected 0..=9007199254740991, got {:?}",
+                wire.revision
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.metadata_revision) {
+            return Err(serde::de::Error::custom(format!(
+                "LiftedDraft.metadata_revision: expected 0..=9007199254740991, got {:?}",
+                wire.metadata_revision
+            )));
+        }
+        Ok(Self {
+            id: wire.id,
+            revision: wire.revision,
+            metadata_revision: wire.metadata_revision,
+        })
+    }
+}
+
+pub type LiftedDrafts = Vec<LiftedDraft>;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct LinkBounds {

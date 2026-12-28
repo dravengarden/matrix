@@ -502,6 +502,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
       ...(offers.has("trash") ? { trash: true } : {}),
+      ...(offers.has("folder_trash") ? { folder_trash: true } : {}),
       ...(offers.has("options") ? { session_options: true } : {}),
       ...(offers.has("uploads") ? { uploads: true } : {}),
     });
@@ -547,6 +548,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (arranged.refuse) {
       arranged.refuse = false;
       return json({ reason: "this folder no longer exists" }, 409);
+    }
+    if (change["tag"] === "folder_trash" || change["tag"] === "folder_restore") {
+      assert(offers.has("folder_trash"));
+      assert.equal(change["revision"], arranged.revision);
+      for (const [session, folder] of arranged.places) if (folder === change["id"]) {
+        if (change["tag"] === "folder_trash") trashed.set(session, Date.now());
+        else trashed.delete(session);
+      }
     }
     const next = arranged.change(operation, change);
     if (arranged.lose) {
@@ -956,6 +965,37 @@ const cases: Readonly<
     assert.equal(arranged.seen.size, before);
     assert.equal(arranged.places.get("n-second"), id);
     assert.equal(arranged.folders.length, 1);
+  },
+  async legacyTrashFolder(context, url, phone) {
+    start(["folders", "trash", "folder_trash"]);
+    arranged.change("create", { tag: "create", id: "work", name: "Work" });
+    arranged.change("file", { tag: "file", sessions: ["n-second"], folder: "work" });
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", { name: /^Open sessions$/ }).click();
+      await page.getByRole("button", { name: "folder actions Work", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+    } else {
+      await page.locator("[data-desktop-folder-row]").filter({ hasText: "Work" }).first().focus();
+      await page.keyboard.press("x");
+    }
+    await page.locator("[data-session-action-primary]").click();
+    await until("folder moved", () => trashed.has("n-second"));
+    await openTrash(page, phone);
+    const folder = rowOf(page, "trash:folder:work");
+    await folder.click();
+    await rowOf(page, "trash:session:n-second").waitFor();
+    if (phone) await page.getByRole("button", { name: "Trash item actions Work", exact: true }).click();
+    else {
+      await folder.focus();
+      await page.keyboard.press("s");
+    }
+    await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
+    await until("folder restored", () => !trashed.has("n-second"));
+    assert.deepEqual([...arranged.seen.values()].map((q) => q["tag"]), ["create", "file", "folder_trash", "folder_restore"]);
+    assert.equal(arranged.places.get("n-second"), "work");
   },
   async legacyFork(context, url, phone) {
     start(["fork", "info", "folders"]);

@@ -1,7 +1,50 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderFileTag, decodeFolderFileTag, type T_PlacedSessions, decodePlacedSessions, type T_Id, decodeId, brand, array, type T_SidebarDetach, decodeSidebarDetach, type T_FolderDefaults, decodeFolderDefaults, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_FolderBind, decodeFolderBind, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource } from "./contract.part5.generated.ts";
+import { Refusal, refusal, record, newer, type T_Id, decodeId, type T_FolderProject, decodeFolderProject, array, brand, type T_FolderTrash, decodeFolderTrash, type T_FolderRestore, decodeFolderRestore, type T_SidebarDetach, decodeSidebarDetach, type T_FolderDefaults, decodeFolderDefaults, type T_FolderCreate, decodeFolderCreate, type T_FolderRename, decodeFolderRename, type T_FolderMove, decodeFolderMove, type T_FolderSort, decodeFolderSort, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy } from "./contract.part5.generated.ts";
 
+
+export type T_FolderBindTag = "bind";
+
+export function decodeFolderBindTag(raw: unknown): T_FolderBindTag | Refusal {
+  return raw === "bind" ? raw : refusal;
+}
+
+export type T_FolderBind = { readonly tag: T_FolderBindTag; readonly id: T_Id; readonly project?: T_FolderProject };
+
+export function decodeFolderBind(raw: unknown): T_FolderBind | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "id", "project"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeFolderBindTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  const v_project = Object.hasOwn(raw, "project") ? decodeFolderProject(raw["project"]) : undefined;
+  if (v_project instanceof Refusal) return v_project.at("project");
+  return { tag: v_tag, id: v_id, ...(v_project === undefined ? {} : { project: v_project }) };
+}
+
+export type T_FolderFileTag = "file";
+
+export function decodeFolderFileTag(raw: unknown): T_FolderFileTag | Refusal {
+  return raw === "file" ? raw : refusal;
+}
+
+export type T_PlacedSessions = readonly T_Id[];
+
+export function decodePlacedSessions(raw: unknown): T_PlacedSessions | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 4096) return new Refusal("", "length <= 4096", raw.length);
+  const values = new Array<T_Id>();
+  for (const item of raw) {
+    const value = decodeId(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_FolderFile = { readonly tag: T_FolderFileTag; readonly sessions: T_PlacedSessions; readonly folder?: T_Id };
 
@@ -110,11 +153,13 @@ export function decodeSortRows(raw: unknown): T_SortRows | Refusal {
   return { tag: v_tag, order: v_order };
 }
 
-export type T_FolderChange = T_SidebarDetach | T_FolderDefaults | T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;
+export type T_FolderChange = T_FolderTrash | T_FolderRestore | T_SidebarDetach | T_FolderDefaults | T_FolderCreate | T_FolderRename | T_FolderMove | T_FolderSort | T_FolderBind | T_FolderFile | T_FolderRemove | T_SortSessions | T_SortRows;
 
 export function decodeFolderChange(raw: unknown): T_FolderChange | Refusal {
   if (!record(raw) || !Object.hasOwn(raw, "tag")) return refusal;
   switch (raw["tag"]) {
+    case "folder_trash": return decodeFolderTrash(raw);
+    case "folder_restore": return decodeFolderRestore(raw);
     case "sidebar_detach": return decodeSidebarDetach(raw);
     case "defaults": return decodeFolderDefaults(raw);
     case "create": return decodeFolderCreate(raw);
@@ -187,12 +232,59 @@ export function decodeFolderPlaces(raw: unknown): T_FolderPlaces | Refusal {
   return values;
 }
 
-export type T_Folders = { readonly detached?: T_PlacedSessions; readonly revision: T_Count; readonly folders: T_FolderList; readonly places: T_FolderPlaces; readonly sessions: T_RowKeys; readonly rows: T_RowKeys };
+export type T_LibraryDraftId = string & { readonly [brand]: "Service.LibraryDraftId" };
+
+export function isLibraryDraftId(raw: unknown): raw is T_LibraryDraftId {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 128 && "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-".includes(c));
+}
+export function makeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
+  return isLibraryDraftId(raw) ? raw : new Refusal("", "LibraryDraftId", raw);
+}
+
+export function decodeLibraryDraftId(raw: unknown): T_LibraryDraftId | Refusal {
+  return makeLibraryDraftId(raw);
+}
+
+export type T_LiftedDraft = { readonly id: T_LibraryDraftId; readonly revision: T_Count; readonly metadata_revision: T_Count };
+
+export function decodeLiftedDraft(raw: unknown): T_LiftedDraft | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "revision", "metadata_revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeLibraryDraftId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "metadata_revision")) return new Refusal("metadata_revision", "required");
+  const v_metadata_revision = decodeCount(raw["metadata_revision"]);
+  if (v_metadata_revision instanceof Refusal) return v_metadata_revision.at("metadata_revision");
+  return { id: v_id, revision: v_revision, metadata_revision: v_metadata_revision };
+}
+
+export type T_LiftedDrafts = readonly T_LiftedDraft[];
+
+export function decodeLiftedDrafts(raw: unknown): T_LiftedDrafts | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 4096) return new Refusal("", "length <= 4096", raw.length);
+  const values = new Array<T_LiftedDraft>();
+  for (const item of raw) {
+    const value = decodeLiftedDraft(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Folders = { readonly lifted_drafts?: T_LiftedDrafts; readonly detached?: T_PlacedSessions; readonly revision: T_Count; readonly folders: T_FolderList; readonly places: T_FolderPlaces; readonly sessions: T_RowKeys; readonly rows: T_RowKeys };
 
 export function decodeFolders(raw: unknown): T_Folders | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["detached", "revision", "folders", "places", "sessions", "rows"];
+  const keys: readonly string[] = ["lifted_drafts", "detached", "revision", "folders", "places", "sessions", "rows"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_lifted_drafts = Object.hasOwn(raw, "lifted_drafts") ? decodeLiftedDrafts(raw["lifted_drafts"]) : undefined;
+  if (v_lifted_drafts instanceof Refusal) return v_lifted_drafts.at("lifted_drafts");
   const v_detached = Object.hasOwn(raw, "detached") ? decodePlacedSessions(raw["detached"]) : undefined;
   if (v_detached instanceof Refusal) return v_detached.at("detached");
   if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
@@ -210,7 +302,7 @@ export function decodeFolders(raw: unknown): T_Folders | Refusal {
   if (!Object.hasOwn(raw, "rows")) return new Refusal("rows", "required");
   const v_rows = decodeRowKeys(raw["rows"]);
   if (v_rows instanceof Refusal) return v_rows.at("rows");
-  return { ...(v_detached === undefined ? {} : { detached: v_detached }), revision: v_revision, folders: v_folders, places: v_places, sessions: v_sessions, rows: v_rows };
+  return { ...(v_lifted_drafts === undefined ? {} : { lifted_drafts: v_lifted_drafts }), ...(v_detached === undefined ? {} : { detached: v_detached }), revision: v_revision, folders: v_folders, places: v_places, sessions: v_sessions, rows: v_rows };
 }
 
 export type T_HandoffAction = "read" | "stage" | "send" | "resume";
@@ -688,97 +780,4 @@ export function makePullAccount(raw: unknown): T_PullAccount | Refusal {
 
 export function decodePullAccount(raw: unknown): T_PullAccount | Refusal {
   return makePullAccount(raw);
-}
-
-export type T_PullRelation = string & { readonly [brand]: "Service.PullRelation" };
-
-export function isPullRelation(raw: unknown): raw is T_PullRelation {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 32;
-}
-export function makePullRelation(raw: unknown): T_PullRelation | Refusal {
-  return isPullRelation(raw) ? raw : new Refusal("", "PullRelation", raw);
-}
-
-export function decodePullRelation(raw: unknown): T_PullRelation | Refusal {
-  return makePullRelation(raw);
-}
-
-export type T_PullState = string & { readonly [brand]: "Service.PullState" };
-
-export function isPullState(raw: unknown): raw is T_PullState {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 16;
-}
-export function makePullState(raw: unknown): T_PullState | Refusal {
-  return isPullState(raw) ? raw : new Refusal("", "PullState", raw);
-}
-
-export function decodePullState(raw: unknown): T_PullState | Refusal {
-  return makePullState(raw);
-}
-
-export type T_PullQuery = { readonly relation: T_PullRelation; readonly state: T_PullState; readonly current: T_CallFlag; readonly account?: T_PullAccount };
-
-export function decodePullQuery(raw: unknown): T_PullQuery | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["relation", "state", "current", "account"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "relation")) return new Refusal("relation", "required");
-  const v_relation = decodePullRelation(raw["relation"]);
-  if (v_relation instanceof Refusal) return v_relation.at("relation");
-  if (!Object.hasOwn(raw, "state")) return new Refusal("state", "required");
-  const v_state = decodePullState(raw["state"]);
-  if (v_state instanceof Refusal) return v_state.at("state");
-  if (!Object.hasOwn(raw, "current")) return new Refusal("current", "required");
-  const v_current = decodeCallFlag(raw["current"]);
-  if (v_current instanceof Refusal) return v_current.at("current");
-  const v_account = Object.hasOwn(raw, "account") ? decodePullAccount(raw["account"]) : undefined;
-  if (v_account instanceof Refusal) return v_account.at("account");
-  return { relation: v_relation, state: v_state, current: v_current, ...(v_account === undefined ? {} : { account: v_account }) };
-}
-
-export type T_PullName = string & { readonly [brand]: "Service.PullName" };
-
-export function isPullName(raw: unknown): raw is T_PullName {
-  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 201;
-}
-export function makePullName(raw: unknown): T_PullName | Refusal {
-  return isPullName(raw) ? raw : new Refusal("", "PullName", raw);
-}
-
-export function decodePullName(raw: unknown): T_PullName | Refusal {
-  return makePullName(raw);
-}
-
-export type T_PullRead = { readonly repository_id?: T_ResourceNumber; readonly revision?: T_ResourceName; readonly repository?: T_PullName };
-
-export function decodePullRead(raw: unknown): T_PullRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["repository_id", "revision", "repository"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  const v_repository_id = Object.hasOwn(raw, "repository_id") ? decodeResourceNumber(raw["repository_id"]) : undefined;
-  if (v_repository_id instanceof Refusal) return v_repository_id.at("repository_id");
-  const v_revision = Object.hasOwn(raw, "revision") ? decodeResourceName(raw["revision"]) : undefined;
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  const v_repository = Object.hasOwn(raw, "repository") ? decodePullName(raw["repository"]) : undefined;
-  if (v_repository instanceof Refusal) return v_repository.at("repository");
-  return { ...(v_repository_id === undefined ? {} : { repository_id: v_repository_id }), ...(v_revision === undefined ? {} : { revision: v_revision }), ...(v_repository === undefined ? {} : { repository: v_repository }) };
-}
-
-export type T_PullAsk = { readonly session: T_Id; readonly resource: T_ExtensionResource; readonly discovery?: T_PullQuery; readonly review?: T_PullRead };
-
-export function decodePullAsk(raw: unknown): T_PullAsk | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "resource", "discovery", "review"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  if (!Object.hasOwn(raw, "resource")) return new Refusal("resource", "required");
-  const v_resource = decodeExtensionResource(raw["resource"]);
-  if (v_resource instanceof Refusal) return v_resource.at("resource");
-  const v_discovery = Object.hasOwn(raw, "discovery") ? decodePullQuery(raw["discovery"]) : undefined;
-  if (v_discovery instanceof Refusal) return v_discovery.at("discovery");
-  const v_review = Object.hasOwn(raw, "review") ? decodePullRead(raw["review"]) : undefined;
-  if (v_review instanceof Refusal) return v_review.at("review");
-  return { session: v_session, resource: v_resource, ...(v_discovery === undefined ? {} : { discovery: v_discovery }), ...(v_review === undefined ? {} : { review: v_review }) };
 }

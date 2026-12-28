@@ -42,7 +42,11 @@ fn entries(tx: &Transaction<'_>, owner: &str) -> Result<Vec<DraftDocument>> {
     Ok(docs)
 }
 
-fn document(tx: &Transaction<'_>, owner: &str, id: &str) -> Result<Option<DraftDocument>> {
+pub(super) fn document(
+    tx: &Transaction<'_>,
+    owner: &str,
+    id: &str,
+) -> Result<Option<DraftDocument>> {
     let bytes = tx
         .query_row(
             "SELECT document FROM library_documents WHERE owner=? AND id=?",
@@ -72,7 +76,7 @@ pub(super) fn unfile(tx: &Transaction<'_>, folder: &str) -> Result<()> {
     Ok(())
 }
 
-fn save(tx: &Transaction<'_>, owner: &str, doc: &DraftDocument) -> Result<()> {
+pub(super) fn save(tx: &Transaction<'_>, owner: &str, doc: &DraftDocument) -> Result<()> {
     let mut meta = serde_json::to_value(doc)?;
     let fields = meta.as_object_mut().context("invalid document")?;
     fields.remove("body");
@@ -146,10 +150,10 @@ fn mutate(tx: &Transaction<'_>, owner: &str, m: DraftMutation, now: i64) -> Resu
             .context("missing metadata")? = current.clone();
     }
     let folders = tx
-        .prepare("SELECT id,name,parent,project FROM service_folders")?
+        .prepare("SELECT id,name,parent,project,t.since FROM service_folders f LEFT JOIN service_folder_trash t ON t.folder=f.id")?
         .query_map([], |r| {
             Ok(Folder {
-                defaults: None,
+                trashed_ms:r.get(4)?, trash_batch: None, defaults: None,
                 id: r.get(0)?,
                 name: r.get(1)?,
                 parent: r.get(2)?,

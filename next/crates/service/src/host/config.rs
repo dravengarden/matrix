@@ -95,6 +95,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) folder_defaults: bool,
     #[serde(default)]
+    pub(super) folder_trash: bool,
+    #[serde(default)]
     pub(super) sidebar_detach: bool,
     #[serde(default)]
     pub(super) fork: bool,
@@ -295,6 +297,7 @@ impl Config {
             mute: self.mute,
             folders: self.folders,
             folder_defaults: self.folder_defaults,
+            folder_trash: self.folders && self.trash && self.folder_trash,
             sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,

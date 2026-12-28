@@ -63,12 +63,25 @@ pub(super) async fn finish(l: &mut Lab) -> Result<()> {
 }
 // As above, with the turn still running.
 pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab> {
+    configured_lab(idle, child, trash, false).await
+}
+
+pub(super) async fn configured_lab(
+    idle: u64,
+    child: bool,
+    trash: bool,
+    folder_trash: bool,
+) -> Result<Lab> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path(), Some(idle), 1)?;
     if child || trash {
         let mut settings: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
         if child {
             settings["agent_calls"] = json!({"mode":"tasks"});
+        }
+        if folder_trash {
+            settings["folders"] = json!(true);
+            settings["folder_trash"] = json!(true);
         }
         settings["trash"] = json!(trash);
         settings["hibernate"] = json!(trash);

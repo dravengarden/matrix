@@ -83,7 +83,7 @@ function ask(message: Json, enabled: boolean): T_FolderAsk | undefined {
 function patches(now: T_Folders, confirmed?: { state: unknown; id: string }, resync = false) {
   const values: Record<(typeof STATES)[number], unknown> = {
     folders: {
-      folders: now.folders.map(({ id, name, parent, project, defaults }, position) => ({
+      folders: now.folders.map(({ id, name, parent, project, defaults, trashed_ms }, position) => ({
         id,
         name,
         parent: parent ?? null,
@@ -91,7 +91,8 @@ function patches(now: T_Folders, confirmed?: { state: unknown; id: string }, res
         ...(defaults === undefined ? {} : {
           defaults: Object.fromEntries(defaults.map(({ field, value }) => [field, value ?? null])),
         }),
-        project: project ?? null,
+        project: trashed_ms === undefined ? project ?? null : null,
+        ...(trashed_ms === undefined ? {} : { trashed_at_ms: trashed_ms }),
       })),
       placement: Object.fromEntries(now.places.map((p) => [p.session, p.folder ?? ""])),
     },
@@ -113,6 +114,7 @@ export class Folders {
   readonly #send: (message: Json) => void;
   #detach = false;
   #defaults = false;
+  #trash = false;
   #offered = false;
   #known: T_Folders | undefined;
   #last: Promise<unknown> = Promise.resolve();
@@ -124,6 +126,7 @@ export class Folders {
 
   /** The start of a line. Without an answer the page keeps what it last knew. */
   async open(offers: unknown): Promise<readonly Json[]> {
+    this.#trash = record(offers) && offers["folder_trash"] === true;
     this.#detach = record(offers) && offers["sidebar_detach"] === true;
     this.#defaults = record(offers) && offers["folder_defaults"] === true;
     this.#offered = record(offers) && offers["folders"] === true;
@@ -139,6 +142,50 @@ export class Folders {
 
   detached(session: string): boolean {
     return this.#detach && this.#known?.detached?.some((id) => id === session) === true;
+  }
+
+  trash(id: string, restore: boolean, only = false, receipt?: string, owner?: unknown): Promise<Response> {
+    const run = this.#last.then(() => this.#trashChange(id, restore, only, receipt, owner));
+    this.#last = run.catch(() => undefined);
+    return run;
+  }
+
+  async #trashChange(id: string, restore: boolean, only: boolean, receipt?: string, owner?: unknown): Promise<Response> {
+    const before = this.#known;
+    const folder = before?.folders.find((f) => f.id === id);
+    if (!this.#offered || !this.#trash || !before || !folder)
+      return new Response(LATER, { status: 409 });
+    if (restore !== (folder.trashed_ms !== undefined) || (restore && only && !receipt))
+      return new Response("The folder changed. Check the list.", { status: 409 });
+    const operation = "t-" + crypto.randomUUID();
+    const asked = decodeFolderAsk({
+      operation,
+      change: { id, revision: before.revision, ...(restore
+        ? { tag: "folder_restore", ...(receipt ? { receipt } : {}) }
+        : { tag: "folder_trash", only }) },
+    });
+    if (asked instanceof Refusal) return new Response("Invalid folder.", { status: 400 });
+    const answer = await this.#service.arrange(asked);
+    if (answer.tag !== "ok") {
+      await this.read().catch(() => undefined);
+      return new Response(answer.tag === "refused" ? answer.reason : "Not confirmed. Check the list.", { status: 409 });
+    }
+    const now = answer.folders;
+    if (!this.#known || now.revision >= this.#known.revision) {
+      this.#known = now;
+      for (const patch of patches(now)) this.#send(patch);
+    }
+    if (!only || restore) return Response.json({});
+    const prior = new Map(before.places.map((p) => [p.session, p.folder]));
+    return Response.json({
+      folder_id: id, receipt_id: operation, destination: folder.parent ?? null,
+      previous_project: folder.project ?? null,
+      trashed_at_ms: now.folders.find((f) => f.id === id)?.trashed_ms,
+      moved_folders: before.folders.filter((f) => f.parent === id && f.trashed_ms === undefined).map((f) => f.id),
+      moved_sessions: now.places.filter((p) => (!prior.has(p.session) || prior.get(p.session) === id) && p.folder !== id)
+        .map((p) => ({ session_id: p.session, was_implicit: !prior.has(p.session) })),
+      moved_drafts: (now.lifted_drafts ?? []).map((d) => ({ ...d, owner })),
+    });
   }
 
   async detach(session: string, body: unknown): Promise<Response> {

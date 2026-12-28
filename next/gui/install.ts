@@ -478,6 +478,9 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   );
 }
 
+const folderTrashEnabled = () => !migrating && record(choice) && choice["folder_trash"] === true &&
+  choice["folders"] === true && choice["trash"] === true;
+
 let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
@@ -494,6 +497,17 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       (req.method === "PUT" || req.method === "DELETE")) {
     await waiting.show().catch(() => undefined);
     return new Response(null, { status: 204 });
+  }
+  const folderOnly = /^\/api\/folders\/([A-Za-z0-9_.:-]+)\/(undo-)?trash-only$/.exec(url.pathname);
+  if (!migrating && folderOnly && !url.search && req.method === "POST") {
+    if (state !== "ready" || Date.now() >= expires) return no("Sign in first.", 401);
+    const matrix = active?.connected();
+    if (!matrix || !folderTrashEnabled() || !descriptor ||
+        req.headers.get("x-cowboy-dataset") !== descriptor["dataset_id"]) return no(LATER, 409);
+    const undo = !!folderOnly[2];
+    const body: unknown = undo ? await req.json().catch(() => undefined) : undefined;
+    const receipt = record(body) && typeof body["receipt_id"] === "string" ? body["receipt_id"] : undefined;
+    return matrix.folderOnly(folderOnly[1] ?? "", undo, receipt);
   }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) return document;
@@ -960,14 +974,14 @@ if (!migrating) {
     globalThis.addEventListener("keydown", event => {
       if (!(event instanceof KeyboardEvent) || !(event.metaKey || event.ctrlKey) ||
           (event.key !== "Enter" && event.code !== "Enter" && event.code !== "NumpadEnter") ||
-          !folderTrashConfirmation(event.composedPath(), true)) return;
+          folderTrashEnabled() || !folderTrashConfirmation(event.composedPath(), true)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);
     }, true);
     document.addEventListener("click", event => {
       const path = event.composedPath();
-      if (!heldAction(path) && !folderTrashConfirmation(path)) return;
+      if (!heldAction(path) && (folderTrashEnabled() || !folderTrashConfirmation(path))) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);

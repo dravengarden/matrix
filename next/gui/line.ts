@@ -1039,6 +1039,15 @@ export class Matrix {
       this.#send?.(message);
       return;
     }
+    const ids = message["folder_ids"];
+    if ((message["type"] === "trash_items" || message["type"] === "restore_items") &&
+        array(ids) && ids.length === 1 && typeof ids[0] === "string" &&
+        array(message["session_ids"]) && !message["session_ids"].length) {
+      const result = await this.#folders.trash(ids[0], message["type"] === "restore_items");
+      if (!result.ok) this.#send?.({ type: "error", message: await result.text() });
+      await this.refresh(new AbortController().signal);
+      return;
+    }
     if (listMessage(message))
       return this.#list.receive(message, (id) => this.#actions.row(id) !== undefined,
         (id, wish, operation) => this.manage(id, wish, operation), (m) => this.#send?.(m));
@@ -1242,6 +1251,10 @@ export class Matrix {
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
   }
 
+  async folderOnly(id: string, undo: boolean, receipt?: string): Promise<Response> {
+    return this.#folders.trash(id, undo, true, receipt, this.loginOwner());
+  }
+
   async detach(session: string, body: unknown): Promise<Response> {
     const response = await this.#folders.detach(session, body);
     if (response.ok) await this.changed(session).catch(() => undefined);
@@ -1251,6 +1264,7 @@ export class Matrix {
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const result = await change(this.#service, session, wish, operation);
+    if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
     await this.changed(session).catch(() => undefined);
     return result;
   }
