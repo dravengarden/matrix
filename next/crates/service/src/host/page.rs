@@ -3,11 +3,70 @@
 use anyhow::{Result, ensure};
 use axum::{
     Router,
-    http::{StatusCode, header},
+    http::{HeaderValue, StatusCode, header},
     response::IntoResponse,
     routing::get,
 };
+use base64::{Engine, engine::general_purpose::STANDARD};
+use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, fs, io::Read, os::unix::fs::MetadataExt, path::Path};
+
+const HTML: &str = "text/html; charset=utf-8";
+
+/// Hashes of the inline scripts, in the form a policy names them. Data blocks
+/// count too: the page starts one of them as the script of a frame which
+/// inherits this policy. Comments are skipped, as a browser does.
+fn inline_scripts(html: &str) -> String {
+    // Lower case for ASCII only, so every position is the same in both texts.
+    let lower = html.to_ascii_lowercase();
+    let mut hashes = String::new();
+    let mut at = 0;
+    while let Some(found) = lower[at..].find('<') {
+        at += found;
+        if lower[at..].starts_with("<!--") {
+            let Some(end) = lower[at..].find("-->") else {
+                break;
+            };
+            at += end + 3;
+        } else if lower[at..].starts_with("<script") {
+            let Some(open) = lower[at..].find('>') else {
+                break;
+            };
+            let body = at + open + 1;
+            let Some(length) = lower[body..].find("</script") else {
+                break;
+            };
+            let external = lower[at..body]
+                .split_ascii_whitespace()
+                .any(|part| part.starts_with("src="));
+            if !external {
+                let digest = Sha256::digest(&html.as_bytes()[body..body + length]);
+                hashes += &format!(" 'sha256-{}'", STANDARD.encode(digest));
+            }
+            at = body + length;
+        } else {
+            at += 1;
+        }
+    }
+    hashes
+}
+
+/// What a page may do. It is made from the very bytes of the answer, so a new
+/// page needs no new service.
+/// - Styles are inline because the editor, diagrams and components add them.
+/// - Pictures have no foreign source: the text of a conversation can name one,
+///   and loading it would already send something out.
+/// - `ipc:` is how the native shells talk to the page.
+fn policy(html: &[u8]) -> Result<HeaderValue> {
+    let scripts = inline_scripts(std::str::from_utf8(html)?);
+    Ok(HeaderValue::try_from(format!(
+        "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{scripts}; \
+         style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
+         font-src 'self' data:; media-src 'self' data: blob:; \
+         connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:; \
+         object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+    ))?)
+}
 
 fn mime(name: &str) -> Option<&'static str> {
     if matches!(
@@ -17,7 +76,7 @@ fn mime(name: &str) -> Option<&'static str> {
         return Some("application/json");
     }
     Some(match name.rsplit_once('.')?.1 {
-        "html" => "text/html; charset=utf-8",
+        "html" => HTML,
         "js" | "mjs" => "text/javascript",
         "css" => "text/css",
         "webmanifest" => "application/manifest+json",
@@ -128,21 +187,32 @@ pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
         // requested file, using the registered path, never the request URI.
         let path = root.join(&name);
         let asset = get(move || async move {
-            let bytes = tokio::task::spawn_blocking(move || file.read(&path))
-                .await
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-                .map_err(|_| StatusCode::NOT_FOUND)?;
-            Ok::<_, StatusCode>(
-                (
-                    [
-                        (header::CONTENT_TYPE, file.mime),
-                        (header::CACHE_CONTROL, "no-cache"),
-                        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                    ],
-                    bytes,
-                )
-                    .into_response(),
+            let (bytes, policy) = tokio::task::spawn_blocking(move || {
+                let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
+                // Without its policy a page is not sent at all.
+                let policy = (file.mime == HTML)
+                    .then(|| policy(&bytes))
+                    .transpose()
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                Ok::<_, StatusCode>((bytes, policy))
+            })
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+            let mut response = (
+                [
+                    (header::CONTENT_TYPE, file.mime),
+                    (header::CACHE_CONTROL, "no-cache"),
+                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+                ],
+                bytes,
             )
+                .into_response();
+            if let Some(policy) = policy {
+                let headers = response.headers_mut();
+                headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+                headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+            }
+            Ok::<_, StatusCode>(response)
         });
         if name == "index.html" {
             router = router.route("/", asset.clone());
@@ -150,4 +220,60 @@ pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
         router = router.route(&format!("/{name}"), asset);
     }
     Ok(router)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+
+    #[tokio::test]
+    async fn every_html_answer_carries_the_policy_of_its_own_scripts() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir(root.join("app-icons"))?;
+        for (name, text) in [
+            (
+                "index.html",
+                "<!doctype html><!-- <script>no()</script> --><script>if (a<b) go(\"<script>\")</script>\
+                 <script\n src=\"/app.js\"></script><script type=\"text/plain\" id=\"x\">É()</script>",
+            ),
+            ("app-icons/install.html", "<SCRIPT>other()</SCRIPT>"),
+            ("app.js", "go()"),
+            ("app.css", "a{}"),
+        ] {
+            fs::write(root.join(name), text)?;
+        }
+        let router = mount(Router::new(), root)?;
+        let ask = async |path: &str| {
+            let request = Request::get(path).body(Body::empty())?;
+            anyhow::Ok(router.clone().oneshot(request).await?.headers().clone())
+        };
+        let hash = |text: &str| format!(" 'sha256-{}'", STANDARD.encode(Sha256::digest(text)));
+        let first = hash("if (a<b) go(\"<script>\")") + &hash("É()");
+        for (path, scripts) in [
+            ("/", first.clone()),
+            ("/index.html", first),
+            ("/app-icons/install.html", hash("other()")),
+        ] {
+            let headers = ask(path).await?;
+            assert_eq!(headers[header::X_FRAME_OPTIONS], "DENY", "{path}");
+            let policy = headers[header::CONTENT_SECURITY_POLICY].to_str()?;
+            for part in [
+                &*format!("script-src 'self' 'wasm-unsafe-eval'{scripts};"),
+                "img-src 'self' data: blob:;",
+                "connect-src 'self' ipc:",
+                "frame-ancestors 'none'",
+            ] {
+                assert!(policy.contains(part), "{path}: {part} in {policy}");
+            }
+        }
+        assert!(
+            !ask("/app.js")
+                .await?
+                .contains_key(header::CONTENT_SECURITY_POLICY)
+        );
+        Ok(())
+    }
 }
