@@ -5,7 +5,6 @@ import { status } from "./actions.ts";
 import type { Service } from "./service.ts";
 
 const unknown = () => Response.json({ status: "unknown" });
-const unavailable = () => Response.json({ status: "not_delivered", reason: "turn_unavailable" });
 
 async function receipt(service: Service, session: string, operation: string): Promise<Response> {
   const answer = await service.command({ tag: "lookup", session, operation });
@@ -86,9 +85,11 @@ export async function delivery(
         (body["consume_source"] !== undefined && !consume) || !array(content) || content.length > 1 ||
         content.some((part) => !record(part) || part["type"] !== "text" || part["text"] !== text))
       return reject();
+    // The old page interprets turn_unavailable as permission to enqueue.
+    // A stale Steer must stay a visible non-delivery for the person to resolve.
     if (row.steer === undefined || target === undefined || !record(body["target"]) ||
         target.worker_epoch !== body["target"]["worker_epoch"] ||
-        target.turn_id !== body["target"]["turn_id"]) return unavailable();
+        target.turn_id !== body["target"]["turn_id"]) return reject();
     if (body["delivery"] !== "current_turn" &&
         !(body["delivery"] === "next_checkpoint" && row.steer.checkpoint === true)) return reject();
     storage?.setItem(key, "1");
