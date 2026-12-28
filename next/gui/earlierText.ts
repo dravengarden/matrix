@@ -173,7 +173,8 @@ export class EarlierText {
     } catch {
       return; // No storage at all.
     }
-    window.addEventListener("storage", (event) => {
+    globalThis.addEventListener("storage", (event) => {
+      if (!(event instanceof StorageEvent)) return;
       const session = event.key?.startsWith(TODAY) ? event.key.slice(TODAY.length) : undefined;
       const raw = session === undefined ? undefined : this.#moved.get(session);
       try {

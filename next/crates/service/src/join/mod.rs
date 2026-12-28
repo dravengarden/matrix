@@ -23,6 +23,7 @@ pub(crate) mod project;
 pub mod return_check;
 pub(crate) mod route_review;
 mod session_tools;
+pub(crate) mod shelved;
 mod side;
 pub(crate) mod skills;
 mod timers;
@@ -529,6 +530,10 @@ impl Joined {
                         ))
             })
             .context("unknown session")?;
+        // Said before any other reason, and never for what was accepted already.
+        if !create {
+            self.still_open(session, op)?;
+        }
         if matches!(
             request,
             Request::Create(_)
@@ -818,12 +823,7 @@ impl Joined {
                 }
             }
             if !create {
-                ensure!(
-                    self.db
-                        .read_with(|tx| manage::trashed(tx, session))?
-                        .is_none(),
-                    "not accepted: this session is in Trash, restore it first"
-                );
+                self.db.read_with(|tx| shelved::open(tx, session))?;
                 ensure!(
                     matches!(request, Request::Stop(_)) || !self.blocked(session)?,
                     "session held"

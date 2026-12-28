@@ -56,7 +56,7 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate", "mute", "folders", "fork", "undo", "delete_permanently", "empty_trash"];
+const wide = ["info", "drafts", "hibernate", "mute", "folders", "fork", "undo", "delete_permanently", "empty_trash"];
 const area = ["activity", "side_questions", "conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
@@ -67,6 +67,7 @@ let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
+/** Texts kept with a session for every device. */
 /** Which move to the Trash it was. No number comes twice. */
 const moves = new Map<string, number>();
 // A parent relation alone never places a session in another move's confirmation.
@@ -159,7 +160,7 @@ function summary(id: string): Json {
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
-    ...(drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
+    ...(offers.has("drafts") || drafted.has(id) ? { drafts: draftTexts(id).length } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
     ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
@@ -289,6 +290,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   const changed = (): void => {
     for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
   };
+  if (trashed.has(id) && ["prompt", "save_draft"].includes(String(asked["tag"])))
+    return [422, { tag: "error", field: "operation", rule: "not accepted: this session is in Trash, restore it first", value: "" }];
   switch (asked["tag"]) {
     case "approve":
       if (!asks.approve(asked))
@@ -3198,6 +3201,20 @@ const cases: Readonly<
     await remove.click();
     await page.getByText(/^Delete “?"?Title n-second”?"? permanently\?$/).waitFor();
     assert.equal(sent(), 0, "a second question comes first");
+    // On the desktop this key belongs to the page's own menu of keys, also here.
+    if (!phone) {
+      await page.evaluate(() => {
+        const state = { clicks: 0 };
+        Reflect.set(globalThis, "testPressed", state);
+        document.addEventListener("click", () => { state.clicks++; }, { capture: true });
+      });
+      await remove.focus();
+      await page.keyboard.press("Space");
+      await pause(500);
+      assert.deepEqual(await page.evaluate(() => Reflect.get(globalThis, "testPressed")), { clicks: 0 });
+      await page.keyboard.press("Space");
+      await page.getByText(/^Delete “?"?Title n-second”?"? permanently\?$/).waitFor();
+    }
     loseErase = true;
     await remove.click();
     await row(page, "n-second").waitFor({ state: "detached" });
@@ -3284,6 +3301,53 @@ const cases: Readonly<
     await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
     assert.deepEqual([...erased], ["n-second"]);
     assert.equal(asks("erase").length, 1);
+  },
+  // Another device moved the session a moment ago, and this page writes to it.
+  // Nothing is added there. The text stays here, with the reason, until a restore.
+  async trashWrite(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "drafts", "delete_permanently", "empty_trash"]);
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    const text = "words that must not get lost";
+    const asks = () => commands.filter((row) => ["prompt", "save_draft"].includes(String(row["tag"])));
+    await type(page, phone, text);
+    await pause(500);
+    move("n-second");
+    commands = [];
+    if (phone) await send(page, phone, 5000);
+    else await page.getByRole("button", { name: /^Save to Draft/ }).filter({ visible: true }).first().click();
+    await until("the refused text", () => asks().length > 0);
+    assert.equal(asks()[0]?.["tag"], phone ? "prompt" : "save_draft");
+    const reason = page.getByText(/This session is in Trash\. Restore it to continue\./).filter({ visible: true }).first();
+    await reason.waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `trashWrite-${phone ? "phone" : "desktop"}.png`) });
+    const kept = async () => (await read(page, phone))?.includes(text) || (await page.getByText(text).filter({ visible: true }).count()) > 0;
+    await until("the text on the page", kept);
+    // It hears of the move and is opened again. Once restored the session still
+    // has the text, and no prompt was sent by itself.
+    const tell = () => {
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+    };
+    tell();
+    await pause(1500);
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    trashed.delete("n-second");
+    tell();
+    await pause(1000);
+    // The saved list can still be the one without it.
+    await until("the restored session", async () => {
+      await page.goto(url + "?session=n-second");
+      const own = page.getByText(history("n-second")).filter({ visible: true }).first();
+      return own.waitFor({ timeout: 3000 }).then(() => true, () => false);
+    });
+    await until("the text after the restore", kept);
+    assert(asks().every((row) => row["text"] === text));
+    // The page may keep it as a draft by now, under its first ID and never twice.
+    assert(draftTexts("n-second").length <= 1);
+    assert(asks().filter(row => row["tag"] === "save_draft" && row["operation"] !== undefined)
+      .every((row, _, saves) => row["operation"] === saves[0]?.["operation"]));
+    assert.deepEqual(sessions.get("n-second"), []);
   },
   // The question stays open while another device changes what it is about.
   async purgeSeen(context, url, phone) {

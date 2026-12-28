@@ -1,4 +1,4 @@
-import { phoneEdit, phonePin } from "../install/phone.ts";
+import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";

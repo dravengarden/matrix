@@ -145,10 +145,7 @@ impl Joined {
         );
         self.latest_target(s, &v)?;
         self.db.write_with(|tx| {
-            ensure!(
-                manage::trashed(tx, s)?.is_none(),
-                "not accepted: this session is in Trash, restore it first"
-            );
+            shelved::open(tx, s)?;
             ensure!(machine::view(tx, s)?.as_ref() == Some(&v), CHANGED);
             tx.execute(
                 "INSERT INTO service_reviews VALUES(?,?,'resume',?)",
