@@ -48,6 +48,15 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
+    fn side_result(
+        &self,
+        session: &str,
+        worker: &str,
+        id: &str,
+        event: &machine_wire::SideEvent,
+    ) -> Result<(), Error> {
+        Joined::side_result(&self.db, session, worker, id, event).map_err(|_| Error::Storage)
+    }
     fn calls_allowed(&self, session: &Session) -> bool {
         self.target(session).is_ok()
             && self

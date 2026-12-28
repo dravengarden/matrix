@@ -1,4 +1,8 @@
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
+import { pins } from "./pins.ts";
+import { side } from "./side.ts";
+import { activity } from "./activity.ts";
+import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
 import { record } from "../crates/service/contract.generated.ts";
@@ -424,6 +428,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
 }
 Object.assign(globalThis, { fetch: intercepted });
+Object.assign(globalThis, { matrixReviews: reviews(call) });
+Object.assign(globalThis, { matrixActivity: activity(call) });
+Object.assign(globalThis, { matrixSide: side(call) });
+Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** Sent on the page's global scope whenever the live line is complete. */
 const CONNECTED = "matrix-connected";

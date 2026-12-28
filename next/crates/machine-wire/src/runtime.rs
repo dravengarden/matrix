@@ -228,6 +228,31 @@ pub struct SpanRecord {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum CoreCommand {
+    BtwAsk {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
+        question: String,
+        history: Vec<SideExchange>,
+    },
+    BtwDiscard {
+        session_id: String,
+        command_id: String,
+        worker_epoch: String,
+        conversation_id: String,
+    },
+    CancelAcpTerminal {
+        session_id: String,
+        command_id: String,
+        target: TerminalTarget,
+    },
+    CancelSubagent {
+        session_id: String,
+        command_id: String,
+        subagent_session_id: String,
+    },
     Steer {
         session_id: String,
         command_id: String,
@@ -382,6 +407,13 @@ pub enum RuntimeEvent {
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum Frame {
+    BtwEvent {
+        session_id: String,
+        worker_epoch: String,
+        request_id: String,
+        conversation_id: String,
+        event: SideEvent,
+    },
     Hello {
         role: PeerRole,
         min_protocol: u16,
@@ -479,4 +511,29 @@ fn colocated_launch_preserves_the_machine_attestation() {
     assert_eq!(serde_json::to_value(decoded).unwrap(), launch);
     launch["execution_binding"]["mode"] = "in_place_non_git".into();
     assert!(serde_json::from_value::<StartSession>(launch).is_err());
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(deny_unknown_fields)]
+pub struct TerminalTarget {
+    pub worker_epoch: String,
+    pub owner: String,
+    pub terminal_id: String,
+    pub assignment_generation: u64,
+}
+
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+pub struct SideExchange {
+    pub question: String,
+    pub answer: String,
+}
+#[derive(Clone, PartialEq, Serialize, Deserialize, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum SideEvent {
+    Started,
+    Status { status: String },
+    Delta { text: String },
+    Completed { answer: String, synthetic: bool },
+    Cancelled,
+    Error { message: String },
 }

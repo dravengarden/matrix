@@ -238,7 +238,7 @@ impl MachineRoute for Route {
         let a = self.account.as_ref().ok_or(Error::Account)?;
         let ticket = self
             .service
-            .reserve(&r.attempt.session)
+            .reservation_for(r)
             .map_err(|_| Error::Storage)?
             .filter(|t| t.request() == r)
             .ok_or(Error::Unclaimed)?;
@@ -297,6 +297,18 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     }
     if cfg.settings_usage {
         list["settings_usage"] = json!(true);
+    }
+    if cfg.message_pins {
+        list["message_pins"] = json!(true);
+    }
+    if cfg.side_questions {
+        list["side_questions"] = json!(true);
+    }
+    if cfg.activity {
+        list["activity"] = json!(true);
+    }
+    if super::reviews::enabled(cfg) {
+        list["reviews"] = json!(true);
     }
     if cfg.uploads {
         list["uploads"] = json!(true);

@@ -125,6 +125,14 @@ fn check_call_rollback(path: &Path) -> Result<()> {
     // An older reader decodes the stored action of an attempt again, also of
     // a settled one. It closes the Machine's line at an action or launch it
     // does not know, so these sessions block the switch for good.
+    let side = if db.table_exists(None, "side_questions")? {
+        named(
+            "SELECT DISTINCT session FROM side_questions JOIN attempts ON effect=attempt_id ORDER BY 1",
+            &[],
+        )?
+    } else {
+        vec![]
+    };
     let used = named(
         "SELECT s.session FROM service_steers s JOIN attempts a ON a.attempt_id=s.effect
         UNION SELECT m.session FROM service_prompt_more m
@@ -189,6 +197,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
         &[],
     )?;
     let blocked: Vec<_> = [
+        ("The older service cannot read side questions",side),
         (
             "Wait until the worker with a cleared conversation has ended before rollback",
             cleared,

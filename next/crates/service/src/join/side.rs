@@ -1,0 +1,187 @@
+//! One live, private exchange. Its actor is never selected by the session
+//! dispatcher. Only the request which committed it can attempt the send.
+use super::*;
+use account_authority::{By, Report, Reported};
+use machine_link::{Action, Request as Delivery};
+use machine_wire::SideEvent;
+use rusqlite::{OptionalExtension, Transaction};
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS side_questions(
+        session TEXT,operation TEXT,scope TEXT,epoch INTEGER,worker TEXT,effect TEXT UNIQUE,
+        question TEXT,created INTEGER,state TEXT,answer TEXT,PRIMARY KEY(session,operation)) STRICT;
+        CREATE UNIQUE INDEX IF NOT EXISTS side_live ON side_questions(session) WHERE state IN ('waiting','pending');
+        UPDATE side_questions SET state='refused' WHERE state='waiting';")?;
+    offline(tx, None, None)
+}
+pub(super) fn offline(
+    tx: &Transaction<'_>,
+    scope: Option<&str>,
+    session: Option<&str>,
+) -> Result<()> {
+    let mut q = tx.prepare(
+        "SELECT effect FROM side_questions WHERE state='pending' AND (?1 IS NULL OR scope=?1) AND (?2 IS NULL OR session=?2)",
+    )?;
+    let effects = q
+        .query_map([scope, session], |r| r.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    for id in effects {
+        finish(tx, &id, "unknown", None, Reported::Unclear)?;
+    }
+    Ok(())
+}
+pub(super) fn claim(tx: &Transaction<'_>, req: &Delivery) -> Result<()> {
+    if let Action::Aside { worker, question } = &req.action {
+        ensure!(tx.execute("UPDATE side_questions SET state='pending' WHERE effect=? AND session=? AND worker=? AND question=? AND state='waiting'",
+            (&req.attempt.attempt_id,&req.attempt.session,worker,question))?==1,"question no longer available");
+    }
+    Ok(())
+}
+pub(super) fn refused(tx: &Transaction<'_>, id: &str) -> Result<()> {
+    if id.starts_with("aside:") {
+        tx.execute("UPDATE side_questions SET state='refused' WHERE effect=? AND state IN ('waiting','pending')",[id])?;
+    }
+    Ok(())
+}
+fn finish(
+    tx: &Transaction<'_>,
+    id: &str,
+    state: &str,
+    text: Option<&str>,
+    what: Reported,
+) -> Result<()> {
+    let row=tx.query_row("SELECT q.session,q.scope,a.number FROM side_questions q JOIN attempts a ON a.attempt_id=q.effect WHERE effect=? AND state='pending'",[id],|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?))).optional()?;
+    if let Some((session, scope, number)) = row {
+        tx.execute(
+            "UPDATE side_questions SET state=?,answer=? WHERE effect=?",
+            (state, text, id),
+        )?;
+        machine::queue(
+            tx,
+            Some((
+                scope,
+                Report {
+                    session,
+                    id: id.into(),
+                    number,
+                    what,
+                },
+            )),
+        )?;
+    }
+    Ok(())
+}
+impl Joined {
+    pub(crate) fn side_result(
+        db: &Journal,
+        s: &str,
+        worker: &str,
+        id: &str,
+        event: &SideEvent,
+    ) -> Result<()> {
+        db.write_with(|tx|{
+            if !tx.query_row("SELECT EXISTS(SELECT 1 FROM side_questions WHERE session=? AND worker=? AND effect=?)",(s,worker,id),|r|r.get::<_,bool>(0))?{return Ok(())}
+            match event {
+                SideEvent::Completed{answer,..} if answer.chars().count()<=262144=>finish(tx,id,"answered",Some(answer),Reported::Ended),
+                SideEvent::Error{..}|SideEvent::Cancelled=>finish(tx,id,"refused",None,Reported::Failed),
+                _=>finish(tx,id,"unknown",None,Reported::Unclear),
+            }
+        })
+    }
+    pub(crate) fn side_lane(&self, s: &str) -> Result<Self> {
+        let reg = self.registration(s)?;
+        ensure!(
+            self.provider_kinds.get(&reg.digest) == Some(&ProviderKind::Codex)
+                && reg.provider == "codex",
+            "Codex required"
+        );
+        Ok(self.reader(&reg))
+    }
+    fn check_side(&self, s: &str) -> Result<()> {
+        let reg = self.registration(s)?;
+        self.check_provider(&reg)?;
+        ensure!(
+            !self.db.needs_review()
+                && matches!((self.gate)(s), StartGate::Open)
+                && self.login_block(s, &reg)?.is_none()
+                && !self.blocked(s)?
+                && self.pending_end(s)?.is_none(),
+            "worker unavailable"
+        );
+        Ok(())
+    }
+    pub(crate) fn reservation_for(&self, req: &Delivery) -> Result<Option<Reservation>> {
+        if matches!(req.action, Action::Aside { .. }) {
+            return self
+                .side_ticket(&req.attempt.session, &req.attempt.attempt_id)
+                .map(Some);
+        }
+        self.reserve(&req.attempt.session)
+    }
+    fn side_ticket(&self, s: &str, id: &str) -> Result<Reservation> {
+        self.check_side(s)?;
+        self.db.read_with(|tx|{
+            let (epoch,worker,question,item)=tx.query_row("SELECT epoch,worker,question,operation FROM side_questions WHERE session=? AND scope=? AND effect=? AND state='waiting'",(s,&self.scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?)))?;
+            let number=tx.query_row("SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews))+1 FROM attempts WHERE scope=?",[&self.scope],|r|r.get(0))?;
+            Ok(Reservation{actor:format!("aside:{s}"),item:command(&item),target:None,by:By::Person,scope:self.scope.clone(),db:self.db.clone(),
+                request:Delivery{attempt:a::Attempt{session:s.into(),epoch,attempt_id:id.into(),number},action:Action::Aside{worker,question}}})
+        })
+    }
+    pub(crate) async fn ask_side(
+        &self,
+        q: &SideAsk,
+        link: &machine_link::Link<impl machine_link::Ledger>,
+    ) -> Result<()> {
+        let s = &q.session;
+        self.check_side(s)?;
+        ensure!(
+            !q.question.trim().is_empty() && q.question.chars().count() <= 2048,
+            "invalid question"
+        );
+        let now = (self.now)();
+        let actor = format!("aside:{s}");
+        let rev = self
+            .db
+            .read(&actor, None)?
+            .map_or(0, |t| t.expected_rev + 1);
+        let effect = format!("{actor}:{}", rev + 1);
+        let input = serde_json::to_string(q)?;
+        let turn = serde_json::from_value(
+            json!({"actor":actor,"expected_rev":rev,"source_pos":rev+1,"input_id":command(&q.operation),
+            "proposal":{"state":"{}","log":[],"messages":[],"timers":[],"answer":{"tag":"accepted"},"effects":[{"effect_id":effect,"kind":"aside","class":"never_repeat","payload":input}]}}),
+        )?;
+        let outcome=self.db.clone().command_with(turn,&a::Input::Message(a::Message{tag:a::MessageTag::Message,payload:input}),|tx|{
+            let v=machine::view(tx,s)?.context("no worker")?;
+            ensure!(v.binding.worker.as_ref()==Some(&q.worker)&&!manage::resting(tx,s)?,"worker changed");
+            ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM side_questions WHERE session=? AND (created>? OR (worker=? AND state='unknown')))",(s,now.saturating_sub(10000),&q.worker),|r|r.get::<_,bool>(0))?,"wait before asking again");
+            tx.execute("INSERT INTO side_questions VALUES(?,?,?,?,?,?,?,?,'waiting',NULL)",rusqlite::params![s,q.operation,self.scope,v.binding.epoch,q.worker,effect,q.question,now])?;
+            Ok(())
+        })?;
+        ensure!(outcome == a::Commit::Committed, "operation already exists");
+        if let Ok(ticket) = self.side_ticket(s, &effect) {
+            let _ = ticket.send(link).await;
+        }
+        self.db.write_with(|tx| {
+            tx.execute(
+                "UPDATE side_questions SET state='refused' WHERE effect=? AND state='waiting'",
+                [effect],
+            )?;
+            Ok(())
+        })
+    }
+    pub(crate) fn side_read(&self, q: &SideRead, worker: Option<String>) -> Result<SideReply> {
+        self.db.read_with(|tx|{
+            let row=tx.query_row("SELECT operation,question,state,answer,created FROM side_questions WHERE session=? AND (?2 IS NULL OR operation=?2) ORDER BY rowid DESC LIMIT 1",(&q.session,&q.operation),|r|Ok((r.get(0)?,r.get(1)?,r.get::<_,String>(2)?,r.get(3)?,r.get::<_,u64>(4)?))).optional()?;
+            let Some((operation,question,status,answer,created))=row else {
+                ensure!(q.operation.is_none(),"missing operation");
+                return Ok(SideReply{state:SideState::Ready,worker,operation:None,question:None,answer:None})
+            };
+            let state=match status.as_str(){
+                "answered"=>SideState::Answered,"refused"=>SideState::Refused,
+                "waiting"|"pending" if (self.now)().saturating_sub(created)<120000=>SideState::Pending,
+                _=>SideState::Unclear,
+            };
+            Ok(SideReply{state,worker,operation:Some(operation),question:Some(question),answer})
+        })
+    }
+}

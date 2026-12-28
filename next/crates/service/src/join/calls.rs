@@ -1,4 +1,4 @@
-//! Native call receipts. Only authenticated gateway requests reach this module.
+//! Native call receipts for the gateway and authenticated review requests.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
@@ -529,6 +529,40 @@ fn same_repository(tx: &Transaction<'_>, parent: &str, child: &str) -> Result<()
         "review requires the same Machine and repository"
     );
     Ok(())
+}
+
+// A person can still read the result after the source worker has exited.
+// Scope by parent and by the exact attempt, even after a continuation.
+pub(crate) fn reviews(root: &Joined, query: ReviewRead) -> Result<Value> {
+    let parent = &query.session;
+    if let Some(result) = query.result {
+        let row = lookup(root, parent, &result.call)?.context("missing review")?;
+        ensure!(row.purpose == "review", "wrong purpose");
+        let id = row.attempt(root)?.context("no review attempt")?;
+        let page = root
+            .answer(&row.child, &id, result.offset.unwrap_or(0))?
+            .context("no answer")?;
+        return Ok(json!(CallText {
+            text: page.text,
+            next: Some(page.next)
+        }));
+    }
+    let mut rows = root.db.read_with(|tx| {
+        let mut q = tx.prepare(&format!(
+            "{SELECT}AND purpose='review' AND rowid<? ORDER BY rowid DESC LIMIT 17"
+        ))?;
+        Ok(
+            q.query_map((parent, query.before.unwrap_or(i64::MAX as u64)), Row::read)?
+                .collect::<rusqlite::Result<Vec<_>>>()?,
+        )
+    })?;
+    let next = (rows.len() > 16).then(|| rows[15].position);
+    rows.truncate(16);
+    let mut value = json!({"calls":rows.iter().map(|r|r.view(root)).collect::<Result<Vec<_>>>()?});
+    if let Some(n) = next {
+        value["next"] = json!(n);
+    }
+    Ok(value)
 }
 
 #[cfg(test)]

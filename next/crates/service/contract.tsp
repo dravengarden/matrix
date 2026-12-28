@@ -144,6 +144,19 @@ enum CallState { open, finished, failed, stopped, unclear, needs_person }
 enum CallNotice { none, owed, queued, dropped }
 alias CallFlag = Bool;
 model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose; title: Detail; text: Body; commit?: Id; base?: Id; }
+model ReviewStart { session: Id; operation: Id; request: CallStart; }
+model ReviewRead { session: Id; before?: Count; result?: CallResult; }
+model WorkRead { session: Id; }
+model SideAsk { session: Id; operation: Id; worker: Detail; question: Body; }
+model SideRead { session: Id; operation?: Id; }
+enum SideState { ready, pending, answered, refused, unclear }
+model SideReply { state: SideState; worker?: Detail; operation?: Id; question?: Body; answer?: PromptText; }
+model WorkStop { session: Id; operation: Id; worker: Detail; position: Count; slot: Count; }
+enum WorkKind { tool, terminal, subagent }
+enum WorkStatus { queued, starting, running, waiting_input, stopping }
+model WorkRow { kind: WorkKind; status: WorkStatus; position: Count; slot: Count; title: Detail; changed: Count; fresh: CallFlag; stop: CallFlag; }
+alias WorkRows = List<WorkRow, 256>;
+model WorkList { worker: Detail; position: Count; background?: Count; rows: WorkRows; truncated: CallFlag; }
 model CallContinue { call: Id; text: Body; }
 model CallGet { call: Id; }
 model CallList { after?: Count; }
@@ -204,3 +217,9 @@ alias StoredTag = "stored";
 model Stored { tag: StoredTag; session: Id; operation: Id; }
 union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResult, Listing, RecordPage, Problem }
 model Contract { command: Request; state: Response; }
+model PinMessage { session: Id; first: Count; last: Count; }
+model PinRead { id: Id; }
+model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
+model PinDetail { doc: PinMeta; text: PromptText; }
+alias PinRows = List<PinMeta, 128>;
+model PinList { docs: PinRows; }

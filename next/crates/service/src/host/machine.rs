@@ -173,6 +173,9 @@ impl Machines {
         }))
     }
 
+    pub(super) fn active_link(&self, id: &str) -> Option<&Link<Adapter>> {
+        self.peers.get(id).map(|p| &p.link)
+    }
     pub fn link(&self, id: &str) -> &Link<Adapter> {
         &self.peers[id].link
     }

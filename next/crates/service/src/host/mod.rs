@@ -1,9 +1,12 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
+mod activity;
 mod calls;
 mod checkout;
 mod config;
 mod files;
+mod reviews;
+mod side;
 pub use access::credential;
 pub use config::Config;
 mod machine;
@@ -83,6 +86,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let routes = peers.clone().routes();
     let files = files::routes(service.clone(), peers.clone())
         .merge(checkout::routes(service.clone(), peers.clone()));
+    let activity = activity::routes(cfg, service.clone(), peers.clone());
+    let side = side::routes(cfg, service.clone(), peers.clone());
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -101,8 +106,12 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     // Put the fallback behind the same guard as commands, including unknown paths.
     let api = http::router(service.clone())
         .merge(service.upload_routes())
+        .merge(reviews::routes(cfg, service.clone()))
+        .merge(service.pin_routes(cfg.message_pins))
         .merge(service.read_routes().layer(axum::Extension(stop)))
         .merge(files)
+        .merge(activity)
+        .merge(side)
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });

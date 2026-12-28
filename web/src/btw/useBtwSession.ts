@@ -1,15 +1,24 @@
+import { joinedSession } from "../joinedSession";
+import { useLiveSide } from "./liveSide";
 import { copyText } from "../clipboard";
 import { forkAvailability } from "../sessionFork";
 import { notify, useStoreSelector } from "../store/state";
 
 export function useBtwCaps(id: string) {
-  return useStoreSelector((s) => s.sessionsById.get(id)?.btw);
+  const live = useLiveSide(id);
+  const current = useStoreSelector((s) => s.sessionsById.get(id)?.btw);
+  return joinedSession(id) ? live : current;
 }
 
 export function useBtwFork(id: string) {
   return useStoreSelector((s) => {
     const session = s.sessionsById.get(id);
-    return session && session.status !== "starting" && forkAvailability(session, s.machines);
+    return (
+      !joinedSession(id) &&
+      session &&
+      session.status !== "starting" &&
+      forkAvailability(session, s.machines)
+    );
   });
 }
 

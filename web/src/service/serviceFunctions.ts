@@ -21,7 +21,7 @@ type SettingsOffer =
   | "settings_providers"
   | "settings_usage"
   | never;
-type PageOffer = "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -53,8 +53,8 @@ export const SERVICE_RULES = {
   "composer.sendAndPause": { scope: "session", offer: "queue_control" },
   "composer.saveDraft": { scope: "session", offer: "drafts" },
   "composer.drafts": { scope: "session", offer: "drafts" },
-  "composer.sideQuestion": session,
-  "composer.activity": { scope: "session", offer: "calls" },
+  "composer.sideQuestion": { scope: "session", offer: "side_questions" },
+  "composer.activity": { scope: "session", offer: "activity" },
   // Queue rows
   "queue.edit": { scope: "session", offer: "queue" },
   "queue.withdraw": { scope: "session", offer: "queue" },
@@ -82,11 +82,12 @@ export const SERVICE_RULES = {
   "session.changes": { scope: "session", offer: "changes" },
   "session.otherTabs": session,
   "session.review": session,
+  "session.reviewCalls": { scope: "session", offer: "reviews" },
   "session.extensions": session,
   // The conversation
   "message.fork": session,
-  "message.pin": session,
   "message.document": session,
+  "message.pin": { scope: "session", offer: "message_pins" },
   "conversation.branches": session,
   "conversation.pages": session,
   // One row of the session list
@@ -142,7 +143,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
@@ -175,6 +176,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
+  if (fn === "composer.activity" && offers?.next_calls) return undefined;
   if (rule.offer && isPageOffer(rule.offer)) {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;

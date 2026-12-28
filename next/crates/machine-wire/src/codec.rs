@@ -129,6 +129,7 @@ pub fn decode_from(peer: FromPeer, text: &str) -> Result<MachineFrame, Rejected<
             | Frame::Reject { .. }
             | Frame::CommandAck { .. }
             | Frame::Snapshot { .. }
+            | Frame::BtwEvent { .. }
             | Frame::CrashedWorkerDrained { .. }
             | Frame::WorkerEvent { .. } => FromPeer::Machine,
         },

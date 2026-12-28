@@ -1,3 +1,5 @@
+import { hasActivity } from "../../api/workerActivity";
+import { reviewsAvailable, ReviewCalls } from "../../service/ReviewCalls";
 import { AskedSessionNotice } from "../../askedSessionNotice";
 import { heldReason, tabFunction } from "../../service/serviceFunctions";
 import { ReaderLifecycle } from "../reader/DesktopConversationReader";
@@ -239,7 +241,13 @@ function PaneBody({
   const stage = useDesktopStage();
   const surface = activePaneSurface(pane);
   const session = surface?.sessionId ? stage.sessions.get(surface.sessionId) : undefined;
-  if (session && surface && surface.kind !== "session" && heldReason(tabFunction(surface), session.id, session)) {
+  if (session && surface?.kind === "review" && surface.itemId === "reviews" && reviewsAvailable(session.id)) {
+    return <ReviewCalls key={session.id} session={session.id} />;
+  }
+  if (session && surface?.kind === "tasks" && hasActivity(session.id)) {
+    return <StageTaskPane parent={session.id} taskKey={surface.itemId} paneId={pane.id} />;
+  }
+  if (session && surface && surface.kind !== "session" && heldReason(tabFunction(surface), session.id, session) && !(surface?.kind === "pinned_doc" && surface.itemId.startsWith("n-pin-") && !heldReason("message.pin",session.id))) {
     return <SessionTile session={session} paneId={pane.id} onOpenBranches={onOpenBranches} />;
   }
   const reviewAllowed =

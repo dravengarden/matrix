@@ -275,3 +275,65 @@ async fn continuation(purpose: &str) -> Result<()> {
 
 #[path = "notice_limits.rs"]
 mod notice_limits;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_review_uses_one_gateway_receipt() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, _, cfg, key, enc, start) = setup(root.path(), "reviews").await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let path = "/v1/reviews";
+    let mut body = json!({"session":"n-a","operation":"from-page","request":{"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)}});
+    assert_eq!(
+        host.request(path, Some(&body.to_string()), &headers)
+            .await?
+            .0,
+        404
+    );
+    drop(ws);
+    host.stop().await?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["reviews"] = json!(true);
+    fs::write(&cfg, v.to_string())?;
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    grant(&mut ws).await?;
+    for (field, bad) in [
+        ("provider", "claude"),
+        ("purpose", "task"),
+        ("base", "short"),
+    ] {
+        let mut q = body.clone();
+        q["request"][field] = json!(bad);
+        assert_ne!(
+            host.request(path, Some(&q.to_string()), &headers).await?.0,
+            200
+        );
+    }
+    let first = host
+        .request(path, Some(&body.to_string()), &headers)
+        .await?;
+    assert_eq!(first.0, 200, "{first:?}");
+    assert_eq!(
+        first,
+        host.request(path, Some(&body.to_string()), &headers)
+            .await?
+    );
+    body["request"]["text"] = json!("another");
+    assert_ne!(
+        host.request(path, Some(&body.to_string()), &headers)
+            .await?
+            .0,
+        200
+    );
+    let list = host
+        .request("/v1/reviews/read", Some(r#"{"session":"n-a"}"#), &headers)
+        .await?;
+    assert_eq!(
+        serde_json::from_str::<Value>(&list.1)?["calls"],
+        json!([serde_json::from_str::<Value>(&first.1)?])
+    );
+    host.stop().await
+}

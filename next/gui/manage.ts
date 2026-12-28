@@ -37,6 +37,7 @@ export function offered(offers: unknown): Json {
   const on = (name: string): boolean => record(offers) && offers[name] === true;
   return {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
+    ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
     createOptions: on("session_options"),
   };
 }

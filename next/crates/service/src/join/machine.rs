@@ -144,7 +144,7 @@ impl<R: MachineRoute> MachineJournal<R> {
     }
     fn candidate(&self, request: &Request) -> Result<super::Reservation, Error> {
         self.service
-            .reserve(&request.attempt.session)
+            .reservation_for(request)
             .map_err(storage)?
             .filter(|c| c.request() == request)
             .ok_or(Error::Unclaimed)
@@ -170,6 +170,9 @@ pub(super) fn view(tx: &Transaction<'_>, session: &str) -> Result<Option<View>> 
 }
 pub(super) fn save(tx: &Transaction<'_>, prior: Option<&View>, next: &View) -> Result<()> {
     let id = &next.binding.launch.session_id;
+    if next.exited || next.crashed || next.worker_fault {
+        super::side::offline(tx, None, Some(id))?;
+    }
     // Retain the real Machine cursor before a synthetic exit occupies its
     // next slot. Rebinding must never substitute another launch for this one.
     if let Some(old) = prior
@@ -659,6 +662,13 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         Ok(())
     }
     fn line_closed(&self) -> Result<(), Error> {
+        if self.service.db.needs_review() {
+            return Ok(());
+        }
+        self.service
+            .db
+            .write_with(|tx| super::side::offline(tx, Some(&self.service.scope), None))
+            .map_err(storage)?;
         self.service.steer_offline().map_err(storage)
     }
     fn inventory(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
@@ -944,6 +954,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         anyhow::bail!("launch provider not admitted");
                     }
                     super::steer::claim(tx, request, v)?;
+                    super::side::claim(tx, request)?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
@@ -953,7 +964,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     if matches!(
                         request.action,
-                        Action::Start | Action::Prompt(_) | Action::Steer { .. }
+                        Action::Start
+                            | Action::Prompt(_)
+                            | Action::Steer { .. }
+                            | Action::Aside { .. }
                     ) {
                         match Joined::checkout_in(tx, &a.session)? {
                             super::project::Checkout::Legacy => {}
@@ -1016,6 +1030,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 super::calls_notice::outcome(tx, a, outcome, (self.service.now)())?;
                 if matches!(outcome, a::Outcome::NotWritten(_)) {
                     super::steer::refused(tx, &a.attempt_id)?;
+                    super::side::refused(tx, &a.attempt_id)?;
                 }
                 // A proven unhanded launch has no worker to wait for.
                 if matches!(outcome, a::Outcome::NotWritten(_))
