@@ -13,7 +13,7 @@ test("activity waits for a live worker and checks again after hibernation", asyn
   await expect(read()).rejects.toThrow("No live worker");
   live = true;
   await expect(read("n-other")).rejects.toThrow("No live worker");
-  expect(await read()).toEqual(report);
+  expect<unknown>(await read()).toEqual(report);
   live = false;
   await expect(read()).rejects.toThrow("No live worker");
   expect(requests).toEqual(["/v1/activity"]);
