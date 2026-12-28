@@ -649,8 +649,16 @@ fn moved_account_config() -> Result<()> {
         Ok(Config::read(&path).is_ok())
     };
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    cfg["execution"]["worker_service"] = json!(format!("svc-{}", "b".repeat(32)));
+    assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
     type Change = fn(&mut Value);
-    let changes: [(&str, Change); 9] = [
+    let changes: [(&str, Change); 11] = [
+        ("own service", |c| {
+            c["execution"]["worker_service"] = json!(SERVICE_ID);
+        }),
+        ("no service ID", |c| {
+            c["execution"]["worker_service"] = json!("svc-first");
+        }),
         ("alias", |c| c["account"]["provider"] = json!("claude")),
         ("no relay", |c| {
             c.as_object_mut().unwrap().remove("execution");
