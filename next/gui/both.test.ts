@@ -168,3 +168,10 @@ test("a wrong-side envelope in a snapshot and mixed queue addresses are refused"
     "refused",
   );
 });
+
+test("a worker subagent id is local to its parent even without a Matrix prefix", () => {
+  const cancel = { type: "cancel_subagent", session_id: "n-a", subagent_session_id: "native-child" };
+  expect(route(cancel, all)).toEqual({ tag: "to", side: "new" });
+  expect(route(cancel, new Set(["old"])).tag).toBe("refused");
+  expect(route({ ...cancel, other_session_id: "sess-b" }, all).tag).toBe("refused");
+});

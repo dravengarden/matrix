@@ -535,6 +535,34 @@ pub type Count = u64;
 
 pub type Detail = String;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ExperimentRegistry {
+    pub enabled: Flag,
+    pub total: Count,
+}
+impl<'de> serde::Deserialize<'de> for ExperimentRegistry {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            enabled: Flag,
+            total: Count,
+        }
+        let wire: Wire = object(d)?;
+
+        if !(0..=9007199254740991).contains(&wire.total) {
+            return Err(serde::de::Error::custom(format!(
+                "ExperimentRegistry.total: expected 0..=9007199254740991, got {:?}",
+                wire.total
+            )));
+        }
+        Ok(Self {
+            enabled: wire.enabled,
+            total: wire.total,
+        })
+    }
+}
+
 pub type Flag = bool;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

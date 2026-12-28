@@ -453,6 +453,7 @@ fn every_frame_cut_preserves_one_write_and_only_committed_positions() {
                         Action::Hibernate => restarted.hibernate(&req.attempt),
                         Action::Aside { .. }
                         | Action::Steer { .. }
+                        | Action::Wrap { .. }
                         | Action::Start
                         | Action::StopSession => {
                             unreachable!()
@@ -2604,4 +2605,37 @@ fn pi_openai_apply_requires_named_account_and_positive_generation() {
         peer.sent().last().unwrap()["command"]["envelope"]["provider_id"],
         pi
     );
+}
+
+#[test]
+fn checkpoint_requires_the_current_workers_own_capability() {
+    for enabled in [false, true] {
+        let (store, link) = setup(Some("w"));
+        let peer = Machine::new(&store, None);
+        let mut w = worker(0);
+        w["supports_current_turn"] = json!(true);
+        w["delivery_controls"] = json!({"version":1,"next_checkpoint":enabled});
+        let c = open(&link, &peer, "active", vec![w]).unwrap();
+        let first = commit(&store, "a", Action::Prompt("hello".into()));
+        unknown(run(link.write(&first, "hello")));
+        peer.deliver(&link, c, &started(1, "a"), 3).unwrap();
+        let more = commit(
+            &store,
+            "b",
+            Action::Steer {
+                worker: "w".into(),
+                turn: "a".into(),
+                text: "more".into(),
+                checkpoint: true,
+            },
+        );
+        let outcome = run(link.deliver_steer(&more, "w", "a", "more", true));
+        if enabled {
+            unknown(outcome);
+            assert_eq!(peer.commands()[1]["next_checkpoint"], true);
+        } else {
+            assert!(matches!(outcome, Outcome::NotWritten(_)));
+            assert_eq!(peer.commands().len(), 1);
+        }
+    }
 }

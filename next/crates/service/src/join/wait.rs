@@ -105,3 +105,101 @@ impl Joined {
             .is_some_and(|(a, t)| a == id && t.elapsed() < START_TIMEOUT)
     }
 }
+
+// Only Host::prepare can return this signal, before the Pack sees the
+// command. A restart may already have evaluated a staged decision.
+#[derive(Debug)]
+struct WrittenAhead;
+
+impl std::fmt::Display for WrittenAhead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(BUSY)
+    }
+}
+
+pub(super) fn check_head(db: &Journal, actor: &str, now: u64, unstaged: bool) -> Result<()> {
+    match db.next(actor, now)? {
+        None => Ok(()),
+        Some((_, a::Input::EffectResult(r)))
+            if unstaged && matches!(r.outcome, a::Outcome::Written(_)) =>
+        {
+            bail!(WrittenAhead)
+        }
+        Some(_) => bail!(BUSY),
+    }
+}
+
+impl Joined {
+    // Settlement can enqueue a result between wait_for_input and lane entry.
+    // Release the lane to the dispatcher, then rebuild admission once with
+    // fresh state, still holding the original operation's submission guard.
+    pub(super) async fn admit_prompt<T, F: Future<Output = Result<T>>>(
+        &self,
+        session: &str,
+        admit: impl Fn() -> F,
+    ) -> Result<T> {
+        match admit().await {
+            Err(e) if e.is::<WrittenAhead>() => {
+                self.wait_for_input(&key(session)).await?;
+                admit().await
+            }
+            other => other,
+        }
+    }
+}
+
+#[tokio::test]
+async fn prompt_waits_for_a_result_that_won_the_lane() -> Result<()> {
+    use std::cell::Cell;
+    let tmp = tempfile::tempdir()?;
+    let db = Journal::create(&tmp.path().join("db"), &tmp.path().join("stamp"))?;
+    let service = Joined::new(db, Arc::default(), "one".into()).hosted("one");
+    let actor = key("n-a");
+    let result = a::Input::EffectResult(a::EffectResult {
+        tag: a::EffectResultTag::EffectResult,
+        attempt_id: "first".into(),
+        outcome: a::Outcome::Written(a::Written {
+            tag: a::WrittenTag::Written,
+        }),
+    });
+    let raw = rusqlite::Connection::open(tmp.path().join("db/ledger.sqlite"))?;
+    let runs = Cell::new(0);
+    let evaluations = Cell::new(0);
+    let pending = service.admit_prompt("n-a", || async {
+        runs.set(runs.get() + 1);
+        if runs.get() == 1 {
+            // The preceding turn starts after the initial empty read.
+            assert!(service.db.next(&actor, 0)?.is_none());
+            raw.execute("INSERT INTO deliveries(recipient,input_id,due_at_ms,payload) VALUES(?,'result',0,?)", (&actor, serde_json::to_vec(&result)?))?;
+            assert!(!check_head(&service.db, &actor, 0, false).unwrap_err().is::<WrittenAhead>());
+        }
+        check_head(&service.db, &actor, 0, true)?;
+        evaluations.set(evaluations.get() + 1);
+        Ok(())
+    });
+    let dispatch = async {
+        service.dispatch.notified().await;
+        assert_eq!(evaluations.get(), 0);
+        raw.execute(
+            "DELETE FROM deliveries WHERE recipient=? AND input_id='result'",
+            [&actor],
+        )?;
+        service.recovered();
+        Ok::<_, anyhow::Error>(())
+    };
+    tokio::time::timeout(Duration::from_secs(3), async {
+        tokio::try_join!(pending, dispatch)
+    })
+    .await??;
+    assert_eq!((runs.get(), evaluations.get()), (2, 1));
+    // Identical text from another guard carries no proof of non-evaluation.
+    let denied: Result<()> = service
+        .admit_prompt("n-a", || async {
+            evaluations.set(evaluations.get() + 1);
+            bail!(BUSY)
+        })
+        .await;
+    assert_eq!(denied.unwrap_err().to_string(), BUSY);
+    assert_eq!(evaluations.get(), 2);
+    Ok(())
+}

@@ -1,0 +1,313 @@
+//! The source remains readable for linked context. The first prompt and
+//! receipt for the destination are committed in the same transaction.
+use super::*;
+use axum::{
+    Extension, Json, Router,
+    http::{StatusCode, header},
+    routing::post,
+};
+use rusqlite::{OptionalExtension, Transaction};
+use sha2::{Digest, Sha256};
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS service_continuations(session TEXT PRIMARY KEY,source TEXT UNIQUE NOT NULL) STRICT;
+      CREATE TABLE IF NOT EXISTS service_handoffs(
+      session TEXT PRIMARY KEY,active INTEGER NOT NULL,body BLOB NOT NULL,digest BLOB) STRICT;",
+    )?;
+    Ok(())
+}
+
+fn read(tx: &Transaction<'_>, s: &str) -> Result<HandoffView> {
+    let raw: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT body FROM service_handoffs WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?;
+    match raw {
+        Some(raw) => Ok(serde_json::from_slice(&raw)?),
+        None => Ok(HandoffView {
+            available: vec![],
+            revision: 0,
+            applied: 0,
+            target: None,
+            machine: None,
+            sources: vec![],
+            operation: None,
+            destination: None,
+            resumed: false,
+        }),
+    }
+}
+
+pub(super) fn guard(tx: &Transaction<'_>, s: &str) -> Result<()> {
+    ensure!(
+        !tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM service_handoffs WHERE session=? AND active=1)",
+            [s],
+            |r| r.get::<_, bool>(0)
+        )?,
+        "not accepted: finish or cancel the agent change first"
+    );
+    Ok(())
+}
+
+fn digest(q: &Handoff) -> Result<Vec<u8>> {
+    Ok(Sha256::digest(serde_json::to_vec(&(
+        &q.session,
+        q.revision,
+        &q.operation,
+        &q.text,
+    ))?)
+    .to_vec())
+}
+
+pub(super) fn commit(tx: &Transaction<'_>, q: &Handoff, destination: &str, now: u64) -> Result<()> {
+    let mut v = read(tx, &q.session)?;
+    ensure!(
+        Some(v.revision) == q.revision
+            && v.revision != v.applied
+            && v.target == q.target
+            && v.machine == q.machine
+            && Some(&v.sources) == q.sources.as_ref(),
+        "agent changed"
+    );
+    tx.execute("INSERT INTO service_continuations VALUES(?,?) ON CONFLICT(source) DO UPDATE SET session=excluded.session",(destination,&q.session))?;
+    tx.execute("INSERT INTO service_activity(session,created,changed,title) SELECT ?1,?2,?2,title FROM service_activity WHERE session=? AND title<>'' ON CONFLICT(session) DO UPDATE SET title=excluded.title",(destination,now,&q.session))?;
+    v.operation = q.operation.clone();
+    v.destination = Some(destination.into());
+    v.applied = v.revision;
+    v.target = None;
+    v.machine = None;
+    v.sources.clear();
+    tx.execute(
+        "UPDATE service_handoffs SET active=1,body=?,digest=? WHERE session=?",
+        (serde_json::to_vec(&v)?, digest(q)?, &q.session),
+    )?;
+    Ok(())
+}
+
+impl Joined {
+    pub(super) fn describe_handoff(
+        &self,
+        owner: &Principal,
+        reg: &Registration,
+        row: &mut Summary,
+    ) -> Result<()> {
+        if !owner.signed_in() || reg.owner != *owner {
+            return Ok(());
+        }
+        if self.offers.fork_target {
+            row.fork_account = reg.account().map(str::to_owned);
+        }
+        if self.offers.session_replace {
+            self.db.read_with(|tx| {
+                row.continued_from = tx
+                    .query_row(
+                        "SELECT source FROM service_continuations WHERE session=?",
+                        [&row.session],
+                        |r| r.get(0),
+                    )
+                    .optional()?;
+                let v = read(tx, &row.session)?;
+                if v.revision > 0 {
+                    row.handoff_version = Some(
+                        3 * v.revision + u64::from(v.destination.is_some()) + u64::from(v.resumed),
+                    );
+                }
+                row.handoff_resumed = v.resumed.then_some(true);
+                Ok(())
+            })?;
+        }
+        Ok(())
+    }
+
+    fn handoff_member(&self, s: &str, t: &ForkTarget, machine: Option<&str>) -> Result<Self> {
+        ensure!(
+            t.before.is_none()
+                && t.linked == Some(true)
+                && t.account.is_some()
+                && t.provider.is_some(),
+            "missing target"
+        );
+        let req = Request::Fork(Fork {
+            tag: ForkTag::Fork,
+            operation: "select".into(),
+            session: String::new(),
+            source: s.to_owned(),
+            message: None,
+            target: Some(t.clone()),
+        });
+        let member = self.select_account(&req)?;
+        Self::check_name(t.provider.as_deref().context("missing provider")?)?;
+        let project = t.project.as_ref().context("missing project")?;
+        ensure!(
+            Some(&member.scope) == t.account.as_ref()
+                && member
+                    .projects
+                    .as_ref()
+                    .and_then(|m| m.get(project))
+                    .is_some_and(|p| Some(p.machine.as_str()) == machine),
+            "different placement"
+        );
+        Ok(member)
+    }
+
+    fn edit_handoff(&self, owner: &Principal, q: &Handoff) -> Result<HandoffView> {
+        let s = &q.session;
+        let (revision, state) = self.latest(s)?;
+        let source = self.registration(s)?;
+        let reader = self.reader(&source);
+        if let Some(t) = &q.target {
+            self.handoff_member(s, t, q.machine.as_deref())?;
+        }
+        self.db.write_with(|tx|{
+            ensure!(linked::available(tx,owner,s)?,"session unavailable");
+            let mut v=read(tx,s)?;
+            if q.action==HandoffAction::Resume {
+                ensure!(v.destination.is_some() && q.revision==Some(v.revision),"no delivery");
+                v.resumed=true;
+                tx.execute("UPDATE service_handoffs SET active=0,body=? WHERE session=?",(serde_json::to_vec(&v)?,s))?;
+                return Ok(v);
+            }
+            ensure!(q.revision==Some(v.revision) && (v.destination.is_none() || v.resumed),"stale revision");
+            let sources=q.sources.clone().context("missing sources")?;
+            ensure!(q.target.is_some() || sources.is_empty(),"cannot drop sources");
+            if q.target.is_some(){
+                Self::check_revision(tx,s,revision)?;
+                reader.check_rest(tx,s,&state["cursor"])?;
+                ensure!(state["cursor"]["queue"]==json!([]) && source.project().is_some(),"session busy");
+                ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_links WHERE session=? AND carrier IS NULL)",[s],|r|r.get::<_,bool>(0))?,"linked context pending");
+                for (i,id) in sources.iter().enumerate(){
+                    ensure!(!sources[..i].contains(id) && linked::available(tx,owner,id)?,"source unavailable");
+                }
+            }
+            if v.resumed {
+                tx.execute("DELETE FROM service_continuations WHERE source=?",[s])?;
+            }
+            v.revision+=1;
+            if q.target.is_none(){v.applied=v.revision;}
+            v.sources=sources;
+            v.target=q.target.clone();
+            v.machine=q.machine.clone();
+            v.destination=None;v.operation=None;v.resumed=false;
+            tx.execute("INSERT OR REPLACE INTO service_handoffs VALUES(?,?,?,NULL)",(s,v.target.is_some(),serde_json::to_vec(&v)?))?;
+            Ok(v)
+        })
+    }
+
+    async fn handoff(&self, owner: Principal, mut q: Handoff) -> Result<HandoffView> {
+        let s = q.session.clone();
+        ensure!(
+            owner.signed_in() && self.registration(&s)?.owner == owner && !self.db.needs_review(),
+            "session unavailable"
+        );
+        match q.action {
+            HandoffAction::Read => return self.db.read_with(|tx| read(tx, &s)),
+            HandoffAction::Resume | HandoffAction::Stage => {
+                let view = self.edit_handoff(&owner, &q)?;
+                self.changed(&s);
+                return Ok(view);
+            }
+            HandoffAction::Send => {}
+        }
+        let operation = q.operation.clone().context("missing operation")?;
+        let text = q.text.as_deref().context("missing prompt")?.trim();
+        ensure!(
+            !text.is_empty()
+                && !text
+                    .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                    .starts_with('/'),
+            "use an ordinary prompt"
+        );
+        let v = self.db.read_with(|tx| {
+            let v = read(tx, &s)?;
+            ensure!(q.revision == Some(v.revision), "stale revision");
+            if v.destination.is_some() {
+                ensure!(
+                    tx.query_row(
+                        "SELECT digest=? FROM service_handoffs WHERE session=?",
+                        (digest(&q)?, &s),
+                        |r| r.get::<_, bool>(0)
+                    )?,
+                    "operation conflict"
+                );
+            }
+            Ok(v)
+        })?;
+        if v.destination.is_some() {
+            return Ok(v);
+        }
+        let t = v.target.as_ref().context("no staged change")?;
+        let member = self.handoff_member(&s, t, v.machine.as_deref())?;
+        let session = format!(
+            "n-{}",
+            &format!(
+                "{:x}",
+                Sha256::digest(serde_json::to_vec(&("handoff", &s, &operation))?)
+            )[..32]
+        );
+        q.sources = Some(v.sources);
+        q.target = v.target.clone();
+        q.machine = v.machine;
+        let fork = Fork {
+            tag: ForkTag::Fork,
+            operation: operation.clone(),
+            source: s.clone(),
+            session: session.clone(),
+            message: None,
+            target: v.target,
+        };
+        let request = Request::Fork(fork.clone());
+        let _submission = member
+            .entering(&owner, &request)
+            .map_err(|_| anyhow::anyhow!("check delivery"))?;
+        member.copy_to(owner, &fork, Some(q)).await?;
+        self.changed(&s);
+        let answer = self.db.read_with(|tx| read(tx, &s))?;
+        ensure!(
+            answer.operation == Some(operation) && answer.destination == Some(session),
+            "check delivery"
+        );
+        Ok(answer)
+    }
+    pub(crate) fn handoff_routes(&self, on: bool) -> Router {
+        if !on || !self.offers.session_replace {
+            return Router::new();
+        }
+        let root = self.clone();
+        Router::new().route(
+            "/v1/handoff",
+            post(
+                move |Extension(w): Extension<Caller>, Json(q): Json<Handoff>| {
+                    let service = root.clone();
+                    async move {
+                        let Caller::Person { subject } = w else {
+                            return Err(StatusCode::FORBIDDEN);
+                        };
+                        let owner = Principal::Person(subject);
+                        let mut v = service
+                            .handoff(owner.clone(), q)
+                            .await
+                            .map_err(|_| StatusCode::CONFLICT)?;
+                        v.available = service
+                            .db
+                            .read_with(|tx| {
+                                let mut out = vec![];
+                                for id in &v.sources {
+                                    if linked::available(tx, &owner, id)? {
+                                        out.push(id.clone());
+                                    }
+                                }
+                                Ok(out)
+                            })
+                            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+                        Ok(([(header::CACHE_CONTROL, "no-store")], Json(v)))
+                    }
+                },
+            ),
+        )
+    }
+}

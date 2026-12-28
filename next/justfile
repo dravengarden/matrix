@@ -13,6 +13,7 @@ bindings flag="":
     bun contract/build.ts crates/push {{flag}}
     bun contract/build.ts crates/signin {{flag}}
     bun contract/build.ts crates/service/account {{flag}}
+    bun contract/build.ts crates/service/preferences {{flag}}
     bash packs/session/generate.sh {{flag}}
     bash crates/session-core/generate.sh {{flag}}
     bash crates/service/generate-reader.sh {{flag}}

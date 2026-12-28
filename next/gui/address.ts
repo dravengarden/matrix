@@ -55,3 +55,63 @@ export const status = (person: Json | undefined): Json => ({
   ...(person === undefined ? {} : { me: person, session }),
   product_capabilities: ["cards_query_v1", "agent_placement_v1"],
 });
+
+import { record } from "../crates/service/contract.generated.ts";
+
+/** A wide logout can never fall through to the single-browser path. */
+export async function endEverywhere(call: Call, request: Request, enabled: boolean): Promise<Response | undefined> {
+  const body: unknown = request.body === null ? {} : await request.json().catch(() => null);
+  if (!record(body) || (body["provider_logout"] ?? false) !== false)
+    return new Response("Invalid sign-out request.", { status: 400 });
+  if (body["scope"] === undefined || body["scope"] === "current") return undefined;
+  if (body["scope"] !== "all" || !enabled)
+    return new Response("Cannot sign out all sessions.", { status: 403 });
+  const reply = await call("/auth/sign-out-all", {
+    method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
+    signal: AbortSignal.timeout(15000),
+  }).catch(() => undefined);
+  if (reply?.status === 204) return reply;
+  if (reply?.status === 428)
+    return new Response("Sign in again with Cardea before signing out all sessions.", { status: 428 });
+  return new Response("Sign-out of all sessions could not be confirmed.", { status: 503 });
+}
+
+declare global {
+  /** The page asks in its own dialog. Absent until it is drawn. */
+  var matrixAsk:
+    | ((question: {
+        readonly title: string;
+        readonly text: string;
+        readonly confirm: string;
+        readonly cancel: string;
+        readonly signal: AbortSignal;
+      }) => Promise<boolean>)
+    | undefined;
+}
+
+export async function logout(
+  network: Call, req: Request, allBrowsers: boolean,
+  notices: import("./push.ts").Subscription, waiting: import("./waiting.ts").Waiting,
+  signedOut: () => void, ended: () => boolean,
+): Promise<Response> {
+  const all = await endEverywhere(network, req, allBrowsers);
+  if (all !== undefined) {
+    if (!all.ok) return all;
+    notices.signedOut();
+    waiting.clear().catch(() => undefined);
+    signedOut();
+    const count = all.headers.get("x-matrix-revoked");
+    return Response.json({ ok: true, scope: "all", provider_logout_url: null,
+      revoked_sessions: count !== null && /^\d{1,15}$/.test(count) ? Number(count) : undefined });
+  }
+  // Its address can be taken back only with the sign-in that is still there.
+  await notices.forget();
+  if (!(await endHere(network)) && !ended()) {
+    notices.renew().catch(() => undefined);
+    return new Response("Sign-out could not be confirmed. Check your connection and try again.", { status: 503 });
+  }
+  notices.signedOut();
+  waiting.clear().catch(() => undefined);
+  signedOut();
+  return Response.json({ ok: true });
+}

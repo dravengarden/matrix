@@ -48,6 +48,10 @@ impl Placed {
     }
 }
 impl Ledger for Placed {
+    fn observe_subagents(&self, session: &Session) -> bool {
+        self.target(session)
+            .is_ok_and(|lane| lane.observe_subagents(session))
+    }
     fn side_result(
         &self,
         session: &str,

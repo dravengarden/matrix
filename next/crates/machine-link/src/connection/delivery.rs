@@ -297,7 +297,11 @@ impl<L: Ledger> Inner<L> {
     pub(crate) fn control(&mut self, req: &Request) -> Result<Outcome, Error> {
         if matches!(
             req.action,
-            Action::Prompt(_) | Action::Start | Action::Steer { .. } | Action::Aside { .. }
+            Action::Prompt(_)
+                | Action::Start
+                | Action::Steer { .. }
+                | Action::Wrap { .. }
+                | Action::Aside { .. }
         ) {
             return Err(Error::Protocol);
         }
@@ -346,7 +350,7 @@ impl<L: Ledger> Inner<L> {
         let kind = match req.action {
             Action::Start => Some(Kind::Start),
             Action::Prompt(_) => Some(Kind::Turn),
-            Action::Steer { .. } => Some(Kind::More),
+            Action::Steer { .. } | Action::Wrap { .. } => Some(Kind::More),
             Action::Aside { .. } => Some(Kind::Aside),
             _ => None,
         };
@@ -435,6 +439,9 @@ impl<L: Ledger> Inner<L> {
         } else {
             None
         };
+        if matches!(&req.action, Action::Wrap { .. }) && floor != Some(crate::Vendor::Google) {
+            return Err(Error::Untrusted);
+        }
         if self.floor(floor).is_err() {
             return Ok(Err(not_written("waiting-floor")));
         }
@@ -718,7 +725,16 @@ impl<L: Ledger> Link<L> {
             i.send(machine_wire::MachineFrame::Command {
                 command: machine_wire::MachineCommand::AdapterRequest {
                     request_id,
-                    adapter: machine_wire::WorkspaceAdapter::Code,
+                    adapter: if matches!(
+                        &payload,
+                        machine_wire::AdapterPayload::View(machine_wire::CheckoutView::Extension(
+                            _
+                        ))
+                    ) {
+                        machine_wire::WorkspaceAdapter::Extension
+                    } else {
+                        machine_wire::WorkspaceAdapter::Code
+                    },
                     payload,
                 },
             })

@@ -22,12 +22,16 @@ alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
 alias ReasonsTag = "reasons";
-model Create { tag: CreateTag; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
+alias LinkedSources = List<Id, 32>;
+model LinkedSource { session: Id; before: Count; available: CallFlag; }
+alias SourceRows = List<LinkedSource, 32>;
+model LinkedView { sources: SourceRows; claimed: CallFlag; }
+model Create { tag: CreateTag; sources?: LinkedSources; operation: Id; session: Id; provider: Id; project?: Id; first?: PromptText; `model`?: Detail; effort?: Detail; mode?: Id; }
 alias StoppedQueue = List<Id, 128>;
 enum QueueAction { send_all, drop }
 model QueueView { prompts: StoppedQueue; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; draft?: DraftMark; }
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; }
 alias WithdrawTag = "withdraw";
 model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; to_draft?: CallFlag; }
 alias ReplaceTag = "replace";
@@ -45,12 +49,16 @@ model ClearConversation { tag: ClearConversationTag; operation: Id; session: Id;
 alias SaveDraftTag = "save_draft";
 // One state of one draft. Another device cannot replace or send it unseen.
 model DraftMark { id: Id; revision: Count; }
+model MoveDraft { session: Id; to_session: Id; draft: DraftMark; operation: Id; }
+enum DraftDelivery { back, front }
+model DraftSchedule { fire_at_ms: Count; delivery: DraftDelivery; }
+model TimeDraft { operation: Id; session: Id; draft?: DraftMark; text?: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 model SaveDraft { tag: SaveDraftTag; operation: Id; session: Id; text: PromptText; content?: Attachments; draft?: DraftMark; }
 alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
 model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; }
-model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; }
+model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
@@ -86,11 +94,14 @@ alias InfoTag = "info";
 model Info { tag: InfoTag; session: Id; }
 model SessionInfo { tag: InfoTag; session: Id; machine?: Id; account: Id; source?: Body; directory?: Body; }
 alias HibernateTag = "hibernate";
-model Hibernate { tag: HibernateTag; operation: Id; session: Id; }
+model UpdateWish { source: Detail; target: Detail; epoch: Count; when_idle?: CallFlag; }
+model UpdatePlan { source: Detail; target: Detail; epoch: Count; current: Detail; version: Detail; scheduled: CallFlag; }
+model Hibernate { tag: HibernateTag; update?: UpdateWish; reload?: CallFlag; operation: Id; session: Id; }
 alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
 alias ForkTag = "fork";
-model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; }
+model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
+model ForkTarget { before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
 model Forked { session: Id; before: Count; }
 union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 
@@ -131,6 +142,36 @@ model Tree { entries: TreeEntries; truncated: CallFlag; }
 model FileAsk { session: Id; path: FileName; offset?: Count; revision?: Detail; }
 alias FileText = Text<524288>;
 model FilePart { size: Count; revision: Detail; text: FileText; media?: Detail; binary?: CallFlag; limited?: CallFlag; next?: Count; }
+alias GitParents = List<UploadDigest, 64>;
+model CommitRow { oid: UploadDigest; parents: GitParents; author: FilePath; date: Detail; subject: Body; }
+alias CommitRows = List<CommitRow, 64>;
+model ExplainAsk { session: Id; reuse?: Id; }
+model ExplainPoint { message?: Detail; reuse?: Id; }
+alias ResourceName = NonBlankText<256>;
+alias ResourceNumber = NonBlankText<24>;
+alias ResourceFilter = NonBlankText<64>;
+alias ResourcePage = Int<1,1000>;
+model ExtensionResource {
+  plugin: ResourceName; version: ResourceName; digest: ResourceName; remote: ResourceName; view: ResourceName;
+  item?: ResourceNumber; filter?: ResourceFilter; page: ResourcePage;
+}
+model ExtensionAsk { session: Id; resource?: ExtensionResource; }
+alias PullName = NonBlankText<201>;
+alias PullAccount = NonBlankText<100>;
+alias PullRelation = NonBlankText<32>;
+alias PullState = NonBlankText<16>;
+model PullQuery { relation: PullRelation; state: PullState; current: CallFlag; account?: PullAccount; }
+model PullRead { repository_id?: ResourceNumber; revision?: ResourceName; repository?: PullName; }
+model PullAsk { session: Id; resource: ExtensionResource; discovery?: PullQuery; review?: PullRead; }
+model LogAsk { session: Id; after?: UploadDigest; }
+model WorktreeHead { path: FileName; head: UploadDigest; branch?: FileName; }
+alias WorktreeHeads = List<WorktreeHead, 500>;
+model LogPage { worktrees?: WorktreeHeads; commits: CommitRows; truncated: CallFlag; head: UploadDigest; branch?: FileName; }
+model CommitAsk { session: Id; oid: UploadDigest; }
+model CommitPath { path: FileName; status: ChangeStatus; }
+alias CommitPaths = List<CommitPath, 500>;
+model CommitInfo { oid: UploadDigest; parents: GitParents; author: FilePath; email: FilePath; date: Detail; message: PromptText; files: CommitPaths; truncated: CallFlag; }
+model PatchAsk { session: Id; oid: UploadDigest; path: FileName; }
 model ChangesAsk { session: Id; base: CallFlag; }
 enum ChangeStatus { modified, added, deleted, renamed, untracked, conflicted }
 model Change { path: FileName; old?: FileName; status: ChangeStatus; added?: Count; removed?: Count; mark: Id; }
@@ -141,7 +182,16 @@ model FileDiff { text: FileText; limited: CallFlag; mark: Id; }
 // Folders of the session list. One person has one arrangement on all devices.
 alias FolderName = NonBlankText<320>;
 alias FolderProject = NonBlankText<255>;
-model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+enum DefaultField { project, machine, runtime_machine, default_agent_id, provider, preset, review_directory, language_servers }
+alias DefaultText = NonBlankText<1024>;
+model FolderSetting { field: DefaultField; value?: DefaultText; }
+alias FolderSettings = List<FolderSetting, 8>;
+alias InheritedFields = List<DefaultField, 8>;
+alias SidebarDetachTag = "sidebar_detach";
+model SidebarDetach { tag: SidebarDetachTag; session: Id; detached: CallFlag; }
+alias FolderDefaultsTag = "defaults";
+model FolderDefaults { tag: FolderDefaultsTag; id: Id; values: FolderSettings; inherit: InheritedFields; }
+model Folder { id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderList = List<Folder, 256>;
 alias FolderIds = List<Id, 256>;
 model FolderPlace { session: Id; folder?: Id; }
@@ -149,9 +199,9 @@ alias FolderPlaces = List<FolderPlace, 4096>;
 alias RowKey = NonBlankText<512>;
 alias RowKeys = List<RowKey, 4096>;
 alias PlacedSessions = List<Id, 4096>;
-model Folders { revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
+model Folders { detached?: PlacedSessions; revision: Count; folders: FolderList; places: FolderPlaces; sessions: RowKeys; rows: RowKeys; }
 alias FolderCreateTag = "create";
-model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; }
+model FolderCreate { tag: FolderCreateTag; id: Id; name: FolderName; parent?: Id; project?: FolderProject; defaults?: FolderSettings; }
 alias FolderRenameTag = "rename";
 model FolderRename { tag: FolderRenameTag; id: Id; name: FolderName; }
 alias FolderMoveTag = "move";
@@ -168,7 +218,7 @@ alias SortSessionsTag = "sort_sessions";
 model SortSessions { tag: SortSessionsTag; order: RowKeys; }
 alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
-union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
+union FolderChange { SidebarDetach, FolderDefaults, FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
 // Permanent deletion from Trash, for the signed-in person only. Each session has
 // the time at which the person saw it there. Another one refuses the deletion.
@@ -188,7 +238,7 @@ model KeptItem { session: Id; reason: Detail; }
 alias KeptItems = List<KeptItem, 256>;
 model Retention { revision: Count; days: Count; }
 model TrashState { gone: GoneItems; kept: KeptItems; retention?: Retention; }
-model Notice { session?: Id; }
+model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
 alias SessionOptions = Json<8192>;
@@ -199,6 +249,9 @@ alias CallFlag = Bool;
 model CallStart { provider: Id; account?: Id; project?: Id; purpose: CallPurpose; title: Detail; text: Body; commit?: Id; base?: Id; }
 model ReviewStart { session: Id; operation: Id; request: CallStart; }
 model ReviewRead { session: Id; before?: Count; result?: CallResult; }
+enum HandoffAction { read, stage, send, resume }
+model Handoff { session: Id; action: HandoffAction; revision?: Count; operation?: Id; text?: PromptText; target?: ForkTarget; machine?: Id; sources?: LinkedSources; }
+model HandoffView { available: LinkedSources; revision: Count; applied: Count; target?: ForkTarget; machine?: Id; sources: LinkedSources; operation?: Id; destination?: Id; resumed: CallFlag; }
 model WorkRead { session: Id; }
 model SideAsk { session: Id; operation: Id; worker: Detail; question: Body; }
 model SideRead { session: Id; operation?: Id; }
@@ -221,11 +274,24 @@ model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 model CallText { text: Body; next?: Count; }
-model CallView { id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
+model SelectionRequest {
+  task?: Id; root?: FileName; base?: UploadDigest; files: SelectedPaths; focus?: Body;
+  provider?: Id; notify?: CallFlag; risk?: Id; title?: Detail;
+}
+alias SelectedPaths = List<FileName, 1>;
+model CapturedSelection { path: FileName; blob: UploadDigest; base: UploadDigest; commit: UploadDigest; }
+model ReviewSelection { task: Id; captured: CapturedSelection; }
+model FileBlobAsk { session: Id; path: FileName; }
+model FileBlob { path: FileName; oid: UploadDigest; }
+model ReviewFinding { severity: Id; file: FileName; line_start: Count; line_end: Count; title: Detail; body: Body; }
+alias ReviewFindings = List<ReviewFinding, 64>;
+model ReviewCompletion { review_complete: CallFlag; verdict: Id; summary: Body; findings: ReviewFindings; }
+model CallView { selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
-model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; }
-model SteerTarget { prompt: Id; }
+model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }
+model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; checkpoint?: CallFlag; target?: DeliveryTarget; }
+model SteerTarget { prompt: Id; checkpoint?: CallFlag; target?: DeliveryTarget; }
 /** A person can start the session again: now, after the release of its account, or it is under way. */
 enum Again { offered, held, going }
 /** Why its account is on hold. The page says by them what a person does first. */
@@ -233,7 +299,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { trash_kept?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { trash_kept?: CallFlag; update?: UpdatePlan; login_scope?: Id; handoff_version?: Count; fork_account?: Id; continued_from?: Id; handoff_resumed?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; wrap?: DeliveryTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; repository?: CallFlag; extensions?: CallFlag; pulls?: CallFlag; worktree?: FileName; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";
@@ -280,3 +346,28 @@ model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDi
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }
+
+// Passive link policy. Equal bounds select a fixed level.
+alias LinkLevel = Int<0, 2>;
+model LinkBounds { min?: LinkLevel; max?: LinkLevel; }
+alias LinkTimeout = Int<1000, 60000>;
+model LinkStep { frames: TranscriptLimit; timeout_ms: LinkTimeout; }
+model LinkTable {
+  min: LinkLevel; max: LinkLevel;
+  weak: LinkStep; ordinary: LinkStep; fast: LinkStep;
+  weak_ms: Count; fast_ms: Count; weak_bps: Count; fast_bps: Count;
+}
+model DocumentRead { trashed: CallFlag; before?: Count; }
+model DocumentList { docs: PinRows; before?: Count; }
+
+alias ChildNames = List<Detail, 200>;
+model ChildLookup { session: Id; ids: ChildNames; }
+model ChildRead { session: Id; child: Detail; before?: Count; after?: Count; }
+model ChildEvent { position: Count; changed: Count; worker: Detail; sequence: Count; data: FrameText; }
+alias ChildEvents = List<ChildEvent, 200>;
+model ChildPage { events: ChildEvents; more: CallFlag; }
+model PersonStop { session: Id; call: Id; operation: Id; }
+alias VisibilityIds = List<Id, 100>;
+model VisibilityRead { session: Id; call_ids: VisibilityIds; }
+model PersonDismiss { session: Id; operation: Id; call_ids: VisibilityIds; dismissed: CallFlag; }
+model VisibilityResult { call_ids: VisibilityIds; }

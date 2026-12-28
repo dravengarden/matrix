@@ -39,12 +39,19 @@ pub fn check(root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn schema(db: &Connection) -> Result<()> {
+/// List recognized tables on a stopped copy. Unknown empty structures can
+/// be left behind on return, but they must not count as recognized.
+pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {
+    let mut recognized = std::collections::BTreeSet::new();
     // Derive the native table shapes from the predecessor's own installers.
     let tmp = tempfile::tempdir()?;
     let dir = tmp.path().join("empty");
     let fresh = Journal::create(&dir, &tmp.path().join("generation"))?;
     Joined::install_events(&fresh)?;
+    // The host installs these lazily when their offers are configured.
+    // Install them only on this disposable reference ledger.
+    fresh.write_with(super::transfer::install)?;
+    fresh.write_with(crate::host::install_reader_schema)?;
     fresh.backup(tmp.path())?;
     drop(fresh);
     let expected = Connection::open(dir.join("ledger.sqlite"))?;
@@ -75,9 +82,11 @@ fn schema(db: &Connection) -> Result<()> {
                 !db.query_row(&query, [], |r| r.get::<_, bool>(0))?,
                 "unknown table or column in {name}"
             );
+        } else {
+            recognized.insert(name);
         }
     }
-    Ok(())
+    Ok(recognized)
 }
 
 fn scan(db: &Connection, query: &str, check: impl Fn(&Row<'_>) -> Result<()>) -> Result<()> {

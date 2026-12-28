@@ -9,8 +9,15 @@ use std::collections::BTreeSet;
 pub(crate) struct Offers {
     pub info: bool,
     pub hibernate: bool,
+    pub session_reload: bool,
+    pub session_replace: bool,
+    pub fork_target: bool,
+    pub checkpoint: bool,
+    pub delivery_steer: bool,
     pub mute: bool,
     pub folders: bool,
+    pub folder_defaults: bool,
+    pub sidebar_detach: bool,
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,
@@ -21,8 +28,11 @@ pub(crate) struct Offers {
     pub queue_control: bool,
     /// A new prompt before the waiting ones.
     pub send_first: bool,
+    pub create_context: bool,
+    pub session_login: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
+    pub schedule_draft: bool,
     /// The next worker starts a new conversation.
     pub clear: bool,
     /// The commands a worker names.
@@ -30,6 +40,7 @@ pub(crate) struct Offers {
     pub usage: bool,
     /// The calls a session made.
     pub calls: bool,
+    pub subagents: bool,
     pub answer_history: bool,
     /// Machines which can search file names.
     pub files: BTreeSet<String>,
@@ -37,6 +48,11 @@ pub(crate) struct Offers {
     pub tree: BTreeSet<String>,
     /// Machines which can show what a checkout changed.
     pub changes: BTreeSet<String>,
+    pub pulls: BTreeSet<String>,
+    pub extensions: BTreeSet<String>,
+    pub repository: BTreeSet<String>,
+    pub worktrees: BTreeSet<String>,
+    pub selection: BTreeSet<String>,
 }
 
 pub(crate) struct Place {
@@ -74,6 +90,11 @@ pub(super) fn muted(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 
 /// A newer command of anyone takes the wish to hibernate back.
 pub(super) fn wanted(tx: &Transaction<'_>, session: &str) -> Result<()> {
+    tx.execute(
+        "DELETE FROM service_provider_updates WHERE session=? AND started=1",
+        [session],
+    )?;
+    tx.execute("DELETE FROM service_reloads WHERE session=?", [session])?;
     tx.execute("DELETE FROM service_rest WHERE session=?", [session])?;
     Ok(())
 }
@@ -176,6 +197,39 @@ impl Joined {
             "person required"
         );
         Ok(())
+    }
+
+    /// Paths come only from successful preparations for this person on
+    /// this Machine and this source, never from a repository's own list.
+    pub(crate) fn worktrees(
+        &self,
+        caller: &Caller,
+        session: &str,
+        place: &Place,
+    ) -> Result<Vec<String>> {
+        if !self.offers.worktrees.contains(&place.machine) {
+            return Ok(Vec::new());
+        }
+        let Caller::Person { subject } = caller else {
+            anyhow::bail!("person required")
+        };
+        let owner = Principal::Person(subject.clone());
+        self.db.read_with(|tx| {
+            let mut stmt=tx.prepare("SELECT session,cwd FROM service_projects WHERE machine=?1 AND root=(SELECT root FROM service_projects WHERE session=?2) AND cwd IS NOT NULL ORDER BY session=?2 DESC,session LIMIT 501")?;
+            let mut rows=stmt.query((&place.machine,session))?;
+            let mut paths=Vec::new();
+            let mut bytes=0;
+            while let Some(row)=rows.next()? {
+                let id:String=row.get(0)?;
+                let Some(reg)=Self::registration_in(tx,&id)? else { continue; };
+                if reg.owner.signed_in() && reg.owner!=owner { continue; }
+                let path:String=row.get(1)?;
+                bytes+=serde_json::to_vec(&path)?.len()+1;
+                ensure!(bytes<12000 && paths.len()<500,"too many worktrees");
+                paths.push(path);
+            }
+            Ok(paths)
+        })
     }
 
     /// The Machine and checkout this person may look into.
@@ -281,18 +335,31 @@ impl Joined {
     /// Only marks this worker. The dispatcher ends it the way it ends one that
     /// was idle for long enough, so the next prompt starts it again.
     pub(super) fn hibernate(&self, caller: &Principal, q: &Hibernate) -> Result<Response> {
+        if let Some(wish) = &q.update {
+            return self.request_update(caller, q, wish);
+        }
         let s = &q.session;
         self.check_person(caller, s)?;
         ensure!(
-            self.offers.hibernate,
+            if q.reload == Some(true) {
+                self.offers.session_reload
+            } else {
+                self.offers.hibernate
+            },
             "not accepted: hibernation is not available"
         );
         let reg = self.registration(s)?;
         let (revision, state) = self.latest(s)?;
         let cursor = &state["cursor"];
+        let admitted = q.reload != Some(true) || matches!((self.gate)(s), StartGate::Open);
         self.store_once(caller, ("hibernate", &q.operation, s), q, |tx| {
             Self::check_revision(tx, s, revision)?;
+            ensure!(
+                q.reload != Some(true) || self.update_plan(tx, s, &reg)?.is_none(),
+                "not accepted: confirm the installed release"
+            );
             self.check_rest(tx, s, cursor)?;
+            ensure!(!resting(tx, s)?, "not accepted: session unavailable");
             let epoch = machine::view(tx, s)?
                 .filter(|v| !v.exited && v.binding.worker.is_some() && v.ready.is_some())
                 .map(|v| v.binding.epoch)
@@ -306,6 +373,16 @@ impl Joined {
                 self.host_idle(&reg),
                 "not accepted: this agent cannot continue after hibernation"
             );
+            if q.reload == Some(true) {
+                ensure!(
+                    admitted && !leaving(tx, s)?,
+                    "not accepted: cannot restart now"
+                );
+                tx.execute(
+                    "INSERT INTO service_reloads VALUES(?,?,?,?)",
+                    (s, epoch, &q.operation, serde_json::to_vec(caller)?),
+                )?;
+            }
             tx.execute(
                 "INSERT OR REPLACE INTO service_rest VALUES(?,?)",
                 (s, epoch),
@@ -340,6 +417,8 @@ impl Joined {
                 self.check_rest(tx, s, &state["cursor"])?;
             }
             again::drop_wish(tx, s)?;
+            tx.execute("DELETE FROM service_provider_updates WHERE session=?", [s])?;
+            tx.execute("DELETE FROM service_reloads WHERE session=?", [s])?;
             tx.execute(
                 "INSERT OR IGNORE INTO service_trash VALUES(?,?)",
                 (s, (self.now)()),

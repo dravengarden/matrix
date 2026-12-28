@@ -1,0 +1,77 @@
+import { expect, test } from "bun:test";
+import { translationRequest } from "./translation.ts";
+const view = {
+  dataset: "example",
+  revision: 0,
+  values: {
+    enabled: false,
+    model_name: "fixture",
+    default_mode: "en",
+    target_lang: "zh-CN",
+    reasoning_effort: "low",
+  },
+  route_hash: "sha256:fixture",
+  daily_tokens_used: 0,
+  daily_token_budget: 10,
+  total_rows: 0,
+  total_bytes: 0,
+};
+test("the reader cannot redirect credentials, select a different account or widen a cache clear", async () => {
+  const on = { settings_translation: true };
+  const call = async (path: string, init: RequestInit) => {
+    expect(path).toBe("/v1/settings/translation");
+    expect(init.method).toBeUndefined();
+    return Response.json(view);
+  };
+  for (const changes of [
+    { account_id: "b" },
+    { model: "other" },
+    { base_url: "https://example.test" },
+    { provider: "codex" },
+  ]) {
+    const req = new Request("https://example.test/api/preferences", {
+      method: "PUT",
+      headers: { "x-cowboy-dataset": view.dataset },
+      body: JSON.stringify({
+        changes,
+        scope: "doc_translation",
+        operation: "one",
+        expected_revision: 0,
+      }),
+    });
+    expect((await translationRequest(req, "/api/preferences", on, call, {}))?.status).toBe(422);
+  }
+  const path = "/api/doc-translation/cache";
+  const req = new Request("https://example.test" + path + "?route_hash=", { method: "DELETE" });
+  expect(await translationRequest(req, path, {}, call, {})).toBeUndefined();
+  expect((await translationRequest(req, path, on, call, {}))?.status).toBe(422);
+});
+
+test("enabling translation reports the missing confirmation without retrying", async () => {
+  const path = "/api/preferences";
+  const req = new Request("https://example.test" + path, {
+    method: "PUT",
+    headers: { "x-cowboy-dataset": view.dataset },
+    body: JSON.stringify({
+      changes: { enabled: true },
+      scope: "doc_translation",
+      operation: "one",
+      expected_revision: 0,
+    }),
+  });
+  let writes = 0;
+  const response = await translationRequest(
+    req,
+    path,
+    { settings_translation: true },
+    async (_, init) => {
+      if (init.method !== "PUT") return Response.json(view);
+      writes++;
+      return Response.json(view, { status: 428 });
+    },
+    {},
+  );
+  expect(response?.status).toBe(428);
+  expect(await response?.json()).toEqual({ error: { code: "step_up_required" } });
+  expect(writes).toBe(1);
+});

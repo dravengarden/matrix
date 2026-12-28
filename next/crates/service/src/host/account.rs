@@ -215,6 +215,7 @@ pub(super) fn routes(
             }
         });
     }
+    let session_login = cfg.offers().session_login;
     let show_login = cfg.settings_providers && cfg.settings_login;
     let handler = post(
         move |Extension(caller): Extension<Caller>,
@@ -222,11 +223,52 @@ pub(super) fn routes(
               body: axum::body::Bytes| async move {
             let (who, cmd) = person_command(caller, &body)?;
             let target = headers.get("x-matrix-account");
+            if let Some(digest) = headers.get("x-matrix-provider-digest") {
+                let account = route.account.as_ref().ok_or(Code::FORBIDDEN)?;
+                if !session_login
+                    || target.is_none()
+                    || digest.as_bytes() != account.provider_generation_digest.as_bytes()
+                    || !matches!(account.provider.as_str(), "codex" | "antigravity")
+                    || !matches!(
+                        cmd,
+                        Command::BeginLogin(_)
+                            | Command::LoginStatus(_)
+                            | Command::CancelLogin(_)
+                            | Command::SubmitLoginCode(_)
+                    )
+                {
+                    return Err(Code::FORBIDDEN);
+                }
+            }
             if target.is_some_and(|label| label.as_bytes() != route.scope.as_bytes())
                 || (matches!(cmd, Command::Logout(_)) && target.is_none())
                 || (target.is_some() && !show_login && !matches!(cmd, Command::Logout(_)))
             {
                 return Err(Code::FORBIDDEN);
+            }
+            // The legacy list and event reads only inspect the existing receipt.
+            // Only an explicit status check needs an observation from a Machine.
+            if headers.contains_key("x-matrix-login-snapshot") {
+                if !headers.contains_key("x-matrix-provider-digest")
+                    || !matches!(cmd, Command::LoginStatus(_))
+                {
+                    return Err(Code::FORBIDDEN);
+                }
+                let mut view = tokio::task::spawn_blocking(move || {
+                    route.operate(&who, cmd, |cmd| {
+                        route
+                            .login()
+                            .ok_or_else(|| anyhow::anyhow!("unavailable"))?
+                            .operate(&route, cmd, &who, false, &|_| false)
+                    })
+                })
+                .await
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)??;
+                view.holds.clear();
+                return Ok((
+                    [(axum::http::header::CACHE_CONTROL, "no-store")],
+                    Json(view),
+                ));
             }
             route.apply(machines, who, cmd).await.map(|mut v| {
                 if target.is_some() {

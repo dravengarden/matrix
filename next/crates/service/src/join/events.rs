@@ -20,6 +20,8 @@ impl Joined {
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;
+            agent_defaults::install(tx)?;
+            skills::install(tx)?;
             steer::install(tx)?;
             obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;
@@ -42,10 +44,18 @@ impl Joined {
 tx.execute_batch("CREATE TABLE IF NOT EXISTS service_uploads(digest TEXT PRIMARY KEY,media TEXT NOT NULL,data BLOB NOT NULL) STRICT; CREATE TABLE IF NOT EXISTS service_prompt_more(session TEXT NOT NULL,id TEXT NOT NULL,body BLOB NOT NULL,PRIMARY KEY(session,id)) STRICT;")?;
             options::install(tx)?; modes::install(tx)?; manage::install(tx)?; folders::install(tx)?; fork::install(tx)?; pausing::install(tx)?; drafts::install(tx)?; clearing::install(tx)?; reads::install(tx)?; commands::install(tx)?; form::install(tx)?;
             activity::install(tx)?;
+            call_visibility::install(tx)?;
+            observations::install(tx)?;
+            reload::install(tx)?;
             again::install(tx)?;
             side::install(tx)?;
             pins::install(tx)?;
             purge::install(tx)?;
+            library::install(tx)?;
+            timers::install(tx)?;
+            draft_move::install(tx)?;
+            linked::install(tx)?;
+            handoff::install(tx)?;
             Ok(())
         })
     }

@@ -1,0 +1,335 @@
+//! Matrix skills are guidance. Only an existing person-owned parent with a
+//! live gateway grant may load its own configuration. No code is evaluated.
+use super::{Joined, Principal};
+use crate::preferences::*;
+use anyhow::{Context, Result, ensure};
+use rusqlite::{OptionalExtension, Transaction};
+use serde_json::{Value, json};
+use sha2::{Digest as _, Sha256};
+
+pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute_batch("CREATE TABLE IF NOT EXISTS service_skill_config(
+        owner TEXT PRIMARY KEY,revision INTEGER NOT NULL,configs BLOB NOT NULL) STRICT;
+        CREATE TABLE IF NOT EXISTS service_skill_receipts(
+        owner TEXT NOT NULL,operation TEXT NOT NULL,digest BLOB NOT NULL,PRIMARY KEY(owner,operation)) STRICT;
+        CREATE TABLE IF NOT EXISTS service_skill_dataset(id TEXT PRIMARY KEY) STRICT;
+        INSERT INTO service_skill_dataset SELECT lower(hex(randomblob(16))) WHERE NOT EXISTS(SELECT 1 FROM service_skill_dataset);")?;
+    Ok(())
+}
+
+const SKILLS: [(&str, &str, &str, &str); 5] = [
+    (
+        "review",
+        "review",
+        "Review a specified change or design.",
+        "Use the supplied scope. Follow the review tiers and skip categories. For a code review require both exact commit IDs and a clean isolated checkout. Report findings with paths, impact and tests. Never change the reviewed files.",
+    ),
+    (
+        "prepare-delegation",
+        "delegation",
+        "Prepare a delegation plan.",
+        "Identify the goal, dependencies, verification and acceptance criteria. Assign disjoint files to executors. Keep the configured decisions with the planner. Present the plan without starting any work.",
+    ),
+    (
+        "dispatch-plan",
+        "delegation",
+        "Execute an approved delegation plan.",
+        "Only dispatch an approved plan. Respect the executor list and parallel limit. Check each result and run the integrated tests. Keep responsibility for the final acceptance and report unresolved work.",
+    ),
+    (
+        "perf",
+        "review",
+        "Diagnose performance with measured evidence.",
+        "Reproduce the slow path with fixtures. Record the workload, timing distribution and resource use. Change one cause at a time, rerun the same measurements and report regressions.",
+    ),
+    (
+        "upgrade",
+        "delegation",
+        "Audit and plan component upgrades.",
+        "Check pinned versions and compatibility. Prepare a reversible update with tests and independent review. Do not deploy or access accounts without explicit authorization.",
+    ),
+];
+const RULES: &str = "Explicit instructions take priority over defaults. Configuration is guidance only. Check calls help and the installed capabilities first. Use only authorized targets, never issue a second operation after an uncertain result, and never fall back to a paid or unapproved account.";
+
+pub(crate) fn requested(code: &str) -> Option<&'static str> {
+    SKILLS.iter().find_map(|(id, ..)| {
+        ["matrix", "cowboy"]
+            .iter()
+            .any(|api| {
+                let expr = format!("return await {api}.skills.load(\"{id}\")");
+                code == expr || code == format!("{expr};")
+            })
+            .then_some(*id)
+    })
+}
+fn directory() -> Directory {
+    SKILLS
+        .iter()
+        .map(|(id, group, description, text)| {
+            let skill_md = format!("# {id}\n\n{text}\n\n{RULES}\n");
+            Skill {
+                id: id.to_string(),
+                config_group: group.to_string(),
+                description: description.to_string(),
+                digest: format!("sha256:{:x}", Sha256::digest(skill_md.as_bytes())),
+                skill_md,
+            }
+        })
+        .collect()
+}
+fn defaults() -> Result<Configs> {
+    let list = ["codex", "antigravity"]
+        .map(|provider| json!({"provider":provider,"family":"default","effort":"default"}));
+    Ok(serde_json::from_value(json!({
+      "review":{"tiers":{"routine":list,"high":list,"design":list,"analysis":list},
+        "quota_conserve_threshold_percent":20,"quota_conserve_tiers":{"routine":list},
+        "avoid_same_family":false,"explicit_only":[],"availability_fallback_order":["antigravity","codex"],
+        "rounds":{"high_max":3},"default_skip_categories":["docs","copy_or_minor_ui","test_only","exploratory"],
+        "default_high_risk_areas":["networking_routing","deploy_activation_rollback","auth_access_credentials","schema_storage_migrations","destructive_deletion"]},
+      "delegation":{"executors":{"simple":list,"standard":list,"complex":list},"explicit_only":[],
+        "keep_in_planner":["visual_ui_ux_design","product_and_scope_decisions","human_in_loop_approvals_or_logins","final_integration_and_acceptance"],
+        "quota_min_remaining_percent":1,"default_max_parallel":3,"availability_fallback":"switch_executor_then_planner","post_delivery_review":"off"}
+    }))?)
+}
+fn unique<T: Eq>(items: &[T]) -> bool {
+    items
+        .iter()
+        .enumerate()
+        .all(|(n, v)| !items[..n].contains(v))
+}
+fn valid(c: &Configs) -> bool {
+    let r = &c.review;
+    let d = &c.delegation;
+    let supported = |p: &str| matches!(p, "codex" | "antigravity");
+    let check = |v: &Candidates, explicit: bool| {
+        unique(v)
+            && v.iter().all(|t| {
+                supported(&t.provider)
+                    && t.family == "default"
+                    && (t.effort == "default" || explicit && t.effort == "*")
+            })
+    };
+    let tier = |v: &Candidates, blocked: &Candidates| {
+        !v.is_empty()
+            && check(v, false)
+            && v.iter()
+                .all(|t| !blocked.iter().any(|b| b.provider == t.provider))
+    };
+    check(&r.explicit_only, true)
+        && check(&d.explicit_only, true)
+        && [
+            &r.tiers.routine,
+            &r.tiers.high,
+            &r.tiers.design,
+            &r.tiers.analysis,
+            &r.quota_conserve_tiers.routine,
+        ]
+        .into_iter()
+        .all(|v| tier(v, &r.explicit_only))
+        && [
+            &d.executors.simple,
+            &d.executors.standard,
+            &d.executors.complex,
+        ]
+        .into_iter()
+        .all(|v| tier(v, &d.explicit_only))
+        && unique(&r.availability_fallback_order)
+        && r.availability_fallback_order.iter().all(|s| supported(s))
+        && unique(&r.default_skip_categories)
+        && unique(&r.default_high_risk_areas)
+        && unique(&d.keep_in_planner)
+        && matches!(
+            d.availability_fallback.as_str(),
+            "switch_executor_then_planner" | "planner" | "stop"
+        )
+        && matches!(
+            d.post_delivery_review.as_str(),
+            "off" | "routine" | "high_risk"
+        )
+}
+fn read(tx: &Transaction<'_>, owner: &str) -> Result<(u64, Configs)> {
+    let row: Option<(u64, Vec<u8>)> = tx
+        .query_row(
+            "SELECT revision,configs FROM service_skill_config WHERE owner=?",
+            [owner],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    let Some((rev, bytes)) = row else {
+        return Ok((0, defaults()?));
+    };
+    let configs: Configs = serde_json::from_slice(&bytes)?;
+    ensure!(
+        (1..=100000).contains(&rev) && valid(&configs),
+        "unreadable settings"
+    );
+    Ok((rev, configs))
+}
+fn dataset(tx: &Transaction<'_>, owner: &str) -> Result<String> {
+    let id: String = tx.query_row("SELECT id FROM service_skill_dataset", [], |r| r.get(0))?;
+    Ok(format!("{:x}", Sha256::digest(format!("{id}:{owner}"))))
+}
+pub(crate) fn snapshot(tx: &Transaction<'_>, owner: &str) -> Result<SkillRead> {
+    let (revision, configs) = read(tx, owner)?;
+    Ok(SkillRead {
+        dataset: dataset(tx, owner)?,
+        revision,
+        configs,
+        defaults: defaults()?,
+        skills: directory(),
+    })
+}
+
+pub(crate) fn write(
+    tx: &Transaction<'_>,
+    owner: &str,
+    q: SkillWrite,
+) -> Result<Option<&'static str>> {
+    if q.dataset != dataset(tx, owner)? {
+        return Ok(Some("dataset_changed"));
+    }
+    let hash = Sha256::digest(serde_json::to_vec(&q)?).to_vec();
+    let prior: Option<Vec<u8>> = tx
+        .query_row(
+            "SELECT digest FROM service_skill_receipts WHERE owner=? AND operation=?",
+            (owner, &q.operation),
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(old) = prior {
+        return Ok((old != hash).then_some("operation_conflict"));
+    }
+    let (rev, mut c) = read(tx, owner)?;
+    if q.expected_revision != rev {
+        return Ok(Some("revision_conflict"));
+    }
+    if rev >= 100000 {
+        return Ok(Some("preference_limit"));
+    }
+    // Same narrowing rule as the portable owner document. A signed-in
+    // person alone cannot confirm a change to review or routing authority.
+    let mut permitted = c.clone();
+    match (q.changes.review, q.changes.delegation) {
+        (Some(r), None) => c.review = r,
+        (None, Some(d)) => c.delegation = d,
+        _ => return Ok(Some("one_group_required")),
+    }
+    if !valid(&c) {
+        return Ok(Some("invalid_skill_config"));
+    }
+    permitted.review.rounds.high_max = permitted
+        .review
+        .rounds
+        .high_max
+        .min(c.review.rounds.high_max);
+    permitted.delegation.default_max_parallel = permitted
+        .delegation
+        .default_max_parallel
+        .min(c.delegation.default_max_parallel);
+    if permitted != c {
+        return Ok(Some("step_up_required"));
+    }
+    tx.execute("INSERT INTO service_skill_config VALUES(?,?,?) ON CONFLICT(owner) DO UPDATE SET revision=excluded.revision,configs=excluded.configs",(owner,rev+1,serde_json::to_vec(&c)?))?;
+    tx.execute(
+        "INSERT INTO service_skill_receipts VALUES(?,?,?)",
+        (owner, q.operation, hash),
+    )?;
+    Ok(None)
+}
+
+impl Joined {
+    pub(crate) fn load_skill(&self, session: &str, id: &str) -> Result<Value> {
+        ensure!(
+            self.settings_integration && !self.db.needs_review(),
+            "unavailable"
+        );
+        let reg = self.registration(session)?;
+        let Principal::Person(owner) = reg.owner else {
+            anyhow::bail!("parent required")
+        };
+        let skill = directory()
+            .into_iter()
+            .find(|s| s.id == id)
+            .context("unknown skill")?;
+        let (revision, c) = self.db.read_with(|tx| read(tx, &owner))?;
+        let config = if skill.config_group == "review" {
+            json!(c.review)
+        } else {
+            json!(c.delegation)
+        };
+        Ok(
+            json!({"id":id,"skill_md":skill.skill_md,"digest":skill.digest,"uri":format!("cowboy://skills/{id}/SKILL.md"),"config":config,"config_revision":revision,"routing_source":"skills","migrated":true}),
+        )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn only_literal_skill_reads() {
+        assert_eq!(
+            requested("return await matrix.skills.load(\"review\")"),
+            Some("review")
+        );
+        assert_eq!(
+            requested("return await cowboy.skills.load(\"perf\");"),
+            Some("perf")
+        );
+        assert_eq!(
+            requested("return await matrix.skills.load(\"review\",\"other\")"),
+            None
+        );
+        assert_eq!(
+            requested("return await matrix.skills.load(\"missing\")"),
+            None
+        );
+    }
+    #[test]
+    fn skill_changes_are_owner_bound_and_replay_safe() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let page = snapshot(&tx, "owner")?;
+        assert!(valid(&page.configs));
+        let mut review = page.configs.review;
+        review.rounds.high_max = 2;
+        let mut q = SkillWrite {
+            dataset: page.dataset,
+            operation: "first".into(),
+            expected_revision: 0,
+            changes: SkillPatch {
+                review: Some(review),
+                delegation: None,
+            },
+        };
+        assert_eq!(write(&tx, "other", q.clone())?, Some("dataset_changed"));
+        assert_eq!(write(&tx, "owner", q.clone())?, None);
+        assert_eq!(write(&tx, "owner", q.clone())?, None);
+        assert_eq!(snapshot(&tx, "owner")?.revision, 1);
+        assert_eq!(snapshot(&tx, "other")?.configs.review.rounds.high_max, 3);
+        q.changes.review.as_mut().unwrap().tiers.high[0].provider = "claude-code".into();
+        assert_eq!(write(&tx, "owner", q.clone())?, Some("operation_conflict"));
+        q.operation = "next".into();
+        assert_eq!(write(&tx, "owner", q.clone())?, Some("revision_conflict"));
+        q.expected_revision = 1;
+        assert_eq!(
+            write(&tx, "owner", q.clone())?,
+            Some("invalid_skill_config")
+        );
+        q.changes.review = Some(snapshot(&tx, "owner")?.configs.review);
+        q.changes.review.as_mut().unwrap().rounds.high_max = 3;
+        assert_eq!(write(&tx, "owner", q.clone())?, Some("step_up_required"));
+        q.changes.review = None;
+        let mut d = snapshot(&tx, "owner")?.configs.delegation;
+        d.default_max_parallel = 2;
+        q.changes.delegation = Some(d);
+        assert_eq!(write(&tx, "owner", q.clone())?, None);
+        q.operation = "increase".into();
+        q.expected_revision = 2;
+        q.changes.delegation.as_mut().unwrap().default_max_parallel = 3;
+        assert_eq!(write(&tx, "owner", q)?, Some("step_up_required"));
+        assert_eq!(snapshot(&tx, "owner")?.configs.review.rounds.high_max, 2);
+        Ok(())
+    }
+}

@@ -1,5 +1,6 @@
 //! Native call receipts for the gateway and authenticated review requests.
 use super::*;
+pub(crate) mod selection;
 use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
@@ -24,6 +25,7 @@ impl Default for Limits {
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(include_str!("calls.sql"))?;
+    selection::install(tx)?;
     Ok(())
 }
 
@@ -56,6 +58,7 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
+    defaults: Option<(String, String, String)>,
     caller: String,
     operation: String,
     input_digest: String,
@@ -67,6 +70,7 @@ pub(super) struct Record {
     hosted: bool,
     source: (String, Fence),
     cancel: Option<String>,
+    selected: Option<selection::Plan>,
 }
 impl Record {
     pub(super) fn save(
@@ -88,6 +92,13 @@ impl Record {
         if let Some(id) = &self.cancel {
             ensure!(tx.execute("UPDATE agent_calls SET cancel_operation=?,cancel_digest=? WHERE caller=? AND call=? AND child=? AND state='open' AND cancel_operation IS NULL",(&self.operation,&self.input_digest,caller,id,child))?==1,"call is not running");
             return Ok(());
+        }
+        ensure!(
+            self.defaults.is_some() || !session_tools::restricted(tx, caller)?,
+            "session tools require owner defaults"
+        );
+        if let Some((owner, provider, target)) = &self.defaults {
+            agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
         }
         ensure!(self.fence == Fence::read(tx, scope)?, "account changed");
         ensure!(
@@ -139,6 +150,9 @@ impl Record {
         let id = call_id(caller, &self.operation)?;
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        if let Some(plan) = &self.selected {
+            plan.save(tx, caller, child, &id)?;
+        }
         if let Some(title) = &self.title {
             tx.execute(
                 "UPDATE service_activity SET title=? WHERE session=?",
@@ -266,8 +280,11 @@ pub(super) fn describe(tx: &Transaction<'_>, row: &mut Summary) -> Result<()> {
         row.calls_open = Some(count);
     }
     if let Some((parent,id,purpose,state,notice))=tx.query_row("SELECT caller,call,purpose,state,notice FROM agent_calls WHERE child=? ORDER BY rowid DESC LIMIT 1",[&row.session],|r|Ok((r.get(0)?,r.get::<_,String>(1)?,r.get::<_,String>(2)?,r.get::<_,String>(3)?,r.get::<_,String>(4)?))).optional()?{
+        let selection=selection::read(tx,&id)?;
         row.parent=Some(parent);
-        row.call=Some(serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?);
+        let mut call:CallView=serde_json::from_value(json!({"id":id,"purpose":purpose,"state":state,"notice":notice}))?;
+        call.selection=selection;
+        row.call=Some(call);
     }
     Ok(())
 }
@@ -320,6 +337,18 @@ pub async fn invoke(
     args: Value,
     operation: Option<String>,
     limits: Limits,
+) -> Result<Value> {
+    invoke_with(root, caller, action, args, operation, limits, None).await
+}
+
+async fn invoke_with(
+    root: &Joined,
+    caller: Caller,
+    action: &str,
+    args: Value,
+    operation: Option<String>,
+    limits: Limits,
+    selected: Option<selection::Plan>,
 ) -> Result<Value> {
     let Caller::AgentSession { session: parent } = caller else {
         bail!("session required")
@@ -374,7 +403,10 @@ pub async fn invoke(
     let op = operation.context("operation required")?;
     ensure!(crate::id("operation", &op).is_ok(), "invalid operation");
     let id = call_id(&parent, &op)?;
-    let input_digest = digest((action, &args))?;
+    let input_digest = match &selected {
+        Some(plan) => plan.digest.clone(),
+        None => digest((action, &args))?,
+    };
     if let Some(row) = receipt(root, &parent, &op)? {
         ensure!(row.digest == input_digest, "operation conflict");
         return row.view(root);
@@ -396,7 +428,10 @@ pub async fn invoke(
         }
         "calls.start" => {
             let q: CallStart = serde_json::from_value(args)?;
-            let (purpose, text) = instruction(&q, reg.project())?;
+            let (purpose, mut text) = instruction(&q, reg.project())?;
+            if let Some(plan) = &selected {
+                text = plan.prompt(&q.text)?;
+            }
             let child = format!("n-{id}");
             let project = q.project.or_else(|| reg.project().map(str::to_owned));
             ensure!(
@@ -404,6 +439,7 @@ pub async fn invoke(
                 "project required"
             );
             let req = Request::Create(Create {
+                sources: None,
                 tag: CreateTag::Create,
                 operation: id.clone(),
                 session: child,
@@ -427,6 +463,11 @@ pub async fn invoke(
             let mut q: CallContinue = serde_json::from_value(args)?;
             let row = get(&q.call)?;
             if row.purpose == "review" {
+                ensure!(
+                    root.db
+                        .read_with(|tx| Ok(selection::read(tx, &row.id)?.is_none()))?,
+                    "selection needs a fresh task"
+                );
                 let original = root.registration(&row.child)?;
                 let input = root.message(&row.child, &command(&original.creation))?;
                 let first = input["first"]["text"].as_str().context("missing review")?;
@@ -437,6 +478,7 @@ pub async fn invoke(
                 q.text = format!("{header}\nNotes:\n{}", q.text);
             }
             let req = Request::Prompt(Prompt {
+                wrap: None,
                 content: None,
                 tag: PromptTag::Prompt,
                 operation: id.clone(),
@@ -457,7 +499,35 @@ pub async fn invoke(
         .map_or_else(|| root.clone(), |scope| root.selected(scope))
         .select_account(&request)?;
     ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
+    // Turning off the editor cannot withdraw limits a person already set.
+    // The disabled editor has no writer. When enabled, admission always
+    // rereads the current policy in the receipt transaction.
+    let saved_limits = if !root.settings_agents
+        && cancel.is_none()
+        && let Principal::Person(owner) = &reg.owner
+    {
+        root.db.read_with(|tx| {
+            Ok(agent_defaults::read(tx, owner, &reg.provider)?
+                .settings
+                .is_some())
+        })?
+    } else {
+        false
+    };
     let record = Record {
+        defaults: if (root.settings_agents || saved_limits) && cancel.is_none() {
+            let Principal::Person(owner) = &reg.owner else {
+                bail!("person required")
+            };
+            let provider = match &request {
+                Request::Create(c) => c.provider.clone(),
+                _ => root.registration(child)?.provider,
+            };
+            Some((owner.clone(), reg.provider.clone(), provider))
+        } else {
+            None
+        },
+        selected,
         hosted: source.recovered.is_some(),
         source: source_fence,
         cancel,
@@ -504,6 +574,7 @@ fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, St
     ensure!(
         matches!(base.len(), 40 | 64)
             && base.len() == commit.len()
+            && !base.eq_ignore_ascii_case(commit)
             && [base, commit].iter().all(
                 |id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
             ),
@@ -588,6 +659,9 @@ mod tests {
         assert!(text.contains(&format!("{}..{}", "a".repeat(40), "b".repeat(40))));
         assert!(text.contains("Change nothing") && text.contains("one verdict line"));
         assert!(instruction(&q, None).is_err());
+        let mut equal = review();
+        equal.commit = Some("A".repeat(40));
+        assert!(instruction(&equal, Some("example")).is_err());
         q.project = Some("another".into());
         assert!(instruction(&q, Some("example")).is_err());
         for bad in [

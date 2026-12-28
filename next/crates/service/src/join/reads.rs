@@ -57,6 +57,7 @@ pub(super) fn index(
         FROM transcript_events WHERE session=?1 AND epoch=?2 AND seq=?3",
         (session,worker,seq,now))?;
     activity::index(tx, session, worker, seq)?;
+    observations::index(tx, session, worker, seq)?;
     Ok(())
 }
 pub(super) fn advance(
@@ -150,6 +151,16 @@ fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk, answers: bool) -> Re
     })
 }
 
+fn within_page_limit(bytes: usize) -> bool {
+    bytes <= 1 << 27
+}
+
+#[test]
+fn page_limit_matches_the_decoder() {
+    assert!(within_page_limit(1 << 27));
+    assert!(!within_page_limit((1 << 27) + 1));
+}
+
 fn refused(status: StatusCode, reason: &str) -> Reply {
     (status, Json(json!({"reason":reason}))).into_response()
 }
@@ -165,10 +176,11 @@ impl Joined {
     async fn transcript(
         self,
         identity: Option<Extension<Caller>>,
+        slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
         headers: axum::http::HeaderMap,
         body: Bytes,
     ) -> Reply {
-        if !person(identity) {
+        if !person(identity.clone()) {
             return refused(StatusCode::FORBIDDEN, "person required");
         }
         let Ok(q) = serde_json::from_slice::<TranscriptAsk>(&body) else {
@@ -180,7 +192,15 @@ impl Joined {
         if q.before.is_some() && q.after.is_some() {
             return refused(StatusCode::UNPROCESSABLE_ENTITY, "choose before or after");
         }
+        let bounded = self.link_owner.is_some();
         let result = tokio::task::spawn_blocking(move || {
+            let _slot = slot;
+            if self.link_owner.is_some() {
+                let Some(Extension(Caller::Person { subject })) = identity else {
+                    anyhow::bail!("person required")
+                };
+                self.transfer(&subject, &q.session)?;
+            }
             self.db
                 .read_with(|tx| {
                     if let Some(reg) = Self::registration_in(tx, &q.session)? {
@@ -204,7 +224,7 @@ impl Joined {
         })
         .await;
         match result {
-            Ok(Ok(bytes)) => (
+            Ok(Ok(bytes)) if !bounded || within_page_limit(bytes.len()) => (
                 [
                     (header::CONTENT_TYPE, "application/json"),
                     (header::CACHE_CONTROL, "no-store"),
@@ -245,7 +265,9 @@ impl Joined {
                 // Without a name something beside the sessions changed.
                 change = rx.recv() => Some(change.ok()?).filter(|s| !s.is_empty()),
             };
-            let line = serde_json::to_string(&Notice { session }).map(|s| s + "\n");
+            let library = (session.as_deref() == Some("library")).then_some(true);
+            let session = session.filter(|_| library.is_none());
+            let line = serde_json::to_string(&Notice { session, library }).map(|s| s + "\n");
             Some((line, (rx, ticks)))
         });
         (
@@ -269,7 +291,7 @@ impl Joined {
         Router::new()
             .route(
                 "/v1/transcript",
-                post(move |id, headers, body| s.transcript(id, headers, body)),
+                post(move |id, slot, headers, body| s.transcript(id, slot, headers, body)),
             )
             .route(
                 "/v1/watch",

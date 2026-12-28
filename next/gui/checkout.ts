@@ -2,6 +2,8 @@
 // Nothing here writes, and nothing is a page of this origin: a picture becomes
 // a value in memory, everything else is text.
 import {
+  decodeFileBlobAsk, decodeFileBlob,
+  decodeLogAsk, decodeLogPage, decodeCommitAsk, decodeCommitInfo, decodePatchAsk,
   decodeChanges,
   decodeChangesAsk,
   decodeDiffAsk,
@@ -16,12 +18,17 @@ import {
   type T_FilePart,
   type T_Tree,
 } from "../crates/service/contract.generated.ts";
+import { extensionRead } from "./extensions.ts";
 import type { Found, Read, Service } from "./service.ts";
 
 /** What the service offers for one session. */
 export interface Offered {
   readonly tree: boolean;
   readonly changes: boolean;
+  readonly pulls?: boolean;
+  readonly extensions?: boolean;
+  readonly repository?: boolean;
+  readonly worktree?: string;
 }
 const PARALLEL = 2;
 /** The list and the count beside it are asked for together. */
@@ -76,7 +83,7 @@ interface Picture {
 /** The addresses above, for a new session. Every other one stays refused. */
 export function checkoutRead(path: string): { session: string; what: string } | undefined {
   const found =
-    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
+    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-blob|file-raw|search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
       path,
     );
   const session = found?.[1] ?? found?.[3];
@@ -104,11 +111,79 @@ export class Checkout {
     this.#offered = offered;
   }
 
+  extensions(session: string): boolean {
+    return this.#offered(session).extensions === true;
+  }
+
+  repository(session: string): boolean {
+    return this.#offered(session).repository === true;
+  }
+
+  async #history({ session, query, what, signal }: Question): Promise<Response> {
+    if (what === "repository") {
+      const after = query.get("after");
+      const ask = decodeLogAsk({ session, ...(after === null ? {} : { after }) });
+      if (ask instanceof Refusal) return refuse(422, "Invalid history cursor");
+      const page = await this.#ask("/v1/repository/log", ask, decodeLogPage, signal);
+      return Response.json({
+        apiVersion: 1,
+        commits: page.commits.map(({ date, ...row }) => ({
+          ...row, authoredAt: date,
+          decorations: row.oid === page.head ? [page.branch ? "HEAD -> " + page.branch : "HEAD"] : [],
+        })),
+        historyTruncated: page.truncated,
+        worktrees: (page.worktrees ?? []).map((tree) => ({
+          ...tree, current: tree.path === this.#offered(session).worktree,
+          bare: false, detached: tree.branch === undefined,
+        })),
+      });
+    }
+    const oid = query.get("oid");
+    if (what === "commit") {
+      const ask = decodeCommitAsk({ session, oid });
+      if (ask instanceof Refusal) return refuse(422, "Invalid commit");
+      const row = await this.#ask("/v1/repository/commit", ask, decodeCommitInfo, signal);
+      if (row.oid !== oid) return refuse(502, "The Machine returned another commit");
+      return Response.json({
+        apiVersion: 1, oid, author: row.author, authorEmail: row.email,
+        authoredAt: row.date, parents: row.parents, message: row.message,
+        files: row.files, filesTruncated: row.truncated,
+      });
+    }
+    const path = query.get("path");
+    const ask = decodePatchAsk({ session, oid, path });
+    if (ask instanceof Refusal) return refuse(422, "Invalid commit path");
+    const diff = await this.#ask("/v1/repository/patch", ask, decodeFileDiff, signal);
+    if (diff.mark !== oid) return refuse(502, "The Machine returned another patch");
+    const first = diff.text.search(/^@@ /m);
+    const lines = first < 0 ? [] : diff.text.slice(first).split("\n");
+    return Response.json({ apiVersion: 1, path, revision: oid, text: diff.text,
+      added: lines.filter((line) => line.startsWith("+")).length,
+      removed: lines.filter((line) => line.startsWith("-")).length,
+      limited: diff.limited, truncated: diff.limited,
+    });
+  }
+
   async answer(question: Question): Promise<Response> {
     const { what, session } = question;
     const empty = EMPTY[what];
-    if (empty !== undefined) return Response.json(empty);
     try {
+      if (what === "file-blob") {
+        const ask = decodeFileBlobAsk({session,path:question.query.get("path")});
+        if (ask instanceof Refusal || !this.repository(session)) return refuse(409, "Blob unavailable");
+        const result = await this.#ask("/v1/repository/file-blob",ask,decodeFileBlob,question.signal);
+        if (result.path !== ask.path) return refuse(502, "File changed");
+        return Response.json(result,{headers:{"cache-control":"no-store"}});
+      }
+      if (what === "extensions" || what === "extensions/resources") {
+        if (!this.extensions(session)) return refuse(409, "Extensions are unavailable here");
+        return await this.#slot(() => extensionRead(this.#service, question, this.#offered(session).pulls === true));
+      }
+      if (what === "repository" || what === "commit" || what === "commit-diff") {
+        if (this.repository(session)) return await this.#history(question);
+        if (what !== "repository") return refuse(409, "History is unavailable here");
+      }
+      if (empty !== undefined) return Response.json(empty);
       if (what === "manifest") return await this.#manifest(question);
       if (what === "changes" || what === "diff") {
         if (!this.#offered(session).changes) return refuse(409, "Changes are not available here");
@@ -355,9 +430,7 @@ export class Checkout {
     decode: (raw: unknown) => T | Refusal,
     signal: AbortSignal,
   ): Promise<T> {
-    if (this.#running >= PARALLEL) await new Promise<void>((next) => this.#waiting.push(next));
-    else this.#running++;
-    try {
+    return this.#slot(async () => {
       for (let again = 0; ; again++) {
         signal.throwIfAborted();
         const read: Read<T> = await this.#service.read(path, ask, decode);
@@ -366,6 +439,16 @@ export class Checkout {
         if (read.status !== 429 || again === 2) throw new Refused(read.status, read.reason);
         await new Promise((resolve) => setTimeout(resolve, 400 * (again + 1)));
       }
+    });
+  }
+
+  // Inventory, pull requests and local Git all use the Machine's same
+  // limited checkout channel. A slow discovery must not crowd out history.
+  async #slot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.#running >= PARALLEL) await new Promise<void>((next) => this.#waiting.push(next));
+    else this.#running++;
+    try {
+      return await run();
     } finally {
       const next = this.#waiting.shift();
       if (next === undefined) this.#running--;

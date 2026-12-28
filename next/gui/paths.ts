@@ -1,6 +1,10 @@
+import { dismissPath, dismissInput } from "./callVisibility.ts";
+import { stopPath } from "./callStop.ts";
+import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
 // family's policy. Only two exact conversation reads, the file names, the
 // reads of a checkout and those of calls have a translation.
+import { linkedIds } from "./linked.ts";
 import { callRead } from "./called.ts";
 import { checkoutRead } from "./checkout.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -56,7 +60,7 @@ export function classify(path: string): Kind {
   if (/^\/api\/(history\/[^/]+|sessions\/[^/]+\/bootstrap)$/.test(path)) return "read";
   if (/^\/api\/sessions\/[^/]+\/files$/.test(path)) return "files";
   if (/^\/api\/sessions\/[^/]+\/info$/.test(path)) return "info";
-  if (/^\/api\/sessions\/[^/]+\/fork$/.test(path)) return "fork";
+  if (/^\/api\/sessions\/[^/]+\/(fork|duplicate)$/.test(path)) return "fork";
   if (/^\/api\/sessions\/[^/]+\/lineage$/.test(path)) return "lineage";
   if (/^\/api\/sessions\/n-[^/]+\/lineage\/n-[^/]+\/history$/.test(path)) return "inherited";
   if (/^\/api\/(code\/)?(sessions|history)\//.test(path)) return "session";
@@ -115,12 +119,18 @@ async function payload(req: Request): Promise<unknown> {
 }
 
 export type Destination = "old" | "new" | "create" | "refused";
-export async function inspect(req: Request): Promise<Destination> {
+export async function inspect(req: Request, allowLinks = false): Promise<Destination> {
   try {
     const url = new URL(req.url);
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (dismissPath(path))
+      return req.method === "POST" && url.search === "" && (await dismissInput(req)) ? "new" : "refused";
+    if (stopPath(path))
+      return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
+    const child = childPath(path);
+    if (child !== undefined) return child === req.method ? "new" : "refused";
     if (checkoutRead(path) !== undefined || callRead(path) !== undefined)
       return req.method === "GET" ? "new" : "refused";
     const kind = classify(path);
@@ -133,6 +143,20 @@ export async function inspect(req: Request): Promise<Destination> {
           .join() === "limit,q"
         ? "new"
         : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/sidebar-detach$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/reload$/.test(path)) {
+      if (req.method === "PUT" && !url.search) return "new";
+      if (req.method === "POST" && query.length === 2 && url.searchParams.get("upgrade_provider") === "true" &&
+        url.searchParams.get("expected_generation_digest")) return "new";
+      if (req.method === "GET" && query.length === 0) return "new";
+      if (req.method === "POST" && (query.length === 0 || url.search === "?confirm_active_turn=true")) return "new";
+      return "refused";
+    }
+    if (/^\/api\/sessions\/n-[^/]+\/(delivery-options|delivery\/[^/]+)$/.test(path))
+      return req.method === "GET" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")
@@ -169,6 +193,10 @@ export async function inspect(req: Request): Promise<Destination> {
       const refs = array(sessions) ? sessions.map((it) => (record(it) ? it["id"] : undefined)) : [];
       if (refs.length > 0 && refs.every((id) => typeof id === "string" && id.startsWith("n-")))
         return "new";
+    }
+    if (allowLinks && kind === "create" && req.method === "POST" && record(body)) {
+      const { context_sources, ...rest } = body;
+      if (linkedIds(context_sources) && !namesNew(rest)) return "create";
     }
     if (namesNew(body, kind === "unknown")) return "refused";
     if (kind === "create" && req.method === "POST") return "create";

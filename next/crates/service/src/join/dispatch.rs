@@ -31,8 +31,15 @@ impl Reservation {
             Action::Aside { worker, question } => link.aside(&attempt, worker, question).await,
             Action::Start => link.start(&attempt).await,
             Action::Prompt(text) => link.write_prompt(&attempt, text).await,
-            Action::Steer { worker, turn, text } => {
-                link.steer(&attempt, &worker, &turn, &text).await
+            Action::Wrap { worker, turn } => link.wrap_hint(&attempt, worker, turn).await,
+            Action::Steer {
+                worker,
+                turn,
+                text,
+                checkpoint,
+            } => {
+                link.deliver_steer(&attempt, &worker, &turn, &text, checkpoint)
+                    .await
             }
             Action::Hibernate if attempt.attempt_id.starts_with("end:idle:") => {
                 link.hibernate_idle(&attempt)
@@ -751,7 +758,11 @@ impl Joined {
                 link.flush_reports()
                     .map_err(|_| anyhow::anyhow!("account reports pending"))?;
                 self.wake_queues().await?;
+                if self.offers.schedule_draft {
+                    self.fire_due().await?;
+                }
                 self.start_again().await?;
+                self.reload_ready().await?;
                 let sessions = self.pending_sessions()?;
                 let mut waiting = Vec::new();
                 for session in sessions {

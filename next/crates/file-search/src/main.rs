@@ -1,10 +1,12 @@
 //! Shows one session checkout: finds file names, lists a directory and reads a
 //! file or a change. The Machine starts it with a private socket and its own directories.
-//! It changes nothing.
+//! Selection review can add unreferenced objects, never change a checkout.
 mod changes;
 mod git;
+mod history;
 mod place;
 mod search;
+mod selection;
 mod view;
 
 use std::{
@@ -47,6 +49,32 @@ enum Request {
     Changes {
         root: PathBuf,
         base: bool,
+    },
+    Selection {
+        root: PathBuf,
+        source: String,
+        path: String,
+        base: Option<String>,
+    },
+    FileBlob {
+        root: PathBuf,
+        path: String,
+    },
+    Log {
+        root: PathBuf,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        worktrees: Vec<String>,
+    },
+    Commit {
+        root: PathBuf,
+        oid: String,
+    },
+    Patch {
+        root: PathBuf,
+        oid: String,
+        path: String,
     },
     Diff {
         root: PathBuf,
@@ -119,6 +147,11 @@ fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
     | Request::Tree { root, .. }
     | Request::File { root, .. }
     | Request::Changes { root, .. }
+    | Request::Selection { root, .. }
+    | Request::FileBlob { root, .. }
+    | Request::Log { root, .. }
+    | Request::Commit { root, .. }
+    | Request::Patch { root, .. }
     | Request::Diff { root, .. }) = &request;
     checkout(root, roots)?;
     Ok(match &request {
@@ -132,6 +165,15 @@ fn answer(line: &str, roots: &[PathBuf]) -> Result<Value> {
             revision,
             ..
         } => view::file(root, path, *offset, revision.as_deref())?,
+        Request::Selection {
+            source, path, base, ..
+        } => selection::capture(root, roots, source, path, base.as_deref())?,
+        Request::FileBlob { path, .. } => selection::blob(root, roots, path)?,
+        Request::Log {
+            after, worktrees, ..
+        } => history::snapshot(root, roots, after.as_deref(), worktrees)?,
+        Request::Commit { oid, .. } => history::commit(root, roots, oid)?,
+        Request::Patch { oid, path, .. } => history::patch(root, roots, oid, path)?,
         Request::Changes { base, .. } => changes::changes(root, roots, *base)?,
         Request::Diff {
             path,

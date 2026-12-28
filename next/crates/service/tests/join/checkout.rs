@@ -195,6 +195,8 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = projects::config(root.path())?;
     let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["worktree_view"] = json!(["fixture"]);
+    data["repository_view"] = json!(["fixture"]);
     data["change_view"] = json!(["fixture"]);
     data["call_view"] = json!(true);
     fs::write(&cfg, data.to_string())?;
@@ -213,6 +215,42 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     assert_eq!(old["summary"].get("calls"), None);
     assert!(shown["summary"]["tree"].is_null());
 
+    let current = api_reading(&host, &summary, "repository").await?;
+    assert_eq!(current["summary"]["repository"], true);
+    assert!(old["summary"].get("repository").is_none());
+    let head = "a".repeat(40);
+    let log = json!({"worktrees":[],"commits":[],"head":head,"truncated":false});
+    let path = "/v1/repository/log";
+    let request = json!({"session":"n-a"});
+    let asked = json!({"type":"log","root":"/worktrees/n-a","worktrees":["/worktrees/n-a"]});
+    let (code, body) = exchange(
+        &host,
+        &mut ws,
+        (path, &request),
+        asked,
+        (true, {
+            let mut reply = log.clone();
+            reply["worktrees"] = json!([{"path":"/other","head":head}]);
+            reply
+        }),
+    )
+    .await?;
+    assert_eq!(code, 200);
+    assert_eq!(serde_json::from_str::<Value>(&body)?, log);
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    assert_eq!(
+        host.request(path, Some(&request.to_string()), &agent)
+            .await?
+            .0,
+        403
+    );
+    assert_eq!(
+        host.request(path, Some(r#"{"session":"n-a","root":"/"}"#), &person())
+            .await?
+            .0,
+        422
+    );
     let question = json!({"session":"n-a","base":true});
     let ask = ("/v1/changes", &question);
     let asked = json!({"type":"changes","root":"/worktrees/n-a","base":true});
@@ -252,4 +290,83 @@ async fn changes_are_shown_when_offered() -> Result<()> {
     let (status, body) = exchange(&host, &mut ws, ask, asked, (true, diff.clone())).await?;
     assert_eq!((status, serde_json::from_str::<Value>(&body)?), (200, diff));
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["pull_view"] = json!(["fixture"]);
+    data["extension_view"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+    let path = "/v1/extensions";
+    let q = r#"{"session":"n-a"}"#;
+    let headers = person();
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    assert_eq!(
+        host.request(path, Some(q), &format!("Authorization: Bearer {token}\r\n"))
+            .await?
+            .0,
+        403
+    );
+    assert_eq!(
+        host.request(path, Some(r#"{"session":"n-a","root":"/"}"#), &headers)
+            .await?
+            .0,
+        422
+    );
+    let inventory = json!({"type":"inventory","extensions":[],"remotes":[]});
+    let (response, sent) = tokio::join!(host.request(path, Some(q), &headers), async {
+        let frame = read(&mut ws).await?;
+        let cmd = &frame["command"];
+        assert_eq!(cmd["adapter"], "workspace-extension");
+        assert_eq!(
+            cmd["payload"],
+            json!({"root":"/worktrees/n-a","operation":{"type":"inventory"}})
+        );
+        answer(&mut ws, &cmd["request_id"], true, inventory.clone()).await
+    });
+    sent?;
+    let (status, body) = response?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body)?, inventory);
+    let path = "/v1/pulls";
+    let mut query = json!({"session":"n-a","resource":{"plugin":"fixture","version":"1","digest":"exact",
+       "remote":"origin","view":"pulls","page":2,"item":"7"},"review":{"repository_id":"42"}});
+    assert_eq!(
+        host.request(path, Some(&query.to_string()), &headers)
+            .await?
+            .0,
+        422
+    );
+    query["review"]["revision"] = json!("a".repeat(64));
+    let question = query.to_string();
+    let changed = json!({"type":"unavailable","code":"review_changed"});
+    let (response, sent) = tokio::join!(host.request(path, Some(&question), &headers), async {
+        let frame = read(&mut ws).await?;
+        let cmd = &frame["command"];
+        assert_eq!(cmd["adapter"], "workspace-extension");
+        assert_eq!(
+            cmd["payload"],
+            json!({"root":"/worktrees/n-a","operation":{"type":"read",
+          "identity":{"pluginId":"fixture","pluginVersion":"1","generationDigest":"exact"},
+          "remote":"origin","view":"pulls","page":2,"item":"7","filter":null,
+          "review":{"repositoryId":"42","revision":"a".repeat(64)}}})
+        );
+        answer(&mut ws, &cmd["request_id"], true, changed.clone()).await
+    });
+    sent?;
+    let (status, body) = response?;
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(serde_json::from_str::<Value>(&body)?, changed);
+    host.stop().await
 }

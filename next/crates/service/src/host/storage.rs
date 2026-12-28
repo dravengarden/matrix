@@ -1,6 +1,7 @@
 //! A service scope has one native placement. No implicit account or handover.
 #[path = "account.rs"]
 mod admin;
+mod agents;
 mod dashboard;
 #[path = "login.rs"]
 pub(crate) mod login;
@@ -341,6 +342,10 @@ fn choices(
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if cfg.offers().session_login {
+                row["version"] = json!(a.provider_version);
+                row["digest"] = json!(a.provider_generation_digest);
+            }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
             {
@@ -358,6 +363,40 @@ fn choices(
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if let Some(bounds) = &cfg.link {
+        list["link_v2"] = json!(super::link::table(bounds));
+    }
+    if cfg.settings_sign_out_all {
+        list["settings_sign_out_all"] = json!(true);
+    }
+    if cfg.settings_upgrades {
+        list["settings_upgrades"] = json!(true);
+    }
+    if cfg.settings_maintenance {
+        list["settings_maintenance"] = json!(true);
+    }
+    if cfg.settings_observability {
+        list["settings_observability"] = json!(true);
+    }
+    if cfg.settings_evals {
+        list["settings_evals"] = json!(true);
+    }
+    if cfg.settings_security {
+        list["settings_security"] = json!(true);
+    }
+    if cfg.settings_experiments {
+        list["settings_experiments"] = json!(true);
+    }
+    let agent_settings = agents::settings(cfg, routes);
+    if cfg.tools_enabled() {
+        list["session_tools"] = json!(true);
+    }
+    if cfg.settings_translation.is_some() {
+        list["settings_translation"] = json!(true);
+    }
+    if super::skills::enabled(cfg) {
+        list["settings_integration"] = json!(true);
+    }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
     }
@@ -367,17 +406,49 @@ fn choices(
     if cfg.settings_machines {
         list["settings_machines"] = json!(true);
     }
+    if cfg.offers().session_login {
+        list["session_login"] = json!(true);
+    }
     if cfg.settings_providers {
         list["settings_providers"] = json!(true);
     }
     if cfg.settings_usage {
         list["settings_usage"] = json!(true);
     }
+    if cfg.message_document {
+        list["message_document"] = json!(true);
+    }
+    if cfg.conversation_pages {
+        list["conversation_pages"] = json!(true);
+    }
+    if cfg.conversation_branches {
+        list["conversation_branches"] = json!(true);
+    }
+    if cfg.work_tabs {
+        list["work_tabs"] = json!(true);
+    }
+    if cfg.documents && cfg.message_pins {
+        list["documents"] = json!(true);
+    }
+    if cfg.call_stop
+        && cfg.call_view
+        && cfg
+            .agent_calls
+            .is_some_and(|p| p.mode != super::calls::Mode::List)
+    {
+        list["call_stop"] = json!(true);
+    }
+    if cfg.call_clear && cfg.call_view {
+        list["call_clear"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }
     if cfg.side_questions {
         list["side_questions"] = json!(true);
+    }
+    if cfg.worker_subagents {
+        list["worker_subagents"] = json!(true);
     }
     if cfg.activity {
         list["activity"] = json!(true);
@@ -394,6 +465,29 @@ fn choices(
     if cfg.session_info {
         list["info"] = json!(true);
     }
+    if cfg.session_reload {
+        list["session_reload"] = json!(true);
+        if cfg.session_provider_update {
+            list["session_provider_update"] = json!(true);
+        }
+    }
+    if cfg.steer && cfg.delivery_steer {
+        list["delivery_steer"] = json!(true);
+    }
+    if cfg.steer && cfg.delivery_steer && cfg.checkpoint {
+        list["checkpoint"] = json!(true);
+    }
+    if cfg.fork && cfg.fork_target && cfg.create_context && cfg.session_options {
+        list["fork_target"] = json!(true);
+    }
+    if cfg.fork
+        && cfg.fork_target
+        && cfg.create_context
+        && cfg.session_options
+        && cfg.session_replace
+    {
+        list["session_replace"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }
@@ -402,6 +496,18 @@ fn choices(
     }
     if cfg.folders {
         list["folders"] = json!(true);
+        if cfg.sidebar_detach {
+            list["sidebar_detach"] = json!(true);
+        }
+        if cfg.folder_defaults {
+            list["folder_defaults"] = json!(true);
+        }
+    }
+    if !cfg.selection_review.is_empty() {
+        list["selection_review"] = json!(cfg.selection_review);
+    }
+    if cfg.fork && cfg.review_explain {
+        list["review_explain"] = json!(true);
     }
     if cfg.fork {
         list["fork"] = json!(true);
@@ -427,11 +533,23 @@ fn choices(
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }
+    if cfg.create_context {
+        list["create_context"] = json!(true);
+    }
     if cfg.send_first {
         list["send_first"] = json!(true);
     }
+    if cfg.draft_library {
+        list["draft_library"] = json!(true);
+    }
     if cfg.drafts {
         list["drafts"] = json!(true);
+        if cfg.schedule_draft {
+            list["schedule_draft"] = json!(true);
+        }
+        if cfg.move_draft {
+            list["move_draft"] = json!(true);
+        }
     }
     if cfg.context {
         list["context"] = json!(true);
@@ -488,6 +606,14 @@ fn choices(
                             row["models"] = models.clone().unwrap_or_default();
                         }
                     }
+                }
+                if let Some(settings) = agent_settings
+                    && let crate::http::Caller::Person { subject } = caller
+                {
+                    list["settings_agents"] = json!(true);
+                    list["agent_catalog"] = settings
+                        .catalog(&db, &subject)
+                        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
                 }
                 Ok(Json(list))
             },
@@ -651,6 +777,20 @@ pub(super) fn connect(
         if cfg.uploads {
             service = service.with_uploads();
         }
+        if cfg.link.is_some() {
+            service = service.with_link(&cfg.signin.owner)?;
+        }
+        if cfg.session_provider_update && cfg.session_reload {
+            service.installed_update = account
+                .as_ref()
+                .filter(|a| matches!(a.provider.as_str(), "codex" | "antigravity"))
+                .map(|a| {
+                    (
+                        a.provider_version.clone(),
+                        a.provider_generation_digest.clone(),
+                    )
+                });
+        }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
@@ -695,7 +835,12 @@ pub(super) fn connect(
     if cfg.uploads {
         service = service.with_uploads();
     }
+    if cfg.link.is_some() {
+        service = service.with_link(&cfg.signin.owner)?;
+    }
     service.notices = notices;
+    service.settings_agents = cfg.settings_agents;
+    service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),
@@ -712,6 +857,12 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, db.clone(), &routes);
+    controls = controls.merge(dashboard::fleet::routes(cfg, &routes, machines.clone()));
+    controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(super::skills::routes(cfg, db.clone()));
+    if let Some(settings) = &cfg.settings_translation {
+        controls = controls.merge(super::translation::routes(settings.clone(), db.clone())?);
+    }
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

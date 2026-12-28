@@ -168,6 +168,7 @@ impl Joined {
             "caller held"
         );
         let req = Request::Prompt(Prompt {
+            wrap: None,
             content: None,
             tag: PromptTag::Prompt,
             operation: format!("notice:{}", n.id),

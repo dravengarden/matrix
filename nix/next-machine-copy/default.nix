@@ -9,6 +9,7 @@ let
   pkgs = project.inputs.nixpkgs.legacyPackages.x86_64-linux;
   bun = import ../bun.nix { inherit pkgs; };
   runtime = pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 pkgs.iproute2 ];
+  checkout = import ./checkout.nix { inherit pkgs; };
   machine = project.packages.x86_64-linux.cowboy-machine;
   select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine";
 in
@@ -18,6 +19,8 @@ machine.overrideAttrs (old: {
     ++ pkgs.lib.optional (registeredWorker != null) ./registered.patch;
   patchFlags = [ "-p1" "--fuzz=0" ];
   postPatch = (old.postPatch or "") + ''
+    substituteInPlace components/store/src/session_workspace/{git_transport,fork}.rs \
+      --replace-fail 'let mut command = Command::new("git");' 'let mut command = Command::new("${checkout}");'
     ${pkgs.lib.optionalString (registeredWorker != null) ''
       test -x ${registeredWorker.package}/bin/matrix-acp-worker
       substituteInPlace components/machine/src/machine_broker.rs \

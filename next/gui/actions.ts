@@ -2,7 +2,7 @@ import { array, record, type T_Summary } from "../crates/service/contract.genera
 import type { Offered } from "./checkout.ts";
 import { notForkable } from "./fork.ts";
 import type { Service } from "./service.ts";
-import type { Told } from "./placements.ts";
+import { agentId, type Told } from "./placements.ts";
 import type { Json } from "./wire.ts";
 
 type Receipts = Pick<Storage, "getItem" | "setItem">;
@@ -15,7 +15,11 @@ export class Actions {
   #options = false;
   uploads = false;
   drafts = false;
+  moveDraft = false;
+  scheduleDraft = false;
   #compact = false;
+  readonly selection: Set<string> = new Set();
+  explain = false;
   #fork = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
@@ -24,10 +28,17 @@ export class Actions {
   }
   reset(offers: unknown): void {
     this.#rows.clear();
+    this.selection.clear();
+    if (record(offers) && array(offers["selection_review"])) {
+      for (const machine of offers["selection_review"]) if (typeof machine === "string") this.selection.add(machine);
+    }
     this.#options = record(offers) && offers["session_options"] === true;
     this.#fork = record(offers) && offers["fork"] === true;
+    this.explain = this.#fork && record(offers) && offers["review_explain"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
+    this.moveDraft = this.drafts && record(offers) && offers["move_draft"] === true;
+    this.scheduleDraft = this.drafts && record(offers) && offers["schedule_draft"] === true;
     this.#compact = record(offers) && offers["compact"] === true;
   }
   row(session: string): T_Summary | undefined {
@@ -55,6 +66,8 @@ export class Actions {
       ...(row.changes === true ? { next_changes: true } : {}),
       ...(row.calls === true ? { next_calls: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
+      ...(row.wrap ? { wrap_up_steering: true } : {}),
+      ...(row.steer?.target ? { supports_current_turn: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
   }
@@ -62,6 +75,9 @@ export class Actions {
     const reason = this.#fork ? notForkable(row) : undefined;
     return {
       ...(reason === undefined ? {} : { next_fork: reason }),
+      ...(row.fork_account ? {provider_account_id:row.fork_account,agent_id:agentId(row.provider,row.fork_account)} : {}),
+      ...(row.continued_from ? { continued_from: row.continued_from } : {}),
+      ...(row.handoff_resumed ? { handoff_resumed: true } : {}),
       ...(row.forked === undefined ? {} : { forked_from: row.forked.session }),
     };
   }
@@ -95,7 +111,7 @@ export class Actions {
   /** What of its checkout the service shows for this session. */
   checkout(session: string): Offered {
     const row = this.#rows.get(session);
-    return { tree: row?.tree === true, changes: row?.changes === true };
+    return { ...(row?.pulls ? { pulls: true } : {}), ...(row?.extensions ? { extensions: true } : {}), ...(row?.worktree ? { worktree: row.worktree } : {}), ...(row?.repository ? { repository: true } : {}), tree: row?.tree === true, changes: row?.changes === true };
   }
   // The service names the mode of the next turn, the worker the one it has now.
   #mode({ mode, options }: T_Summary): Json {

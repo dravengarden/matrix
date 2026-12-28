@@ -2149,6 +2149,7 @@ dependencies = [
  "pack-host",
  "provider-plugins",
  "provider-signals",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",

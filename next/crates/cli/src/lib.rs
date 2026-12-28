@@ -120,6 +120,7 @@ impl From<Action> for Request {
                 project,
                 first,
             } => Self::Create(Create {
+                sources: None,
                 tag: CreateTag::Create,
                 model: None,
                 effort: None,
@@ -139,6 +140,7 @@ impl From<Action> for Request {
                 tag: PromptTag::Prompt,
                 after_stop: None,
                 front: None,
+                wrap: None,
                 draft: None,
                 operation,
                 session,

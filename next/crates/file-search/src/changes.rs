@@ -181,7 +181,7 @@ fn mark(root: &Path, path: &str, from: &str) -> String {
 
 /// Files of the checkout as the search would show them, and gone ones which
 /// are neither hidden nor ignored.
-fn visible<'a>(
+pub(crate) fn visible<'a>(
     git: &Repository,
     root: &Path,
     names: impl Iterator<Item = &'a str>,
@@ -659,5 +659,46 @@ mod tests {
             (&entries[0]["status"], &entries[1]["status"]),
             (&json!("added"), &json!("untracked"))
         );
+    }
+
+    #[test]
+    fn history_stays_in_this_checkout() {
+        use crate::history::{commit, log, patch};
+        for format in ["--object-format=sha1", "--object-format=sha256"] {
+            let p = place(format);
+            let root = &p.root;
+            let roots = &p.roots;
+            let first = log(root, roots, None).unwrap();
+            let page =
+                crate::history::snapshot(root, roots, None, &[root.to_str().unwrap().to_owned()])
+                    .unwrap();
+            assert_eq!(page["worktrees"].as_array().unwrap().len(), 1);
+            assert_eq!(page["worktrees"][0]["branch"], "one");
+            assert_eq!(first["branch"], "one");
+            let id = first["head"].as_str().unwrap();
+            let row = commit(root, roots, id).unwrap();
+            assert_eq!(row["files"].as_array().unwrap().len(), 5);
+            assert!(
+                patch(root, roots, id, "README.md").unwrap()["text"]
+                    .as_str()
+                    .unwrap()
+                    .contains("+two")
+            );
+            for name in ["local.key", ".hidden/file", "src", "../README.md", ""] {
+                assert!(patch(root, roots, id, name).is_err(), "{name}");
+            }
+            git(root, &["commit", "--allow-empty", "-m", "next"]);
+            let page = log(root, roots, None).unwrap();
+            let next = page["head"].as_str().unwrap();
+            assert_eq!(
+                log(root, roots, Some(next)).unwrap()["commits"][0]["oid"],
+                id
+            );
+            git(root, &["reset", "--hard", id]);
+            for other in [next, "--all", "HEAD", "HEAD~1"] {
+                assert!(commit(root, roots, other).is_err());
+                assert!(log(root, roots, Some(other)).is_err());
+            }
+        }
     }
 }

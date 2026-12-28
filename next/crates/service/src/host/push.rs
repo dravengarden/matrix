@@ -57,3 +57,29 @@ async fn edit(
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
     .map_err(|_| StatusCode::CONFLICT)
 }
+
+// An edit admitted just before all-browser sign-out must not recreate the
+// subscription after revocation. Hold the shared guard until edit completes.
+pub(super) fn serialize_edits(routes: Router, auth: signin::SignIn) -> Router {
+    use axum::{extract::Request, http::Method, middleware};
+    routes.layer(middleware::from_fn(
+        move |request: Request, next: middleware::Next| {
+            let auth = auth.clone();
+            async move {
+                if request.method() != Method::POST {
+                    return next.run(request).await;
+                }
+                let Ok(_guard) = auth.browser_registration() else {
+                    return StatusCode::CONFLICT.into_response();
+                };
+                if !matches!(
+                    auth.identify(request.method(), request.headers()),
+                    Ok(signin::Who::Person { .. })
+                ) {
+                    return StatusCode::FORBIDDEN.into_response();
+                }
+                next.run(request).await
+            }
+        },
+    ))
+}

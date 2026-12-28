@@ -142,7 +142,12 @@ impl Repository {
         (none && made.bytes().all(|b| b.is_ascii_hexdigit())).then(|| made.to_owned())
     }
 
-    fn commit(&self, name: &str) -> Option<String> {
+    pub fn branch(&self) -> Result<Option<String>> {
+        let name = self.real(&["rev-parse", "--symbolic-full-name", "HEAD"])?;
+        Ok(name.strip_prefix("refs/heads/").map(str::to_owned))
+    }
+
+    pub fn commit(&self, name: &str) -> Option<String> {
         let name = format!("{name}^{{commit}}");
         self.real(&[
             "rev-parse",
@@ -155,7 +160,24 @@ impl Repository {
         .filter(|id| matches!(id.len(), 40 | 64) && id.bytes().all(|b| b.is_ascii_hexdigit()))
     }
 
-    /// A name of the real repository. Only `rev-parse` runs there, which
+    /// Read metadata only. The caller limits the result to the person's
+    /// registered checkouts, including a second check at the service.
+    pub fn worktrees(&self) -> Result<String> {
+        let mut command = plain();
+        command
+            .env("GIT_DIR", &self.own)
+            .env("GIT_COMMON_DIR", &self.common)
+            .current_dir(&self.root);
+        for setting in SETTINGS {
+            command.args(["-c", setting]);
+        }
+        command.args(["worktree", "list", "--porcelain", "-z"]);
+        let output = finish(command, b"", 1024 * 1024, self.until, &[0])?;
+        ensure!(!output.cut, BROKEN);
+        Ok(String::from_utf8(output.data)?)
+    }
+
+    /// A name of the real repository. This uses only `rev-parse`, which
     /// starts no program and reads no file of the checkout.
     fn real(&self, arguments: &[&str]) -> Result<String> {
         let mut command = plain();
@@ -273,4 +295,86 @@ fn finish(
         BROKEN
     );
     Ok(Output { data, cut })
+}
+
+// Create loose objects in a private directory first. The read-only alternate
+// supplies existing trees. No operation uses the person's index or refs.
+impl Repository {
+    pub fn staging(&self, source: &Path) -> Result<()> {
+        ensure!(
+            self.top == self.root && self.own != self.common && self.common == source.join(".git"),
+            BROKEN
+        );
+        let objects = self.common.join("objects");
+        ensure!(
+            objects.canonicalize()? == objects
+                && !objects.as_os_str().as_encoded_bytes().contains(&b':'),
+            BROKEN
+        );
+        fs::create_dir(self.private.path().join("objects"))?;
+        Ok(())
+    }
+
+    pub fn stage(&self, args: &[&str], input: &[u8]) -> Result<String> {
+        let mut cmd = self.reader(args);
+        cmd.env("GIT_OBJECT_DIRECTORY", self.private.path().join("objects"))
+            .env(
+                "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                self.common.join("objects"),
+            )
+            .env("GIT_INDEX_FILE", self.private.path().join("index"))
+            .env("GIT_AUTHOR_NAME", "Review")
+            .env("GIT_COMMITTER_NAME", "Review")
+            .env("GIT_AUTHOR_EMAIL", "review@example.invalid")
+            .env("GIT_COMMITTER_EMAIL", "review@example.invalid")
+            .env("GIT_AUTHOR_DATE", "@1000000000 +0000")
+            .env("GIT_COMMITTER_DATE", "@1000000000 +0000");
+        let output = finish(cmd, input, 128, self.until, &[0])?;
+        ensure!(!output.cut, BROKEN);
+        let id = std::str::from_utf8(&output.data)?.trim();
+        ensure!(
+            matches!(id.len(), 40 | 64) && id.bytes().all(|c| c.is_ascii_hexdigit()),
+            BROKEN
+        );
+        Ok(id.to_owned())
+    }
+
+    pub fn publish(&self) -> Result<()> {
+        use rustix::fs::{Mode, OFlags, ResolveFlags, openat2};
+        use std::os::fd::AsRawFd as _;
+        let objects = openat2(
+            rustix::fs::CWD,
+            self.common.join("objects"),
+            OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        )?;
+        let mut bytes = 0;
+        for dir in fs::read_dir(self.private.path().join("objects"))? {
+            let dir = dir?;
+            let name = dir.file_name();
+            ensure!(name.len() == 2, BROKEN);
+            let _ = rustix::fs::mkdirat(&objects, &name, Mode::from_raw_mode(0o755));
+            let fan = openat2(
+                &objects,
+                &name,
+                OFlags::DIRECTORY | OFlags::RDONLY | OFlags::CLOEXEC,
+                Mode::empty(),
+                ResolveFlags::BENEATH | ResolveFlags::NO_SYMLINKS,
+            )?;
+            let dst = PathBuf::from(format!("/proc/self/fd/{}", fan.as_raw_fd()));
+            for entry in fs::read_dir(dir.path())? {
+                ensure!(Instant::now() < self.until, SLOW);
+                let entry = entry?;
+                bytes += entry.metadata()?.len();
+                ensure!(bytes <= 8 * 1024 * 1024, SLOW);
+                let mut file = tempfile::NamedTempFile::new_in(&dst)?;
+                std::io::copy(&mut fs::File::open(entry.path())?, &mut file)?;
+                if let Err(e) = file.persist_noclobber(dst.join(entry.file_name())) {
+                    ensure!(e.error.kind() == std::io::ErrorKind::AlreadyExists, BROKEN);
+                }
+            }
+        }
+        Ok(())
+    }
 }

@@ -1,9 +1,14 @@
+import { branches } from "./branches.ts";
+import { updateMeta, updateProvider } from "./providerUpdate.ts";
+import { delivery } from "./delivery.ts";
+import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
+import { explain } from "./explain.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
@@ -107,10 +112,10 @@ const unclear = (item: T_Entry): boolean =>
 // Text the service kept without sending. Shown as a draft, so it can be read and sent again.
 const kept = (item: T_Entry): boolean =>
   item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
-const row = async (item: T_Entry, service: Service): Promise<Json> => ({
+const row = async (item: T_Entry, service: Service, session: string): Promise<Json> => ({
   id: item.prompt,
   text: item.text,
-  content: await Promise.all((item.content ?? []).map((part) => service.attachment(part))),
+  content: await Promise.all((item.content ?? []).map((part) => service.attachment(session, part))),
   ...(item.state.tag === "kept" ? { kept_reason: item.state.reason } : {}),
   ...(item.state.tag === "held" ? { wait_reason: item.state.reason } : {}),
   ...(item.state.tag === "waiting" && item.state.reason.tag === "unavailable"
@@ -149,11 +154,16 @@ type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "re
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
+  get children(): Service["children"] { return this.#service.children; }
   #searching: Promise<Found> | undefined;
   #wanted: object | undefined;
   readonly #actions: Actions;
+  #branches = false;
+  #observeChildren = false;
   readonly checkout: Checkout;
   readonly #folders: Folders;
+  #reload = false;
+  #updates=false;
   readonly #commands: Commands;
   readonly #sessions = new Map<string, Known>();
   readonly #children = new CallChildren();
@@ -164,6 +174,16 @@ export class Matrix {
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
   readonly #settling = new Set<string>();
+  // Joined sessions keep tabs on the page. Seed the old capability flag
+  // once, never replay an empty workspace on reconnect or refresh.
+  readonly #reviewReady = new Set<string>();
+  #review(row: T_Summary, send: Send): void {
+    if (!row.pulls || this.#reviewReady.has(row.session)) return;
+    this.#reviewReady.add(row.session);
+    send({ type: "sync_patch", state: "mobile-review:" + row.session, version: 1,
+      value: { mode: "git", tabs: [], progress: {}, positions: {}, remote_selected: false },
+      confirmed: [], resync: true });
+  }
   #generation = 0;
   #revision = 0;
   #places: ReadonlyMap<string, string> = new Map();
@@ -257,7 +277,9 @@ export class Matrix {
     }
   }
 
+  loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
+    if (this.#send) this.#review(summary, this.#send);
     const { approvals, questions, context, start } = summary;
     const read = this.#sessions.get(summary.session)?.context;
     const usage = read?.usage ?? context;
@@ -306,13 +328,18 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
       ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
       provider: summary.provider,
+      ...updateMeta(this.#updates ? summary.update : undefined),
+      ...(summary.login_scope === undefined ? {} : {
+        provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
+      }),
       machine_id: this.#places.get(summary.project ?? "") ?? "local",
-      cwd: summary.project ?? "",
+      cwd: summary.worktree ?? summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
       title,
@@ -403,12 +430,13 @@ export class Matrix {
         after = next;
       } while (after !== undefined);
       const rows = await Promise.all(
-        items.map(async ({ id, revision, text, content }) => ({
+        items.map(async ({ id, revision, text, content, schedule }) => ({
+          ...(schedule === undefined ? {} : { schedule }),
           id,
           cmid: id,
           revision,
           text,
-          content: await Promise.all((content ?? []).map((part) => this.#service.attachment(part))),
+          content: await Promise.all((content ?? []).map((part) => this.#service.attachment(session, part))),
         })),
       );
       known.drafts = { changes, items, rows };
@@ -425,10 +453,10 @@ export class Matrix {
       version: this.#version,
       value: {
         queue: await Promise.all(
-          inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service)),
+          inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service, record.summary.session)),
         ),
         drafts: [
-          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.#service)))),
+          ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.#service, record.summary.session)))),
           ...drafts,
         ],
       },
@@ -436,12 +464,21 @@ export class Matrix {
     };
   }
 
+  #contexts(rows: readonly T_Summary[], send?: Send): void {
+    const value = Object.fromEntries(rows.flatMap(row => row.handoff_version ? [[`session_context:${row.session}`, row.handoff_version]] : []));
+    if (Object.keys(value).length) send?.({type:"sync_patch",state:"preferences",version:++this.#version,value,confirmed:[],resync:true});
+  }
   /** `shelf` are the sessions this device knew before. */
   async connect(send: Send, offers?: unknown, shelf: readonly string[] = []): Promise<void> {
     const generation = ++this.#generation;
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
+    this.#service.configure(offered);
     this.#actions.reset(offered);
+    this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
+    this.#branches = record(offered) && offered["conversation_branches"] === true;
+    this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
+    this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
     this.#places = places(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
     const arranged = await this.#folders.open(offered);
@@ -450,8 +487,10 @@ export class Matrix {
     // First, so that the list does not count them as a failed read.
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
+    for (const row of rows) this.#review(row, send);
     this.#send = send;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
@@ -494,6 +533,18 @@ export class Matrix {
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
   }
+  reviewOffer(session: string, name: string): boolean {
+    const row = this.#actions.row(session);
+    if (!row?.repository) return false;
+    if (name === "selection") return this.#actions.selection.has(this.#places.get(row.project ?? "") ?? "") &&
+      row.provider === "codex" && !!row.worktree && this.#actions.explain;
+    return (name === "worktrees" && !!row.worktree) ||
+      (name === "pulls" && row.pulls === true && row.extensions === true) ||
+      (name === "explain" && this.#actions.explain);
+  }
+  reviewSessions(): readonly T_Summary[] {
+    return this.#actions.rows;
+  }
   told(): Told[] {
     return this.#actions.told();
   }
@@ -524,6 +575,7 @@ export class Matrix {
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
     if (signal.aborted) return;
     this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#contexts(rows, this.#send);
     for (const row of rows) {
       if (signal.aborted) return;
       if (!this.#opened.has(row.session)) continue;
@@ -606,13 +658,23 @@ export class Matrix {
       event.prompt === undefined
         ? undefined
         : this.#sessions.get(session)?.notices.get(event.prompt);
-    return shown(
+    const result = shown(
       session,
       event,
       entry?.origin === undefined
         ? undefined
         : { entry, href: this.#children.link(session, entry.origin.child) },
     );
+    if (result.tag === "envelope" && result.envelope.kind === "update" &&
+        result.envelope.update["sessionUpdate"] === "cowboy_subagent") {
+      const raw: unknown = JSON.parse(event.frame);
+      const frame = record(raw) ? raw["frame"] : undefined;
+      if (record(frame) && typeof frame["worker_epoch"] === "string" && typeof frame["runtime_seq"] === "number")
+        this.children.remember(session, result.envelope.update, {
+          worker: frame["worker_epoch"], sequence: frame["runtime_seq"], position: event.position,
+        });
+    }
+    return result;
   }
 
   async bootstrap(session: string): Promise<Json | undefined> {
@@ -629,6 +691,14 @@ export class Matrix {
       const row = this.#meta(history.summary);
       const options = this.#told(session);
       return {
+        // The window can omit children. Ask for any still active in the
+        // browser cache and leave stream reconciliation to the live line.
+        ...(this.#observeChildren ? {
+          subagent_state: {
+            session_id: session, epoch: history.summary.worker?.attempt_id ?? session,
+            incarnation: null, complete: false, watermark_seq: 0, items: [],
+          },
+        } : {}),
         messages: [
           { type: "snapshot", session_id: session, events, reached_start: reached },
           ...(options === undefined
@@ -654,7 +724,7 @@ export class Matrix {
       agent_id: agentId(history.summary.provider, account),
       event_count: history.summary.last,
       queue_count: history.items.filter(queued).length,
-      drafts_count: history.items.filter(kept).length,
+      drafts_count: history.items.filter(kept).length + (await this.#drafts(history.summary)).length,
       next_info: {
         account,
         ...(machine === undefined ? {} : { machine_id: machine }),
@@ -665,14 +735,16 @@ export class Matrix {
   }
 
   /** A copy of one session, with its row as far as it can be read already. */
-  async fork(source: string, body: unknown): Promise<Copied & { readonly row?: Json }> {
-    const copied = await fork(this.#service, source, body);
+  async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
+    const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
+      ? await explain(this.#service, source, body)
+      : await fork(this.#service, source, body, linked);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
   }
   async lineage(session: string): Promise<Json> {
-    return { session_id: session, hops: await this.#hops(session), branches: [] };
+    return { session_id: session, hops: await this.#hops(session), branches: this.#branches ? branches(this.#actions.rows, session) : [] };
   }
   async #hops(session: string): Promise<Json[]> {
     for (;;) {
@@ -718,7 +790,7 @@ export class Matrix {
 
   calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
     return answerCalls(asked, this.#actions.rows, (child) =>
-      this.#serial(child, () => this.#history(child)),
+      this.#serial(child, () => this.#history(child)), this.#service,
     );
   }
 
@@ -830,6 +902,7 @@ export class Matrix {
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
+      this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
     });
   }
@@ -851,8 +924,28 @@ export class Matrix {
 
   async #receive(session: string, message: Json): Promise<void> {
     switch (message["type"]) {
+      case "cancel_subagent":
+        return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
         return this.#submit(session, message);
+      case "schedule_draft":
+      case "unschedule_draft":
+        if (!this.#actions.scheduleDraft) return this.#error(session, LATER);
+        return this.#timeDraft(session, message);
+      case "move_draft": {
+        const to = message["to_session"];
+        if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
+          return this.#error(session, LATER);
+        const item = this.#known(session).drafts.items.find((d) => d.id === message["id"]);
+        if (!item) return this.#error(session, "Check the original draft before moving it.");
+        const draft = { id: item.id, revision: item.revision };
+        const moved = await this.#service.moveDraft({
+          session, to_session: to, draft, operation: "c-" + crypto.randomUUID(),
+        }).catch(() => false);
+        await Promise.all([this.changed(session), this.changed(to)]);
+        if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
+        return;
+      }
       case "add_draft":
         // The page keeps a text of unknown delivery with its reason. It is no draft.
         if (this.#actions.drafts && message["kept_reason"] === undefined)
@@ -945,6 +1038,28 @@ export class Matrix {
     return result;
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
+  async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
+    return delivery(this.#service, this.#actions.row(session), path, operation, req);
+  }
+
+  async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
+    if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
+    const plan=this.#updates ? this.#actions.row(session)?.update : undefined;
+    if(req && (method==="PUT" || new URL(req.url).searchParams.has("upgrade_provider"))) return updateProvider(this.#service,session,req,plan);
+    if (method==="GET" && plan) return Response.json({current_version:plan.current,upgrade_available:true,target_version:plan.version,target_digest:plan.target});
+    if (method === "GET") return Response.json({ current_version: "", upgrade_available: false });
+    const running = this.#known(session).record?.items.filter(active);
+    const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
+    return reload(this.#service, session, confirm, prompt, () => this.#history(session))
+      .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
+  }
+
+  async detach(session: string, body: unknown): Promise<Response> {
+    const response = await this.#folders.detach(session, body);
+    if (response.ok) await this.changed(session).catch(() => undefined);
+    return response;
+  }
+
   async manage(session: string, wish: Change): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const result = await change(this.#service, session, wish);
@@ -968,7 +1083,7 @@ export class Matrix {
     if (parts === undefined)
       return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
     for (const part of parts)
-      if (!(await this.#service.upload(part)))
+      if (!(await this.#service.upload(session, part)))
         return reject("Attachment upload not confirmed. The draft was not saved.");
     const answer = await this.#service.command({
       tag: "save_draft",
@@ -991,6 +1106,38 @@ export class Matrix {
     });
   }
 
+  async #timeDraft(session: string, message: Json): Promise<void> {
+    const item = this.#known(session).drafts.items.find((d) => d.id === message["id"]);
+    const cancel = message["type"] === "unschedule_draft";
+    if ((cancel || message["id"] !== undefined) && item === undefined)
+      return this.#error(session, "Check the draft before changing its schedule.");
+    const operation = message["cmid"] ?? (item && "c-" + crypto.randomUUID());
+    if (typeof operation !== "string") return this.#error(session, "Missing draft operation.");
+    const text = message["text"];
+    const parts = cancel ? [] : await prepare(message["content"] ?? [], text);
+    for (const part of parts)
+      if (!(await this.#service.upload(session, part))) return this.#error(session, "Upload unconfirmed.");
+    const answer = await this.#service.timeDraft({
+      operation,
+      session,
+      ...(item ? { draft: { id: item.id, revision: item.revision } } : {}),
+      ...(cancel ? {} : {
+        text,
+        ...(parts.length ? { content: parts.map((p) => p.part) } : {}),
+        schedule: { fire_at_ms: message["fire_at_ms"], delivery: message["delivery"] ?? "back" },
+      }),
+    });
+    if (answer.tag === "refused") {
+      if (!item) this.#send?.({ type: "command_result", session_id: session, cmid: operation,
+        outcome: "rejected", message: answer.reason });
+      return this.#error(session, answer.reason);
+    }
+    if (answer.tag !== "ok") return this.#error(session, "Schedule unconfirmed. Check the draft.");
+    await this.#serial(session, async () => {
+      this.#send?.(await this.#queue(await this.#history(session), [operation]));
+    });
+  }
+
   async #submit(session: string, message: Json): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
@@ -1004,7 +1151,8 @@ export class Matrix {
       });
     const content = message["content"];
     const front = message["front"] === true;
-    if (message["force"] === true || message["wrap_up"] === true)
+    const wrap = message["wrap_up"] === true ? message["wrap_up_target"] : undefined;
+    if (message["force"] === true || (message["wrap_up"] === true && (!front || !wrap)))
       return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
@@ -1046,7 +1194,7 @@ export class Matrix {
         return reject("Attachments changed. Nothing sent.");
       if (parts.length > 0) markPending(mark);
       for (const part of parts)
-        if (!(await this.#service.upload(part))) {
+        if (!(await this.#service.upload(session, part))) {
           if (sent()) break;
           return reject(
             "Attachment upload not confirmed. Nothing sent. Keep the attachments and try again.",
@@ -1068,11 +1216,12 @@ export class Matrix {
           text: message["text"],
           ...(refs.length > 0 ? { content: refs } : {}),
           ...(front ? { front } : {}),
+          ...(wrap ? { wrap } : {}),
         };
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; !this.#service.adaptive && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
       answer = await this.#service.command(request);
     }

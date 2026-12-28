@@ -1,4 +1,19 @@
+import { operationalRead } from "./operations.ts";
+import { located } from "./maintenance.ts";
+let allBrowsers = false;
+import { Library } from "./library.ts";
+import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
+import { stopCall, stopPath } from "./callStop.ts";
+import { childPath } from "./children.ts";
+import { documents } from "./documents.ts";
+import { SessionTools } from "./sessionTools.ts";
+import { translationRequest } from "./translation.ts";
+import { skillRequest } from "./skills.ts";
+import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
+import { sessionLogin } from "./sessionLogin.ts";
+import { handoff } from "./handoff.ts";
+import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
 import { activity } from "./activity.ts";
@@ -14,11 +29,12 @@ import { checkoutRead } from "./checkout.ts";
 import { inspect } from "./paths.ts";
 import { access, Saved, type Access } from "./shelf.ts";
 import { Matrix } from "./line.ts";
+import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 import { agents, options, placement, supported } from "./placements.ts";
-import { endHere, me, status } from "./address.ts";
+import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
 import { LATER } from "./held.ts";
@@ -28,21 +44,10 @@ import { signedTransport } from "./proof.ts";
 import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
+const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
-declare global {
-  /** The page asks in its own dialog. Absent until it is drawn. */
-  var matrixAsk:
-    | ((question: {
-        readonly title: string;
-        readonly text: string;
-        readonly confirm: string;
-        readonly cancel: string;
-        readonly signal: AbortSignal;
-      }) => Promise<boolean>)
-    | undefined;
-}
 const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
@@ -51,9 +56,13 @@ const no = (error: string, status = 503): Response => new Response(error, { stat
 let active: Line | undefined;
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
+const library = new Library(call);
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
+  matrixReviewOffer: (session: string, name: string) => active?.connected()?.reviewOffer(session, name) === true,
+  matrixExtensions: (session: string) => active?.connected()?.checkout.extensions(session) === true,
+  matrixRepository: (session: string) => active?.connected()?.checkout.repository(session) === true,
   matrixSettings: settings,
   matrixAccountAction: accountActionForPerson,
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
@@ -79,12 +88,14 @@ let confirmed = 0;
 
 /** The GUI's own note of who was signed in, and until when. */
 const IDENTITY = "cowboy:auth-status-cache";
+let uploads = new Attachments();
 let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
+  sessionTools = new SessionTools();
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
@@ -96,6 +107,9 @@ function publish(next: Access, finishReply = false): void {
   if (!migrating && next !== "away" && descriptor !== undefined)
     globalThis.dispatchEvent(new CustomEvent("cowboy:product-auth-session", { detail: person() }));
   if (next === "signed-out") {
+    uploads.close();
+    uploads = new Attachments();
+    offerRead(undefined);
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -251,21 +265,14 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
-    // Its address can be taken back only with the sign-in that is still there.
-    await notices.forget();
-    if (!(await endHere(network)) && state !== "signed-out") {
-      notices.renew().catch(() => undefined);
-      return no("Sign-out could not be confirmed. Check your connection and try again.");
-    }
-    notices.signedOut();
-    waiting.clear().catch(() => undefined);
-    signedOut();
-    return Response.json({ ok: true });
+    return logout(network, req, allBrowsers, notices, waiting, signedOut, () => state === "signed-out");
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
   if (req.method === "GET")
     switch (path) {
+      case "/api/pinned-docs":
+        return documents(call, req);
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -278,6 +285,26 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
+  if (report !== undefined) return report;
+  if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
+    if (choice === undefined) await readChoice(req.signal);
+    return library.request(req, choice);
+  }
+  if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
+    if (login) return login;
+  }
+  const translation = await translationRequest(req, path, choice, call, descriptor);
+  if (translation) return translation;
+  const skill = await skillRequest(req, path, choice, call);
+  if (skill) return skill;
+  const before = choice;
+  const answer = await agentRequest(req, path, before, call, (next) => {
+    if (choice === before && state === "ready") offerRead(next);
+  });
+  if (answer) return answer;
   return form(req, path);
 }
 
@@ -326,6 +353,7 @@ async function check(signal: AbortSignal): Promise<boolean> {
       return false;
     }
     descriptor = await deviceDataset(localStorage, raw["person"]);
+    await library.bind(raw["person"], descriptor["dataset_id"]);
     bind(descriptor);
   }
   const next = access(saved(), raw, Date.now());
@@ -436,12 +464,22 @@ async function write(req: Request, scope: Saved): Promise<Response> {
   );
 }
 
+let sessionTools = new SessionTools();
 async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
   const url = new URL(input instanceof Request ? input.url : input, location.href);
   if (url.origin !== location.origin || !url.pathname.startsWith("/api/"))
     return network(input, init);
   const req = new Request(input instanceof Request ? input : url, init);
-  switch (await inspect(req.clone())) {
+  const allowLinks = !migrating && linksOffered(choice);
+  if (!migrating && record(choice) && choice["session_tools"]===true && !url.search && ["GET","PUT"].includes(req.method) && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/tools$/.test(url.pathname))
+    return sessionTools.answer(req,url.pathname.split("/")[3]??"",call);
+  if (allowLinks && record(choice) && choice["session_replace"] === true && !url.search) {
+    const match = /^\/api\/sessions\/(n-[A-Za-z0-9_.:-]+)\/(context|context\/send|continue-here)$/.exec(url.pathname);
+    if (match) return handoff(call, match[1] ?? "",match[2] ?? "",req);
+  }
+  if (allowLinks && req.method === "GET" && /^\/api\/sessions\/n-[A-Za-z0-9_.:-]+\/context$/.test(url.pathname) && !url.search)
+    return linked(call, url.pathname.split("/")[3] ?? "", req.signal);
+  switch (await inspect(req.clone(), allowLinks)) {
     case "old":
       return old(req);
     case "refused":
@@ -455,18 +493,29 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return no("This action is unavailable for new sessions.", 409);
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
+      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       const called = callRead(decodeURIComponent(url.pathname));
+      if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
+      if (called !== undefined && clearOffered)
+        return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
       const parts = decodeURIComponent(url.pathname).split("/");
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
       if (parts[2] === "trash") return purge(req, matrix);
-      if (parts[4] === "fork") {
-        const copied = await matrix.fork(session, await req.json().catch(() => undefined));
+      if (parts[4] === "sidebar-detach")
+        return matrix.detach(session, await req.json().catch(() => undefined));
+      if (parts[4] === "reload")
+        return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
+      if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
+        return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "fork" || parts[4] === "duplicate") {
+        const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
           ? Response.json({ session_id: copied.session, session: copied.row ?? null })
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
@@ -490,13 +539,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
 }
 Object.assign(globalThis, { fetch: intercepted });
-Object.assign(globalThis, { matrixReviews: reviews(call) });
+Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
 Object.assign(globalThis, { matrixActivity: activity(call) });
 Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */
 let infoOffered = false;
+let clearOffered = false;
 /** Sent on the page's global scope whenever the live line is complete. */
 const CONNECTED = "matrix-connected";
 /** How long the service may take for one answer while a line is opened. The
@@ -532,7 +582,7 @@ class Line extends EventTarget {
       const reply = await call(path, init);
       if (reply.ok) this.#answered();
       return reply;
-    }),
+    }, uploads),
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -681,6 +731,7 @@ class Line extends EventTarget {
       const asked = opening?.then(() => state === "ready");
       const signed = kept ? Promise.resolve(true) : (asked ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
+      this.#matrix.loginOwner = () => descriptor?.["user_id"];
       const offers = network("/v1/projects", {
         cache: "no-store",
         redirect: "error",
@@ -695,6 +746,8 @@ class Line extends EventTarget {
           if (this.#end.signal.aborted) return list;
           const told = offered(list, !migrating);
           infoOffered = told["info"] === true;
+          allBrowsers = !migrating && settingsOffers(list)["settings_sign_out_all"] === true;
+          clearOffered = told["call_clear"] === true;
           Object.assign(globalThis, { matrixOffers: { ...told, ...settingsOffers(list) } });
           offerRead(list);
           return list;
@@ -726,10 +779,13 @@ class Line extends EventTarget {
         (saved().read("new") ?? []).map((row) => String(row["id"])),
       );
       this.#connected();
+      const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
+      if (!migrating) void draftsChanged();
       this.#heard = Date.now();
       for await (const session of watch) {
         this.#heard = Date.now();
         if (session === null) this.#both.receive("new", { type: "ping" });
+        else if (session === "library" && !migrating) void draftsChanged();
         else if (session.startsWith("n-")) {
           this.#reading = Date.now();
           await this.#matrix.changed(session);
@@ -821,7 +877,7 @@ if (!migrating) {
     const ended = new URLSearchParams(location.search).has("sign-in");
     if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
-    openMain(main);
+    openMain(main, integrity);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {
       if (document.visibilityState === "hidden") return;

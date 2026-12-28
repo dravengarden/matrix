@@ -5,6 +5,7 @@ use serde::{Deserialize, Serialize};
 mod codec;
 mod connection;
 pub mod execution;
+pub mod extensions;
 mod plugin;
 mod runtime;
 mod usage;
@@ -305,6 +306,8 @@ impl std::fmt::Debug for MachineFrame {
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum WorkspaceAdapter {
+    #[serde(rename = "workspace-extension")]
+    Extension,
     Workspace,
     Code,
 }
@@ -337,6 +340,32 @@ pub enum CheckoutView {
         root: String,
         base: bool,
     },
+    Selection {
+        root: String,
+        source: String,
+        path: String,
+        base: Option<String>,
+    },
+    FileBlob {
+        root: String,
+        path: String,
+    },
+    Log {
+        root: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        after: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        worktrees: Vec<String>,
+    },
+    Commit {
+        root: String,
+        oid: String,
+    },
+    Patch {
+        root: String,
+        oid: String,
+        path: String,
+    },
     Diff {
         root: String,
         path: String,
@@ -346,6 +375,8 @@ pub enum CheckoutView {
         context: u64,
         whitespace: bool,
     },
+    #[serde(untagged)]
+    Extension(Box<extensions::Request>),
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]

@@ -515,6 +515,9 @@ fn available(tx: &Transaction<'_>, request: &Request, v: &View, item: &str) -> R
 }
 
 impl<R: MachineRoute> Ledger for MachineJournal<R> {
+    fn observe_subagents(&self, session: &Session) -> bool {
+        self.service.offers.subagents && session.account == self.service.scope
+    }
     type Guard = R::Guard;
     type Time = R::Time;
     type Accounts = Journal;
@@ -983,6 +986,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     super::steer::claim(tx, request, v)?;
                     super::side::claim(tx, request)?;
+                    super::linked::claim(tx, request, candidate.by)?;
                     if matches!(request.action, Action::Start | Action::Prompt(_)) {
                         tx.execute(
                             "INSERT INTO agent_call_wait SELECT ?,? WHERE EXISTS(
@@ -995,6 +999,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         Action::Start
                             | Action::Prompt(_)
                             | Action::Steer { .. }
+                            | Action::Wrap { .. }
                             | Action::Aside { .. }
                     ) {
                         match Joined::checkout_in(tx, &a.session)? {
@@ -1027,7 +1032,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     if v.binding.launch.provider == super::direct::PROVIDER {
                         ensure!(
-                            !matches!(request.action, Action::Steer { .. }),
+                            !matches!(request.action, Action::Steer { .. } | Action::Wrap { .. }),
                             "direct send required"
                         );
                         if matches!(request.action, Action::Prompt(_)) {
@@ -1072,6 +1077,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                 if matches!(outcome, a::Outcome::NotWritten(_)) {
                     super::steer::refused(tx, &a.attempt_id)?;
                     super::side::refused(tx, &a.attempt_id)?;
+                    tx.execute(
+                        "UPDATE service_links SET carrier=NULL WHERE session=? AND carrier=?",
+                        (&a.session, &a.attempt_id),
+                    )?;
                 }
                 // A proven unhanded launch has no worker to wait for.
                 if matches!(outcome, a::Outcome::NotWritten(_))

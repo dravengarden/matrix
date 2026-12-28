@@ -46,6 +46,9 @@ async fn setup(
     let cfg = config(root)?;
     let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
     v["agent_calls"] = json!({"mode":mode});
+    v["call_stop"] = json!(true);
+    v["call_view"] = json!(true);
+    v["call_clear"] = json!(true);
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root).await?;
@@ -335,5 +338,183 @@ async fn person_review_uses_one_gateway_receipt() -> Result<()> {
         serde_json::from_str::<Value>(&list.1)?["calls"],
         json!([serde_json::from_str::<Value>(&first.1)?])
     );
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_stop_names_the_original_call() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g) = parent(root.path(), "tasks").await?;
+    let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",task())}});
+    ws.send(Message::Text(frame.to_string().into())).await?;
+    // The preparation can precede the gateway response.
+    let mut prepared = None;
+    let first = loop {
+        let text = timeout(Duration::from_secs(5), ws.next())
+            .await?
+            .context("closed")??;
+        let v: Value = serde_json::from_str(text.to_text()?)?;
+        let cmd = &v["command"];
+        match cmd["command"].as_str() {
+            Some("adapter_request") => prepared = Some(cmd.clone()),
+            Some("managed_call_reply") => break cmd["response"].clone(),
+            _ => {}
+        }
+    };
+    let id = first["value"]["call"].as_str().unwrap();
+    let child = first["value"]["child"].as_str().unwrap();
+    let request = if let Some(cmd) = prepared {
+        assert_eq!(cmd["payload"]["session_id"], child);
+        cmd["request_id"].clone()
+    } else {
+        request(&mut ws, child).await.context("child checkout")?
+    };
+    reply(&mut ws, request, &format!("/worktrees/{child}"), true).await?;
+    let start = workers::next(&mut ws, "ensure_session")
+        .await
+        .context("start child")?;
+    let ask = workers::ready(&mut ws, &start, "child")
+        .await
+        .context("child prompt")?;
+    let turn = &ask["command_id"];
+    send(&mut ws,json!({"type":"worker_event","session_id":child,"worker_epoch":"child","runtime_seq":2,"event":{"event":"turn_started","command_id":turn,"turn_id":turn}})).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let h = api(&host, &json!({"tag":"history","session":child}))
+                .await
+                .unwrap();
+            if h["items"][0]["state"]["tag"] == "running" {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    for (parent, status) in [("n-foreign", 403), ("n-a", 202), ("n-a", 202)] {
+        let q = json!({"session":parent,"call":id,"operation":"stop1"});
+        let response = host
+            .request("/v1/calls/stop", Some(&q.to_string()), &headers)
+            .await?;
+        assert_eq!(response.0, status, "{response:?}");
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, mut ws, g, cfg, ..) = setup(root.path(), "tasks").await?;
+    let first = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    let id = &first["value"]["call"];
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let q = json!({"session":"n-a","operation":"clear","call_ids":[id,"other"],"dismissed":true});
+    let path = "/v1/calls/dismiss";
+    assert_eq!(
+        host.request(path, Some(&q.to_string()), &headers).await?.0,
+        409
+    );
+    drop(ws);
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.write_with(|tx|{
+        assert_eq!(tx.execute("UPDATE agent_calls SET state='finished',ended_ms=1,notice='queued',notice_text='done' WHERE call=?",[id.as_str().unwrap()])?,1);
+        Ok(())
+    })?;
+    let host = Process::start(&cfg).await?;
+    let read = json!({"session":"n-a","call_ids":[id]});
+    let mut undo = q.clone();
+    undo["operation"] = json!("undo");
+    undo["dismissed"] = json!(false);
+    for (request, hidden) in [(&q, true), (&undo, false), (&q, false)] {
+        let (code, body) = host
+            .request(path, Some(&request.to_string()), &headers)
+            .await?;
+        assert_eq!(code, 200);
+        assert_eq!(
+            serde_json::from_str::<Value>(&body)?,
+            json!({"call_ids":[id]})
+        );
+        let (_, list) = host
+            .request("/v1/calls/hidden", Some(&read.to_string()), &headers)
+            .await?;
+        assert_eq!(list.contains(id.as_str().unwrap()), hidden);
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["agent_calls"] = json!({"mode":"tasks"});
+    v["settings_integration"] = json!(true);
+    fs::write(&cfg, v.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let read = |code: &str| json!({"kind":"agent_read","language":"js","code":code});
+    let r = ask(
+        &mut ws,
+        &g,
+        read("return await matrix.skills.load(\"review\")"),
+    )
+    .await?;
+    assert_eq!(r["value"]["id"], "review", "{r}");
+    assert_eq!(r["value"]["config_revision"], 0);
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            read("return await matrix.skills.load(\"review\",\"other\")")
+        )
+        .await?["state"],
+        "error"
+    );
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn editor_off_preserves_saved_refusal_across_restart() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (host, ws, _, cfg, key, enc, start) = setup(root.path(), "tasks").await?;
+    drop(ws);
+    host.stop().await?;
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx| {
+        let denied = json!({"provider":"codex","revision":1,"settings":{
+            "enabled":false,"targets":["codex"],"preferred":"auto","concurrent":1,"per_turn":4
+        }});
+        assert_eq!(
+            tx.execute(
+                "INSERT INTO service_agent_defaults
+            SELECT json_extract(CAST(registration AS TEXT),'$.owner.Person'),'codex',?
+            FROM service_sessions WHERE session='n-a'",
+                [serde_json::to_vec(&denied)?]
+            )?,
+            1
+        );
+        Ok(())
+    })?;
+    drop(db);
+    let mut worker = snapshot(&start);
+    worker["generation"] = start["session"]["generation"].clone();
+    let host = Process::start(&cfg).await?;
+    let mut ws = workers::inventory(&host, &key, &enc, worker).await?;
+    let g = grant(&mut ws).await?;
+    let reply = ask(&mut ws, &g, invoke("calls.start", task())).await?;
+    assert_eq!(reply["state"], "error", "{reply}");
+    let list = ask(&mut ws, &g, invoke("calls.list", json!({}))).await?;
+    assert_eq!(list["value"]["calls"], json!([]), "{list}");
     host.stop().await
 }

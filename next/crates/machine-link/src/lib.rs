@@ -87,6 +87,9 @@ pub type CheckGone =
 /// mutation must compare the supplied binding and position in its transaction.
 /// A recorded outcome and its actor inbox entry always commit together.
 pub trait Ledger: Send {
+    fn observe_subagents(&self, _session: &Session) -> bool {
+        false
+    }
     fn side_result(
         &self,
         _session: &str,
@@ -288,10 +291,24 @@ impl<L: Ledger> Link<L> {
     pub async fn aside(&self, a: &Attempt, worker: String, question: String) -> Outcome {
         self.deliver(a, Action::Aside { worker, question }).await
     }
+    pub async fn wrap_hint(&self, a: &Attempt, worker: String, turn: String) -> Outcome {
+        self.deliver(a, Action::Wrap { worker, turn }).await
+    }
     pub async fn steer(&self, a: &Attempt, worker: &str, turn: &str, text: &str) -> Outcome {
+        self.deliver_steer(a, worker, turn, text, false).await
+    }
+    pub async fn deliver_steer(
+        &self,
+        a: &Attempt,
+        worker: &str,
+        turn: &str,
+        text: &str,
+        checkpoint: bool,
+    ) -> Outcome {
         self.deliver(
             a,
             Action::Steer {
+                checkpoint,
                 worker: worker.into(),
                 turn: turn.into(),
                 text: text.into(),

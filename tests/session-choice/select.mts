@@ -1,6 +1,7 @@
 // Which conversation is open and which one a prompt reaches. The page is the
 // assembled old-off build, the service is a small stand-in with a list that can
 // be held back. Only commands that arrive at the stand-in count as sent.
+import { assertPrivate, bundle, edgeRequests, fault, fonts, missing, remote, scenario, scenarios, secondServer } from "./bundle.mts";
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -27,6 +28,7 @@ const newest = process.env["PAGE"] ?? "";
 assert(newest !== "", "PAGE is the assembled page directory");
 /** An earlier assembled page. The cases with an update need it. */
 const before = process.env["PAGE_BEFORE"];
+const transition = process.env["BUNDLE_TRANSITION"];
 let dist = newest;
 const results = process.env["RESULTS"];
 const rounds = Number(process.env["ROUNDS"] ?? "2");
@@ -50,6 +52,7 @@ const modes = [
 ];
 /** Offers for every session alike which the page reads by the same name. */
 const wide = ["info", "hibernate", "mute", "folders", "fork", "undo", "delete_permanently", "empty_trash"];
+const area = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -114,15 +117,20 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
+    ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
+    ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
+    ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
@@ -305,6 +313,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   }
 }
 const types: Readonly<Record<string, string>> = {
+  ...fonts,
   ".html": "text/html",
   ".js": "text/javascript",
   ".css": "text/css",
@@ -312,6 +321,9 @@ const types: Readonly<Record<string, string>> = {
   ".svg": "image/svg+xml",
   ".wasm": "application/wasm",
 };
+let libraryText = "Notes for later";
+let libraryRevision = 1;
+
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -341,6 +353,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         .end('<meta http-equiv=refresh content="0;url=/?sign-in=cancelled">');
     return;
   }
+  if (path === "/auth/sign-out-all" && offers.has("endAll")) {
+    signedIn = false;
+    reply.writeHead(204).end();
+    return;
+  }
   if (path === "/auth/sign-out") {
     signedIn = false;
     reply.writeHead(204).end();
@@ -348,6 +365,33 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("experiments") && path === "/v1/settings/experiments") return json({ enabled: false, total: 0 });
+  if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
+  if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
+  if (offers.has("maintain") && path === "/v1/settings/maintenance") {
+    return json({ machines: [{ machine: "fixture", connected: true, since_ms: 1, maximum: 4, used: 1 }] });
+  }
+  if (offers.has("fleet") && path === "/v1/settings/upgrades") {
+    return json({ about: "3.2.1 " + "a".repeat(64), machines: [
+      { machine: "fixture", connected: true, since_ms: 1, version: "2.1", maximum: 4, used: 1 },
+    ] });
+  }
+  if (offers.has("draft_library") && path.startsWith("/v1/drafts/library")) {
+    if (path.endsWith("/mutations")) {
+      const mutation: unknown = JSON.parse(body);
+      assert(record(mutation) && mutation["document_id"] === "memo" && mutation["expected_revision"] === libraryRevision);
+      const edit = mutation["change"];
+      assert(record(edit) && edit["type"] === "write" && typeof edit["body"] === "string");
+      libraryText = edit["body"];
+      libraryRevision++;
+    }
+    const metadata = { id: "memo", title: "Trip", kind: "document", parent_id: null, revision: libraryRevision,
+      body_revision: libraryRevision, metadata_revision: 1, updated_at_ms: at, deleted: false };
+    if (path.endsWith("/library")) return json({ entries: [metadata], purged: [] });
+    if (path.endsWith("/memo") || path.endsWith("/mutations"))
+      return json({ ...metadata, body: libraryText, attachments: [] });
+    return json({}, 404);
+  }
   if (offers.has("settings") && path.startsWith("/v1/settings/")) {
     const machine = "fixture", label = "demo";
     const settings: Json = {
@@ -360,6 +404,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const name = path.slice("/v1/settings/".length);
     return json({ [name]: settings[name] });
   }
+  if (offers.has("session_login") && path === "/v1/settings/providers")
+    return json({providers:[{label:"fixture",provider:"codex",primary:true,signed_in:false,generation:0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+  if (offers.has("session_login") && path === "/v1/account/fixture") {
+    const cmd:unknown = JSON.parse(body);
+    assert(record(cmd));
+    commands.push(cmd);
+    const id = cmd["operation"] ?? cmd["request_id"];
+    return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      ...(id ? { login:{request_id:id,state:"sent",generation:1,verification_url:"https://auth.openai.com/codex/device",user_code:"TEST-ONLY",expires_at_ms:Date.now()+60000}} : {})});
+  }
+  if (offers.has("session_tools") && path === "/v1/session-tools") {
+    const cmd:unknown=JSON.parse(body); assert(record(cmd));
+    if(record(cmd["change"])) { commands.push(cmd); return json({...cmd["change"],revision:1}); }
+    return json({session:cmd["session"],provider:"codex",base:0,revision:0});
+  }
+  if (path === "/v1/linked") return json({ sources: [], claimed: false });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -367,11 +427,25 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           machine: "fixture",
           provider: "codex",
           scope: "fixture",
+          ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
       ],
+      ...(offers.has("session_tools") ? {session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0}]}} : {}),
+      ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
+      ...(offers.has("session_login") ? { session_login:true } : {}),
+      ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("experiments") ? { settings_experiments: true } : {}),
+      ...(offers.has("evaluate") ? { settings_evals: true } : {}),
+      ...(offers.has("observe") ? { settings_observability: true } : {}),
+      ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
+      ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
+      ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
+      ...(offers.has("draft_library") ? { draft_library: true } : {}),
+      ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
+      ...(offers.has("reviews") ? { reviews:true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -399,6 +473,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     assert(record(asked["choices"]));
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
+  }
+  if (offers.has("reviews") && (path === "/v1/reviews" || path === "/v1/reviews/read")) {
+    const row = {call:"c-run",child:"n-review",purpose:"review",state:"finished",approval_waiting:false};
+    assert.equal(asked["session"], "n-first");
+    if (path === "/v1/reviews") {
+      const request = asked["request"];
+      assert.deepEqual(request, {
+        provider:"codex",account:"fixture",project:"demo",purpose:"review",base:"a".repeat(40),commit:"b".repeat(40),
+        title:"Review bbbbbbbbbbbb", text:"Check for concrete defects and regressions.",
+      });
+      return json(row);
+    }
+    if (asked["result"]) {
+      assert.deepEqual(asked["result"], {call:"c-run", offset:0});
+      return json({text:"Review response for the pinned range"});
+    }
+    return json({calls:requests.includes("/v1/reviews") ? [row] : []});
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/trash") {
@@ -463,6 +554,36 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
   }
+  if (offers.has("pulls") && path === "/v1/extensions") {
+    return json({type:"inventory",extensions:[{
+      identity:{pluginId:"fixture",pluginVersion:"1",generationDigest:"sha256:"+"a".repeat(64)},
+      label:"Fixture",description:"demo",available:true,
+      views:[{id:"pulls",label:"Pulls",review:"pull_request",discovery:true,filters:[{label:"Open",value:"open"}]}],
+    }],remotes:[{name:"origin",host:"code.invalid",owner:"example",repository:"demo"}]});
+  }
+  if (offers.has("pulls") && path === "/v1/pulls") {
+    const pull = {number:"7",title:"Sample pull",url:"https://code.invalid/example/demo/pull/7",state:"open"};
+    if (asked["discovery"]) return json({type:"pulls",account:"fixture",total:1,incomplete:false,nextPage:null,
+      items:[{...pull,repository:"example/demo",author:"Fixture",draft:false,updatedAt:"2026-01-01T00:00:00Z",
+        headBranch:"review-branch",headRepository:"example/demo",baseBranch:"main"}]});
+    assert(asked["review"]);
+    return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
+      revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
+        additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
+  }
+  if (path.startsWith("/v1/repository/")) {
+    const oid = "a".repeat(40);
+    const entry = { oid, parents: [], author: "A", date: "2025-01-01T00:00:00Z" };
+    if (path.endsWith("/log")) return json({
+      worktrees: [{path:"/trees/" + String(asked["session"]),head:oid,branch:"review-branch"}], commits: [{ ...entry, subject: "Initial sample" }], truncated: false, head: oid, branch: "main",
+    });
+    assert.equal(asked["oid"], oid);
+    if (path.endsWith("/commit")) return json({
+      ...entry, email: "", message: "Initial sample", files: [{ path: "history.txt", status: "added" }], truncated: false,
+    });
+    assert.equal(asked["path"], "history.txt");
+    return json({ mark: oid, text: "--- /dev/null\n+++ b/history.txt\n@@ -0,0 +1 @@\n+earlier sample\n", limited: false });
+  }
   if (path === "/v1/changes" || path === "/v1/diff") {
     looks.push([path, asked["base"] === true ? "base" : "head"]);
     if (machine === "away") return json({ reason: "The Machine is away" }, 503);
@@ -496,12 +617,30 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json(answer, status);
   }
   const file = path === "/" ? "/index.html" : normalize(path);
+  if (bundle && file === "/assets/unlisted-12345678.js")
+    return void reply.writeHead(200, { "content-type": "text/javascript" }).end("globalThis.unlisted = true;");
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
   if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
   if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
     cutAt.times--;
     pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
     if (cutAt.after === 0) return;
+  }
+  if (transition === "offline" && file === "/sw.js" && dist === before) {
+    // WebKit has no stop-worker protocol. Recreate the bundle closure from
+    // the installed worker source, losing exactly its volatile bindings.
+    const init = bytes.toString().match(/^self\.matrixBundle = verifiedBundle\(.*$/m)?.[0];
+    assert(init);
+    return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString() +
+      `\nself.addEventListener("message", e => {
+        if (e.data === "reset-installed-bundle") { ${init} e.ports[0].postMessage(true); }
+      });`);
+  }
+  if (bundle && file === "/sw.js" && dist === newest) {
+    const host = fault === "dns" ? missing : remote;
+    reply.setHeader("Content-Security-Policy", "connect-src 'self' " + host);
+    if (fault === "dns")
+      return void reply.writeHead(200, { "content-type": "text/javascript" }).end(bytes.toString().replaceAll(remote, missing));
   }
   if (rate !== undefined) return thin(file, bytes, reply);
   reply
@@ -520,7 +659,7 @@ const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 /** One line for all files at once, 200 ms long. */
 async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
-  await pause(200);
+  await pause(bundle ? 300 : 200);
   const packed = gzipSync(bytes);
   reply.writeHead(200, {
     "content-type": types[extname(file)] ?? "application/octet-stream",
@@ -531,7 +670,7 @@ async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise
   for (let at = 0; at < packed.length && !reply.destroyed; at += 4096) {
     const part = packed.subarray(at, at + 4096);
     free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
-    await pause(free - Date.now());
+    await pause(Math.max(1, free - Date.now()));
     if (!reply.destroyed) reply.write(part);
   }
   if (!reply.destroyed) reply.end();
@@ -619,6 +758,116 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async emptyExperiments(context, url, phone) {
+    const page = await opened(context, url, phone, ["experiments"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
+    });
+    await page.locator("[data-experiments-empty]").filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/experiments"));
+    for (const command of ["pause", "fence"]) {
+      const [status, reason] = await page.evaluate(async action => {
+        const response = await fetch("/api/experiments/absent/" + action, { method: "POST", body: "{}" });
+        return [response.status, await response.text()] as const;
+      }, command);
+      assert.equal(status, 409);
+      assert.match(reason, /no experiments/);
+    }
+  },
+  async evaluate(context, url, phone) {
+    const page = await opened(context, url, phone, ["evaluate"]);
+    if (phone) await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "evals" } }));
+    });
+    else await page.evaluate(() => { location.hash = "evals"; });
+    await page.getByText(/Sessions with a held/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/evals"));
+  },
+  async observeSessions(context, url, phone) {
+    const page = await opened(context, url, phone, ["observe"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
+    });
+    await page.getByText(/Last session update/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/observability"));
+  },
+  async maintain(context, url, phone) {
+    const page = await opened(context, url, phone, ["maintain"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    if (!phone) {
+      await page.getByText(/^Session maintenance$/).filter({ visible: true }).first().click();
+      await page.locator("[data-machine-resources=fixture]").waitFor();
+      assert.equal(await page.locator("[data-session-maintenance] input:enabled").count(), 0);
+    }
+    assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
+  },
+  async fleetRelease(context, url, phone) {
+    const page = await opened(context, url, phone, ["fleet"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
+    });
+    await page.getByText(/Controller 3.2.1/).filter({ visible: true }).first().waitFor();
+    assert(requests.includes("/v1/settings/upgrades"));
+  },
+  async endAll(context, url, phone) {
+    const page = await opened(context, url, phone, ["endAll"]);
+    await page.evaluate(() => {
+      window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
+    });
+    if (!phone) await page.getByText(/^Sign out$/).filter({ visible: true }).first().click();
+    await page.getByText(/^Sign out all Matrix sessions/).filter({ visible: true }).first().click();
+    if (!phone) await page.getByRole("button", { name: "Sign out everywhere" }).click();
+    await until("all sessions", () => requests.includes("/auth/sign-out-all"));
+    await page.locator("a[href='/auth/sign-in']").filter({ visible: true }).first().waitFor();
+    assert.equal(requests.filter(path => path.startsWith("/auth/sign-out")).length, 1);
+  },
+  async drafts(context, url, phone) {
+    libraryText = "Notes for later";
+    libraryRevision = 1;
+    const page = await opened(context, url, phone, ["draft_library"]);
+    await page.evaluate(() => { location.hash = "drafts"; });
+    const editor = page.locator(phone
+      ? "[data-draft-body] textarea[data-mobile-native-textarea]"
+      : "[data-draft-body] .cm-content").filter({ visible: true }).first();
+    const body = () => editor.evaluate((el) => el instanceof HTMLTextAreaElement ? el.value : el.textContent ?? "");
+    await until("draft opened", async () => (await body()).includes("Notes for later"));
+    assert.equal(new URL(page.url()).hash, "#drafts/memo");
+    await editor.click();
+    if (!phone) {
+      await page.keyboard.press("Escape");
+      await page.keyboard.press("i");
+    }
+    await page.keyboard.insertText("packed");
+    await until("draft persisted", () => libraryText.includes("packed"));
+    if (results) await page.screenshot({ path: join(results, "drafts-" + (phone ? "phone" : "desktop") + ".png") });
+    await page.reload();
+    await until("draft restored", async () => (await body()).includes("packed"));
+    assert.deepEqual(prompts(), []);
+  },
+  async workArea(context, url, phone) {
+    const keys = ["conversation_pages", "conversation_branches", "message_document", "work_tabs", "documents"];
+    const page = await opened(context, url, phone, [...keys, "tree", "fork"]);
+    await page.waitForFunction(keys => keys.every(key => Reflect.get(globalThis, "matrixOffers")?.[key] === true), keys);
+    if (phone) {
+      await settings(page, true);
+      await page.getByRole("button", { name: "Expand queue and view" }).click();
+      const toggle = page.getByText("Page view", { exact: true }).locator("../..").locator("input");
+      await toggle.click();
+      assert(await toggle.isChecked());
+    } else {
+      await page.getByRole("button", { name: "Switch to Explore view" }).first().click();
+      await page.getByRole("button", { name: "Switch to History view" }).first().click();
+      await page.locator("[data-desktop-branch-switcher]").first().click();
+      await page.getByLabel("Branches & lineage").first().waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button", { name: /^New work tab/ }).first().click();
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: /^Plan/ }).first().click();
+      await page.getByText("README.md", { exact: true }).filter({ visible: true }).first().waitFor();
+    }
+    if (results) await page.screenshot({ path: join(results, phone ? "work-phone.png" : "work-desktop.png") });
+  },
   async settings(context, url, phone) {
     const page = await opened(context, url, phone, ["settings"]);
     const visit = async (tab: string) => {
@@ -661,6 +910,143 @@ const cases: Readonly<
     await page.reload();
     await reading.waitFor();
     assert.equal(prompts().length, 1);
+  },
+  ...Object.fromEntries((bundle ? scenarios : []).map((name) => ["bundle-" + name,
+    async (context: BrowserContext, url: string, phone: boolean) => {
+      start([]);
+      scenario(name);
+      if (name === "live") {
+        assert(before);
+        dist = before;
+      }
+      if (name === "fast" || name === "live") {
+        rate = 100_000;
+        slow = () => 300;
+        free = 0;
+      }
+      await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
+      const page = context.pages()[0] ?? await context.newPage();
+      if (results) {
+        page.on("response", (response) => {
+          if (response.status() >= 400) console.log(response.status(), new URL(response.url()).pathname);
+        });
+      }
+      page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
+      await page.goto(url + "?session=n-second", { waitUntil: "commit" });
+      await editorOf(page, phone).waitFor({ timeout: name === "live" ? 90_000 : 25_000 });
+      await page.getByText(history("n-second")).first().waitFor({ timeout: 20_000 });
+      console.log(name, await page.evaluate(() => ({
+        paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
+        usable: Math.round(performance.now()),
+      })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
+      if (results && ["live", "fast"].includes(name))
+        await page.screenshot({ path: join(results, name + (phone ? "-phone.png" : "-desktop.png")) });
+      if (name === "live") return;
+      assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
+      if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
+      if (["normal", "fast", "lazy", "privacy", "unlisted"].includes(name)) {
+        assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
+        assert(!requests.some((p) => p.startsWith("/assets/main-")));
+      } else {
+        assert(requests.some((p) => p.startsWith("/assets/adapter-")));
+      }
+      if (name === "content") assert.equal(await page.evaluate(() => "corrupt" in globalThis), false);
+      if (name === "unlisted") {
+        const path = "/assets/unlisted-12345678.js";
+        const refused = await page.evaluate(async (path) => {
+          const script = document.createElement("script");
+          script.src = path;
+          const failed = new Promise<boolean>((done) => {
+            script.onload = () => done(false);
+            script.onerror = () => done(true);
+          });
+          document.head.append(script);
+          return (await failed) && !("unlisted" in globalThis) && !(await caches.match(path));
+        }, path);
+        assert(refused && !edgeRequests.includes(path) && !requests.includes(path));
+      }
+      if (name === "privacy") {
+        const path = await page.evaluate(async () => {
+          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
+          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
+          if (!path) throw new Error("Expected a lazy font");
+          const response = await fetch(path + "?session=n-second&token=fixture", {
+            credentials: "include", headers: { Authorization: "Bearer fixture", "X-Session-Token": "fixture" },
+          });
+          await response.arrayBuffer();
+          return path;
+        });
+        assert(edgeRequests.includes(path));
+      }
+      if (name === "normal" || name === "lazy") {
+        // Cover corrupted stored bytes and an independently corrupted lazy response.
+        const lazy = await page.evaluate(async (corruptCache) => {
+          const hashes = JSON.parse(document.getElementById("bundle-hashes")?.textContent ?? "{}");
+          const path = Object.keys(hashes).find((p) => p.endsWith(".ttf"));
+          if (!path) throw new Error("Expected a lazy font");
+          const version = document.querySelector<HTMLMetaElement>('meta[name="cowboy-web-build"]')?.content;
+          const cache = await caches.open(version + "-assets");
+          if (corruptCache) await cache.put(path, new Response("bad", { headers: { "Content-Type": "font/ttf" } }));
+          const bytes = await (await fetch(path)).arrayBuffer();
+          const digest = await crypto.subtle.digest("SHA-256", bytes);
+          return { path, valid: btoa(String.fromCharCode(...new Uint8Array(digest))) === hashes[path] };
+        }, name === "normal");
+        assert(lazy.valid && edgeRequests.includes(lazy.path));
+        if (name === "lazy") assert(requests.includes(lazy.path));
+      }
+      await until("verified adapter in cache", () => page.evaluate(async () => {
+        const path = document.querySelector<HTMLScriptElement>("script[data-old]")?.src;
+        if (!path) return false;
+        const stored = await caches.match(path);
+        if (!stored) return false;
+        const digest = await crypto.subtle.digest("SHA-256", await stored.arrayBuffer());
+        return path.includes(Array.from(new Uint8Array(digest), (n) => n.toString(16).padStart(2, "0")).join(""));
+      }));
+    },
+  ])),
+  async sessionUpdate(context,url,phone){
+    const page=await opened(context,url,phone,["session_provider_update"]);
+    if(phone) await settings(page,phone);
+    await page.locator(phone?"[data-provider-update-card] button":"[data-desktop-topbar-action=update], [data-dock-action=provider-update] button").filter({visible:true}).first().click();
+    await page.locator("[data-provider-update-confirm]").click({trial:true});
+    if (results) await page.screenshot({path:join(results,phone?"update-confirm-phone.png":"update-confirm-desktop.png")});
+    await page.locator("[data-provider-update-confirm]").click();
+    await until("adopt installed release",()=>commands.some(c=>record(c["update"])));
+    await page.locator("[data-provider-update-confirm]").waitFor({state:"hidden"});
+    assert.deepEqual(commands.filter(c=>record(c["update"])).map(c=>c["update"]),[{source:"old",target:"new",epoch:1}]);
+  },
+  async sessionTools(context,url,phone){
+    const page=await opened(context,url,phone,["session_tools"]);
+    await settings(page,phone);
+    const toggle=page.locator("[data-session-tools] input[aria-label='Allow agent calls']").filter({visible:true}).first();
+    await toggle.click({force:true});
+    await until("session policy",()=>commands.some(c=>record(c["change"])));
+    assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{enabled:false}]);
+  },
+  async sessionLogin(context, url, phone) {
+    const page = await opened(context,url,phone,["session_login"]);
+    await settings(page,phone);
+    const button = (name: RegExp) => page.getByRole("button",{name}).filter({visible:true}).last();
+    await button(/^Manage account sign-ins$/).click();
+    await button(/^Sign in…$/).click();
+    await page.getByRole("combobox",{name:"Machine"}).click();
+    await page.getByRole("option",{name:"fixture"}).click();
+    await button(/^Start sign-in$/).click();
+    await page.getByText("TEST-ONLY").waitFor();
+    assert.equal(commands.filter(c=>c["tag"]==="begin_login").length,1);
+  },
+  async linkedCreate(context, url, phone) {
+    const page = await opened(context, url, phone, ["create_context"]);
+    const form = await creation(page, phone);
+    await form.locator("[data-context-picker] button").first().click();
+    await page.locator(phone ? "[data-context-choice-index]" : "[data-session-destination-session]").filter({visible:true}).first().click();
+    await page.getByRole("button", { name: "Done", exact:true }).last().click();
+    await form.getByRole("button", { name: START }).click();
+    await until("linked creation", () => commands.some(row => row["tag"] === "create"));
+    const created = commands.filter(row => row["tag"] === "create");
+    assert.equal(created.length,1);
+    const ids = created[0]?.["sources"];
+    assert(Array.isArray(ids) && ids.length === 1 && sessions.has(ids[0]));
   },
   async create(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -1402,6 +1788,59 @@ const cases: Readonly<
     if (!phone) await held(clear());
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  async reviews(context, url, phone) {
+    const page = await opened(context, url, phone, ["reviews", "repository","tree","changes"]);
+    const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    if (phone) await button(/^Open code$/).click();
+    await button(/^Review$/).click();
+    await page.getByLabel("Base commit").fill("a".repeat(40));
+    await page.getByLabel("Commit to review").fill("A".repeat(40));
+    assert(await button(/^Start review$/).isDisabled());
+    await page.getByLabel("Commit to review").fill("b".repeat(40));
+    await button(/^Start review$/).click();
+    await button(/^Read result$/).click();
+    await page.getByText("Review response for the pinned range").waitFor();
+    assert.equal(requests.filter(path => path === "/v1/reviews").length, 1);
+  },
+  async pulls(context, url, phone) {
+    const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) await button("Git changes").click();
+    else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+    }
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    if (phone) {
+      await button("More review actions").click();
+      await button("Associate remote PR").click();
+    } else await page.locator('[data-review-navigator-tab="pulls"]').click();
+    await shown("Sample pull").click();
+    await shown("review.ts").click();
+    await shown("updated").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
+  },
+  async repository(context, url, phone) {
+    const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) await button("Git changes").click();
+    else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+    }
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    await page.locator(phone ? '[data-segmented-tab="worktrees"]' : '[data-review-navigator-tab="worktrees"]').filter({ visible: true }).first().click();
+    await shown("review-branch").waitFor();
+    await page.locator(phone ? '[data-segmented-tab="history"]' : '[data-review-navigator-tab="history"]').filter({ visible: true }).first().click();
+    await shown("Initial sample").click();
+    await shown("history.txt").click();
+    await shown("earlier sample").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `history-${phone ? "phone" : "desktop"}.png`) });
+  },
   // What the session changed, against its start and its last commit.
   async changes(context, url, phone) {
     let page = await opened(context, url, phone, ["tree"]);
@@ -1644,6 +2083,45 @@ const cases: Readonly<
     assert.equal(await page.getByText(/\{"error"/).count(), 0);
   },
   // The service restarts with a newer page while the page is open and idle.
+  async updateInstalled(context, url, phone) {
+    assert(bundle && before);
+    const page = await old(context, url, phone);
+    await page.waitForFunction(() => Boolean(navigator.serviceWorker.controller));
+    requests = [];
+    edgeRequests.length = 0;
+    renew();
+    await until("the replacement shell", () => runs(page, newest));
+    await editorOf(page, phone).waitFor();
+    await page.waitForFunction(async () => {
+      const r = await navigator.serviceWorker.getRegistration();
+      return r?.waiting?.state === "installed" && r.active === navigator.serviceWorker.controller;
+    });
+    if (transition === "off") {
+      const adapter = (await readFile(join(newest, "index.html"), "utf8")).match(/src="(\/assets\/adapter-[^"]+)"/)?.[1];
+      assert(adapter && requests.includes(adapter));
+      assert.deepEqual(edgeRequests, []);
+      return;
+    }
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    if (phone) {
+      await page.evaluate(() => new Promise<void>((resolve) => {
+        const channel = new MessageChannel();
+        channel.port1.onmessage = () => resolve();
+        navigator.serviceWorker.controller?.postMessage("reset-installed-bundle", [channel.port2]);
+      }));
+    } else {
+      const cdp = await context.newCDPSession(page);
+      await cdp.send("ServiceWorker.enable");
+      await cdp.send("ServiceWorker.stopAllWorkers");
+      await pause(1000);
+    }
+    await page.reload({ waitUntil: "commit" });
+    await editorOf(page, phone).waitFor();
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    assert(await runs(page, newest));
+  },
   async update(context, url, phone) {
     const page = await old(context, url, phone);
     let loads = 0;
@@ -2130,12 +2608,16 @@ await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
+const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable) : undefined;
 const chosen = process.argv.slice(2);
 let failed = 0;
 try {
   for (const [engine, browser] of [["chromium", chromium], ["webkit", webkit]] as const)
     for (const phone of [true, false])
       for (const [name, run] of Object.entries(cases)) {
+        if (bundle && phone !== (engine === "webkit")) continue;
+        if ((name === "updateInstalled") !== Boolean(transition)) continue;
+        scenario("");
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
@@ -2161,15 +2643,18 @@ try {
           const foreign: string[] = [];
           context.on("request", (asked) => {
             const { protocol, host, pathname } = new URL(asked.url());
+            if (bundle && [remote, missing].includes(new URL(asked.url()).origin)) return;
             if (/^https?:$/.test(protocol) && host !== new URL(url).host && pathname !== "/issuer") foreign.push(asked.url());
           });
           try {
             await run(context, url, phone);
+            assertPrivate();
             assert.deepEqual([broken, foreign], [[], []], "policy or foreign requests");
             assert.deepEqual(requests.filter((path) => /^\/(api|ws|v1\/archive)/.test(path)), []);
             console.log("ok", label, round);
           } catch (error) {
             failed++;
+            if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)
@@ -2182,6 +2667,7 @@ try {
 } finally {
   clearInterval(beats);
   for (const line of lines) line.destroy();
+  edge?.close();
   server.close();
   await rm(dir, { recursive: true, force: true });
 }

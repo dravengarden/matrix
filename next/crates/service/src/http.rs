@@ -53,6 +53,7 @@ pub fn router<B: Backend>(backend: B) -> Router {
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
+    slot: Option<Extension<Arc<tokio::sync::OwnedSemaphorePermit>>>,
     headers: HeaderMap,
     body: Result<Json<Request>, JsonRejection>,
 ) -> (StatusCode, Json<Response>) {
@@ -89,7 +90,12 @@ async fn command<B: Backend>(
     // cannot cancel it. A failed task gives no evidence of a refusal.
     let input = request.clone();
     let outcome = if request.key().is_some() {
-        match tokio::spawn(async move { backend.execute(caller, input).await }).await {
+        match tokio::spawn(async move {
+            let _slot = slot;
+            backend.execute(caller, input).await
+        })
+        .await
+        {
             Ok(response) => response,
             Err(_) => {
                 return (
@@ -158,12 +164,33 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("update") {
+            row.update = None;
+        }
+        if !reads("login_scope") {
+            row.login_scope = None;
+        }
         if !reads("files") {
             row.files = None;
         }
         if !reads("tree") {
             row.tree = None;
             row.folder = None;
+        }
+        if !reads("selection")
+            && let Some(call) = &mut row.call
+        {
+            call.selection = None;
+        }
+        if !reads("pulls") {
+            row.pulls = None;
+        }
+        if !reads("extensions") {
+            row.extensions = None;
+        }
+        if !reads("repository") {
+            row.repository = None;
+            row.worktree = None;
         }
         if !reads("changes") {
             row.changes = None;
@@ -188,6 +215,21 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         }
         if !reads("trash_kept") {
             row.trash_kept = None;
+        }
+        if !reads("handoff") {
+            row.continued_from = None;
+            row.handoff_resumed = None;
+            row.fork_account = None;
+            row.handoff_version = None;
+        }
+        if !reads("delivery") {
+            row.wrap = None;
+        }
+        if !reads("delivery")
+            && let Some(steer) = &mut row.steer
+        {
+            steer.target = None;
+            steer.checkpoint = None;
         }
         if !reads("forked") {
             row.forked = None;

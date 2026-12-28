@@ -87,6 +87,10 @@ impl Joined {
     pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            row.update = self.update_plan(tx, &row.session, reg)?;
+            if self.offers.session_login {
+                row.login_scope = Some(reg.account().unwrap_or(&self.original).to_owned());
+            }
             row.trashed_ms = manage::trashed(tx, &row.session)?;
             row.muted = manage::muted(tx, &row.session)?.then_some(true);
             row.paused = pausing::mark(tx, &row.session)?.map(|_| true);
@@ -103,6 +107,13 @@ impl Joined {
                 row.folder = place.folder(&row.session);
             }
             row.changes = Self::place_in(tx, &row.session, changes)?.map(|_| true);
+            row.pulls = Self::place_in(tx, &row.session, &self.offers.pulls)?.map(|_| true);
+            row.extensions =
+                Self::place_in(tx, &row.session, &self.offers.extensions)?.map(|_| true);
+            row.repository =
+                Self::place_in(tx, &row.session, &self.offers.repository)?.map(|_| true);
+            row.worktree =
+                Self::place_in(tx, &row.session, &self.offers.worktrees)?.map(|p| p.root);
             row.calls = self.offers.calls.then_some(true);
             self.describe_commands(tx, row, reg)?;
             self.describe_mode(tx, row, reg)

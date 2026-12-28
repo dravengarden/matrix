@@ -1,4 +1,5 @@
 """Check assembled release inputs before copying them to the store output."""
+import base64
 import hashlib
 import json
 import re
@@ -13,7 +14,7 @@ def check(root, joined):
     assert f'name="cowboy-web-build" content="cowboy-v{generation}"' in html
     assets, = re.findall(r'<script type="application/json" id="cowboy-boot-assets">(.*?)</script>', html)
     boot = json.loads(assets)
-    adapter, = re.findall(r'<script data-old="(?:on|off)"[^>]* src="(/assets/adapter-[a-f0-9]+.js)"></script>', html)
+    adapter, = re.findall(r'<script data-old="(?:on|off)"[^>]* src="(/assets/adapter-[a-f0-9]+.js)"[^>]*></script>', html)
     main, = set(re.findall(r'(?:src|data-main)="(/assets/main-[^"]+.js)"', html))
     assert main in boot and adapter in boot and (root / main[1:]).is_file()
     digest = hashlib.sha256((root / adapter[1:]).read_bytes()).hexdigest()
@@ -25,10 +26,23 @@ def check(root, joined):
     else:
         # The module tag is only named for update checks. It must not start here.
         assert proof not in html and html.count('<script type="module"') == 1
-        assert re.search(rf'<template><script type="module"[^>]* src="{main}"></script></template>', html)
+        assert re.search(rf'<template><script type="module"[^>]* src="{main}"[^>]*></script></template>', html)
         assert f'data-old="off" data-main="{main}"' in html
         assert 'navigator.serviceWorker.register("/sw.js")' in html
         assert worker.index('url.pathname.startsWith("/api/")') < worker.index("importScripts(")
+    if 'name="matrix-bundle"' in html:
+        origin, = re.findall(r'<meta name="matrix-bundle" content="([^"]+)">', html)
+        assert worker.startswith(f"// bundle {origin}\n")
+        block, = re.findall(r'<script type="application/json" id="bundle-hashes">([^<]+)</script>', html)
+        assert block in worker
+        hashes = json.loads(block)
+        assert hashes == {
+            "/assets/" + file.name: base64.b64encode(hashlib.sha256(file.read_bytes()).digest()).decode()
+            for file in (root / "assets").iterdir()
+        }
+        for tag, path in re.findall(r'(<(?:link|script) [^>]*?(?:href|src)="(/assets/[^"]+)"[^>]*>)', html):
+            assert f' integrity="sha256-{hashes[path]}"' in tag and "crossorigin" in tag
+        assert f'data-integrity="sha256-{hashes[main]}"' in html
     return int(generation), main, adapter
 
 

@@ -1,9 +1,9 @@
 """Assemble one immutable GUI directory from production web and browser IIFE inputs."""
+import argparse
 import hashlib
 import json
 import re
 import shutil
-import sys
 from pathlib import Path
 
 
@@ -12,11 +12,14 @@ def keep_earlier(output, earlier):
     names hold a hash, so they never replace a file of this release."""
     for page in earlier:
         for file in (page / "assets").iterdir():
-            if file.is_file() and not (output / "assets" / file.name).exists():
-                shutil.copyfile(file, output / "assets" / file.name)
+            target = output / "assets" / file.name
+            if file.is_file() and not target.exists():
+                shutil.copyfile(file, target)
+            elif file.is_file() and target.read_bytes() != file.read_bytes():
+                raise ValueError(f"two contents for {file.name}")
 
 
-def assemble(base, adapter, output, generation, guard=None, earlier=()):
+def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=None):
     html = (base / "index.html").read_text()
     worker = (base / "sw.js").read_text()
     module, = re.findall(r'<script type="module"[^>]* src="/assets/main-[^"]+\.js"></script>', html)
@@ -38,13 +41,34 @@ def assemble(base, adapter, output, generation, guard=None, earlier=()):
         # tag. A template never runs it.
         start = (Path(__file__).parent / "start-guard.js").read_text()
         startup = f"<template>{module}</template><script>{start}</script>"
-        startup += f'<script data-old="off" data-main="{main}" src="{path}"></script>'
+        # Nothing may hold back the first paint: no file of its own is waited for
+        # before the body. The guard asks for the large modules after this one.
+        startup += f'<script data-old="off" data-main="{main}" src="{path}" defer fetchpriority="high"></script>'
+        # WebKit can keep a page without text or picture blank while scripts are
+        # on their way. This picture is part of the page and shows nothing.
+        splash = '<div id="app-splash" class="boot-shell" aria-label="Loading" role="status">'
+        if html.count(splash) != 1:
+            raise ValueError("expected one loading screen")
+        blank = "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='64' height='64'/%3E"
+        html = html.replace(splash, splash + f'<img alt="" src="{blank}" style="position:absolute;pointer-events:none">')
+        preloads = re.findall(r'<link rel="modulepreload"[^>]*>', html)
+        for link in preloads:
+            html = html.replace(link, "")
+        startup += f'<template id="start-modules">{"".join(preloads)}</template>'
         # The adapter waits for /v1/me. The main module's load listener can
         # therefore arrive too late to register the old-off fetch guard.
         startup += (
+            # A new installation shows its first screen before it stores the app.
+            # Otherwise the same large files come twice at the same time.
             '<script>window.addEventListener("load", () => {'
-            'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js")'
+            'if (!("serviceWorker" in navigator)) return;'
+            'const add = () => navigator.serviceWorker.register("/sw.js")'
             '.catch(() => console.warn("Service worker registration failed"));'
+            'if (navigator.serviceWorker.controller) return void add();'
+            'const wait = setInterval(() => {'
+            'if (document.getElementById("app-splash")) return;'
+            'clearInterval(wait); void add();'
+            '}, 250);'
             '}, {once:true})</script>'
         )
         worker = guard.read_text() + "\n" + worker
@@ -65,10 +89,24 @@ def assemble(base, adapter, output, generation, guard=None, earlier=()):
         if file.exists():
             file.chmod(0o644)
         file.write_bytes(contents)
-    keep_earlier(output, earlier)
+    if bundle:
+        from bundle.history import retain
+        from bundle.release import bind_entry, enable
+        bind_entry(output, main)
+        retain(output, earlier)
+        enable(output, bundle)
+    else:
+        keep_earlier(output, earlier)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) < 5:
-        sys.exit("assemble.py WEB ADAPTER OUTPUT GENERATION [OFF_WORKER [EARLIER_PAGE...]]")
-    assemble(*map(Path, sys.argv[1:4]), int(sys.argv[4]), Path(sys.argv[5]) if len(sys.argv) > 5 else None, list(map(Path, sys.argv[6:])))
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--bundle", help="HTTPS origin for verified asset downloads")
+    parser.add_argument("web", type=Path)
+    parser.add_argument("adapter", type=Path)
+    parser.add_argument("output", type=Path)
+    parser.add_argument("generation", type=int)
+    parser.add_argument("guard", type=Path, nargs="?")
+    parser.add_argument("earlier", type=Path, nargs="*")
+    args = parser.parse_args()
+    assemble(args.web, args.adapter, args.output, args.generation, args.guard, args.earlier, args.bundle)

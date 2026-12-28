@@ -13,6 +13,7 @@ use std::{
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    pub(super) link: Option<crate::generated::LinkBounds>,
     #[serde(default)]
     pub(super) uploads: bool,
     #[serde(default)]
@@ -26,9 +27,25 @@ pub struct Config {
     #[serde(default)]
     pub(super) activity: bool,
     #[serde(default)]
+    pub(super) worker_subagents: bool,
+    #[serde(default)]
     pub(super) side_questions: bool,
     #[serde(default)]
     pub(super) message_pins: bool,
+    #[serde(default)]
+    pub(super) message_document: bool,
+    #[serde(default)]
+    pub(super) conversation_pages: bool,
+    #[serde(default)]
+    pub(super) conversation_branches: bool,
+    #[serde(default)]
+    pub(super) work_tabs: bool,
+    #[serde(default)]
+    pub(super) documents: bool,
+    #[serde(default)]
+    pub(super) call_stop: bool,
+    #[serde(default)]
+    pub(super) call_clear: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,
@@ -51,12 +68,32 @@ pub struct Config {
     #[serde(default)]
     pub(super) hibernate: bool,
     #[serde(default)]
+    pub(super) session_reload: bool,
+    #[serde(default)]
+    pub(super) session_provider_update: bool,
+    #[serde(default)]
+    pub(super) session_replace: bool,
+    #[serde(default)]
+    pub(super) fork_target: bool,
+    #[serde(default)]
+    pub(super) checkpoint: bool,
+    #[serde(default)]
+    pub(super) delivery_steer: bool,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
     pub(super) folders: bool,
     #[serde(default)]
+    pub(super) folder_defaults: bool,
+    #[serde(default)]
+    pub(super) sidebar_detach: bool,
+    #[serde(default)]
     pub(super) fork: bool,
+    #[serde(default)]
+    pub(super) review_explain: bool,
+    #[serde(default)]
+    pub(super) selection_review: BTreeSet<String>,
     /// Each device can choose which notifications it gets.
     #[serde(default)]
     pub(super) notification_choices: bool,
@@ -78,7 +115,15 @@ pub struct Config {
     #[serde(default)]
     pub(super) send_first: bool,
     #[serde(default)]
+    pub(super) create_context: bool,
+    #[serde(default)]
     pub(super) drafts: bool,
+    #[serde(default)]
+    pub(super) move_draft: bool,
+    #[serde(default)]
+    pub(super) schedule_draft: bool,
+    #[serde(default)]
+    pub(super) draft_library: bool,
     /// The exact context figures a worker reports.
     #[serde(default)]
     pub(super) context: bool,
@@ -91,7 +136,26 @@ pub struct Config {
     #[serde(default)]
     pub(super) slash_commands: bool,
     #[serde(default)]
+    pub(super) settings_sign_out_all: bool,
+    #[serde(default)]
+    pub(super) settings_upgrades: bool,
+    #[serde(default)]
+    pub(super) settings_maintenance: bool,
+    #[serde(default)]
+    pub(super) settings_observability: bool,
+    #[serde(default)]
+    pub(super) settings_evals: bool,
+    #[serde(default)]
+    pub(super) settings_security: bool,
+    #[serde(default)]
+    pub(super) settings_experiments: bool,
+    #[serde(default)]
     pub(super) settings_about: bool,
+    #[serde(default)]
+    pub(super) settings_agents: bool,
+    #[serde(default)]
+    pub(super) settings_integration: bool,
+    pub(super) settings_translation: Option<super::translation::Settings>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -100,6 +164,10 @@ pub struct Config {
     pub(super) settings_providers: bool,
     #[serde(default)]
     pub(super) settings_login: bool,
+    #[serde(default)]
+    pub(super) session_login: bool,
+    #[serde(default)]
+    pub(super) session_tools: bool,
     #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
@@ -118,6 +186,18 @@ pub struct Config {
     /// Machines whose program also shows changes. It needs Git there.
     #[serde(default)]
     pub(super) change_view: BTreeSet<String>,
+    /// Machines with a checkout reader that supports commit history.
+    #[serde(default)]
+    pub(super) repository_view: BTreeSet<String>,
+    /// Machines with the signed workspace extension adapter.
+    #[serde(default)]
+    pub(super) extension_view: BTreeSet<String>,
+    /// Pull discovery and revision-bound review reads.
+    #[serde(default)]
+    pub(super) pull_view: BTreeSet<String>,
+    /// Include the person's prepared checkouts in the repository snapshot.
+    #[serde(default)]
+    pub(super) worktree_view: BTreeSet<String>,
     pub(super) idle_hibernate_ms: Option<u64>,
     #[serde(default)]
     pub(super) projects: Vec<crate::join::project::Project>,
@@ -182,8 +262,22 @@ impl Config {
         crate::join::manage::Offers {
             info: self.session_info,
             hibernate: self.hibernate,
+            session_reload: self.session_reload,
+            session_replace: self.fork
+                && self.fork_target
+                && self.create_context
+                && self.session_options
+                && self.session_replace,
+            fork_target: self.fork
+                && self.fork_target
+                && self.create_context
+                && self.session_options,
+            checkpoint: self.steer && self.delivery_steer && self.checkpoint,
+            delivery_steer: self.steer && self.delivery_steer,
             mute: self.mute,
             folders: self.folders,
+            folder_defaults: self.folder_defaults,
+            sidebar_detach: self.sidebar_detach,
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,
@@ -191,21 +285,37 @@ impl Config {
             empty_trash: self.trash && self.empty_trash,
             queue_control: self.queue_control,
             send_first: self.send_first,
+            create_context: self.create_context,
+            session_login: self.session_login && self.settings_login && self.settings_providers,
             drafts: self.drafts,
+            schedule_draft: self.drafts && self.schedule_draft,
             clear: self.clear_conversation,
             commands: self.slash_commands,
             usage: self.settings_usage,
             calls: self.call_view,
+            subagents: self.worker_subagents,
             answer_history: self.answer_history,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
+            selection: self.selection_review.clone(),
+            pulls: self.pull_view.clone(),
+            extensions: self.extension_view.clone(),
+            repository: self.repository_view.clone(),
+            worktrees: self.worktree_view.clone(),
         }
     }
 
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        if let Some(bounds) = &cfg.link {
+            let policy = super::link::table(bounds);
+            ensure!(policy.min <= policy.max, "invalid link bounds");
+        }
+        if let Some(settings) = &cfg.settings_translation {
+            settings.validate()?;
+        }
         ensure!(
             !cfg.pi_anthropic,
             "Pi Anthropic requires an accepted release"
@@ -289,8 +399,28 @@ impl Config {
             (cfg.file_search.iter())
                 .chain(&cfg.file_view)
                 .chain(&cfg.change_view)
+                .chain(&cfg.repository_view)
+                .chain(&cfg.extension_view)
                 .all(|id| cfg.machines.contains_key(id)),
             "unknown Machine for file search"
+        );
+        ensure!(
+            cfg.worktree_view.is_subset(&cfg.repository_view),
+            "worktrees need repository history"
+        );
+        ensure!(
+            cfg.pull_view.is_subset(&cfg.extension_view),
+            "pull requests require extensions"
+        );
+        ensure!(
+            cfg.selection_review.is_empty()
+                || (cfg.selection_review.is_subset(&cfg.worktree_view)
+                    && cfg.fork
+                    && cfg.review_explain
+                    && cfg.call_view
+                    && cfg.access_modes
+                    && super::reviews::enabled(&cfg)),
+            "selection review requires worktrees, review forks, access modes and review calls"
         );
         cfg.assets = Some(super::page::index(&cfg.page)?);
         let mut projects = BTreeSet::new();
@@ -490,5 +620,14 @@ impl Plugin {
         );
         self.load(catalog, directory, approved, Some(old.digest()))
             .await
+    }
+}
+impl Config {
+    pub(super) fn tools_enabled(&self) -> bool {
+        self.session_tools
+            && self.settings_agents
+            && self
+                .agent_calls
+                .is_some_and(|p| p.mode != super::calls::Mode::List && p.limits.open > 0)
     }
 }

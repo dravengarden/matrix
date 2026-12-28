@@ -924,6 +924,7 @@ async fn r8_off_and_person_only() -> Result<()> {
     fs::write(&key, [9; 32])?;
     fs::set_permissions(&key, fs::Permissions::from_mode(0o600))?;
     cfg["push"] = json!({"private_key_file":key,"subject":"mailto:test@example.invalid","origins":["https://push.invalid"]});
+    cfg["settings_sign_out_all"] = json!(true);
     fs::write(&file, cfg.to_string())?;
     let host = Process::start(&file).await?;
     let (status, body) = host.request("/v1/push", None, &headers).await?;
@@ -1008,3 +1009,46 @@ mod slow;
 
 #[path = "gui_guest.rs"]
 mod gui_guest;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn operational_settings_require_an_offer_and_a_person() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let file = prepare(root.path())?;
+    let browser = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let names = [
+        "security",
+        "observability",
+        "maintenance",
+        "upgrades",
+        "evals",
+        "experiments",
+    ];
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&file)?)?;
+    let host = Process::start(&file).await?;
+    for name in names {
+        let path = format!("/v1/settings/{name}");
+        assert_eq!(host.request(&path, None, &browser).await?.0, 404);
+        cfg[format!("settings_{name}")] = json!(true);
+    }
+    let end = "/auth/sign-out-all";
+    assert_eq!(host.request(end, Some(""), &browser).await?.0, 404);
+    host.stop().await?;
+    cfg["settings_sign_out_all"] = json!(true);
+    fs::write(&file, cfg.to_string())?;
+    let host = Process::start(&file).await?;
+    let token = admin(&file, "issue", "session", "n-test").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    for name in names {
+        let path = format!("/v1/settings/{name}");
+        assert_eq!(host.request(&path, None, &agent).await?.0, 403);
+        assert_eq!(host.request(&path, None, &browser).await?.0, 200);
+    }
+    for action in ["pause", "fence"] {
+        let path = format!("/v1/settings/experiments/missing/{action}");
+        assert_eq!(host.request(&path, Some("{}"), &browser).await?.0, 409);
+    }
+    assert_eq!(host.request(end, Some(""), &agent).await?.0, 403);
+    assert_eq!(host.request(end, Some(""), &browser).await?.0, 428);
+    host.stop().await
+}

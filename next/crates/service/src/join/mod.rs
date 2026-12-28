@@ -2,15 +2,25 @@
 //! Only the fixture transport is enabled until the Machine can prove a start.
 mod account;
 mod activity;
+pub(crate) mod agent_defaults;
+mod call_visibility;
 pub mod calls;
 mod calls_notice;
 mod direct;
+mod documents;
+mod handoff;
+mod library;
+mod linked;
+mod observations;
 mod paid_models;
 mod pins;
 mod placement;
 pub(crate) mod project;
 pub mod return_check;
+mod session_tools;
 mod side;
+pub(crate) mod skills;
+mod timers;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod again;
@@ -28,6 +38,8 @@ mod usage;
 pub use machine::{MachineJournal, MachineRoute};
 mod end;
 mod events;
+mod explain;
+mod folder_defaults;
 mod folders;
 mod fork;
 pub(crate) mod form;
@@ -36,16 +48,20 @@ mod obsolete;
 mod provider;
 mod purge;
 pub(crate) use purge::Remains;
+mod sidebar;
 mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
 mod clearing;
+mod draft_move;
 mod drafts;
 mod pausing;
+mod provider_update;
 mod queue;
 mod receipt;
 mod recovery;
+mod reload;
 mod reply;
 mod resume;
 pub use dispatch::Reservation;
@@ -55,8 +71,10 @@ mod options;
 mod reads;
 mod steer;
 mod summary;
+mod transfer;
 pub(crate) mod uploads;
 mod view;
+mod wrap;
 
 use crate::{
     generated::*,
@@ -97,6 +115,8 @@ pub struct Joined {
     members: Arc<BTreeMap<String, (String, Joined)>>,
     selected: Option<String>,
     directory_root: bool,
+    pub(crate) settings_agents: bool,
+    pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
@@ -104,8 +124,10 @@ pub struct Joined {
     session_options: bool,
     access_modes: bool,
     offers: manage::Offers,
+    pub(crate) installed_update: Option<(String, String)>,
     steering: bool,
     uploads: bool,
+    link_owner: Option<String>,
     idle_delay: Option<std::time::Duration>,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
@@ -173,6 +195,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    sources: LinkedSources,
     more: Option<uploads::More>,
     draft: Option<DraftMark>,
     answer: Option<String>,
@@ -220,6 +243,8 @@ impl Joined {
             members: Default::default(),
             selected: None,
             directory_root: false,
+            settings_agents: false,
+            settings_integration: false,
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
@@ -227,8 +252,10 @@ impl Joined {
             session_options: false,
             access_modes: false,
             offers: Default::default(),
+            installed_update: None,
             steering: false,
             uploads: false,
+            link_owner: None,
             idle_delay: None,
             runtime: Default::default(),
             idle_plugins: Default::default(),
@@ -370,6 +397,8 @@ impl Joined {
         };
         ensure!(
             (!command.create || self.registration(session)?.scope == command.registration.scope)
+                && (!command.create
+                    || self.db.read_with(|tx| linked::ids(tx, session))? == command.sources)
                 && previous.input == command.input
                 && self
                     .db
@@ -382,6 +411,16 @@ impl Joined {
     }
 
     async fn accept(&self, caller: Principal, request: &Request) -> Result<Response> {
+        if let Request::Prompt(prompt) = request
+            && caller.signed_in()
+            && self.recovered.is_some()
+        {
+            return self
+                .admit_prompt(&prompt.session, || {
+                    self.accept_with(caller.clone(), request, None, None, None)
+                })
+                .await;
+        }
         self.accept_with(caller, request, None, None, None).await
     }
     async fn accept_with(
@@ -514,6 +553,16 @@ impl Joined {
             }
             Request::Prompt(c) => {
                 let mut body = json!({"tag":"submit","prompt":submit(&c.text)});
+                if c.wrap.is_some() && !repeated {
+                    ensure!(
+                        caller.signed_in()
+                            && c.front == Some(true)
+                            && c.draft.is_none()
+                            && c.after_stop.is_none()
+                            && self.wrap_target(session, reg)? == c.wrap,
+                        "not accepted: wrap up unavailable"
+                    );
+                }
                 if c.front == Some(true) {
                     ensure!(by == "person", "person required");
                     ensure!(
@@ -640,6 +689,16 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            sources: match request {
+                Request::Create(c) if c.sources.is_some() => {
+                    ensure!(
+                        caller.signed_in() && self.offers.create_context,
+                        "not accepted: context unavailable"
+                    );
+                    c.sources.clone().unwrap_or_default()
+                }
+                _ => vec![],
+            },
             more,
             draft: match request {
                 Request::Prompt(c) => c.draft.clone(),
@@ -707,6 +766,12 @@ impl Joined {
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await?;
             ensure!(result != a::Commit::Stale, CHANGED);
+            if let Request::Prompt(q) = request
+                && let Some(target) = &q.wrap
+            {
+                // Optional and payload-free. The front prompt already has its own receipt.
+                let _ = self.wrap_up(q, target, reg);
+            }
         } else {
             self.check_draft_receipt(request)?;
         }

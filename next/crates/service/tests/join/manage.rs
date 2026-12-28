@@ -89,3 +89,34 @@ async fn manage_a_title_is_changed_once() -> Result<()> {
     assert_eq!(history(&host).await?["summary"]["title"], "Ours");
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn session_login_scope_is_person_only_and_negotiated() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = prepare(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for field in ["settings_providers", "settings_login", "session_login"] {
+        data[field] = json!(true);
+    }
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    api(
+        &host,
+        &json!({"tag":"create","session":"n-a","provider":"codex","operation":"one"}),
+    )
+    .await?;
+    let q = json!({"tag":"history","session":"n-a"});
+    assert!(api(&host, &q).await?["summary"]["login_scope"].is_null());
+    assert_eq!(
+        api_reading(&host, &q, "login_scope").await?["summary"]["login_scope"],
+        data["scope"]
+    );
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let headers = format!("Authorization: Bearer {token}\r\nmatrix-reads: login_scope\r\n");
+    let (_, reply) = host
+        .request(service::PATH, Some(&q.to_string()), &headers)
+        .await?;
+    assert!(!reply.contains("login_scope"));
+    host.stop().await
+}

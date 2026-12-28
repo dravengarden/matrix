@@ -328,10 +328,13 @@ impl Session {
             .count() as u64;
         Summary {
             trash_kept: None,
+            login_scope: None,
+            update: None,
             parent: None,
             call: None,
             calls_open: None,
             steer: None,
+            wrap: None,
             options: None,
             mode: None,
             trashed_ms: None,
@@ -344,10 +347,18 @@ impl Session {
             tree: None,
             folder: None,
             changes: None,
+            pulls: None,
+            extensions: None,
+            repository: None,
+            worktree: None,
             calls: None,
             commands: None,
             muted: None,
             forked: None,
+            fork_account: None,
+            handoff_version: None,
+            continued_from: None,
+            handoff_resumed: None,
             title: self
                 .items
                 .first()

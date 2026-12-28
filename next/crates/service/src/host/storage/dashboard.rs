@@ -1,3 +1,5 @@
+#[path = "fleet.rs"]
+pub(super) mod fleet;
 use super::*;
 use crate::{account_contract::*, http::Caller};
 use anyhow::Context;

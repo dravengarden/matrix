@@ -5,6 +5,9 @@ mod client_form;
 #[cfg(feature = "server")]
 pub mod execution;
 pub mod generated;
+#[path = "../preferences/src/generated.rs"]
+#[allow(dead_code)]
+mod preferences;
 pub use account_client::account;
 pub use account_client::generated as account_contract;
 use generated::*;
@@ -375,10 +378,13 @@ impl Response {
                         (Some(_), Request::Fork(_)) => true,
                         (Some(start), Request::Create(q)) => valid_summary(&Summary {
                             trash_kept: None,
+                            login_scope: None,
+                            update: None,
                             parent: None,
                             call: None,
                             calls_open: None,
                             steer: None,
+                            wrap: None,
                             options: None,
                             mode: None,
                             trashed_ms: None,
@@ -386,6 +392,10 @@ impl Response {
                             tree: None,
                             folder: None,
                             changes: None,
+                            pulls: None,
+                            extensions: None,
+                            repository: None,
+                            worktree: None,
                             calls: None,
                             commands: None,
                             muted: None,
@@ -395,6 +405,10 @@ impl Response {
                             again: None,
                             holds: None,
                             forked: None,
+                            fork_account: None,
+                            handoff_version: None,
+                            continued_from: None,
+                            handoff_resumed: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

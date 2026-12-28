@@ -1,22 +1,28 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod activity;
+mod call_stop;
 mod calls;
 mod checkout;
 mod config;
 mod files;
 mod folders;
+mod link;
 mod reviews;
 mod side;
 mod trash;
+mod skills;
+mod translation;
 pub use access::credential;
 pub use config::Config;
+pub(crate) use translation::install_reader_schema;
 mod machine;
 mod page;
 mod proof;
 mod push;
 mod storage;
 pub(crate) use storage::{ROUTES_SCHEMA, UPGRADE_SCHEMA, login::Binding};
+mod transfers;
 mod trust;
 mod updates;
 
@@ -88,6 +94,23 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let hosts = auth.clone();
+    let mut browser_end = Router::new();
+    if cfg.settings_sign_out_all && !db.needs_review() {
+        let journal = db.clone();
+        browser_end = auth.all_browsers(move || {
+            journal.write_with(|tx| {
+                if tx.table_exists(None, "push_devices")? {
+                    tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
+                }
+                Ok(())
+            }).is_ok()
+        });
+    }
+    let notifications = if cfg.settings_sign_out_all && cfg.push.is_some() && !db.needs_review() {
+        push::serialize_edits(notifications, auth.clone())
+    } else {
+        notifications
+    };
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
@@ -123,10 +146,27 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         (status, Json(body))
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
+    let browsers = if cfg.settings_security {
+        auth.browser_inventory()
+    } else {
+        Router::new()
+    };
     let api = http::router(service.clone())
+        .merge(browsers)
         .merge(service.upload_routes())
+        .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
+        .merge(call_stop::routes(cfg, service.clone()))
+        .merge(service.visibility_routes(cfg.call_clear && cfg.call_view))
+        .merge(service.linked_routes(cfg.create_context))
+        .merge(service.handoff_routes(!blocked))
         .merge(service.pin_routes(cfg.message_pins))
+        .merge(service.transfer_routes(cfg.drafts && cfg.move_draft))
+        .merge(service.timer_routes(cfg.drafts && cfg.schedule_draft))
+        .merge(service.library_routes(cfg.draft_library))
+        .merge(service.child_routes(cfg.worker_subagents))
+        .merge(service.document_routes(cfg.documents && cfg.message_pins))
+        .merge(service.tools_routes(cfg.tools_enabled()))
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)
@@ -137,13 +177,19 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let router = access::protect(auth, api)
+        .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
-    Ok(requests(
+    let app = requests(
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
         move |headers| hosts.accepts_host(headers),
-    ))
+    );
+    Ok(if cfg.link.is_some() {
+        transfers::limit(app)
+    } else {
+        app
+    })
 }
 
 fn requests(
@@ -160,8 +206,15 @@ fn requests(
             let path = req.uri().path();
             let max = if uploads && path.starts_with("/v1/uploads/") {
                 crate::join::uploads::LIMIT
-            } else if uploads && path.ends_with(crate::PATH) {
+            } else if uploads && (path.ends_with(crate::PATH) || path == "/v1/drafts/time") {
                 crate::http::COMMAND_LIMIT
+            } else if path == "/v1/drafts/library/mutations" {
+                16 * 1024 * 1024
+            } else if matches!(
+                path,
+                "/v1/drafts/library/purge" | "/v1/translation/blocks" | "/v1/translation/cached"
+            ) {
+                256 * 1024
             } else if path == folders::PATH {
                 folders::LIMIT
             } else if path == trash::PATH {

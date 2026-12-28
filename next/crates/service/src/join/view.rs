@@ -165,10 +165,13 @@ impl Joined {
         }
         let mut summary = Summary {
             trash_kept: None,
+            login_scope: None,
+            update: None,
             parent: None,
             call: None,
             calls_open: None,
             steer: None,
+            wrap: None,
             options: None,
             mode: None,
             trashed_ms: None,
@@ -176,6 +179,10 @@ impl Joined {
             tree: None,
             folder: None,
             changes: None,
+            pulls: None,
+            extensions: None,
+            repository: None,
+            worktree: None,
             calls: None,
             commands: None,
             muted: None,
@@ -185,6 +192,10 @@ impl Joined {
             again: None,
             holds: None,
             forked: None,
+            fork_account: None,
+            handoff_version: None,
+            continued_from: None,
+            handoff_resumed: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -623,6 +634,16 @@ impl Joined {
             .map(|(_, session, reg)| {
                 let service = self.reader(&reg);
                 let mut summary = service.summary(&session, &reg)?;
+                if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+                    summary.worktree = None;
+                    if let Some(call) = &mut summary.call {
+                        call.selection = None;
+                    }
+                    summary.repository = None;
+                    summary.extensions = None;
+                    summary.pulls = None;
+                }
+                service.describe_handoff(owner, &reg, &mut summary)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })
@@ -721,6 +742,7 @@ impl Joined {
             page.summary.worker = self.worker_view(session)?;
             if page.summary.activity == Activity::Busy {
                 page.summary.steer = self.steer_target(session, &reg)?;
+                page.summary.wrap = self.wrap_target(session, &reg)?;
             }
             if let Some(worker) = &mut page.summary.worker
                 && worker.state == WorkerState::Ended
@@ -729,6 +751,16 @@ impl Joined {
                 worker.state = WorkerState::Ending;
             }
         }
+        if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
+            page.summary.worktree = None;
+            if let Some(call) = &mut page.summary.call {
+                call.selection = None;
+            }
+            page.summary.repository = None;
+            page.summary.extensions = None;
+            page.summary.pulls = None;
+        }
+        self.describe_handoff(owner, &reg, &mut page.summary)?;
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {

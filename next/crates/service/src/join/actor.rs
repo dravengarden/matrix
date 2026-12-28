@@ -78,7 +78,7 @@ impl TurnHost for Host {
             );
             // Worker inputs enter the inbox before taking the lane. Leave
             // their order intact and refuse before evaluating this command.
-            ensure!(db.next(actor, self.now)?.is_none(), BUSY);
+            wait::check_head(db, actor, self.now, command.restart.is_none())?;
             (command.id.clone(), command.input.clone())
         } else {
             let next = db.next(actor, self.now)?.context("no longer pending")?;
@@ -349,11 +349,15 @@ impl Ledger for Host {
                     (session,i.id.strip_prefix("command:").context("invalid command")?),
                     |r|r.get::<_,bool>(0)
                 )?,"operation conflict");
+                if matches!(&i.input,a::Input::Message(m) if serde_json::from_str::<Value>(&m.payload).is_ok_and(|v|v["tag"]=="submit")) {
+                    handoff::guard(tx,session)?;
+                }
                 if i.create {
                     tx.execute(
                         "INSERT INTO service_sessions VALUES(?,?)",
                         (session, serde_json::to_vec(&i.registration)?),
                     )?;
+                    linked::save(tx, session, &i.caller, &i.sources)?;
                     options::create(tx, session, &i.initial)?;
                     service.pin_project(tx,session,&i.registration)?;
                     if let Some(order) = &i.fork {
@@ -404,6 +408,8 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                     ensure!(!Joined::confirmed_idle(tx,session)? || start.is_some(),"idle restart not admitted");
                 }
                 service.direct_send(tx,session,i,link.as_ref())?;
+                reload::guard(tx,session,&i.id)?;
+                service.guard_update(tx,session,&i.id)?;
                 Joined::record_start(tx, session, i, revision, start)?;
                 save(tx)
             });

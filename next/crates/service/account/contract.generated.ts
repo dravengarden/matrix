@@ -294,6 +294,21 @@ export function decodeDetail(raw: unknown): T_Detail | Refusal {
   return makeDetail(raw);
 }
 
+export type T_ExperimentRegistry = { readonly enabled: T_Flag; readonly total: T_Count };
+
+export function decodeExperimentRegistry(raw: unknown): T_ExperimentRegistry | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["enabled", "total"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
+  const v_enabled = decodeFlag(raw["enabled"]);
+  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
+  if (!Object.hasOwn(raw, "total")) return new Refusal("total", "required");
+  const v_total = decodeCount(raw["total"]);
+  if (v_total instanceof Refusal) return v_total.at("total");
+  return { enabled: v_enabled, total: v_total };
+}
+
 export type T_Flag = boolean;
 
 export function decodeFlag(raw: unknown): T_Flag | Refusal {
