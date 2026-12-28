@@ -258,7 +258,9 @@ export class Checkout {
         ...(old === undefined ? {} : { oldPath: old }),
         status,
         staged: false,
-        unstaged: false,
+        // This checkout exposes a single working tree against HEAD, with
+        // no separately addressable index. Use the working-tree lane.
+        unstaged: comparison === null,
         fingerprint: mark,
         ...(added === undefined ? {} : { additions: added }),
         ...(removed === undefined ? {} : { deletions: removed }),

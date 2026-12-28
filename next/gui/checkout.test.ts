@@ -150,7 +150,7 @@ test("changes since the last commit or the start, and the diff of one", async ()
   });
   const [list, manifest] = await Promise.all([read("changes"), read("manifest")]);
   expect(await list?.json()).toMatchObject({
-    changes: [{ path: "new.rs", oldPath: "old.rs", fingerprint: "m1", additions: 2, staged: false }],
+    changes: [{ path: "new.rs", oldPath: "old.rs", fingerprint: "m1", additions: 2, staged: false, unstaged: true }],
     comparisons: [{ reference: start }],
     defaultComparison: start,
     hiddenCount: 1,
@@ -158,7 +158,7 @@ test("changes since the last commit or the start, and the diff of one", async ()
   expect(await manifest?.json()).toMatchObject({ changeCount: 1, revision: "v1" });
   // One answer served both.
   expect(asked).toEqual([["/v1/changes", { session: SESSION, base: false }]]);
-  expect(await (await read("changes", { comparison: start })).json()).toMatchObject({ comparison: start });
+  expect(await (await read("changes", { comparison: start })).json()).toMatchObject({ comparison: start, changes: [{unstaged:false}] });
   expect(asked[1]?.[1]).toEqual({ session: SESSION, base: true });
   const query = { path: "new.rs", comparison: start, context: "5", showWhitespace: "false" };
   expect(await (await read("diff", query)).json()).toMatchObject({

@@ -111,6 +111,7 @@ function publish(next: Access, finishReply = false): void {
     uploads.close();
     uploads = new Attachments();
     offerRead(undefined);
+    reviewState = new ReviewState();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -530,7 +531,7 @@ const KEPT_MS = 30_000;
 /** The service says something every ten seconds. */
 const QUIET_MS = 25_000;
 
-const reviewState = new ReviewState();
+let reviewState = new ReviewState();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -743,7 +744,7 @@ class Line extends EventTarget {
           // While the old server exists, titles, order, folders and Machines come from there.
           const shared =
             message["type"] === "machines" ||
-            (message["type"] === "sync_patch" && ! /^(queue|mobile-review):/.test(String(message["state"])));
+            (message["type"] === "sync_patch" && !/^(queue|mobile-review):/.test(String(message["state"])));
           if (!this.#end.signal.aborted && !(migrating && shared))
             this.#both.receive("new", message);
         },
