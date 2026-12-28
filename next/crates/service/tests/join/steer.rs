@@ -57,8 +57,46 @@ async fn steer_source_is_consumed_once_even_on_disconnect() -> Result<()> {
     }
     Ok(())
 }
-async fn scenario(case: &str) -> Result<()> {
-    eprintln!("case {case}");
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_restores_queued() -> Result<()> {
+    outcomes("queued").await
+}
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_restores_draft() -> Result<()> {
+    outcomes("draft").await
+}
+
+async fn outcomes(source: &str) -> Result<()> {
+    for case in [
+        "not_delivered",
+        "middle",
+        "google-negative",
+        "held",
+        "end",
+        "refusal",
+        "unsupported",
+        "unknown",
+        "injected",
+        "restart",
+        "late",
+    ] {
+        scenario(&format!("{source}:{case}")).await?;
+    }
+    Ok(())
+}
+
+async fn scenario(whole: &str) -> Result<()> {
+    eprintln!("case {whole}");
+    let (source, case) = whole.split_once(':').unwrap_or((
+        if matches!(whole, "queued" | "draft") {
+            whole
+        } else {
+            ""
+        },
+        whole,
+    ));
     let root = tempfile::tempdir()?;
     let path = std::env::var_os("STEER_TEST_PATH")
         .map(std::path::PathBuf::from)
@@ -77,7 +115,7 @@ async fn scenario(case: &str) -> Result<()> {
         service
     };
     let wrap = case.starts_with("google-wrap");
-    let consume = matches!(case, "queued" | "draft");
+    let consume = !source.is_empty();
     let service = if consume {
         service
             .with_front_steering(true)
@@ -222,7 +260,7 @@ async fn scenario(case: &str) -> Result<()> {
     let mut q = json!({"tag":"steer","session":"n-a","operation":"edit","prompt":"one","text":"additional"});
     if consume {
         q["target"] = json!({"worker_epoch":"w","turn_id":prompt.attempt_id});
-        if case == "draft" {
+        if source == "draft" {
             call(
                 &service,
                 json!({"tag":"save_draft","session":"n-a","operation":"saved","text":"additional"}),
@@ -268,19 +306,50 @@ async fn scenario(case: &str) -> Result<()> {
     assert!(!blocks_return(&path)?);
     if consume {
         assert_eq!(history(&service).await?["queue"]["prompts"], json!(["two"]));
-        if case == "draft" {
+        if source == "draft" {
             assert_eq!(
                 call(&service, json!({"tag":"drafts","session":"n-a"})).await?["items"][0]["id"],
                 "saved"
             );
         }
     }
+    cut("before")?;
     let receipt = call(&service, q.clone()).await?;
+    cut("accepted")?;
+    let verify = async |returned: bool| {
+        if !consume {
+            return Ok::<_, anyhow::Error>(());
+        }
+        if source == "draft" {
+            let ds = call(&service, json!({"tag":"drafts","session":"n-a"})).await?;
+            let rows = ds["items"].as_array().unwrap();
+            assert_eq!(rows.len(), usize::from(returned), "{whole}");
+            if returned {
+                assert_eq!(rows[0]["id"], "saved");
+                assert_eq!(rows[0]["text"], "additional");
+            }
+        } else {
+            let h = history(&service).await?;
+            assert_eq!(
+                h["queue"]["prompts"],
+                if returned { json!(["two"]) } else { json!([]) },
+                "{whole}"
+            );
+            assert_eq!(
+                h["items"].as_array().unwrap().len(),
+                1 + usize::from(returned)
+            );
+            if returned {
+                assert_eq!(h["items"][1]["text"], "queued");
+            }
+        }
+        Ok(())
+    };
     if consume {
         let mut wrong = q.clone();
         wrong.as_object_mut().unwrap().remove("consume_source");
         assert_eq!(post(&service, wrong).await?.0, 409);
-        if case == "draft" {
+        if source == "draft" {
             assert_eq!(
                 call(&service, json!({"tag":"drafts","session":"n-a"})).await?["items"],
                 json!([])
@@ -304,7 +373,7 @@ async fn scenario(case: &str) -> Result<()> {
         let item = &answer["record"]["items"][0]["steers"][0];
         assert_eq!(
             item["text"],
-            if case == "queued" {
+            if source == "queued" {
                 "queued"
             } else {
                 "additional"
@@ -333,11 +402,13 @@ async fn scenario(case: &str) -> Result<()> {
         }
         assert_eq!(state().await?, "not_delivered");
         assert_eq!(peer.commands().len(), 2);
+        verify(true).await?;
         // Its attempt is on record, although nothing was sent.
         assert!(blocks_return(&path)?);
         return Ok(());
     }
     let more = send().await?;
+    cut("sent")?;
     assert_eq!(peer.commands()[2]["next_checkpoint"], false);
     assert_eq!(state().await?, "sending");
     assert!(blocks_return(&path)?);
@@ -346,6 +417,44 @@ async fn scenario(case: &str) -> Result<()> {
             .args(["-KILL", &std::process::id().to_string()])
             .status()?;
         anyhow::bail!("kill failed")
+    }
+    if case == "middle" {
+        call(
+            &service,
+            json!({"tag":"prompt","session":"n-a","operation":"tail","text":"after"}),
+        )
+        .await?;
+        if source == "draft" {
+            call(
+                &service,
+                json!({"tag":"save_draft","session":"n-a","operation":"newer","text":"later"}),
+            )
+            .await?;
+        }
+        feed(event(
+            2,
+            json!({"event":"command_rejected","command_id":more.attempt_id,"message":"rejected"}),
+        ));
+        assert_eq!(state().await?, "not_delivered");
+        let page = history(&service).await?;
+        assert_eq!(page["queue"]["prompts"], json!(["two", "tail"]));
+        if source == "draft" {
+            let ds = call(&service, json!({"tag":"drafts","session":"n-a"})).await?;
+            assert_eq!(ds["items"][0]["id"], "saved");
+            assert_eq!(ds["items"][1]["id"], "newer");
+        }
+        assert_eq!(receipt, call(&service, q.clone()).await?);
+        feed(event(
+            3,
+            json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"EndTurn"}),
+        ));
+        service.follow("n-a", "w", 5).await?;
+        for t in 6..10 {
+            service.recover(t).await?;
+        }
+        send().await?;
+        assert_eq!(peer.commands()[3]["content"][0]["text"], "queued");
+        return Ok(());
     }
     let result = |id: &str, value: &str| json!({"event":"update","update":{"sessionUpdate":"cowboy_steering_result","cmid":id,"outcome":value}});
     let expected = match case {
@@ -380,6 +489,16 @@ async fn scenario(case: &str) -> Result<()> {
                 "unclear"
             }
         }
+        "google-negative" => {
+            feed(event(2, result(&more.attempt_id, "not_delivered")));
+            assert_eq!(state().await?, "unclear");
+            verify(false).await?;
+            feed(event(
+                3,
+                json!({"event":"turn_ended","turn_id":prompt.attempt_id,"stop_reason":"Cancelled"}),
+            ));
+            "unclear"
+        }
         "google-stop" => {
             call(
                 &service,
@@ -411,6 +530,7 @@ async fn scenario(case: &str) -> Result<()> {
             assert_eq!(state().await?, "sending");
 
             feed(event(3, result(&more.attempt_id, case)));
+            cut(case)?;
             match case {
                 "injected" => "taken",
                 "unknown" => "unclear",
@@ -419,6 +539,7 @@ async fn scenario(case: &str) -> Result<()> {
         }
     };
     assert_eq!(state().await?, expected);
+    verify(expected == "not_delivered").await?;
     // Once handed over, no outcome opens the way back.
     assert!(blocks_return(&path)?, "{case}");
     if expected == "taken" {
@@ -475,4 +596,110 @@ async fn steer_kill_after_write() -> Result<()> {
 #[ignore = "staged session"]
 async fn rv_wrap_late() -> Result<()> {
     scenario("google-wrap-late").await
+}
+
+fn cut(step: &str) -> Result<()> {
+    if std::env::var("STEER_TEST_CUT").as_deref() == Ok(step)
+        && std::env::var_os("STEER_TEST_PATH").is_some()
+    {
+        std::process::Command::new("kill")
+            .args(["-KILL", &std::process::id().to_string()])
+            .status()?;
+        anyhow::bail!("kill failed");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged session"]
+async fn steer_source_kill_boundaries() -> Result<()> {
+    use std::os::unix::process::ExitStatusExt;
+    if let Ok(source) = std::env::var("STEER_TEST_SOURCE") {
+        let stage = std::env::var("STEER_TEST_CUT")?;
+        let result = match stage.as_str() {
+            "unknown" | "injected" => stage.as_str(),
+            _ => "not_delivered",
+        };
+        return scenario(&format!("{source}:{result}")).await;
+    }
+    let plugins = catalog().await?;
+    for source in ["queued", "draft"] {
+        for stage in [
+            "before",
+            "accepted",
+            "sent",
+            "not_delivered",
+            "unknown",
+            "injected",
+        ] {
+            eprintln!("cut {source} {stage}");
+            let root = tempfile::tempdir()?;
+            let status = std::process::Command::new(std::env::current_exe()?)
+                .args([
+                    "--ignored",
+                    "--exact",
+                    "steer::steer_source_kill_boundaries",
+                ])
+                .env("STEER_TEST_PATH", root.path())
+                .env("STEER_TEST_SOURCE", source)
+                .env("STEER_TEST_CUT", stage)
+                .status()?;
+            assert_eq!(status.signal(), Some(9));
+            let path = root.path().join("db");
+            let db = Journal::open(&path, &path.with_extension("witness"))?;
+            Joined::install_events(&db)?;
+            let service = fixture_service(db, plugins.clone(), "fixture".into())
+                .with_steer(true)
+                .with_front_steering(true)
+                .with_steer_source(true, true);
+            for t in 5..8 {
+                service.recover(t).await?;
+            }
+            let h = history(&service).await?;
+            let restored = matches!(stage, "before" | "accepted" | "not_delivered");
+            if stage == "before" {
+                assert!(h["items"][0]["steers"].is_null());
+            } else {
+                let addition = &h["items"][0]["steers"][0];
+                assert_eq!(addition["operation"], "edit");
+                assert_eq!(
+                    addition["text"],
+                    if source == "queued" {
+                        "queued"
+                    } else {
+                        "additional"
+                    }
+                );
+                assert_eq!(
+                    addition["state"],
+                    match stage {
+                        "injected" => "taken",
+                        "unknown" | "sent" => "unclear",
+                        _ => "not_delivered",
+                    }
+                );
+            }
+            if source == "queued" {
+                assert_eq!(
+                    h["queue"]["prompts"],
+                    if restored { json!(["two"]) } else { json!([]) }
+                );
+                if restored {
+                    assert_eq!(h["items"][1]["text"], "queued");
+                }
+            } else {
+                let drafts = call(&service, json!({"tag":"drafts","session":"n-a"})).await?;
+                assert_eq!(
+                    drafts["items"].as_array().unwrap().len(),
+                    usize::from(restored)
+                );
+                if restored {
+                    assert_eq!(drafts["items"][0]["id"], "saved");
+                    assert_eq!(drafts["items"][0]["text"], "additional");
+                }
+            }
+            assert!(service.reserve("n-a")?.is_none());
+        }
+    }
+    Ok(())
 }

@@ -178,6 +178,7 @@ const TABLES: &[(&str, Rule)] = &[
     ("side_questions", SESSION),
     ("steer_live", SESSION),
     ("steer_sources", SESSION),
+    ("steer_reservations", SESSION),
     ("work_events", SESSION),
     ("work_scan", SESSION),
     ("work_stops", SESSION),
@@ -399,7 +400,11 @@ fn unknown(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 
 /// The fields that hold attachments, as `uploads::More`. A title or a prompt can
 /// have the same characters and is still only a text.
-const ATTACHMENTS: [&str; 2] = ["service_prompt_more", "service_drafts"];
+const ATTACHMENTS: [&str; 3] = [
+    "service_prompt_more",
+    "service_drafts",
+    "steer_reservations",
+];
 
 /// Which of these uploads a text names, in any way. That is no reference, but it
 /// is a doubt, and in doubt an upload stays.
