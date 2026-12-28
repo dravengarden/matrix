@@ -47,6 +47,8 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
+/** The session whose worker did not start, and what is known about it. */
+let failedStart: { readonly id: string; readonly start: Json } | undefined;
 /** Sessions whose worker has named its commands. */
 const named = new Set<string>();
 /** Every file search, and what the Machine does with it. */
@@ -65,7 +67,7 @@ function summary(id: string): Json {
     project: "demo",
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    last: 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
+    last: id === failedStart?.id ? 0 : 1 + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
@@ -73,7 +75,7 @@ function summary(id: string): Json {
     approvals: 0,
     questions: 0,
     queued: 0,
-    start: { tag: "ready" },
+    start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -102,6 +104,7 @@ function transcript(id: string, after = 0, limit = 128): Json {
     event: "update",
     update: { sessionUpdate, content: { type: "text", text } },
   });
+  if (id === failedStart?.id) return { events, first: 0, last: 0 };
   put(say("agent_message_chunk", history(id)));
   if (named.has(id))
     put({
@@ -123,7 +126,7 @@ function page(id: string): Json {
   const items: Json[] = (sessions.get(id) ?? []).map(({ operation, text }) => ({
     prompt: operation,
     text,
-    state: { tag: "ended", reason: "done" },
+    state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
   if (id === asking) return { tag: "record", summary: summary(id), items: [asks.item()], queue: { prompts: [] } };
   if (id === running)
@@ -158,6 +161,12 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "stop":
       asks.stop();
       running = undefined;
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
+    case "resume":
+      if (failedStart?.start["tag"] !== "refused")
+        return [409, { tag: "error", field: "operation", rule: "not accepted: session is not stopped", value: "" }];
+      failedStart = undefined;
       changed();
       return [200, { tag: "accepted", session: id, operation }];
     case "set_option":
@@ -583,6 +592,28 @@ const cases: Readonly<
     assert.notEqual(await menu.getByRole("menuitem", { name: /^Rename/ }).getAttribute("aria-disabled"), "true");
     assert.equal(await page.evaluate(() => "sameLoad" in globalThis), true, "without a reload");
   },
+  // A refused start: Retry resumes, and the kept prompt runs once. Where the
+  // service would not resume, there is no button but a sentence.
+  async retry(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = "n-refused";
+    sessions.set(id, [{ operation: "p-first", text: "kept first" }]);
+    failedStart = { id, start: { tag: "unknown", attempt_id: "a", link: "fixture" } };
+    commands = [];
+    await page.goto(url + "?session=" + id);
+    await page.getByText("Session didn't start").first().waitFor();
+    await page.getByText("This session cannot be started again now", { exact: false }).waitFor();
+    const button = page.locator("[data-session-start-retry]");
+    assert.equal(await button.count(), 0);
+    failedStart = { id, start: { tag: "refused", reason: "Machine full" } };
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await button.click();
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await button.waitFor({ state: "detached" });
+    assert.deepEqual(commands.map((row) => row["tag"]).filter((tag) => tag === "resume" || tag === "prompt"), ["resume"]);
+    assert.equal(sessions.get(id)?.length, 1);
+    assert.equal(await page.getByText(/\{"error"/).count(), 0);
+  },
   async missing(context, url, phone) {
     const page = await opened(context, url, phone);
     commands = [];
@@ -717,6 +748,7 @@ async function opened(
   searches = [];
   machine = "here";
   running = undefined;
+  failedStart = undefined;
   held = 0;
   slow = undefined;
   requests = [];

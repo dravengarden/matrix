@@ -31,6 +31,7 @@ export class Actions {
         : {}),
       ...this.#mode(row),
       ...(row.files === true ? { next_files: true } : {}),
+      ...(row.start.tag === "refused" && row.trashed_ms === undefined ? { next_resume: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
