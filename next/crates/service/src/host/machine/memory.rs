@@ -46,15 +46,10 @@ impl Relay {
                 if request_id.is_empty() || request_id.len() > 256 {
                     return;
                 }
-                let client = from.clone();
-                let reply = move |response| {
-                    let _ = client.link.memory(
-                        id,
-                        MachineCommand::MemoryRelayReply {
-                            request_id,
-                            response,
-                        },
-                    );
+                let reply = |response| {
+                    let _ = from
+                        .link
+                        .memory_reply(id, request_id.clone(), move || response);
                 };
                 if !request.valid() || agent_no.unwrap_or(1) != 1 {
                     return reply(denied());
@@ -131,14 +126,21 @@ impl Relay {
                         .filter(|r| (200..600).contains(&r.status) && r.body.len() <= 1048576)
                         .unwrap_or_else(MemoryResponse::unavailable);
                     let _ = spawn_blocking(move || {
-                        if !service
-                            .memory_identity(&session_id, &machine, recall)
-                            .is_ok_and(|current| current.1 == epoch && current.0 == expected)
-                        {
-                            return reply(denied());
+                        let report = service.clone();
+                        let session = session_id.clone();
+                        let sent = from.link.memory_reply(id, request_id, move || {
+                            if !service
+                                .memory_identity(&session_id, &machine, recall)
+                                .is_ok_and(|current| current.1 == epoch && current.0 == expected)
+                            {
+                                return denied();
+                            }
+                            service.memory_result(&session_id, response.status < 500);
+                            response
+                        });
+                        if matches!(sent, Err(Error::Limit)) {
+                            report.memory_result(&session, false);
                         }
-                        service.memory_result(&session_id, response.status < 500);
-                        reply(response);
                     })
                     .await;
                 });

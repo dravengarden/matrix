@@ -517,3 +517,6 @@ async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Resu
     }
     host.stop().await
 }
+
+#[path = "memory.rs"]
+mod memory;
