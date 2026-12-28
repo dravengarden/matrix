@@ -37,7 +37,7 @@ export function offered(offers: unknown, alone = true): Json {
   const on = (name: string): boolean => record(offers) && offers[name] === true;
   return {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
-    ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
+    ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews", "undo"].filter(on).map((name) => [name, true])),
     fork: alone && on("fork"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),

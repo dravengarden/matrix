@@ -49,6 +49,11 @@ test("an older service offers nothing", () => {
   expect(offered({ accounts: [], rename: true })).toMatchObject({ rename: true, trash: false });
 });
 
+test("Undo is a function of its own", () => {
+  expect(offered({ trash: true })["undo"]).toBeUndefined();
+  expect(offered({ undo: true })["undo"]).toBe(true);
+});
+
 test("a lost answer is asked for again under the same operation", async () => {
   const { it, asked } = service([cut, stored]);
   expect(await change(it, SESSION, { kind: "rename", title: "New" })).toEqual({ state: "done" });

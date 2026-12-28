@@ -49,7 +49,7 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate", "mute", "folders", "fork"];
+const wide = ["info", "hibernate", "mute", "folders", "fork", "undo"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -1465,6 +1465,38 @@ const cases: Readonly<
     await until("restore", () => sent().join() === "restore");
     await row.waitFor({ state: "detached" });
     assert.deepEqual([...trashed.keys()], ["n-third"]);
+  },
+  // This device takes back its own change, once. What another device did first stays.
+  async undo(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo"]);
+    const sent = () => commands.flatMap((row) => (["trash", "restore"].includes(String(row["tag"])) ? [`${String(row["tag"])} ${String(row["session"])}`] : []));
+    commands = [];
+    for (const id of ["n-second", "n-third"]) {
+      const menu = await rowMenu(page, phone, id);
+      await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+      if (!phone) await page.locator("[data-session-trash-confirm]").click();
+      await rowOf(page, id).waitFor({ state: "detached" });
+    }
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    const history = page.getByRole("button").filter({ hasText: /^Undo history$/ });
+    assert.equal(await history.getAttribute("data-service-later"), null);
+    await history.click();
+    const list = page.locator("[data-undo-history]");
+    const entry = (id: string) => list.locator("[data-undo-entry]").filter({ hasText: `Title ${id}` });
+    // Restored elsewhere: there is nothing left to undo.
+    trashed.delete("n-third");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
+    await entry("n-third").locator("[data-undo-state=unavailable]").waitFor();
+    await entry("n-second").getByRole("button", { name: "Undo" }).click();
+    await entry("n-second").locator("[data-undo-state=used]").waitFor();
+    assert.equal(await list.getByRole("button", { name: "Undo" }).count(), 0);
+    assert.deepEqual(sent(), ["trash n-second", "trash n-third", "restore n-second"]);
+    assert.equal(trashed.size, 0);
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    await pause(1000);
+    assert.deepEqual(sent().length, 3, "a reload repeats nothing");
   },
   // Every form and approval of the released Codex adapter, answered by hand.
   async answers(context, url, phone) {

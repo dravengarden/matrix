@@ -64,6 +64,9 @@ pub struct Config {
     pub(super) rename: bool,
     #[serde(default)]
     pub(super) trash: bool,
+    /// The page can take back its own last changes.
+    #[serde(default)]
+    pub(super) undo: bool,
     #[serde(default)]
     pub(super) queue_control: bool,
     #[serde(default)]

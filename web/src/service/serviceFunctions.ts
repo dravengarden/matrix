@@ -20,6 +20,7 @@ type SettingsOffer =
   | "settings_machines"
   | "settings_providers"
   | "settings_usage"
+  | "undo"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -117,7 +118,7 @@ export const SERVICE_RULES = {
   "page.browsers": page,
   "page.documents": page,
   "page.drafts": page,
-  "page.undo": page,
+  "page.undo": { scope: "page", offer: "undo" },
   "page.evals": page,
   "settings.agents": page,
   "settings.providers": { scope: "page", offer: "settings_providers" },
@@ -152,7 +153,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "undo" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (

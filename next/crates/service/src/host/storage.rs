@@ -415,6 +415,9 @@ fn choices(
     if cfg.trash {
         list["trash"] = json!(true);
     }
+    if cfg.undo {
+        list["undo"] = json!(true);
+    }
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }
