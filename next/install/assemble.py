@@ -19,7 +19,7 @@ def keep_earlier(output, earlier):
                 raise ValueError(f"two contents for {file.name}")
 
 
-def assemble(base, adapter, output, generation, guard=None, earlier=()):
+def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=None):
     html = (base / "index.html").read_text()
     worker = (base / "sw.js").read_text()
     module, = re.findall(r'<script type="module"[^>]* src="/assets/main-[^"]+\.js"></script>', html)
@@ -68,7 +68,13 @@ def assemble(base, adapter, output, generation, guard=None, earlier=()):
         if file.exists():
             file.chmod(0o644)
         file.write_bytes(contents)
-    keep_earlier(output, earlier)
+    if bundle:
+        from bundle.history import retain
+        from bundle.release import enable
+        retain(output, earlier)
+        enable(output, bundle)
+    else:
+        keep_earlier(output, earlier)
 
 
 if __name__ == "__main__":
@@ -81,7 +87,4 @@ if __name__ == "__main__":
     parser.add_argument("guard", type=Path, nargs="?")
     parser.add_argument("earlier", type=Path, nargs="*")
     args = parser.parse_args()
-    assemble(args.web, args.adapter, args.output, args.generation, args.guard, args.earlier)
-    if args.bundle:
-        from bundle.release import enable
-        enable(args.output, args.bundle)
+    assemble(args.web, args.adapter, args.output, args.generation, args.guard, args.earlier, args.bundle)
