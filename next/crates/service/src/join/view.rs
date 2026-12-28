@@ -234,6 +234,9 @@ impl Joined {
             {
                 unavailable("session Pack unavailable")
             }
+            Status::Waiting | Status::Evaluated(_) if self.parked(session)? => {
+                unavailable("the account is on hold, this prompt runs after its release")
+            }
             Status::Waiting | Status::Evaluated(_) if state["cursor"]["stopped"] == true => {
                 unavailable("stopped, waiting for a person to resume")
             }

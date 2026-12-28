@@ -116,7 +116,8 @@ impl Joined {
         ensure!(
             c["phase"] == "ready"
                 && c["current"].is_null()
-                && (leaving || (c["queue"] == json!([]) && c["stopped"] != true))
+                && (leaving
+                    || (c["stopped"] != true && (c["queue"] == json!([]) || self.parked(s)?)))
                 && state["decisions"] == json!([]),
             "session busy"
         );
