@@ -1,25 +1,54 @@
 import { pins } from "./pins.ts";
 import type { Envelope } from "./wire.ts";
 import {
-  decodeDocumentList, decodeDocumentRead, fromService, Refusal, type T_PinMeta, type T_PinDetail, record,
+  decodeDocumentList,
+  decodeDocumentRead,
+  fromService,
+  Refusal,
+  type T_PinMeta,
+  type T_PinDetail,
+  record,
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
 function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
   return {
-    id: m.id, session_id: m.session, owner_user_id: "", presented_by: "human",
-    status: "active", source_kind: "session_message", title: m.title,
-    title_source: "controller", summary: null, change_id: null, workspace_path: null,
-    message_id: ranges?.message(m) ?? `reply-${m.first}-${m.last}`, draft_id: null, machine_id: null,
-    branch: null, worktree_head_sha: null, closed_commit_sha: null,
-    revision_label: "Reply", spec_digest: null, snapshot_sha: m.digest,
-    previous_snapshot_sha: null, promoted_to_sidebar: false, sidebar_folder_id: "",
-    trashed_at_ms: null, card_id: null, card_event_seq: null,
-    created_at_ms: m.created, updated_at_ms: m.created,
+    id: m.id,
+    session_id: m.session,
+    owner_user_id: "",
+    presented_by: "human",
+    status: "active",
+    source_kind: "session_message",
+    title: m.title,
+    title_source: "controller",
+    summary: null,
+    change_id: null,
+    workspace_path: null,
+    message_id: ranges?.message(m) ?? `reply-${m.first}-${m.last}`,
+    draft_id: null,
+    machine_id: null,
+    branch: null,
+    worktree_head_sha: null,
+    closed_commit_sha: null,
+    revision_label: "Reply",
+    spec_digest: null,
+    snapshot_sha: m.digest,
+    previous_snapshot_sha: null,
+    promoted_to_sidebar: false,
+    sidebar_folder_id: "",
+    trashed_at_ms: null,
+    card_id: null,
+    card_event_seq: null,
+    created_at_ms: m.created,
+    updated_at_ms: m.created,
   };
 }
 
-export async function documents(call: Call, request: Request, ranges?: ReplyRanges): Promise<Response> {
+export async function documents(
+  call: Call,
+  request: Request,
+  ranges?: ReplyRanges,
+): Promise<Response> {
   const trashed = new URL(request.url).searchParams.get("include_trashed") === "true";
   const docs: ReturnType<typeof metadata>[] = [];
   let before: number | undefined;
@@ -27,14 +56,16 @@ export async function documents(call: Call, request: Request, ranges?: ReplyRang
     const query = decodeDocumentRead({ trashed, ...(before === undefined ? {} : { before }) });
     if (query instanceof Refusal) break;
     const res = await call("/v1/documents", {
-      method: "POST", headers: { "content-type": "application/json" },
-      body: JSON.stringify(query), signal: request.signal,
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(query),
+      signal: request.signal,
     });
     if (!res.ok) return res;
     const raw: unknown = await res.json();
     const list = fromService(() => decodeDocumentList(raw));
     if (list instanceof Refusal) break;
-    docs.push(...list.docs.map(doc => metadata(doc,ranges)));
+    docs.push(...list.docs.map((doc) => metadata(doc, ranges)));
     if (list.before === undefined) return Response.json({ docs });
     if (before !== undefined && list.before >= before) break;
     before = list.before;
@@ -46,34 +77,40 @@ export async function documents(call: Call, request: Request, ranges?: ReplyRang
 // only against observed text, including pages arriving in reverse order.
 // The service verifies completion, identity and every intervening frame.
 export class ReplyRanges {
-  readonly #ranges = new Map<string,{first:number;last:number;key:string}>();
-  readonly #messages = new Map<string,string>();
-  message(doc:T_PinMeta): string | undefined {
-    const id = this.#messages.get(JSON.stringify([doc.session,doc.first]));
+  readonly #ranges = new Map<string, { first: number; last: number; key: string }>();
+  readonly #messages = new Map<string, string>();
+  message(doc: T_PinMeta): string | undefined {
+    const id = this.#messages.get(JSON.stringify([doc.session, doc.first]));
     if (!id) return;
-    const range = this.find(doc.session,id);
+    const range = this.find(doc.session, id);
     return range?.last === doc.last ? id : undefined;
   }
   observe(envelope: Envelope): void {
     if (envelope.kind !== "update") return;
-    const {sessionUpdate,messageId,content} = envelope.update;
-    if (sessionUpdate !== "agent_message_chunk" || typeof messageId !== "string" ||
-        !messageId || !record(content) || content["type"] !== "text") return;
-    const key = JSON.stringify([envelope.session_id,messageId]);
+    const { sessionUpdate, messageId, content } = envelope.update;
+    if (
+      sessionUpdate !== "agent_message_chunk" ||
+      typeof messageId !== "string" ||
+      !messageId ||
+      !record(content) ||
+      content["type"] !== "text"
+    )
+      return;
+    const key = JSON.stringify([envelope.session_id, messageId]);
     const seq = envelope.seq;
     const range = this.#ranges.get(key);
     if (range) {
       if (seq < range.first) {
         this.#messages.delete(range.key);
-        range.key = JSON.stringify([envelope.session_id,seq]);
-        this.#messages.set(range.key,messageId);
+        range.key = JSON.stringify([envelope.session_id, seq]);
+        this.#messages.set(range.key, messageId);
         range.first = seq;
       }
-      range.last = Math.max(range.last,seq);
+      range.last = Math.max(range.last, seq);
     } else {
-      const firstKey = JSON.stringify([envelope.session_id,seq]);
-      this.#ranges.set(key,{first:seq,last:seq,key:firstKey});
-      this.#messages.set(firstKey,messageId);
+      const firstKey = JSON.stringify([envelope.session_id, seq]);
+      this.#ranges.set(key, { first: seq, last: seq, key: firstKey });
+      this.#messages.set(firstKey, messageId);
       if (this.#ranges.size > 8192) {
         const oldest = this.#ranges.entries().next().value;
         if (oldest) {
@@ -83,29 +120,49 @@ export class ReplyRanges {
       }
     }
   }
-  find(session:string,id:string): {first:number;last:number} | undefined {
-    return this.#ranges.get(JSON.stringify([session,id]));
+  find(session: string, id: string): { first: number; last: number } | undefined {
+    return this.#ranges.get(JSON.stringify([session, id]));
   }
 }
 
-function detail(snapshot:T_PinDetail, ranges?:ReplyRanges) {
+function detail(snapshot: T_PinDetail, ranges?: ReplyRanges) {
   return {
-    doc: metadata(snapshot.doc,ranges),
-    state:"live", text:snapshot.text, previous_text:null, snapshot_truncated:false,
-    disk_changed:false, provenance:{machine_id:null,branch:null,head_sha:null},
-    spec:null, closed_in:null, living_spec_targets:[], originating_session_status:null, diagnostic:null,
+    doc: metadata(snapshot.doc, ranges),
+    state: "live",
+    text: snapshot.text,
+    previous_text: null,
+    snapshot_truncated: false,
+    disk_changed: false,
+    provenance: { machine_id: null, branch: null, head_sha: null },
+    spec: null,
+    closed_in: null,
+    living_spec_targets: [],
+    originating_session_status: null,
+    diagnostic: null,
   };
 }
 
-export async function documentRequest(req:Request, call:Call, offers:unknown, ranges?:ReplyRanges): Promise<Response | undefined> {
+export async function documentRequest(
+  req: Request,
+  call: Call,
+  offers: unknown,
+  ranges?: ReplyRanges,
+): Promise<Response | undefined> {
   const url = new URL(req.url);
-  const list = /^\/api\/sessions\/(n-[\w.:-]+)\/(pinned-docs|delegated-reviews)$/.exec(url.pathname);
+  const list = /^\/api\/sessions\/(n-[\w.:-]+)\/(pinned-docs|delegated-reviews)$/.exec(
+    url.pathname,
+  );
   const item = /^\/api\/pinned-docs\/(n-pin-[a-z0-9]+)(\/reload)?$/.exec(url.pathname);
   const get = req.method === "GET";
-  if (get && url.pathname === "/api/review-recognizers" && url.searchParams.get("session_id")?.startsWith("n-"))
-    return Response.json({scan_cap_bytes:0,recognizers:[]});
+  if (
+    get &&
+    url.pathname === "/api/review-recognizers" &&
+    url.searchParams.get("session_id")?.startsWith("n-")
+  )
+    return Response.json({ scan_cap_bytes: 0, recognizers: [] });
   if (!list && !item) return;
-  const unavailable = () => Response.json({error:"This document action is unavailable."},{status:409});
+  const unavailable = () =>
+    Response.json({ error: "This document action is unavailable." }, { status: 409 });
   if (url.search) return unavailable();
   const enabled = record(offers) && offers["message_pins"] === true;
   const client = pins(call);
@@ -113,32 +170,48 @@ export async function documentRequest(req:Request, call:Call, offers:unknown, ra
     const session = list?.[1];
     if (session) {
       if (list?.[2] === "delegated-reviews")
-        return get ? Response.json({planner_session_id:session,children:[]}) : unavailable();
-      if (get) return Response.json({
-        docs:enabled ? (await client.list(session,req.signal)).map(doc => metadata(doc,ranges)) : [],active_spec_id:null,
-      });
+        return get ? Response.json({ planner_session_id: session, children: [] }) : unavailable();
+      if (get)
+        return Response.json({
+          docs: enabled
+            ? (await client.list(session, req.signal)).map((doc) => metadata(doc, ranges))
+            : [],
+          active_spec_id: null,
+        });
       if (!enabled || req.method !== "POST") return unavailable();
-      const body:unknown = await req.json();
-      if (!record(body) || Object.keys(body).length !== 2 || body["source_kind"] !== "session_message" ||
-          typeof body["message_id"] !== "string") return unavailable();
-      const range = ranges?.find(session,body["message_id"]);
+      const body: unknown = await req.json();
+      if (
+        !record(body) ||
+        Object.keys(body).length !== 2 ||
+        body["source_kind"] !== "session_message" ||
+        typeof body["message_id"] !== "string"
+      )
+        return unavailable();
+      const range = ranges?.find(session, body["message_id"]);
       if (!range) return unavailable();
-      return Response.json(detail(await client.save(session,range.first,range.last,req.signal),ranges));
+      return Response.json(
+        detail(await client.save(session, range.first, range.last, req.signal), ranges),
+      );
     }
     const id = item?.[1];
     if (!enabled || !id) return unavailable();
     if (item?.[2] ? req.method === "POST" && !req.body : get)
-      return Response.json(detail(await client.get(id,false,req.signal),ranges));
+      return Response.json(detail(await client.get(id, false, req.signal), ranges));
     if (item?.[2]) return unavailable();
     if (req.method === "PATCH") {
-      const body:unknown = await req.json();
-      if (!record(body) || body["status"] !== "unpinned" || Object.keys(body).length !== 1) return unavailable();
+      const body: unknown = await req.json();
+      if (!record(body) || body["status"] !== "unpinned" || Object.keys(body).length !== 1)
+        return unavailable();
     } else if (req.method !== "DELETE" || req.body) return unavailable();
-    const removed = await client.get(id,true,req.signal);
-    return req.method === "DELETE" ? new Response(null,{status:204}) :
-      Response.json({...metadata(removed.doc,ranges),status:"unpinned"});
+    const removed = await client.get(id, true, req.signal);
+    return req.method === "DELETE"
+      ? new Response(null, { status: 204 })
+      : Response.json({ ...metadata(removed.doc, ranges), status: "unpinned" });
   } catch {
     req.signal.throwIfAborted();
-    return Response.json({error:"Document unconfirmed. Check the list before trying again."},{status:409});
+    return Response.json(
+      { error: "Document unconfirmed. Check the list before trying again." },
+      { status: 409 },
+    );
   }
 }

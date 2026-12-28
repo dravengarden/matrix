@@ -17,15 +17,33 @@ test("a file of the checkout, with its line", () => {
 });
 
 test("another place is refused, a web address stays one", () => {
-  for (const href of ["../x", "/etc/passwd", "~/x", "/srv/trees/n-two/a.rs", top + "../n-two/a.rs", "a/../../x", top])
+  for (const href of [
+    "../x",
+    "/etc/passwd",
+    "~/x",
+    "/srv/trees/n-two/a.rs",
+    top + "../n-two/a.rs",
+    "a/../../x",
+    top,
+  ])
     expect(fileLink("n-one", "", href)).toBe("outside");
   expect(fileLink("n-one", "part", top + "other/a.rs")).toBe("outside");
-  for (const href of ["https://example.invalid/a.rs:3", "mailto:a@example.invalid", "//example.invalid/x", "#part", "/", ""])
+  for (const href of [
+    "https://example.invalid/a.rs:3",
+    "mailto:a@example.invalid",
+    "//example.invalid/x",
+    "#part",
+    "/",
+    "",
+  ])
     expect(fileLink("n-one", "", href)).toBeUndefined();
 });
 
 test("an advertised worktree takes precedence over a session-shaped path", () => {
-  expect(fileLink("n-one","","/wrong/n-one/a", "/trees/n-one")).toBe("outside");
-  expect(fileLink("n-one","","/trees/n-one/src/a:3", "/trees/n-one")).toEqual({path:"src/a",line:3});
-  expect(fileLink("n-one","","%2e%2e/x")).toBe("outside");
+  expect(fileLink("n-one", "", "/wrong/n-one/a", "/trees/n-one")).toBe("outside");
+  expect(fileLink("n-one", "", "/trees/n-one/src/a:3", "/trees/n-one")).toEqual({
+    path: "src/a",
+    line: 3,
+  });
+  expect(fileLink("n-one", "", "%2e%2e/x")).toBe("outside");
 });
