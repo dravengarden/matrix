@@ -38,6 +38,10 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
     }, { headers: { "cache-control": "no-store" } });
   }
   if (request.method !== "GET") return undefined;
+  // This endpoint lists browser-approved CLI and ACP clients only. The
+  // service issues no such clients. Browser grants belong to sessions.
+  if (path === "/api/auth/devices")
+    return Response.json({ devices: [] }, { headers: { "cache-control": "no-store" } });
   if (path === "/api/auth/sessions") {
     const response = await call("/v1/settings/security", { signal: request.signal, cache: "no-store", redirect: "error" });
     if (!response.ok) throw new Error("Unavailable");
