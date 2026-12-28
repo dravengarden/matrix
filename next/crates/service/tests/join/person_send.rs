@@ -321,10 +321,6 @@ async fn unclear_work_is_never_given_back() -> Result<()> {
     let exited = |lab: &Lab| {
         lab.db.write_with(|tx| {
             tx.execute("UPDATE service_runs SET exited=1", [])?;
-            tx.execute(
-                "UPDATE attempts SET outcome=x'00' WHERE outcome IS NULL",
-                [],
-            )?;
             Ok(())
         })
     };

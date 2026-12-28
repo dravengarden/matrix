@@ -413,8 +413,8 @@ def export(world):
     text = text.replace("login-id", LOGIN).replace("VALUES('owner','%s','worker',2)" % ACCOUNT,
                                                    "VALUES('owner','%s','worker',1)" % ACCOUNT)
     old.executescript(text)
-    old.execute("UPDATE provider_login_operations SET value=json_set(value,'$.native_completion.profile',json(?))",
-                [json.dumps(world.receipt)])
+    old.execute("UPDATE provider_login_operations SET value=json_set(value,'$.native_completion.profile',json(?),"
+                "'$.input.method',?)", [json.dumps(world.receipt), world.receipt["method"]])
     old.commit()
     old.close()
     write(place / "actors", (place / "main").read_bytes())
