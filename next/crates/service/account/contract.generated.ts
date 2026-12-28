@@ -62,6 +62,20 @@ export function decodeAccountHold(raw: unknown): T_AccountHold | Refusal {
   return { id: v_id, reason: v_reason, releasable: v_releasable, ...(v_group === undefined ? {} : { group: v_group }) };
 }
 
+export type T_AccountReading = { readonly label: T_Id; readonly turn?: T_TurnReading };
+
+export function decodeAccountReading(raw: unknown): T_AccountReading | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["label", "turn"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "label")) return new Refusal("label", "required");
+  const v_label = decodeId(raw["label"]);
+  if (v_label instanceof Refusal) return v_label.at("label");
+  const v_turn = Object.hasOwn(raw, "turn") ? decodeTurnReading(raw["turn"]) : undefined;
+  if (v_turn instanceof Refusal) return v_turn.at("turn");
+  return { label: v_label, ...(v_turn === undefined ? {} : { turn: v_turn }) };
+}
+
 export type T_AccountStatus = { readonly tag: T_StatusTag };
 
 export function decodeAccountStatus(raw: unknown): T_AccountStatus | Refusal {
@@ -387,6 +401,20 @@ export function decodeQueryTag(raw: unknown): T_QueryTag | Refusal {
   return raw === "login_status" ? raw : refusal;
 }
 
+export type T_Readings = readonly T_AccountReading[];
+
+export function decodeReadings(raw: unknown): T_Readings | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_AccountReading>();
+  for (const item of raw) {
+    const value = decodeAccountReading(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_ReleaseHold = { readonly tag: T_ReleaseTag; readonly id: T_Id; readonly reason: T_Body };
 
 export function decodeReleaseHold(raw: unknown): T_ReleaseHold | Refusal {
@@ -409,6 +437,17 @@ export type T_ReleaseTag = "release";
 
 export function decodeReleaseTag(raw: unknown): T_ReleaseTag | Refusal {
   return raw === "release" ? raw : refusal;
+}
+
+export type T_SettingsSnapshot = { readonly usage?: T_Readings };
+
+export function decodeSettingsSnapshot(raw: unknown): T_SettingsSnapshot | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["usage"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_usage = Object.hasOwn(raw, "usage") ? decodeReadings(raw["usage"]) : undefined;
+  if (v_usage instanceof Refusal) return v_usage.at("usage");
+  return { ...(v_usage === undefined ? {} : { usage: v_usage }) };
 }
 
 export type T_StatusTag = "status";
@@ -446,4 +485,29 @@ export function decodeSubmitLoginCode(raw: unknown): T_SubmitLoginCode | Refusal
   const v_code = decodeLoginCode(raw["code"]);
   if (v_code instanceof Refusal) return v_code.at("code");
   return { tag: v_tag, request_id: v_request_id, code: v_code };
+}
+
+export type T_TurnReading = { readonly read_ms: T_Count; readonly total: T_Count; readonly input: T_Count; readonly output: T_Count; readonly cached?: T_Count; readonly reasoning?: T_Count };
+
+export function decodeTurnReading(raw: unknown): T_TurnReading | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["read_ms", "total", "input", "output", "cached", "reasoning"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "read_ms")) return new Refusal("read_ms", "required");
+  const v_read_ms = decodeCount(raw["read_ms"]);
+  if (v_read_ms instanceof Refusal) return v_read_ms.at("read_ms");
+  if (!Object.hasOwn(raw, "total")) return new Refusal("total", "required");
+  const v_total = decodeCount(raw["total"]);
+  if (v_total instanceof Refusal) return v_total.at("total");
+  if (!Object.hasOwn(raw, "input")) return new Refusal("input", "required");
+  const v_input = decodeCount(raw["input"]);
+  if (v_input instanceof Refusal) return v_input.at("input");
+  if (!Object.hasOwn(raw, "output")) return new Refusal("output", "required");
+  const v_output = decodeCount(raw["output"]);
+  if (v_output instanceof Refusal) return v_output.at("output");
+  const v_cached = Object.hasOwn(raw, "cached") ? decodeCount(raw["cached"]) : undefined;
+  if (v_cached instanceof Refusal) return v_cached.at("cached");
+  const v_reasoning = Object.hasOwn(raw, "reasoning") ? decodeCount(raw["reasoning"]) : undefined;
+  if (v_reasoning instanceof Refusal) return v_reasoning.at("reasoning");
+  return { read_ms: v_read_ms, total: v_total, input: v_input, output: v_output, ...(v_cached === undefined ? {} : { cached: v_cached }), ...(v_reasoning === undefined ? {} : { reasoning: v_reasoning }) };
 }

@@ -3,6 +3,7 @@
 mod admin;
 #[path = "login.rs"]
 pub(super) mod login;
+mod dashboard;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -282,6 +283,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
         })
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
+    if cfg.settings_usage {
+        list["settings_usage"] = json!(true);
+    }
     if cfg.uploads {
         list["uploads"] = json!(true);
     }
@@ -521,6 +525,7 @@ pub(super) fn connect(
         super::calls::install(cfg, policy, &machines, &service)?;
     }
     let mut controls = choices(cfg, &routes);
+    controls = controls.merge(dashboard::routes(cfg, &routes, db.clone()));
     let mut tasks = Vec::new();
     for (scope, route) in routes {
         if !cfg.projects.is_empty() || scope != cfg.scope || !cfg.accounts.is_empty() {

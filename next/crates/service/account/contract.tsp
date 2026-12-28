@@ -32,3 +32,7 @@ alias Holds = List<AccountHold, 1024>;
 model LoginView { request_id: Id; generation: Count; state: Id; detail?: Detail; verification_url?: Body; user_code?: Detail; input_required?: Flag; expires_at_ms: Count; }
 model AccountView { login?: LoginView; owner: Id; login_confirmed: Flag; brake_unseen: Flag; holds: Holds; }
 model Contract { command: AccountCommand; state: AccountView; }
+model TurnReading { read_ms: Count; total: Count; input: Count; output: Count; cached?: Count; reasoning?: Count; }
+model AccountReading { label: Id; turn?: TurnReading; }
+alias Readings = List<AccountReading, 1024>;
+model SettingsSnapshot { usage?: Readings; }

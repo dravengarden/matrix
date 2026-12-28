@@ -1,0 +1,70 @@
+import { useEffect, useState } from "react";
+import { heldReason, newServiceOnly } from "./serviceFunctions";
+
+interface Turn {
+  read_ms: number;
+  total: number;
+  input: number;
+  output: number;
+  cached?: number;
+  reasoning?: number;
+}
+interface Settings {
+  usage: { label: string; turn?: Turn }[];
+}
+
+type Read = <K extends keyof Settings>(key: K, signal: AbortSignal) => Promise<Settings[K]>;
+
+// The adapter decodes the wire format. A cut clears the display and never
+// replays a command. Only these local service reads refresh while visible.
+export function useServiceSettings<K extends keyof Settings>(key: K) {
+  const enabled = newServiceOnly() && !heldReason(`settings.${key}`);
+  const [data, setData] = useState<Settings[K] | null>();
+  useEffect(() => {
+    const read = (globalThis as { matrixSettings?: Read }).matrixSettings;
+    if (!enabled || !read) return;
+    const controller = new AbortController();
+    const { signal } = controller;
+    let timer: number;
+    let reading = false;
+    async function refresh() {
+      if (signal.aborted || document.hidden || reading) return;
+      reading = true;
+      try {
+        const value = await read?.(key, AbortSignal.any([signal, AbortSignal.timeout(15000)]));
+        if (!signal.aborted) setData(value);
+      } catch {
+        if (!signal.aborted) setData(null);
+      }
+      reading = false;
+      if (!signal.aborted) timer = window.setTimeout(refresh, 15000);
+    }
+    const visible = () => {
+      window.clearTimeout(timer);
+      void refresh();
+    };
+    document.addEventListener("visibilitychange", visible);
+    void refresh();
+    return () => {
+      controller.abort();
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", visible);
+    };
+  }, [key, enabled]);
+  return enabled ? data : undefined;
+}
+
+export function useWorkerUsage() {
+  return useServiceSettings("usage")?.flatMap(({ label, turn }) =>
+    turn
+      ? [
+          {
+            id: label,
+            accountName: label,
+            tooltipName: `Codex · ${label} · Last turn at ${new Date(turn.read_ms).toLocaleString()}`,
+            balance: `${turn.total.toLocaleString()} tokens`,
+          },
+        ]
+      : [],
+  );
+}

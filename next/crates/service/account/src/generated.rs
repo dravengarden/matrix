@@ -94,6 +94,42 @@ impl<'de> serde::Deserialize<'de> for AccountHold {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AccountReading {
+    pub label: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn: Option<TurnReading>,
+}
+impl<'de> serde::Deserialize<'de> for AccountReading {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            label: Id,
+            #[serde(default, deserialize_with = "present")]
+            turn: Option<TurnReading>,
+        }
+        let wire: Wire = object(d)?;
+        if wire.label.len() > 128
+            || !wire.label.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.label.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "AccountReading.label: expected Id token up to 128, got {:?}",
+                wire.label
+            )));
+        }
+        Ok(Self {
+            label: wire.label,
+            turn: wire.turn,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AccountStatus {
     pub tag: StatusTag,
 }
@@ -701,6 +737,8 @@ impl TryFrom<String> for QueryTag {
     }
 }
 
+pub type Readings = Vec<AccountReading>;
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReleaseHold {
     pub tag: ReleaseTag,
@@ -758,6 +796,32 @@ impl TryFrom<String> for ReleaseTag {
             "release" => Ok(Self::Release),
             _ => Err(format!("expected ReleaseTag, got {:?}", value)),
         }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SettingsSnapshot {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<Readings>,
+}
+impl<'de> serde::Deserialize<'de> for SettingsSnapshot {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            usage: Option<Readings>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.usage.as_slice() {
+            if value.len() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SettingsSnapshot.usage: expected length <= 1024, got {:?}",
+                    value.len()
+                )));
+            }
+        }
+        Ok(Self { usage: wire.usage })
     }
 }
 
@@ -819,6 +883,83 @@ impl<'de> serde::Deserialize<'de> for SubmitLoginCode {
             tag: wire.tag,
             request_id: wire.request_id,
             code: wire.code,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct TurnReading {
+    pub read_ms: Count,
+    pub total: Count,
+    pub input: Count,
+    pub output: Count,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cached: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<Count>,
+}
+impl<'de> serde::Deserialize<'de> for TurnReading {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            read_ms: Count,
+            total: Count,
+            input: Count,
+            output: Count,
+            #[serde(default, deserialize_with = "present")]
+            cached: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
+            reasoning: Option<Count>,
+        }
+        let wire: Wire = object(d)?;
+        if !(0..=9007199254740991).contains(&wire.read_ms) {
+            return Err(serde::de::Error::custom(format!(
+                "TurnReading.read_ms: expected 0..=9007199254740991, got {:?}",
+                wire.read_ms
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.total) {
+            return Err(serde::de::Error::custom(format!(
+                "TurnReading.total: expected 0..=9007199254740991, got {:?}",
+                wire.total
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.input) {
+            return Err(serde::de::Error::custom(format!(
+                "TurnReading.input: expected 0..=9007199254740991, got {:?}",
+                wire.input
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.output) {
+            return Err(serde::de::Error::custom(format!(
+                "TurnReading.output: expected 0..=9007199254740991, got {:?}",
+                wire.output
+            )));
+        }
+        for value in wire.cached.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "TurnReading.cached: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.reasoning.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "TurnReading.reasoning: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            read_ms: wire.read_ms,
+            total: wire.total,
+            input: wire.input,
+            output: wire.output,
+            cached: wire.cached,
+            reasoning: wire.reasoning,
         })
     }
 }

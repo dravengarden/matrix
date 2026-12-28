@@ -1,3 +1,5 @@
+import { WorkerUsage } from "../WorkerUsage";
+import { newServiceOnly } from "../../service/serviceFunctions";
 import { heldReason } from "../../service/serviceFunctions";
 import {
   AutoAwesomeOutlined,
@@ -113,6 +115,7 @@ export function MachinesPlacement({
   );
 }
 export function UsageQuotas() {
+  if (newServiceOnly()) return <WorkerUsage />;
   return <UsageQuotasSection />;
 }
 

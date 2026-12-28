@@ -16,6 +16,7 @@ impl Joined {
     pub fn install_events(db: &Journal) -> Result<()> {
         db.write_with(|tx|{
             transcript::install(tx)?;
+            usage::install(tx)?;
             machine::install(tx)?;
             project::install(tx)?;
             calls::install(tx)?;

@@ -14,7 +14,10 @@ type SessionOffers = Pick<
 >;
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "commands";
 /** Offered for every session alike, so the adapter names it once. */
-type PageOffer = "rename" | "trash";
+type SettingsOffer =
+  | "settings_usage"
+  | never;
+type PageOffer = "rename" | "trash" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
@@ -94,7 +97,7 @@ export const SERVICE_RULES = {
   "settings.agents": page,
   "settings.providers": page,
   "settings.machines": page,
-  "settings.usage": page,
+  "settings.usage": { scope: "page", offer: "settings_usage" },
   "settings.integration": page,
   "settings.automations": page,
   "settings.observability": page,
@@ -113,6 +116,9 @@ export function newServiceOnly(): boolean {
   return (globalThis as { matrixOnlyNew?: unknown }).matrixOnlyNew === true;
 }
 
+function isPageOffer(key: Offer): key is PageOffer {
+  return key === "rename" || key === "trash" || key.startsWith("settings_");
+}
 function pageOffered(offer: PageOffer): boolean {
   return (
     (globalThis as { matrixOffers?: Partial<Record<PageOffer, unknown>> }).matrixOffers?.[offer] ===
@@ -138,7 +144,7 @@ export function heldReason(
   const rule: Rule = SERVICE_RULES[fn];
   const applies = newServiceOnly() || (rule.scope === "session" && joinedSession(id ?? undefined));
   if (!applies) return undefined;
-  if (rule.offer === "rename" || rule.offer === "trash") {
+  if (rule.offer && isPageOffer(rule.offer)) {
     if (pageOffered(rule.offer)) return undefined;
   } else if (rule.offer && offers && offered[rule.offer](offers)) return undefined;
   // The service offers them, only this session has none yet.

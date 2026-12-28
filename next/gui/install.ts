@@ -1,3 +1,4 @@
+import { settings, settingsOffers } from "./settings.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
 import { record } from "../crates/service/contract.generated.ts";
@@ -37,6 +38,7 @@ let active: Line | undefined;
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
+  matrixSettings: settings,
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
@@ -479,7 +481,7 @@ class Line extends EventTarget {
         .then(async (r): Promise<unknown> => (r.ok ? await r.json() : undefined))
         .catch(() => undefined)
         .then((list) => {
-          if (!this.#end.signal.aborted) Object.assign(globalThis, { matrixOffers: offered(list) });
+          if (!this.#end.signal.aborted) Object.assign(globalThis, { matrixOffers: { ...offered(list), ...settingsOffers(list) } });
           return list;
         });
       const notices = this.#matrix.watch(this.#end.signal);
