@@ -611,7 +611,9 @@ class Line extends EventTarget {
       const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
       if (kept) publish("ready");
       const open = !migrating && state === "ready" && Date.now() < expires;
-      const signed = kept ? Promise.resolve(true) : check(this.#end.signal);
+      // The page has asked already when it opens from the copy on this device.
+      const asked = opening?.then(() => state === "ready");
+      const signed = kept ? Promise.resolve(true) : (asked ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
       const offers = network("/v1/projects", {
         cache: "no-store",
