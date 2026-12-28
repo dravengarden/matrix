@@ -1,5 +1,11 @@
 # Matrix service installation
 
+Before releasing a page, fetch `origin/main` in the full checkout and run
+`nix develop -c just -f next/justfile release-gate /absolute/fresh/directory`
+from the repository root. Keep the sorted comparison and pictures with the
+release evidence. Any difference outside central action dimming blocks
+release. The package assembly check alone cannot verify browser rendering.
+
 Assemble the Linux package with `pkgs.callPackage ./next/install { inherit package page session; }`.
 Use the checked Rust output for `package`, the standalone old-off GUI for `page`
 and the staged session Pack for `session`.

@@ -85,7 +85,7 @@ dev-web:
     cd web && bun run dev
 
 # Build the independently deployed frontend bundle.
-build-web:
+build-web: parity-sources
     cd web && bun run build
 
 # Optional real IndexedDB gate. Build .#matrix-idb-test-browser and pass its

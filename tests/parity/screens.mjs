@@ -64,6 +64,8 @@ async function capture(browser, phone, theme, i, screen) {
   const wait = (ms) => page.waitForTimeout(ms);
   const shot = async (name = screen) => {
     await wait(450);
+    if (name !== "update-arrival")
+      await page.locator("[data-transcript-viewport-restore]").waitFor({ state: "hidden" });
     await page.evaluate(() => document.fonts.ready);
     if (await visible("Something went wrong").isVisible()) throw Error("Application error");
     const path = base.replace("-" + screen + "-", "-" + name + "-");
@@ -131,7 +133,10 @@ async function capture(browser, phone, theme, i, screen) {
     if (screen === "running") await page.getByText("Running the checks").first().waitFor();
     if (!ids.has(screen)) await page.getByText("I read the file first.").first().waitFor();
     if (screen === "long") await page.getByText("Finished step 119").first().waitFor();
-    if (screen === "running" && !phone) await btn(/^Queue · messages waiting/).click();
+    if (screen === "running" && !phone) {
+      await shot("queue-closed");
+      await btn(/^Queue · messages waiting/).click();
+    }
     if (screen === "offline") {
       await context.setOffline(true);
       await page.evaluate(() => dispatchEvent(new Event("offline")));
@@ -265,6 +270,10 @@ async function capture(browser, phone, theme, i, screen) {
     }
     await page.mouse.move(0, 0);
     await shot();
+    if (screen === "running" && phone) {
+      await page.getByText("2 Queued Messages", { exact: true }).first().tap();
+      await shot("queue-open");
+    }
     console.log(
       prefix,
       i,
