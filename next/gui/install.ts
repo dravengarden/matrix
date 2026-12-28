@@ -44,7 +44,7 @@ import { agents, duplicateOptions, options, placement, supported } from "./place
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
-import { LATER } from "./held.ts";
+import { LATER, heldAction, confirmLeave } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
@@ -411,8 +411,10 @@ function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
     cancel: "Keep checking",
     signal,
   };
-  return (globalThis.matrixAsk?.(question) ?? Promise.resolve(false)).then(
-    (yes) => yes && !signal.aborted,
+  return (globalThis.matrixAsk?.(question) ?? Promise.resolve(
+    !migrating && confirmLeave(question.title, question.text, signal, message => globalThis.confirm(message)),
+  )).then(
+    (yes) => yes && !signal.aborted && state === "ready",
   );
 }
 
@@ -948,6 +950,12 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    document.addEventListener("click", event => {
+      if (!heldAction(event.composedPath())) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active?.tell(LATER);
+    }, true);
     document.addEventListener("click", event => transcriptLink(event,
       (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);
