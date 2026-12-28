@@ -62,8 +62,10 @@ export function TrashItemDetails({
       </Typography>
       {kept && (
         <Typography variant="body2" color="warning.main">
-          Kept: after a backup was restored, only one copy had this session in Trash. It is not
-          deleted automatically. To delete it, restore it first, then delete it.
+          {row.session.trash_kept_reason?.trim() ||
+            (row.session.id.startsWith("n-")
+              ? "Kept in Trash. Automatic deletion is paused."
+              : "Kept: after a backup was restored, only one copy had this session in Trash. It is not deleted automatically. To delete it, restore it first, then delete it.")}
         </Typography>
       )}
       {deadline !== null && !kept && (
