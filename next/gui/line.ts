@@ -57,6 +57,11 @@ interface Drafts {
   readonly rows: readonly Json[];
 }
 const NO_DRAFTS: Drafts = { changes: 0, incomplete: new Set(), items: [], rows: [] };
+interface DraftSave {
+  readonly source: T_Draft | undefined;
+  savedRevision?: number;
+}
+
 interface Known {
   /** Last transcript position handed to the GUI. */
   position: number;
@@ -66,6 +71,7 @@ interface Known {
   memoryNotice?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
+  readonly saving: Map<string, DraftSave>;
   /** The last report of the worker, and when a compaction made it history. */
   context: { readonly usage?: Json; readonly compacted?: number };
   /** Whether it reported since the last compaction began. */
@@ -274,6 +280,7 @@ export class Matrix {
       notices: new Map(),
       record: undefined,
       drafts: NO_DRAFTS,
+      saving: new Map(),
       context: {},
       reported: false,
       options: undefined,
@@ -1383,6 +1390,18 @@ export class Matrix {
   }
   /** The GUI repeats this from its outbox. The operation then stores nothing new. */
   async #saveDraft(session: string, message: Json): Promise<void> {
+    const known = this.#known(session);
+    const id = message["type"] === "edit_draft" ? message["id"] : undefined;
+    const save: DraftSave = { source: known.drafts.items.find((d) => d.id === id) };
+    if (typeof id === "string") known.saving.set(id, save);
+    try {
+      await this.#serial(session, () => this.#storeDraft(session, message, save));
+    } finally {
+      if (typeof id === "string" && known.saving.get(id) === save) known.saving.delete(id);
+    }
+  }
+
+  async #storeDraft(session: string, message: Json, save: DraftSave): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
     const reject = (reason: string): void =>
@@ -1394,7 +1413,7 @@ export class Matrix {
         message: reason,
       });
     const editing = message["type"] === "edit_draft";
-    const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    const source = save.source;
     // The original editor replaces all attachments with its visible blocks.
     if (source && this.#known(session).drafts.incomplete.has(source.id))
       return reject("Attachment unavailable. Reopen the session before editing. The draft was not changed.");
@@ -1424,9 +1443,13 @@ export class Matrix {
       answer.response.session !== session
     )
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
-    await this.#serial(session, async () => {
-      this.#send?.(await this.#queue(await this.#history(session), [operation]));
-    });
+    const patch = await this.#queue(await this.#history(session), [operation]);
+    if (source) {
+      const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
+      if (current && current.revision === source.revision + 1 && current.text === text)
+        save.savedRevision = current.revision;
+    }
+    this.#send?.(patch);
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {
@@ -1451,9 +1474,18 @@ export class Matrix {
     const operation = typeof cmid === "string" ? cmid : "c-" + crypto.randomUUID();
     const key = "matrix.queue." + JSON.stringify([session, operation]);
     const storage = this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    const { record, drafts } = this.#known(session);
+    const known = this.#known(session);
+    const { record, drafts: shown } = known;
+    // Skill expansion sends edit and activate back to back. Only the exact
+    // revision saved by that edit may replace the one the person saw.
+    const id = message["id"];
+    const save = message["type"] === "activate_draft" && typeof id === "string" ? known.saving.get(id) : undefined;
     await this.#serial(session, async () => {
+      const drafts = save ? known.drafts : shown;
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      if (!posted && save && (save.savedRevision === undefined ||
+          !drafts.items.some((d) => d.id === id && d.revision === save.savedRevision)))
+        return reject("Draft save not confirmed or draft changed. Check the draft before sending.");
       if (!posted && this.#actions.row(session)?.holds?.length &&
           (message["type"] === "activate_draft" || message["type"] === "request_send_queued"))
         return reject("Account on hold. Check the account before retrying.");
