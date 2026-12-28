@@ -1,3 +1,4 @@
+import { screen } from "../install/prompt-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
@@ -1109,9 +1110,10 @@ if (!migrating) {
     addEventListener("keydown", event => {
       if (!event.isTrusted || event.repeat || !enabled("terminal") || !event.ctrlKey || !event.shiftKey || event.code !== "KeyY") return;
       event.preventDefault();
-      const session = new URL(location.href).searchParams.get("session") ?? "";
+      event.stopImmediatePropagation();
+      const session = screen() ?? "";
       window.open("/v1/terminal#" + encodeURIComponent(session), "_blank", "noopener,noreferrer");
-    });
+    }, true);
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
