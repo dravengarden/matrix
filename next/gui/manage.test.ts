@@ -171,6 +171,9 @@ test("the details of a session come from its row and its place", async () => {
   const line = new Matrix(it);
   expect(await line.info(SESSION)).toMatchObject({
     id: SESSION,
+    machine_id: "one",
+    cwd: "/tree/n-one",
+    workspace_source_path: "/src/demo",
     event_count: 7,
     queue_count: 0,
     drafts_count: 0,
@@ -402,4 +405,21 @@ test("Trash and Undo validate the whole selection before changing any session", 
   await line.receive(message);
   await line.receive({ ...message, type: "restore_items" });
   expect(asked.map((q) => q["tag"])).toEqual(["trash", "restore"]);
+});
+
+test("the original retry route resumes a refused start only after all holds clear", async () => {
+  for (const [extra, allowed] of [
+    [{}, true], [{ holds: ["suspended"] }, false], [{ again: "held" }, false],
+    [{ again: "going" }, false], [{ trashed_ms: 7 }, false],
+    [{ start: { tag: "unknown", attempt_id: "a", link: "l" } }, false],
+  ] as const) {
+    const { it, asked } = service([q => Response.json({ tag: "accepted", session: SESSION,
+      operation: q["operation"] })], () => ({
+      ...summary, start: { tag: "refused", reason: "Machine full" }, ...extra,
+    }));
+    const line = new Matrix(it);
+    await line.connect(() => undefined, { session_reload: true });
+    expect((await line.reload(SESSION, "POST", false)).ok).toBe(allowed);
+    expect(asked.map(q => q["tag"])).toEqual(allowed ? ["resume"] : []);
+  }
 });
