@@ -127,6 +127,8 @@ let unreachable = false;
 let hanging = false;
 /** The next prompt is cut on its way and never reaches the service. */
 let dropped = false;
+const cuts: Json[] = [];
+let recovered: { session: string; draft: Json } | undefined;
 let beats: ReturnType<typeof setInterval> | undefined;
 let issuer: "approve" | "cancel" = "approve";
 /** Changes of this device's push address. */
@@ -138,6 +140,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(recovered?.session === id ? { drafts: 1 } : {}),
     ...(offers.has("fork") ? { fork_account: "fixture" } : {}),
     ...(offers.has("automatic_updates") ? {automatic:{enabled:false,revision:0}} : {}),
     ...(offers.has("session_provider_update") ? { update:{current:"1.0.0",version:"2.0.0",source:"old",target:"new",epoch:1,scheduled:false} } : {}),
@@ -247,8 +250,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   if (asked["tag"] === "list") {
     // Read before the wait: a held answer is also an old one.
     const rows = [...sessions.keys()].map(summary);
-    await listGate?.promise;
-    await pause(held);
+    await Promise.all([listGate?.promise, pause(held)]);
     return [200, { tag: "listing", sessions: rows }];
   }
   if (asked["tag"] === "create") {
@@ -331,7 +333,20 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, page(id)];
     case "create":
       return [200, { tag: "accepted", session: id, operation }];
+    case "save_draft":
+      recovered = { session: id, draft: { id: "d-recovered", revision: 1, text: asked["text"] } };
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
+    case "drafts":
+      return [200, { tag: "drafts", session: id, items: recovered?.session === id ? [recovered.draft] : [] }];
     case "prompt":
+      if (asked["draft"] !== undefined) {
+        const mark = asked["draft"];
+        if (!record(mark) || recovered?.session !== id || mark["id"] !== recovered.draft["id"] ||
+          mark["revision"] !== recovered.draft["revision"] || asked["text"] !== recovered.draft["text"])
+          return [409, { tag: "error", field: "draft", rule: "draft changed", value: "" }];
+        recovered = undefined;
+      }
       prompts.push({ operation, text: String(asked["text"]) });
       changed();
       if (lost) {
@@ -523,6 +538,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("checks") ? { project_checks: true } : {}),
+      ...(offers.has("drafts") ? { drafts: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...(offers.has("activity") ? { activity: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
@@ -727,7 +743,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ entries, truncated: false });
   }
   if (path.endsWith("/v1/commands")) {
-    if (dropped && asked["tag"] === "prompt") return void reply.destroy();
+    if (dropped && asked["tag"] === "prompt") {
+      cuts.push(asked);
+      return void reply.destroy();
+    }
     commands.push(asked);
     if (commandFailure !== undefined && asked["tag"] === "prompt") {
       if (commandFailure === "refused")
@@ -1934,6 +1953,7 @@ const cases: Readonly<
     const page = await opened(context, url, phone);
     const id = "n-elsewhere";
     sessions.set(id, []);
+    listGate = Promise.withResolvers<void>();
     held = 9000;
     commands = [];
     await page.goto(url + "?session=" + id);
@@ -3237,7 +3257,7 @@ async function early(
   then: "stay" | "reload" | "close",
   cut: boolean,
 ): Promise<void> {
-  let page = await opened(context, url, phone);
+  let page = await opened(context, url, phone, cut ? ["drafts"] : []);
   let answers = 0;
   slow = () => (++answers % 3 === 0 ? 4000 : 300);
   dropped = cut;
@@ -3249,10 +3269,11 @@ async function early(
   const text = "early text";
   await editorOf(page, phone).waitFor();
   await type(page, phone, text);
-  const typed = async (): Promise<boolean> => (await read(page, phone)) === text;
-  // Pressed until the page takes it.
-  for (const end = Date.now() + 30_000; (await typed()) && Date.now() < end; ) await send(page, phone, 300);
-  assert(!(await typed()), "never taken");
+  assert.equal(await read(page, phone), text);
+  // Press immediately. Let WebKit finish animating the delivery menu.
+  await sendControl(page, phone).click({ timeout: 30_000 });
+  if (!phone) await page.locator("[role=menuitem][data-delivery-command=next]").click();
+  await until("composer cleared", async () => !(await read(page, phone))?.includes(text), 5000);
   if (then === "reload") await page.reload();
   if (then === "close") {
     const next = await context.newPage();
@@ -3274,18 +3295,41 @@ async function early(
     // It stays, is not sent by itself, and goes out once when a person says so.
     dropped = false;
     await seen(refused).waitFor();
+    assert.equal(cuts.length, 1);
+    assert.equal(cuts[0]?.["session"], "n-second");
+    assert.equal(cuts[0]?.["text"], text);
+    const checks = commands.filter(row => row["tag"] === "lookup");
+    assert(checks.length >= 2 && checks.every(row =>
+      row["operation"] === cuts[0]?.["operation"] && row["session"] === "n-second"
+    ), "two negative lookups of the original operation");
     await page.reload();
-    await seen(refused).waitFor();
+    // The original page parks a restored held prompt, preserving its ID in
+    // the recovery draft. Use its own explicit delivery control after reload.
+    await seen("Message wasn't delivered. Saved to drafts.").waitFor();
     await pause(12_000);
     assert.deepEqual(prompts(), [], "sent by itself");
-    assert(await seen(text).isVisible(), "gone after a reload");
+    assert.deepEqual(commands.filter(row => row["tag"] === "save_draft"), [{
+      tag: "save_draft", session: "n-second", text, operation: "recovery-" + String(cuts[0]?.["operation"]),
+    }]);
+    if (!phone) {
+      await page.getByRole("button", { name: "Drafts · saved prompts" }).click();
+      await page.locator('[data-desktop-item="d-recovered"]').hover();
+    }
+    await seen(text).waitFor();
     if (results !== undefined)
       await page.screenshot({ path: join(results, `refused-${phone ? "phone" : "desktop"}.png`) });
-    await page.getByRole("button", { name: /^Retry send/ }).filter({ visible: true }).first().click();
+    const action = page.getByRole("button", { name: /^(Send|Deliver) draft/ }).filter({visible:true}).first();
+    const direct = await action.getAttribute("aria-label") === "Send draft";
+    await action.click();
+    if (!direct) await page.locator("[role=menuitem][data-delivery-command=next]").click();
   }
   await until("one prompt", () => prompts().length > 0);
   await pause(6000);
-  assert.deepEqual(prompts().map((row) => row["text"]), [text]);
+  assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [["n-second", text]]);
+  if (cut) {
+    assert.deepEqual(prompts()[0]?.["draft"], { id: "d-recovered", revision: 1 });
+    assert.equal(recovered, undefined);
+  }
   await seen(text).waitFor();
 }
 
@@ -3297,14 +3341,25 @@ async function line(
   told = true,
 ): Promise<void> {
   const page = await opened(context, url, phone);
+  listGate = Promise.withResolvers<void>();
   slow = delay;
   commands = [];
   requests = [];
   await page.goto(url + "?session=n-second");
-  const notice = page.getByText("Connecting to Matrix").filter({ visible: true });
-  // The GUI says so after three seconds without the live list.
-  if (told) await notice.first().waitFor();
+  // The original phone pill stays hidden for a single slow connection.
+  // Open its status sheet by the same request as the Sessions drawer.
+  const status = () => page.evaluate(() => globalThis.dispatchEvent(new CustomEvent("cowboy:open-sync-sheet")));
+  const notice = page.getByText(/^Reconnecting/i).filter({ visible: true });
+  if (told) {
+    await editorOf(page, phone).waitFor();
+    await pause(3000);
+    if (phone) await status();
+    await notice.first().waitFor();
+    if (phone) await page.getByRole("button", { name: "Close", exact: true }).last().click();
+  }
   await settle(page, phone, "n-second");
+  if (told && phone) await status();
+  if (told) await page.getByText(phone ? /^Connected$/ : /^LIVE$/).filter({ visible: true }).first().waitFor();
   // One attempt was enough and nothing was asked twice.
   assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one list");
   for (const path of ["/v1/me", "/v1/watch"])
@@ -3434,6 +3489,8 @@ function start(offered: readonly string[]): void {
   unreachable = false;
   hanging = false;
   dropped = false;
+  cuts.length = 0;
+  recovered = undefined;
   commandFailure = undefined;
   clearInterval(beats);
   devices = [];
@@ -3514,6 +3571,7 @@ async function settle(page: Page, phone: boolean, id: string): Promise<void> {
     throw error;
   });
   await destination(page, phone, id);
+  if (waiting) await until("Send enabled", () => sendControl(page, phone).isEnabled());
   await pause(600);
   held = 0;
   if (waiting) {
