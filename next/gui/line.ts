@@ -1602,6 +1602,7 @@ export class Matrix {
     });
   }
 
+  waitForSelection?: (session: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
   canSubmit?: (session: string, operation?: string) => boolean;
 
@@ -1662,6 +1663,11 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
+    const selection = sent() ? undefined : this.waitForSelection?.(session);
+    if (selection) {
+      await selection;
+      if (!current()) return;
+    }
     if (!sent() && this.canSubmit?.(session, operation) === false)
       return reject(WRONG_TARGET);
     if (!sent() && this.#actions.row(session)?.holds?.length)

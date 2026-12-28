@@ -694,8 +694,18 @@ test("only the displayed conversation accepts a new submission, a receipt stays 
   await line.receive(input);
   expect(calls).toEqual([]);
   expect(sent.at(-1)?.["outcome"]).toBe("rejected");
+  const paint = Promise.withResolvers<void>();
+  const restoring = Promise.withResolvers<void>();
+  line.waitForSelection = () => {
+    restoring.resolve();
+    return paint.promise;
+  };
+  const pending = line.receive({ ...input, cmid: "second" });
+  await Promise.race([restoring.promise, pending]);
+  expect(calls).toEqual([]);
   displayed = session;
-  await line.receive({ ...input, cmid: "second" });
+  paint.resolve();
+  await pending;
   displayed = "n-other";
   await line.receive({ ...input, cmid: "second" });
   expect(calls).toEqual([["prompt", session], ["lookup", session]]);
