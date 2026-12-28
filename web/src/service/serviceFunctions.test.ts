@@ -199,6 +199,8 @@ describe("in the page of the new service", () => {
     offer({ trash: true, delete_permanently: true });
     expect(heldReason("session.deletePermanently", "n-1")).toBeUndefined();
     expect(heldReason("page.emptyTrash")).toBe(SERVICE_LATER);
+    offer({ trash: true, empty_trash: true });
+    expect(heldReason("page.emptyTrash")).toBeUndefined();
   });
 
   test("settings, views, delivery and rows follow the same list", () => {

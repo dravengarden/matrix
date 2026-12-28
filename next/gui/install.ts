@@ -211,6 +211,14 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
       const matrix = active?.connected();
       return matrix === undefined ? no(away("new")) : purge(req, matrix);
     }
+    case "GET /api/preferences/trash":
+      return active?.connected()?.trashWaits(descriptor?.["dataset_id"]);
+    case "PUT /api/preferences": {
+      const wish: unknown = await req.clone().json();
+      return record(wish) && wish["scope"] === "trash"
+        ? active?.connected()?.trashKeepFor(wish, descriptor?.["dataset_id"])
+        : undefined;
+    }
     case "POST /api/agents/placement":
       return Response.json(placement(choice, await req.text()));
     default:

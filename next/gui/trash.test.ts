@@ -239,7 +239,7 @@ test("the waiting time is read and saved as the page knows it", async () => {
 });
 
 test("deletion follows its offer, and one plan never names both sides", async () => {
-  const on = { delete_permanently: true };
+  const on = { delete_permanently: true, empty_trash: true };
   expect(offered(on)).toMatchObject(on);
   expect(offered({})).not.toHaveProperty("delete_permanently");
   expect(offered(on, false)).not.toHaveProperty("delete_permanently");

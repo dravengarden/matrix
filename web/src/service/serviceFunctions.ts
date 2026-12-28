@@ -22,6 +22,7 @@ type SettingsOffer =
   | "settings_usage"
   | "undo"
   | "delete_permanently"
+  | "empty_trash"
   | never;
 type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
 type Offer = RowOffer | PageOffer;
@@ -115,7 +116,7 @@ export const SERVICE_RULES = {
   "page.folders": { scope: "page", offer: "folders" },
   "folder.defaults": page,
   "page.trash": { scope: "page", offer: "trash" },
-  "page.emptyTrash": page,
+  "page.emptyTrash": { scope: "page", offer: "empty_trash" },
   "page.browsers": page,
   "page.documents": page,
   "page.drafts": page,
@@ -154,7 +155,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
-  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "undo" || key === "delete_permanently" || key.startsWith("settings_");
+  return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key === "undo" || key === "delete_permanently" || key === "empty_trash" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {
   return (
