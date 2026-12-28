@@ -137,6 +137,9 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
         }));
     }
     if cfg.settings_about {
+        if cfg.settings_layout {
+            api = api.merge(layout::routes(db.clone()));
+        }
         let ledger = cfg.ledger.clone();
         api = api.merge(read("/v1/settings/metrics", move || {
             let bytes = database_bytes(&ledger)?;

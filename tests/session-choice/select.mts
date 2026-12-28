@@ -896,6 +896,23 @@ const cases: Readonly<
     for (const watcher of pages) watcher.write("{}\n");
     await page.getByText("Renamed folder", { exact: true }).filter({ visible: true }).first().waitFor();
     assert.equal(arranged.folders.length, 1);
+    if (phone) {
+      await page.getByRole("button", { name: "folder actions Renamed folder", exact: true }).click();
+      await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+    } else {
+      await page.locator("[data-desktop-folder-row]").filter({ hasText: "Renamed folder" }).first().focus();
+      await page.keyboard.press("x");
+    }
+    const sheet = page.getByRole("dialog").filter({ has: page.locator("[data-delete-folder-item]") });
+    await sheet.getByRole("button", { name: "Keep all" }).click();
+    const before = arranged.seen.size;
+    const primary = sheet.locator("[data-session-action-primary]");
+    if (!phone) await primary.press("Control+Enter");
+    await primary.click();
+    await page.getByText("Not available in the new Matrix yet", { exact: false }).first().waitFor();
+    assert.equal(arranged.seen.size, before);
+    assert.equal(arranged.places.get("n-second"), id);
+    assert.equal(arranged.folders.length, 1);
   },
   async legacyFork(context, url, phone) {
     start(["fork", "info", "folders"]);
@@ -1006,7 +1023,7 @@ const cases: Readonly<
     assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
   async emptyExperiments(context, url, phone) {
-    const page = await opened(context, url, phone, ["experiments"]);
+    const page = await openWorkSession(context, url, ["experiments"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "experiments" } }));
     });
@@ -1022,7 +1039,7 @@ const cases: Readonly<
     }
   },
   async evaluate(context, url, phone) {
-    const page = await opened(context, url, phone, ["evaluate"]);
+    const page = await openWorkSession(context, url, ["evaluate"]);
     if (phone) await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "evals" } }));
     });
@@ -1031,7 +1048,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/evals"));
   },
   async observeSessions(context, url, phone) {
-    const page = await opened(context, url, phone, ["observe"]);
+    const page = await openWorkSession(context, url, ["observe"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "logs" } }));
     });
@@ -1039,7 +1056,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/observability"));
   },
   async maintain(context, url, phone) {
-    const page = await opened(context, url, phone, ["maintain"]);
+    const page = await openWorkSession(context, url, ["maintain"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
     });
@@ -1051,7 +1068,7 @@ const cases: Readonly<
     assert(!requests.some(path => path.endsWith("/fixture/maintenance")));
   },
   async fleetRelease(context, url, phone) {
-    const page = await opened(context, url, phone, ["fleet"]);
+    const page = await openWorkSession(context, url, ["fleet"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "upgrades" } }));
     });
@@ -1059,7 +1076,7 @@ const cases: Readonly<
     assert(requests.includes("/v1/settings/upgrades"));
   },
   async endAll(context, url, phone) {
-    const page = await opened(context, url, phone, ["endAll"]);
+    const page = await openWorkSession(context, url, ["endAll"]);
     await page.evaluate(() => {
       window.dispatchEvent(new CustomEvent("cowboy:open-app-settings", { detail: { tab: "account" } }));
     });

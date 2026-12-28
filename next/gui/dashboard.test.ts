@@ -181,3 +181,43 @@ test("clear only releases the displayed single hold, never a renewed or ambiguou
     globalThis.fetch = original;
   }
 });
+test("layout edits stay with this dataset and leave skill preferences untouched", async () => {
+  const path = "/api/preferences";
+  const rawLayout = { ...raw, settings_layout: true };
+  const input = {
+    operation: "attempt",
+    expected_revision: 0,
+    changes: { machine_order: ["work"] },
+  };
+  const saved = { scope: "about", revision: 1, values: input.changes };
+  const calls: string[] = [];
+  const put = (scope: string, datasetId: string) =>
+    dashboard(
+      new Request("https://example.test" + path, {
+        method: "PUT",
+        headers: { "x-cowboy-dataset": datasetId },
+        body: JSON.stringify({ scope, ...input }),
+      }),
+      path,
+      rawLayout,
+      dataset,
+      async (url, init) => {
+        calls.push(url);
+        expect(JSON.parse(String(init.body))).toEqual(input);
+        return Response.json({ preferences: saved });
+      },
+    );
+  expect(await put("skills", "fixture")).toBeUndefined();
+  expect((await put("about", "different"))?.status).toBe(409);
+  expect((await put("about", "fixture"))?.status).toBe(200);
+  expect(calls).toEqual(["/v1/settings/layout"]);
+  const get = path + "/about";
+  const read = await dashboard(
+    new Request("https://example.test" + get),
+    get,
+    rawLayout,
+    dataset,
+    async () => Response.json({ preferences: saved }),
+  );
+  expect(await read?.json()).toMatchObject({ preferences: saved });
+});

@@ -68,3 +68,11 @@ test("absent settings retain the original not-found response while unreadable se
     await expect(answer(503)).rejects.toThrow();
   }
 });
+
+test("the CLI device list never treats a browser grant as a revocable client", async () => {
+  const path = "https://example.test/api/auth/devices";
+  const refuse = async (): Promise<Response> => { throw Error("unexpected read"); };
+  const response = await operationalRead(new Request(path), refuse);
+  expect(await response?.json()).toEqual({ devices: [] });
+  expect(await operationalRead(new Request(path + "/browser", { method: "DELETE" }), refuse)).toBeUndefined();
+});
