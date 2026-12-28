@@ -1,21 +1,22 @@
 import { fetchWithRecoveryTimeout } from "./api/authExtraApi";
-import { forcedBundleRecoveryUrl, latestBundleRecoveryUrl } from "./moduleRecovery";
+import { forcedBundleRecoveryUrl } from "./moduleRecovery";
 import { readNativeFunction } from "./nativeBridge";
 import { markClientReloadIntent, reportClientLog } from "./observability";
 import { settleUpdateAttempt } from "./updateAttempt";
-import { MAX_AUTOMATIC_RECOVERIES, prepareCleanRestart, readCrashRecovery, recordCrashRecovery, resetCrashedView } from "./crashRecovery";
+import { completeStoredShell, MAX_AUTOMATIC_RECOVERIES, prepareCleanRestart, readCrashRecovery, recordCrashRecovery, resetCrashedView } from "./crashRecovery";
 
 /** `unavailable`: Matrix cannot be reached, probe again later.
  *  `exhausted`: automatic reloads keep landing on the card, so stop. */
 export type BundleRecovery = "navigating" | "unavailable" | "exhausted";
 
 function boundedRecoveryFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return fetchWithRecoveryTimeout(input, init, 4_000);
+  return fetchWithRecoveryTimeout(input, init, 20_000);
 }
 
 export async function recoverLatestBundle(
   force = false,
   superseded: () => boolean = () => false,
+  onProgress: (done: number, total: number) => void = () => undefined,
 ): Promise<BundleRecovery> {
   const now = Date.now();
   const desktopRecovery = readNativeFunction<(force?: boolean) => Promise<void>>(
@@ -43,20 +44,18 @@ export async function recoverLatestBundle(
     return "navigating";
   }
   if (readCrashRecovery().automatic >= MAX_AUTOMATIC_RECOVERIES) return "exhausted";
-  // Do not wait for the Service Worker updater: native WKWebView has no SW API,
-  // and WebKit can leave registration.update() pending while backgrounded.
+  // Do not wait for the Service Worker updater: WebKit can leave
+  // registration.update() pending while backgrounded.
   if ("serviceWorker" in navigator) {
     void navigator.serviceWorker
       .getRegistration()
       .then((registration) => registration?.update())
       .catch(() => undefined);
   }
-  const target = await latestBundleRecoveryUrl(
-    globalThis.location.href,
-    globalThis.location.origin,
-    boundedRecoveryFetch,
-    () => now,
-  );
+  // With the whole app here, the next document does not depend on the line.
+  const target = await completeStoredShell(onProgress)
+    ? forcedBundleRecoveryUrl(globalThis.location.href)
+    : undefined;
   if (superseded()) return "navigating";
   if (!target) {
     reportClientLog(
