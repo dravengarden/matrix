@@ -124,6 +124,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         );
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
+    let terminal = terminal::routes(cfg, service.clone(), peers.clone(), auth.clone(), stop.clone());
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -146,13 +147,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let api = http::router(service.clone())
-        .merge(terminal::routes(
-            cfg,
-            service.clone(),
-            peers.clone(),
-            auth.clone(),
-            stop.clone(),
-        ))
+        .merge(terminal)
         .merge(browsers)
         .merge(extensions)
         .merge(service.upload_routes())
