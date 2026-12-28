@@ -100,6 +100,9 @@ async fn shutdown_waits_for_the_admitted_write_only() {
         .unwrap();
     entered.notified().await;
     shutdown.send_replace(true);
-    timeout(Duration::from_secs(2), task).await.unwrap().unwrap();
+    timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap();
     timeout(Duration::ZERO, recorded.notified()).await.unwrap();
 }
