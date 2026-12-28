@@ -18,6 +18,7 @@ type SettingsOffer =
   | "session_login"
   | "create_context"
   | "settings_about"
+  | "settings_agents"
   | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
@@ -121,7 +122,7 @@ export const SERVICE_RULES = {
   "page.drafts": page,
   "page.undo": page,
   "page.evals": page,
-  "settings.agents": page,
+  "settings.agents": { scope: "page", offer: "settings_agents" },
   "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": { scope: "page", offer: "settings_machines" },
   "settings.usage": { scope: "page", offer: "settings_usage" },

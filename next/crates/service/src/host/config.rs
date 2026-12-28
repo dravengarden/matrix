@@ -86,6 +86,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_about: bool,
     #[serde(default)]
+    pub(super) settings_agents: bool,
+    #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
     pub(super) settings_machines: bool,

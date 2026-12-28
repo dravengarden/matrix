@@ -1,0 +1,86 @@
+use super::*;
+use crate::{
+    http::Caller,
+    join::agent_defaults,
+    preferences::{AgentCatalog, AgentPolicy},
+};
+use axum::{Extension, Json, Router, http::StatusCode as Code, routing::put};
+use std::collections::BTreeMap;
+
+#[derive(Clone, Copy)]
+pub(super) struct Settings {
+    providers: [bool; 2],
+    open: u32,
+}
+const PROVIDERS: [&str; 2] = ["codex", "antigravity"];
+
+pub(super) fn settings(cfg: &Config, routes: &BTreeMap<String, Route>) -> Option<Settings> {
+    cfg.settings_agents.then(|| Settings {
+        providers: PROVIDERS.map(|p| {
+            routes.values().any(|r| {
+                r.account
+                    .as_ref()
+                    .is_some_and(|a| a.provider == p && !r.service.person_only_account(p))
+            })
+        }),
+        open: cfg
+            .agent_calls
+            .filter(|p| p.mode != super::super::calls::Mode::List)
+            .map_or(0, |p| p.limits.open),
+    })
+}
+impl Settings {
+    pub(super) fn catalog(self, db: &Journal, owner: &str) -> Result<serde_json::Value> {
+        db.read_with(|tx| {
+            let mut policies = Vec::new();
+            for (p, present) in PROVIDERS.into_iter().zip(self.providers) {
+                if present {
+                    policies.push(agent_defaults::read(tx, owner, p)?);
+                }
+            }
+            Ok(serde_json::to_value(AgentCatalog {
+                policies,
+                open: self.open.into(),
+                enabled: self.open > 0,
+            })?)
+        })
+    }
+}
+pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -> Router {
+    let Some(s) = settings(cfg, all).filter(|s| s.open > 0) else {
+        return Router::new();
+    };
+    Router::new().route(
+        "/v1/settings/agent-defaults",
+        put(
+            move |Extension(caller): Extension<Caller>, Json(row): Json<AgentPolicy>| async move {
+                let Caller::Person { subject } = caller else {
+                    return Err(Code::FORBIDDEN);
+                };
+                let allowed = |name: &str| {
+                    PROVIDERS
+                        .into_iter()
+                        .zip(s.providers)
+                        .any(|(p, on)| on && p == name)
+                };
+                if !allowed(&row.provider)
+                    || row
+                        .settings
+                        .as_ref()
+                        .is_some_and(|v| v.targets.iter().any(|p| !allowed(p)))
+                {
+                    return Err(Code::UNPROCESSABLE_ENTITY);
+                }
+                tokio::task::spawn_blocking(move || {
+                    db.write_with(|tx| agent_defaults::change(tx, &subject, row, s.open))
+                })
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .ok_or(Code::SERVICE_UNAVAILABLE)?
+                .map(Json)
+                .ok_or(Code::CONFLICT)
+            },
+        ),
+    )
+}
