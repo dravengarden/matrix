@@ -109,7 +109,7 @@ alias MuteTag = "mute";
 model Mute { tag: MuteTag; operation: Id; session: Id; muted: CallFlag; }
 alias ForkTag = "fork";
 model Fork { tag: ForkTag; operation: Id; session: Id; source: Id; message?: Detail; target?: ForkTarget; }
-model ForkTarget { before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
+model ForkTarget { agent?: AgentRef; before?: Count; provider?: Id; account?: Id; project?: Id; linked?: CallFlag; inherit?: CallFlag; `model`?: Detail; effort?: Detail; }
 model Forked { session: Id; before: Count; }
 union Request { Fork, ClearConversation, SaveDraft, DropDraft, Drafts, SendNow, Clear, Pause, Mute, Hibernate, Info, Trash, Restore, RestoreShown, Rename, SetOption, Steer, EndAnyway, EndWorker, Dismiss, Reevaluate, ReadReply, Resume, Create, Prompt, Withdraw, Replace, Reorder, Stop, Approve, Lookup, ListSessions, History, Reasons }
 

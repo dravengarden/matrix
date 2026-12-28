@@ -313,15 +313,13 @@ fn snapshot(tx: &Transaction<'_>, session: &str) -> Result<Option<Profile>> {
         .optional()?;
     Ok(row.map(|b| serde_json::from_slice(&b)).transpose()?)
 }
-pub(super) fn bind(
+pub(super) fn selected(
     tx: &Transaction<'_>,
-    session: &str,
     owner: &Principal,
     scope: &str,
     provider: &str,
-    initial: &serde_json::Map<String, Value>,
     agent: &AgentRef,
-) -> Result<()> {
+) -> Result<Profile> {
     let Principal::Person(subject) = owner else {
         bail!("person required")
     };
@@ -331,6 +329,20 @@ pub(super) fn bind(
         d.runtime == provider && d.account_id == scope,
         "wrong placement"
     );
+    Ok(profile)
+}
+
+pub(super) fn bind(
+    tx: &Transaction<'_>,
+    session: &str,
+    owner: &Principal,
+    scope: &str,
+    provider: &str,
+    initial: &serde_json::Map<String, Value>,
+    agent: &AgentRef,
+) -> Result<()> {
+    let profile = selected(tx, owner, scope, provider, agent)?;
+    let d = &profile.draft;
     let mut expected = serde_json::Map::new();
     if let Some(m) = &d.model {
         expected.insert("model".into(), json!(m));

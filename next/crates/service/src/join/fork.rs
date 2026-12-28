@@ -155,6 +155,7 @@ impl Joined {
                         && t.project
                             .as_ref()
                             .is_none_or(|v| Some(v) == project.as_ref())
+                        && t.agent.is_none()
                         && t.before.is_none()
                         && t.inherit != Some(false),
                     "not accepted: native fork requires the same agent and project"
@@ -166,7 +167,7 @@ impl Joined {
                 .as_ref()
                 .and_then(|h| h.sources.clone())
                 .or_else(|| linked.then(|| vec![q.source.clone()])),
-            agent: None,
+            agent: target.and_then(|t| t.agent.clone()),
             tag: CreateTag::Create,
             operation: q.operation.clone(),
             session: q.session.clone(),
@@ -263,7 +264,10 @@ impl Joined {
                 "INSERT INTO service_duplicates VALUES(?,?)",
                 (&q.session, Self::intent(caller, q)?),
             )?;
-            if t.inherit != Some(false) && source.provider == reg.provider {
+            if t.inherit != Some(false)
+                && source.provider == reg.provider
+                && profiles::allows_override(tx, &q.session)?
+            {
                 copy_options(tx, q, "service_options")?;
             }
             return Ok(());

@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, newer, type T_FileName, decodeFileName, type T_ChangeStatus, decodeChangeStatus, type T_Count, decodeCount, type T_Id, decodeId, array, type T_CallFlag, decodeCallFlag, brand, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_Body, decodeBody, type T_Attachments, decodeAttachments, type T_AutoPolicy, decodeAutoPolicy } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, newer, type T_FileName, decodeFileName, type T_ChangeStatus, decodeChangeStatus, type T_Count, decodeCount, type T_Id, decodeId, array, type T_CallFlag, decodeCallFlag, brand, type T_Detail, decodeDetail, type T_UploadDigest, decodeUploadDigest, type T_Body, decodeBody, type T_AgentRef, decodeAgentRef, type T_Attachments, decodeAttachments, type T_AutoPolicy, decodeAutoPolicy } from "./contract.part1.generated.ts";
 
 
 export type T_Change = { readonly path: T_FileName; readonly old?: T_FileName; readonly status: T_ChangeStatus; readonly added?: T_Count; readonly removed?: T_Count; readonly mark: T_Id };
@@ -420,12 +420,14 @@ export function decodeForkTag(raw: unknown): T_ForkTag | Refusal {
   return raw === "fork" ? raw : refusal;
 }
 
-export type T_ForkTarget = { readonly before?: T_Count; readonly provider?: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly linked?: T_CallFlag; readonly inherit?: T_CallFlag; readonly model?: T_Detail; readonly effort?: T_Detail };
+export type T_ForkTarget = { readonly agent?: T_AgentRef; readonly before?: T_Count; readonly provider?: T_Id; readonly account?: T_Id; readonly project?: T_Id; readonly linked?: T_CallFlag; readonly inherit?: T_CallFlag; readonly model?: T_Detail; readonly effort?: T_Detail };
 
 export function decodeForkTarget(raw: unknown): T_ForkTarget | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["before", "provider", "account", "project", "linked", "inherit", "model", "effort"];
+  const keys: readonly string[] = ["agent", "before", "provider", "account", "project", "linked", "inherit", "model", "effort"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_agent = Object.hasOwn(raw, "agent") ? decodeAgentRef(raw["agent"]) : undefined;
+  if (v_agent instanceof Refusal) return v_agent.at("agent");
   const v_before = Object.hasOwn(raw, "before") ? decodeCount(raw["before"]) : undefined;
   if (v_before instanceof Refusal) return v_before.at("before");
   const v_provider = Object.hasOwn(raw, "provider") ? decodeId(raw["provider"]) : undefined;
@@ -442,7 +444,7 @@ export function decodeForkTarget(raw: unknown): T_ForkTarget | Refusal {
   if (v_model instanceof Refusal) return v_model.at("model");
   const v_effort = Object.hasOwn(raw, "effort") ? decodeDetail(raw["effort"]) : undefined;
   if (v_effort instanceof Refusal) return v_effort.at("effort");
-  return { ...(v_before === undefined ? {} : { before: v_before }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_linked === undefined ? {} : { linked: v_linked }), ...(v_inherit === undefined ? {} : { inherit: v_inherit }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }) };
+  return { ...(v_agent === undefined ? {} : { agent: v_agent }), ...(v_before === undefined ? {} : { before: v_before }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_account === undefined ? {} : { account: v_account }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_linked === undefined ? {} : { linked: v_linked }), ...(v_inherit === undefined ? {} : { inherit: v_inherit }), ...(v_model === undefined ? {} : { model: v_model }), ...(v_effort === undefined ? {} : { effort: v_effort }) };
 }
 
 export type T_Fork = { readonly tag: T_ForkTag; readonly operation: T_Id; readonly session: T_Id; readonly source: T_Id; readonly message?: T_Detail; readonly target?: T_ForkTarget };
