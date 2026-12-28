@@ -243,3 +243,16 @@ test("a file picked in the original composer occupies its named inline slot", as
   await expect(prepare([prefix], text)).rejects.toThrow("Incomplete prompt");
   await expect(prepare([prefix, block], text.replace("sample.txt", "other.txt"))).rejects.toThrow("Incomplete prompt");
 });
+
+for (const failures of [1, 3]) test("408 repeats only the PUT, bounded at three attempts: " + String(failures), async () => {
+  let puts = 0;
+  const service = new Service(async (_, init) => {
+    expect(init.method).toBe("PUT");
+    expect(init.body).toEqual(file.bytes);
+    if (++puts <= failures) return new Response(null, { status: 408 });
+    return Response.json({digest:file.part.digest, bytes:3, media:file.media});
+  });
+  service.configure({link_v2:table});
+  expect(await service.upload("n-a", file)).toBe(failures === 1);
+  expect(puts).toBe(Math.min(3, failures + 1));
+});

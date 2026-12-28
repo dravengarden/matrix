@@ -107,7 +107,7 @@ export async function put(call: Call, { part, bytes, media }: Upload, session?: 
         body: bytes,
       });
       if (!reply.ok) {
-        if (reply.status >= 500) continue;
+        if (reply.status === 408 || reply.status >= 500) continue;
         return false;
       }
       const raw: unknown = await reply.json();
