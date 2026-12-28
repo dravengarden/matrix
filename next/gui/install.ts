@@ -1,3 +1,4 @@
+import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
@@ -36,7 +37,7 @@ import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
@@ -57,6 +58,15 @@ const Native = globalThis.WebSocket;
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
+if (!migrating) watchMute((id, muted) => {
+  const line = active;
+  const matrix = line?.connected();
+  if (!matrix || !record(choice) || choice["mute"] !== true) return;
+  if (!matrix.reviewSessions().some(row => row.session === id)) return;
+  void matrix.manage(id, { kind: "mute", muted }).then(result => {
+    if (line === active && result.state !== "done") line?.tell(result.reason ?? LATER);
+  }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
+});
 const notices = new Subscription((path, init) => network(path, init));
 const waiting = new Waiting();
 const library = new Library(call);
@@ -512,6 +522,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "duplicate" && parts[5] === "options") {
+        const source = matrix.reviewSessions().find(row => row.session === session);
+        const options = source && duplicateOptions(choice, await req.json().catch(() => undefined), source);
+        return options ? Response.json(options) : no("Check the target agent and project.", 409);
+      }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
@@ -671,6 +686,7 @@ class Line extends EventTarget {
       this.onopen?.(new Event("open"));
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
+    if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }

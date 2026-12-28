@@ -709,6 +709,51 @@ const comesBack = (page: Page): Promise<boolean> =>
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
+  async legacyList(context, url, phone) {
+    start(["info", "rename", "trash", "hibernate", "mute", "folders"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const item = async (name: RegExp) =>
+      (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
+    await (await item(/^Rename/)).click();
+    await renamed(page, "Title n-second", "Second session");
+    await (await item(/^Hibernate/)).click();
+    await until("hibernate", () => asleep.has("n-second"));
+    await (await item(/^Mute notifications/)).click();
+    await until("mute", () => muted.has("n-second"));
+    await page.reload();
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    await (await item(/^Unmute notifications/)).click();
+    await until("unmute", () => !muted.has("n-second"));
+    await (await item(/^Move to Trash/)).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await until("trash", () => trashed.has("n-second"));
+    await openTrash(page, phone);
+    await page.locator('[data-desktop-item="trash:session:n-second"]').filter({ visible: true }).click();
+    await page.getByRole("button", { name: /^Restore(?! and)/ }).click();
+    await until("restore", () => !trashed.has("n-second"));
+    assert.deepEqual(commands.map(r => r["tag"]).filter(tag =>
+      ["rename", "hibernate", "mute", "trash", "restore", "prompt"].includes(String(tag))),
+      ["rename", "hibernate", "mute", "mute", "trash", "restore"]);
+  },
+  async legacyCreate(context, url, phone) {
+    start(["folders"]);
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    const form = await creation(page, phone);
+    await form.getByRole("button", { name: START }).click();
+    await until("creation", () => commands.some(q => q["tag"] === "create"));
+    const creates = commands.filter(q => q["tag"] === "create");
+    assert.equal(creates.length, 1);
+    const id = String(creates[0]?.["session"]);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await type(page, phone, "only this session");
+    await send(page, phone, 5000);
+    await until("sent", () => prompts().length > 0);
+    assert.deepEqual(prompts().map(q => q["session"]), [id]);
+  },
   // A real page with only the service behind it. Lose the acceptance reply
   // and reopen the page. Any outbox replay must look up the same operation.
   async legacyPrompt(context, url, phone) {

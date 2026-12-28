@@ -137,6 +137,8 @@ test("forking follows its offer and only the paths of a new session", async () =
   expect(await ask("n-a/fork", "POST")).toBe("new");
   expect(await ask("n-a/fork")).toBe("refused");
   expect(await ask("n-a/duplicate", "POST")).toBe("new");
+  expect(await ask("n-a/duplicate/options", "POST")).toBe("new");
+  expect(await ask("n-a/duplicate/options")).toBe("refused");
   expect(await ask("n-a/lineage")).toBe("new");
   expect(await ask("n-a/lineage/n-b/history?before_seq=4&edge_version=1&v=0")).toBe("new");
   expect(await ask("n-a/lineage/n-b/history?before_seq=x")).toBe("refused");

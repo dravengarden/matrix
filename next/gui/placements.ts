@@ -146,7 +146,7 @@ export function agents(raw: unknown): Json[] {
         name: NAMES[provider] ?? provider,
         runtime: provider,
         backend: provider,
-        account_id: a.scope,
+        account_id: record(raw) && raw["session_login"] === true ? "bound-" + a.scope : a.scope,
         account_label: a.scope,
         model: null,
         effort: null,
@@ -323,4 +323,35 @@ export function wanted(body: Json): Json {
       }).filter(([, value]) => value !== undefined),
     ),
   };
+}
+
+/** Preview only settings supported on the target, without consulting a
+ * different account's live worker or inventing a provider default. */
+export function duplicateOptions(
+  raw: unknown,
+  body: unknown,
+  source: { readonly provider: string; readonly project?: string; readonly options?: unknown },
+): Json | undefined {
+  if (!record(raw) || raw["fork_target"] !== true || !record(body)) return undefined;
+  const { provider, provider_account_id, cwd, machine_id, runtime_machine_id, preset, inherit_settings } = body;
+  if (typeof provider !== "string" || !supported(provider) || preset != null ||
+      (inherit_settings !== undefined && typeof inherit_settings !== "boolean")) return undefined;
+  const found = choices(raw, provider).find(c =>
+    (raw["session_login"] === true ? "bound-" + c.account : c.account) === provider_account_id &&
+    c.project === (cwd ?? source.project) && (machine_id == null || machine_id === c.machine) &&
+    (runtime_machine_id == null || runtime_machine_id === c.machine));
+  if (!found) return undefined;
+  if (!found.models || raw["session_options"] !== true) return { options: [] };
+  const inherit = source.provider === provider && inherit_settings !== false ? source.options : [];
+  const current = option(inherit, id => id === "model")?.now;
+  const model = found.models.find(m => m.value === current);
+  const options: Json[] = [{ id: "model", name: "Model", type: "select",
+    currentValue: model?.value ?? "", options: found.models.map(({ value, name }) => ({ value, name })) }];
+  if (model?.efforts.length) {
+    const prior = option(inherit, effort)?.now;
+    const selected = model.efforts.find(e => e.value === prior) ?? model.efforts.find(e => e.value === model.default);
+    options.push({ id: "effort", name: "Effort", type: "select",
+      currentValue: selected?.value ?? "", options: model.efforts });
+  }
+  return { options };
 }
