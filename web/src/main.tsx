@@ -281,6 +281,12 @@ if (import.meta.env.PROD) {
   };
   // The new service's page asks for the sign-in first, so this module can
   // start after the load event.
-  if (globalThis.document.readyState === "complete") start();
-  else window.addEventListener("load", start, { once: true });
+  const loaded = (): void => {
+    // A new installation shows its first screen before it stores the app.
+    // Otherwise the same large files come twice at the same time.
+    if (navigator.serviceWorker?.controller || !globalThis.document.getElementById("app-splash")) return start();
+    setTimeout(loaded, 250);
+  };
+  if (globalThis.document.readyState === "complete") loaded();
+  else window.addEventListener("load", loaded, { once: true });
 }
