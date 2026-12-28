@@ -666,6 +666,7 @@ def refusals(world, count):
         if reason == "login_rejected":
             hold, = [h for h in world.account()["holds"] if h["reason"] == reason]
             assert not hold["releasable"]
+            leave(world, session)
             break
         finish(world, session)
     return count
@@ -713,8 +714,12 @@ def back(world, count):
     config = json.loads(json.dumps(world.config))
     for key in ("account", "execution", "floors"):
         config.pop(key)
-    config["provider_kinds"] = {}
-    config["plugins"] = config["plugins"][:1]
+    # The first provider of the service stays, as on an installed host.
+    share = install / "share/matrix-next"
+    digest = next(line.split()[0] for line in (share / "digests").read_text().splitlines()
+                  if line.split()[1] == "provider")
+    config["provider_kinds"] = {digest: "codex"}
+    config["plugins"][1].update(directory=str(share / "provider"), digest=digest)
     write(root / "config", config)
     world.start(previous)
     assert world.items("n-first"), "history lost"
