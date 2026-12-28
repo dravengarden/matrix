@@ -18,7 +18,7 @@ import type { ConfigOptionChange } from "./configOptionMutation";
 import { providerConfigOptionDisabled, providerConfigOptionPresentations } from "./providerConfigOptions";
 import { activeRunConfigPreset, runConfigCurrentTitle, runConfigPresetChanges, runConfigPresets, runConfigSummary } from "./runConfigPresets";
 import type { ConfigOption, SessionMeta, Status } from "./protocol";
-import { HeldOptions, OptionGate, optionsWithNotice } from "./service/OptionGate";
+import { heldOption, HeldOptions, OptionGate, optionsWithNotice } from "./service/OptionGate";
 import { Sheet } from "./Sheet";
 import { MobileSheetDismiss } from "@cowboy/app-shell";
 import { type SessionSettingsFocus } from "./sessionSettingsOpen";
@@ -340,10 +340,11 @@ export function ComposerSheet({
                         <OptionGate key={opt.id} session={session?.id ?? ""} option={opt}>
                         <ConfigSheetDropdown
                           option={opt}
-                          disabled={providerConfigOptionDisabled(
-                            status,
-                            optionPresentations.get(opt.id),
-                          )}
+                          disabled={heldOption(session?.id ?? "", session, opt) !== undefined ||
+                            providerConfigOptionDisabled(
+                              status,
+                              optionPresentations.get(opt.id),
+                            )}
                           onSelect={(value): void => {
                             onSelectOption(opt.id, value);
                           }}
