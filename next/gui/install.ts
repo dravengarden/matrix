@@ -44,7 +44,7 @@ import { agents, duplicateOptions, options, placement, supported } from "./place
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
-import { LATER, heldAction } from "./held.ts";
+import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
@@ -952,8 +952,17 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    globalThis.addEventListener("keydown", event => {
+      if (!(event instanceof KeyboardEvent) || !(event.metaKey || event.ctrlKey) ||
+          (event.key !== "Enter" && event.code !== "Enter" && event.code !== "NumpadEnter") ||
+          !folderTrashConfirmation(event.composedPath(), true)) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      active?.tell(LATER);
+    }, true);
     document.addEventListener("click", event => {
-      if (!heldAction(event.composedPath())) return;
+      const path = event.composedPath();
+      if (!heldAction(path) && !folderTrashConfirmation(path)) return;
       event.preventDefault();
       event.stopImmediatePropagation();
       active?.tell(LATER);
