@@ -119,6 +119,7 @@ pub struct Config {
     pub(super) accounts: BTreeMap<String, super::storage::Account>,
     pub machines: BTreeMap<String, String>,
     pub(super) account: Option<super::storage::Account>,
+    pub(super) component_updates: Option<PathBuf>,
     plugins: Vec<Plugin>,
     #[serde(default)]
     provider_kinds: BTreeMap<String, ConfiguredKind>,
@@ -148,9 +149,9 @@ enum ConfiguredKind {
     Antigravity,
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Plugin {
+pub(super) struct Plugin {
     directory: PathBuf,
     digest: String,
     #[serde(default)]
@@ -366,35 +367,8 @@ impl Config {
                 );
             }
             provider |= manifest.machine_program.is_some();
-            let mut samples = Vec::new();
-            if let Some(path) = &plugin.replay {
-                ensure!(path.is_absolute(), "absolute replay path required");
-                let data = fs::read_to_string(path)?;
-                let mut lines = data.lines();
-                while let Some(input) = lines.next() {
-                    samples.push(Sample {
-                        input: input.as_bytes().to_vec(),
-                        answer: lines
-                            .next()
-                            .context("unpaired replay input")?
-                            .as_bytes()
-                            .to_vec(),
-                    });
-                }
-            }
-            let runtime = Runtime::pinned()
-                .await?
-                .with_rights(plugin.effects.clone())
-                .with_targets(plugin.targets.clone());
-            catalog
-                .install(
-                    directory,
-                    &plugin.digest,
-                    None,
-                    runtime,
-                    Limits::default(),
-                    &samples,
-                )
+            plugin
+                .load(&catalog, directory, &plugin.digest, None)
                 .await?;
         }
         catalog.pin("session")?;
@@ -427,4 +401,83 @@ fn anthropic_placement_is_unique() {
     assert_eq!(anthropic_machine(&floors).unwrap(), Some("second"));
     floors.insert("third".into(), policy(true));
     assert!(anthropic_machine(&floors).is_err());
+}
+
+impl Config {
+    pub(super) fn session_plugin(&self, current: &str) -> Result<Plugin> {
+        self.plugins
+            .iter()
+            .find(|p| p.digest == current)
+            .cloned()
+            .context("missing session Pack")
+    }
+}
+
+impl Plugin {
+    async fn load(
+        &self,
+        catalog: &Catalog,
+        directory: Directory,
+        approved: &str,
+        current: Option<&str>,
+    ) -> Result<()> {
+        let mut samples = Vec::new();
+        if let Some(path) = &self.replay {
+            ensure!(path.is_absolute(), "absolute replay path required");
+            let data = fs::read_to_string(path)?;
+            let mut lines = data.lines();
+            while let Some(input) = lines.next() {
+                samples.push(Sample {
+                    input: input.as_bytes().to_vec(),
+                    answer: lines
+                        .next()
+                        .context("unpaired replay input")?
+                        .as_bytes()
+                        .to_vec(),
+                });
+            }
+        }
+        let runtime = Runtime::pinned()
+            .await?
+            .with_rights(self.effects.clone())
+            .with_targets(self.targets.clone());
+        catalog
+            .install(
+                directory,
+                approved,
+                current,
+                runtime,
+                Limits::default(),
+                &samples,
+            )
+            .await?;
+        Ok(())
+    }
+
+    pub(super) async fn switch(
+        &self,
+        catalog: &Catalog,
+        selection: Option<(&Path, &str)>,
+    ) -> Result<()> {
+        let (path, approved) = selection.unwrap_or((&self.directory, &self.digest));
+        let old = catalog.pin("session")?;
+        if old.digest() == approved {
+            return Ok(());
+        }
+        let directory = Directory::read(path)?;
+        let a = old.manifest();
+        let b = directory.manifest();
+        ensure!(
+            a.id == b.id
+                && a.actors == b.actors
+                && a.contract_version == b.contract_version
+                && a.requested_rights == b.requested_rights
+                && a.settings_schema == b.settings_schema
+                && a.machine_program.is_none()
+                && b.machine_program.is_none(),
+            "different session contract"
+        );
+        self.load(catalog, directory, approved, Some(old.digest()))
+            .await
+    }
 }

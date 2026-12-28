@@ -1,4 +1,4 @@
-//! One immutable public directory per service start. Only static files get
+//! Immutable, pinned public assets. Only static files get
 //! routes. Unknown paths still go through the application's sign-in guard.
 use anyhow::{Result, ensure};
 use axum::{
@@ -208,40 +208,109 @@ fn mount_index(mut router: Router, index: &Index) -> Result<Router> {
         // The directory can include many icons and chunks. Load only the
         // requested file, using the registered path, never the request URI.
         let path = index.root.join(name);
-        let asset = get(move || async move {
-            let (bytes, policy) = tokio::task::spawn_blocking(move || {
-                let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
-                // Without its policy a page is not sent at all.
-                let policy = (file.mime == HTML)
-                    .then(|| policy(&bytes))
-                    .transpose()
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-                Ok::<_, StatusCode>((bytes, policy))
-            })
-            .await
-            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
-            let mut response = (
-                [
-                    (header::CONTENT_TYPE, file.mime),
-                    (header::CACHE_CONTROL, "no-cache"),
-                    (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
-                ],
-                bytes,
-            )
-                .into_response();
-            if let Some(policy) = policy {
-                let headers = response.headers_mut();
-                headers.insert(header::CONTENT_SECURITY_POLICY, policy);
-                headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
-            }
-            Ok::<_, StatusCode>(response)
-        });
+        let asset = get(move || async move { answer(file, path).await });
         if name == "index.html" {
             router = router.route("/", asset.clone());
         }
         router = router.route(&format!("/{name}"), asset);
     }
     Ok(router)
+}
+
+async fn answer(
+    file: Asset,
+    path: std::path::PathBuf,
+) -> Result<axum::response::Response, StatusCode> {
+    let (bytes, policy) = tokio::task::spawn_blocking(move || {
+        let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
+        // Without its policy a page is not sent at all.
+        let policy = (file.mime == HTML)
+            .then(|| policy(&bytes))
+            .transpose()
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        Ok::<_, StatusCode>((bytes, policy))
+    })
+    .await
+    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    let mut response = (
+        [
+            (header::CONTENT_TYPE, file.mime),
+            (header::CACHE_CONTROL, "no-cache"),
+            (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        ],
+        bytes,
+    )
+        .into_response();
+    if let Some(policy) = policy {
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_SECURITY_POLICY, policy);
+        headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
+    }
+    Ok::<_, StatusCode>(response)
+}
+
+#[derive(Clone)]
+pub(super) struct Pages(
+    tokio::sync::watch::Sender<std::sync::Arc<BTreeMap<String, (std::path::PathBuf, Asset)>>>,
+);
+
+impl Pages {
+    pub(super) fn new(router: Router) -> (Router, Self) {
+        let pages = Self(tokio::sync::watch::channel(Default::default()).0);
+        let current = pages.clone();
+        let router = router.layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let name = match req.uri().path() {
+                    "/" => "index.html",
+                    s => s.strip_prefix('/').unwrap_or(""),
+                };
+                let found = current.0.borrow().get(name).cloned();
+                async move {
+                    if let Some((path, file)) = found {
+                        if !matches!(
+                            *req.method(),
+                            axum::http::Method::GET | axum::http::Method::HEAD
+                        ) {
+                            return StatusCode::METHOD_NOT_ALLOWED.into_response();
+                        }
+                        let mut response = answer(file, path).await.into_response();
+                        if req.method() == axum::http::Method::HEAD {
+                            *response.body_mut() = axum::body::Body::empty();
+                        }
+                        return response;
+                    }
+                    next.run(req).await
+                }
+            },
+        ));
+        (router, pages)
+    }
+
+    pub(super) async fn publish(
+        &self,
+        path: std::path::PathBuf,
+        archive: std::path::PathBuf,
+    ) -> Result<()> {
+        let files = tokio::task::spawn_blocking(move || -> Result<_> {
+            let index = index(&path)?;
+            policy(&index.files["index.html"].read(&index.root.join("index.html"))?)?;
+            let mut next = BTreeMap::new();
+            if archive.try_exists()? {
+                let mut chunks = Files::new();
+                collect(&archive, "assets/", &mut chunks)?;
+                for (name, file) in chunks {
+                    next.insert(name.clone(), (archive.join(name), file));
+                }
+            }
+            for (name, file) in index.files {
+                next.insert(name.clone(), (index.root.join(name), file));
+            }
+            Ok(next)
+        })
+        .await??;
+        self.0.send_replace(std::sync::Arc::new(files));
+        Ok(())
+    }
 }
 
 #[cfg(test)]
