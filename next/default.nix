@@ -1,5 +1,5 @@
 # Supply the pinned Rust platform from the build environment.
-{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps }:
+{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps, gitMinimal }:
 let
   caFile = "${cacert}/etc/ssl/certs/ca-bundle.crt";
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
@@ -31,7 +31,8 @@ rustPlatform.buildRustPackage {
   };
   passthru = { inherit workerd; };
   nativeBuildInputs = [ makeWrapper ];
-  nativeCheckInputs = serviceTools ++ [ procps ];
+  # The file program is tested against real repositories.
+  nativeCheckInputs = serviceTools ++ [ procps gitMinimal ];
   # The Cargo setup hook sets this after the initial build environment.
   preBuild = "unset LIBSQLITE3_SYS_USE_PKG_CONFIG";
   preCheck = ''export SSL_CERT_FILE="${caFile}"'';
