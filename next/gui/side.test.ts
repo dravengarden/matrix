@@ -39,3 +39,18 @@ test("a disconnect settles the matching panel once and the later reply cannot ch
   await sent;
   expect(events).toMatchObject([{ request_id: "op-one", event: { kind: "error" } }]);
 });
+
+test("a worker arriving during the probe cooldown is discovered without another message", async () => {
+  let reads = 0;
+  const side = new SideQuestions(async () =>
+    Response.json(++reads === 1 ? { state: "ready" } : { state: "ready", worker: "two" }), 25);
+  side.reset(true);
+  const ready = Promise.withResolvers<void>();
+  await side.probe("n-a", ready.resolve);
+  await side.probe("n-a", ready.resolve);
+  await side.probe("n-a", ready.resolve);
+  await ready.promise;
+  expect(reads).toBe(2);
+  expect(side.capabilities("n-a")).toMatchObject({ supported: true });
+  side.reset(false);
+});

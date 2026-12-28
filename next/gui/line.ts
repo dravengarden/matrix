@@ -699,6 +699,25 @@ export class Matrix {
       await this.#noticeHistory(session, pages);
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
+      // Match the followed reader's 120-event tail on long conversations.
+      // Keep the whole window for tool-heavy turns and retained state such
+      // as plans, approvals or commands. Older turns remain cursor-readable.
+      const tail = events.slice(-120);
+      const trim = !reached && events.length > tail.length &&
+        events.at(-121)?.["kind"] === "turn_end" &&
+        tail.filter((event, index) => {
+          const update = event["update"];
+          const previous = tail[index - 1]?.["update"];
+          return record(update) && (update["sessionUpdate"] === "user_message_chunk" ||
+            update["sessionUpdate"] === "agent_message_chunk") &&
+            (!record(previous) || previous["sessionUpdate"] !== update["sessionUpdate"]);
+        }).length >= 48 &&
+        events.slice(0, -120).every((event) => {
+          const update = event["update"];
+          return event["kind"] === "turn_end" || event["kind"] === "lifecycle" ||
+            (record(update) && (update["sessionUpdate"] === "user_message_chunk" ||
+              update["sessionUpdate"] === "agent_message_chunk"));
+        });
       this.#opened.add(session);
       this.#probeSide(session);
       const known = this.#known(session);
@@ -716,7 +735,7 @@ export class Matrix {
           },
         } : {}),
         messages: [
-          { type: "snapshot", session_id: session, events, reached_start: reached },
+          { type: "snapshot", session_id: session, events: trim ? tail : events, reached_start: reached },
           ...(options === undefined
             ? []
             : [{ type: "config_options", session_id: session, options }]),
@@ -764,7 +783,7 @@ export class Matrix {
   async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
     const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
-      : await fork(this.#service, source, body, linked);
+      : await fork(this.#service, source, body, linked, this.#actions.row(source)?.agent);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };

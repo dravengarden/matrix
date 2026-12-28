@@ -34,6 +34,10 @@ fn read<T: serde::Serialize + Send + 'static>(
     )
 }
 
+fn database_bytes(root: &std::path::Path) -> Result<u64> {
+    Ok(std::fs::metadata(root.join("ledger.sqlite"))?.len())
+}
+
 pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
     let mut api = Router::new();
     if cfg.settings_usage {
@@ -135,7 +139,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
     if cfg.settings_about {
         let ledger = cfg.ledger.clone();
         api = api.merge(read("/v1/settings/metrics", move || {
-            let bytes = std::fs::metadata(&ledger)?.len();
+            let bytes = database_bytes(&ledger)?;
             let status = std::fs::read_to_string("/proc/self/status")?;
             let kib: u64 = status
                 .lines()
@@ -265,6 +269,15 @@ mod tests {
     use super::*;
     use axum::{body::Body, http::Request};
     use tower::ServiceExt;
+    #[test]
+    fn count_the_database_file_inside_the_ledger() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(database_bytes(root.path()).is_err());
+        std::fs::write(root.path().join("ledger.sqlite"), [0; 8192])?;
+        assert_eq!(database_bytes(root.path())?, 8192);
+        Ok(())
+    }
+
     #[tokio::test]
     async fn only_people_read_settings() {
         for (caller, status) in [

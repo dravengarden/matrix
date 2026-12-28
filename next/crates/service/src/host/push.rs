@@ -3,18 +3,20 @@ use crate::http::Caller;
 use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, State},
-    http::StatusCode,
+    http::{HeaderMap, Method, StatusCode},
     response::{IntoResponse, Response},
     routing::get,
 };
 use session_push::{Push, Request, ServerKey};
 
 /// `choices`: a device can choose which notifications it gets.
-pub(super) fn routes(push: Push, choices: bool) -> Router {
+pub(super) fn routes(push: Push, choices: bool, auth: signin::SignIn) -> Router {
     Router::new()
         .route(
             "/v1/push",
-            get(key).post(move |push, caller, body| edit(choices, push, caller, body)),
+            get(key).post(move |push, caller, headers, body| {
+                edit(choices, auth, push, caller, headers, body)
+            }),
         )
         .layer(DefaultBodyLimit::max(4096))
         .with_state(push)
@@ -37,8 +39,10 @@ async fn key(
 
 async fn edit(
     choices: bool,
+    auth: signin::SignIn,
     State(push): State<Push>,
     Extension(caller): Extension<Caller>,
+    headers: HeaderMap,
     body: axum::body::Bytes,
 ) -> Result<Response, StatusCode> {
     person(caller)?;
@@ -47,39 +51,39 @@ async fn edit(
     if !choices && matches!(request, Request::Choose(_) | Request::ReadChoices(_)) {
         return Err(StatusCode::NOT_FOUND);
     }
+    // Dropping the HTTP request cannot cancel a blocking write. Acquire
+    // the shared lock and recheck the cookie in the task that actually writes.
     tokio::task::spawn_blocking(move || {
-        Ok::<_, anyhow::Error>(match request {
-            Request::ReadChoices(q) => Json(push.choices(&q.endpoint)?).into_response(),
-            change => Json(push.edit(change)?).into_response(),
+        with_registration(&auth, &headers, || {
+            match request {
+                Request::ReadChoices(q) => push
+                    .choices(&q.endpoint)
+                    .map(|value| Json(value).into_response()),
+                change => push.edit(change).map(|value| Json(value).into_response()),
+            }
+            .map_err(|_| StatusCode::CONFLICT)
         })
     })
     .await
     .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-    .map_err(|_| StatusCode::CONFLICT)
 }
 
-// An edit admitted just before all-browser sign-out must not recreate the
-// subscription after revocation. Hold the shared guard until edit completes.
-pub(super) fn serialize_edits(routes: Router, auth: signin::SignIn) -> Router {
-    use axum::{extract::Request, http::Method, middleware};
-    routes.layer(middleware::from_fn(
-        move |request: Request, next: middleware::Next| {
-            let auth = auth.clone();
-            async move {
-                if request.method() != Method::POST {
-                    return next.run(request).await;
-                }
-                let Ok(_guard) = auth.browser_registration() else {
-                    return StatusCode::CONFLICT.into_response();
-                };
-                if !matches!(
-                    auth.identify(request.method(), request.headers()),
-                    Ok(signin::Who::Person { .. })
-                ) {
-                    return StatusCode::FORBIDDEN.into_response();
-                }
-                next.run(request).await
-            }
-        },
-    ))
+fn with_registration<T>(
+    auth: &signin::SignIn,
+    headers: &HeaderMap,
+    write: impl FnOnce() -> Result<T, StatusCode>,
+) -> Result<T, StatusCode> {
+    let _guard = auth
+        .browser_registration()
+        .map_err(|_| StatusCode::CONFLICT)?;
+    if !matches!(
+        auth.identify(&Method::POST, headers),
+        Ok(signin::Who::Person { .. })
+    ) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    write()
 }
+
+#[cfg(test)]
+mod tests;
