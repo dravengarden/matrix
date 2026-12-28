@@ -234,6 +234,7 @@ impl Joined {
                 before,
             ),
         )?;
+        profiles::inherit(tx, s, &q.session)?;
         for table in ["service_options", "service_modes"] {
             tx.execute(
                 &format!(

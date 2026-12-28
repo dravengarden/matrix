@@ -213,7 +213,13 @@ fn check_call_rollback(path: &Path) -> Result<()> {
     } else {
         vec![]
     };
+    let restricted = if db.table_exists(None, "service_agent_bindings")? {
+        named(include_str!("join/profile_rollback.sql"), &[])?
+    } else {
+        vec![]
+    };
     let blocked: Vec<_> = [
+        ("The older service cannot enforce pinned agent options",restricted),
         ("Reset saved agent call restrictions before rollback",defaults),
         ("The older service cannot read side questions",side),
         (

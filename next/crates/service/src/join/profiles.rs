@@ -292,6 +292,14 @@ pub(super) fn binding(tx: &Transaction<'_>, session: &str) -> Result<Option<Agen
         revision: p.revision,
     }))
 }
+// Copy the revision in force when the source started, even after archival.
+pub(super) fn inherit(tx: &Transaction<'_>, source: &str, session: &str) -> Result<()> {
+    tx.execute(
+        "INSERT INTO service_agent_bindings SELECT ?,body FROM service_agent_bindings WHERE session=?",
+        (session, source),
+    )?;
+    Ok(())
+}
 pub(super) fn allows_override(tx: &Transaction<'_>, session: &str) -> Result<bool> {
     Ok(snapshot(tx, session)?.is_none_or(|p| p.draft.allow_session_override))
 }
@@ -412,6 +420,7 @@ mod tests {
         };
         let mut d = p.draft.clone();
         d.model = Some("next".into());
+        d.allow_session_override = false;
         let e = Change::Edit {
             id: p.id.clone(),
             expected_revision: 1,
@@ -422,6 +431,12 @@ mod tests {
         assert_eq!(change("edit", e.clone(), false)?.unwrap().revision, 2);
         assert!(change("other", e, true).is_err());
         assert!(bind_one("stale", "one").is_err());
+        let locked = AgentRef {
+            id: p.id.clone(),
+            revision: 2,
+        };
+        let options = serde_json::from_value(json!({"model":"next"}))?;
+        bind(&tx, "locked", &owner, "one", "codex", &options, &locked)?;
         let copy = change(
             "copy",
             Change::Duplicate {
@@ -444,6 +459,14 @@ mod tests {
         assert!(read(&tx, "owner", &p.id, 3).is_err());
         assert_eq!(binding(&tx, "original")?, Some(key));
         assert!(allows_override(&tx, "original")?);
+        inherit(&tx, "locked", "fork")?;
+        assert_eq!(binding(&tx, "fork")?, Some(locked));
+        assert!(!allows_override(&tx, "fork")?);
+        let blocked = tx
+            .prepare(include_str!("profile_rollback.sql"))?
+            .query_map([], |row| row.get::<_, String>(0))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        assert_eq!(blocked, ["fork", "locked"]);
         assert_eq!(snapshot(&tx, "original")?.unwrap().draft.model, None);
         assert!(list(&tx, "other")?.is_empty());
         seed(&tx, "owner", &accounts)?;
