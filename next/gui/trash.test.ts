@@ -93,7 +93,7 @@ function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], offers: 
   return { line, asked, told, connect, removed, shown, plan, saved, commands, purge, opens, yes };
 }
 const trashed = (session: string, version: number, more: Json = {}): Json =>
-  row(session, { trashed_ms: 5, trash_version: version, ...more });
+  row(session, { trashed_ms: 5, trash_version: version, trash_content: version + 100, ...more });
 const said = async (reply: Response): Promise<unknown> => [reply.status, await reply.json()];
 const DRAFT = { id: "d", expected_revision: 1, expected_trashed_at_ms: 5 };
 const drafts = (...revisions: number[]): void =>
@@ -104,6 +104,8 @@ test("a plan is what the person saw when the confirmation opened", async () => {
     const start = [trashed("n-a", 7), trashed("n-child", 8, { trash_root: 7, parent: "n-a" }), row("n-live")];
     // Whatever happens behind the open question: all of it stays.
     const news: [string, Json | undefined][] = [
+      ["n-child", trashed("n-child", 8, { trash_root: 7, parent: "n-a", trash_content: 109 })],
+      ["n-a", trashed("n-a", 7, { trash_content: 108 })],
       ["n-child", trashed("n-child", 9, { trash_root: 7, parent: "n-a" })],
       ["n-child", row("n-child", { parent: "n-a" })],
       ["n-a", trashed("n-a", 9)],
@@ -215,7 +217,7 @@ test("a plan names each session with the move that was shown, and goes once", as
     {
       tag: "erase",
       operation: expect.stringMatching(/^t-/),
-      sessions: [{ session: "n-a", version: 7 }, { session: "n-b", version: 8 }],
+      sessions: [{ session: "n-a", version: 7, content: 107 }, { session: "n-b", version: 8, content: 108 }],
       drafts: [{ id: "d", revision: 1, trashed_ms: 5 }],
     },
   ]);
@@ -241,16 +243,16 @@ test("a lost answer is asked for by its receipt and never deletes again", async 
 test("without any answer nothing is said to be deleted", async () => {
   const { purge, plan, asked, connect, removed } = world([trashed("n-a", 7)]);
   await connect();
-  const now = Date.now;
+  const now = performance.now.bind(performance);
   let late = 0;
-  Date.now = () => now() + (late += 1000);
+  performance.now = () => now() + (late += 1000);
   try {
     expect(await said(await purge(plan("n-a")))).toEqual([
       503,
       { error: "Not confirmed. Look at the Trash before you try again." },
     ]);
   } finally {
-    Date.now = now;
+    performance.now = now;
   }
   expect(asked.filter((ask) => (ask as Json)["tag"] === "erase")).toHaveLength(1);
   expect(removed()).toEqual([]);
@@ -352,9 +354,9 @@ test("the page shows what goes along, and only that is named", async () => {
   await line.changed("n-a");
   await purge(plan("n-a"));
   expect((asked[0] as Json)["sessions"]).toEqual([
-    { session: "n-a", version: 5 },
-    { session: "n-child", version: 3 },
-    { session: "n-deep", version: 4 },
+    { session: "n-a", version: 5, content: 105 },
+    { session: "n-child", version: 3, content: 103 },
+    { session: "n-deep", version: 4, content: 104 },
   ]);
 });
 
@@ -411,9 +413,9 @@ test("an older Undo never takes back a newer move", async () => {
   question.restores("Work n-b Close Restore");
   await refused();
   question.restores("Work n-a Close Restore");
-  const now = Date.now;
-  Date.now = () => now() + 60_000;
-  await refused().finally(() => (Date.now = now));
+  const now = performance.now.bind(performance);
+  performance.now = () => now() + 60_000;
+  await refused().finally(() => (performance.now = now));
   // An Undo after it counts, not the button before.
   question.restores("Work n-a Close Restore");
   question.undoes();
@@ -437,6 +439,73 @@ test("an older Undo never takes back a newer move", async () => {
   question.restores("Work n-a");
   await stuck.line.manage("n-a", { kind: "restore" });
   expect(stuck.commands).toMatchObject([{ tag: "restore_shown" }]);
+});
+
+test("a refusal of the service shows what it holds now, for the next question", async () => {
+  const rows = [trashed("n-a", 7)];
+  const reason = "something in it changed since it was shown";
+  const { asked, connect, plan, purge } = world(rows, [
+    () => state({ done: false, kept: [{ session: "n-a", reason }] }),
+    () => state({ done: true, gone: gone("n-a") }),
+  ]);
+  await connect();
+  // Nobody told this page of the write.
+  rows.splice(0, 1, trashed("n-a", 7, { trash_content: 200 }));
+  expect(await said(await purge(plan("n-a")))).toMatchObject([409, { error: expect.stringContaining(reason) }]);
+  await new Promise((next) => setTimeout(next, 20));
+  expect((await purge(plan("n-a"))).status).toBe(200);
+  expect(asked.map((it) => (it as Json)["sessions"])).toMatchObject([[{ content: 107 }], [{ content: 200 }]]);
+});
+
+test("Undo goes by its own entry, whatever the clock says", async () => {
+  const KEY = "matrix.undoHistory.v1";
+  const entry = (id: string, createdAt: number, state = "available"): Json => ({
+    id, state, createdAt, steps: [{ kind: "restore_trash", sessions: ["n-a"] }],
+  });
+  const rows = [trashed("n-a", 5)];
+  let it = world(rows);
+  await it.connect();
+  const time = Date.now;
+  const undo = async (id: string, list: Json[]): Promise<unknown> => {
+    it.saved.set(KEY, JSON.stringify(list));
+    question.undoes();
+    it.saved.set(KEY, JSON.stringify(list.map((one) => (one["id"] === id ? { ...one, state: "undoing" } : one))));
+    return it.line.manage("n-a", { kind: "restore" });
+  };
+  try {
+    await it.line.manage("n-a", { kind: "trash" });
+    const first = entry("one", time());
+    it.saved.set(KEY, JSON.stringify([first]));
+    // Restored elsewhere, reloaded, the clock turned back, and moved again.
+    it = world(rows, [], ON, [...it.saved]);
+    await it.connect();
+    Date.now = () => time() - 120_000;
+    rows.splice(0, 1, trashed("n-a", 6));
+    await it.line.manage("n-a", { kind: "trash" });
+    const second = entry("two", Date.now());
+    for (const list of [[first, second], [second, first]]) {
+      await undo("one", list);
+      expect(it.commands.at(-1)).toMatchObject({ tag: "restore", version: 5 });
+      await undo("two", list);
+      expect(it.commands.at(-1)).toMatchObject({ tag: "restore", version: 6 });
+    }
+    // The same with the clock ahead.
+    Date.now = () => time() + 3_600_000;
+    await undo("one", [first, second]);
+    expect(it.commands.at(-1)).toMatchObject({ version: 5 });
+    // Two changes that came after one move: nobody knows which one it was.
+    const before = it.commands.length;
+    for (const id of ["two", "late"])
+      expect(await undo(id, [first, second, entry("late", 1)])).toMatchObject({ state: "refused" });
+    // A move without a change of its own, and a change that came late.
+    rows.splice(0, 1, trashed("n-a", 9));
+    it.saved.set(KEY, JSON.stringify([first]));
+    await it.line.manage("n-a", { kind: "trash" });
+    expect(await undo("two", [first, second])).toMatchObject({ state: "refused" });
+    expect(it.commands.slice(before).map((one) => one["tag"])).toEqual(["trash"]);
+  } finally {
+    Date.now = time;
+  }
 });
 
 test("a deletion on another device arrives here, and a failed read is none", async () => {

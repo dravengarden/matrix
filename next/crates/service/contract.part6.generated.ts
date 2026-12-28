@@ -1,7 +1,13 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part5.generated.ts";
-import { Refusal, record, refusal, newer, type T_FolderTrashTag, decodeFolderTrashTag, type T_Id, decodeId, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, type T_FolderSettings, decodeFolderSettings, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, brand, type T_Folder, decodeFolder, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail } from "./contract.part5.generated.ts";
+import { Refusal, refusal, record, newer, type T_Id, decodeId, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, array, type T_DefaultField, decodeDefaultField, type T_FolderSettings, decodeFolderSettings, type T_FolderName, decodeFolderName, type T_FolderProject, decodeFolderProject, brand, type T_Folder, decodeFolder, type T_Forked, decodeForked, type T_PromptText, decodePromptText, type T_ForkTarget, decodeForkTarget, type T_LinkedSources, decodeLinkedSources, type T_Detail, decodeDetail } from "./contract.part5.generated.ts";
 
+
+export type T_FolderTrashTag = "folder_trash";
+
+export function decodeFolderTrashTag(raw: unknown): T_FolderTrashTag | Refusal {
+  return raw === "folder_trash" ? raw : refusal;
+}
 
 export type T_FolderTrash = { readonly tag: T_FolderTrashTag; readonly id: T_Id; readonly revision: T_Count; readonly only?: T_CallFlag };
 

@@ -68,6 +68,8 @@ const trashed = new Map<string, number>();
 const moves = new Map<string, number>();
 // A parent relation alone never places a session in another move's confirmation.
 const trashRoots = new Map<number, number>();
+/** How often something in it was written since. */
+const contents = new Map<string, number>();
 const move = (id: string, at = Date.now()): number => {
   moveCount += 1;
   moves.set(id, moveCount);
@@ -158,7 +160,7 @@ function summary(id: string): Json {
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
-    ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id) } : {}),
+    ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
@@ -589,6 +591,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       for (const item of items) {
         const id = String(item["session"]);
         assert.equal(item["version"], moves.get(id), "the move that the page showed");
+        assert.equal(item["content"], 1 + (contents.get(id) ?? 0), "the content that the page showed");
         const reason = kept.get(id);
         if (reason !== undefined) stays.push({ session: id, reason });
       }
@@ -2672,7 +2675,7 @@ const cases: Readonly<
     await page.getByRole("button", { name: /^Delete permanently/ }).click();
     await row("n-second").waitFor({ state: "detached" });
     await row("n-third").waitFor();
-    assert.deepEqual(asks("erase").map((it) => it["sessions"]), [[{ session: "n-second", version: moves.get("n-second") }]]);
+    assert.deepEqual(asks("erase").map((it) => it["sessions"]), [[{ session: "n-second", version: moves.get("n-second"), content: 1 }]]);
     await page.reload();
     await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
     assert.deepEqual([...erased], ["n-second"]);
@@ -2699,13 +2702,15 @@ const cases: Readonly<
     commands = [];
     // An independent second move leaves the original group. The single-item
     // count changes, while Empty Trash still shows the same total.
-    const again = async (press: () => Promise<void>) => {
+    const again = async (press: () => Promise<void>, late = false) => {
       const words = await page.getByRole("dialog").innerText();
-      move("n-second", at);
+      // Or another device left a draft in it, which this list does not show.
+      if (late) contents.set("n-second", (contents.get("n-second") ?? 0) + 1);
+      else move("n-second", at);
       tell("n-second");
       await pause(1500);
       const now = await page.getByRole("dialog").innerText();
-      if (words.includes("1 sub-session")) assert.match(now, /Delete “Title n-first” permanently\?/);
+      if (!late && words.includes("1 sub-session")) assert.match(now, /Delete “Title n-first” permanently\?/);
       else assert.equal(now, words);
       await press();
       await changed.first().waitFor();
@@ -2715,6 +2720,10 @@ const cases: Readonly<
     await row.click();
     await button(/^Delete permanently…/).click();
     await page.getByText(/and its 1 sub-session permanently\?$/).waitFor();
+    await again(() => button(/^Delete permanently/).click(), true);
+    await button(/^Back/).click();
+    await button(/^Delete permanently…/).click();
+    await page.getByText(/and its 1 sub-session permanently\?$/).waitFor();
     await again(() => button(/^Delete permanently/).click());
     await button(/^Back/).click();
     await button(/^Close/).click();
@@ -2722,13 +2731,16 @@ const cases: Readonly<
     await button(/^Empty Trash/).click();
     await page.getByText(/^2 sessions, 0 drafts/).waitFor();
     await again(() => (phone ? button(/^Delete permanently/).click() : shortcut(page, "Enter")));
+    await button(/^Back/).click();
+    await button(/^Empty Trash/).click();
+    await again(() => button(/^Delete permanently/).click(), true);
     // A new question is about the new list.
     await button(/^Back/).click();
     await button(/^Empty Trash/).click();
     await button(/^Delete permanently/).click();
     await row.waitFor({ state: "detached" });
     assert.deepEqual(erases(), [
-      ["n-first", "n-second"].map((session) => ({ session, version: moves.get(session) })),
+      ["n-first", "n-second"].map((session) => ({ session, version: moves.get(session), content: 1 + (contents.get(session) ?? 0) })),
     ]);
   },
   // The browser keeps nothing more at the moment of the Undo. A newer move stays.
@@ -2741,6 +2753,48 @@ const cases: Readonly<
       };
     });
     await cases["undoStale"]?.(context, url, phone);
+  },
+  // Moved, restored elsewhere, and moved again while the clock was turned back.
+  // Each entry of the history takes back its own move.
+  async undoClock(context, url, phone) {
+    await context.addInitScript(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() - Number(localStorage.getItem("test.clock") ?? 0);
+    });
+    const page = await opened(context, url, phone, ["trash", "undo", "delete_permanently", "empty_trash"]);
+    const history = () =>
+      page.evaluate((): unknown => JSON.parse(localStorage.getItem("matrix.undoHistory.v1") ?? "[]")).then((list) =>
+        (Array.isArray(list) ? list : []).filter(record).map((entry) => String(entry["id"])));
+    const away = async (): Promise<void> => {
+      const menu = await rowMenu(page, phone, "n-second");
+      await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+      if (!phone) await page.locator("[data-session-trash-confirm]").click();
+      await until("trash", () => trashed.has("n-second"));
+      await pause(1000);
+    };
+    await away();
+    const [first] = await history();
+    const version = moves.get("n-second");
+    trashed.delete("n-second");
+    await page.evaluate(() => { localStorage.setItem("test.clock", "120000"); });
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await away();
+    assert.equal((await history()).length, 2);
+    const second = moves.get("n-second");
+    assert.notEqual(second, version);
+    commands = [];
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button").filter({ hasText: /^Undo history$/ }).click();
+    const entry = page.locator(`[data-undo-history] [data-undo-entry="${String(first)}"]`);
+    await entry.getByRole("button", { name: "Undo" }).click();
+    await entry.locator("[data-undo-state=unavailable]").waitFor();
+    assert.deepEqual(
+      commands.filter((row) => String(row["tag"]).startsWith("restore")).map((row) => [row["tag"], row["version"]]),
+      [["restore", version]],
+    );
+    assert.equal(trashed.size, 1);
   },
   // Another device restored it and moved it again. The old Undo leaves that move alone.
   async undoStale(context, url, phone) {
@@ -3352,6 +3406,7 @@ function start(offered: readonly string[]): void {
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  contents.clear();
   erased.clear();
   kept.clear();
   retention = { revision: 0, days: 30 };

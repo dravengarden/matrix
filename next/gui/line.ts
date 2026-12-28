@@ -597,6 +597,9 @@ export class Matrix {
       title: (session) => this.#actions.row(session)?.title || session,
       removed: (items) => this.#removed(items),
       refreshFolders: () => this.#folders.read(),
+      again: (sessions) => {
+        for (const session of sessions) void this.changed(session).catch(() => undefined);
+      },
     });
   }
   trashWaits(dataset: unknown): Promise<Response | undefined> {

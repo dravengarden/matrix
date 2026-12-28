@@ -241,11 +241,11 @@ export function decodeEraseTag(raw: unknown): T_EraseTag | Refusal {
   return raw === "erase" ? raw : refusal;
 }
 
-export type T_TrashItem = { readonly session: T_Id; readonly version: T_Count };
+export type T_TrashItem = { readonly session: T_Id; readonly version: T_Count; readonly content: T_Count };
 
 export function decodeTrashItem(raw: unknown): T_TrashItem | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "version"];
+  const keys: readonly string[] = ["session", "version", "content"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -253,7 +253,10 @@ export function decodeTrashItem(raw: unknown): T_TrashItem | Refusal {
   if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
   const v_version = decodeCount(raw["version"]);
   if (v_version instanceof Refusal) return v_version.at("version");
-  return { session: v_session, version: v_version };
+  if (!Object.hasOwn(raw, "content")) return new Refusal("content", "required");
+  const v_content = decodeCount(raw["content"]);
+  if (v_content instanceof Refusal) return v_content.at("content");
+  return { session: v_session, version: v_version, content: v_content };
 }
 
 export type T_TrashItems = readonly T_TrashItem[];
@@ -786,10 +789,4 @@ export function decodeFolder(raw: unknown): T_Folder | Refusal {
   const v_defaults = Object.hasOwn(raw, "defaults") ? decodeFolderSettings(raw["defaults"]) : undefined;
   if (v_defaults instanceof Refusal) return v_defaults.at("defaults");
   return { ...(v_trashed_ms === undefined ? {} : { trashed_ms: v_trashed_ms }), ...(v_trash_batch === undefined ? {} : { trash_batch: v_trash_batch }), id: v_id, name: v_name, ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_defaults === undefined ? {} : { defaults: v_defaults }) };
-}
-
-export type T_FolderTrashTag = "folder_trash";
-
-export function decodeFolderTrashTag(raw: unknown): T_FolderTrashTag | Refusal {
-  return raw === "folder_trash" ? raw : refusal;
 }
