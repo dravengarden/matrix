@@ -27,6 +27,7 @@ import {
 } from "./observability";
 import { createServiceWorkerUpdateCheck } from "./serviceWorkerUpdates";
 import { conn } from "./clientConnection";
+import { loadSurface } from "./surfaceLoad";
 import { CrashRecoverySettled } from "./CrashRecoverySettled";
 import { isBundleRecoveryUrl, settledBundleRecoveryUrl } from "./moduleRecovery";
 import {
@@ -65,18 +66,18 @@ import.meta.hot?.dispose(releasePluginHostScope);
 
 initializeAppIcons();
 
-const DesktopApp = lazy(async () => {
+const DesktopApp = lazy(() => loadSurface(async () => {
   const module: typeof import("./desktop/DesktopApp") = isBundleRecoveryUrl(globalThis.location.href)
     // @ts-expect-error Vite owns query-qualified module identities at build time.
     ? await import("./desktop/DesktopApp?bundle-recovery")
     : await import("./desktop/DesktopApp");
   return { default: module.DesktopApp };
-});
+}));
 const SubscriptionSignInHandoff = lazy(async () => {
   const module = await import("./SubscriptionSignInHandoff");
   return { default: module.SubscriptionSignInHandoff };
 });
-const MobileApp = lazy(async () => {
+const MobileApp = lazy(() => loadSurface(async () => {
   // WebKit can retain a failed module record across same-window navigations.
   // The recovery URL must therefore select a distinct Vite chunk, not merely
   // cache-bust index.html; closing the installed PWA used to be the only way to
@@ -89,7 +90,7 @@ const MobileApp = lazy(async () => {
   const settled = settledBundleRecoveryUrl(globalThis.location.href);
   if (settled) globalThis.history.replaceState(globalThis.history.state, "", settled);
   return { default: module.MobileApp };
-});
+}));
 
 
 function Root(): React.JSX.Element {

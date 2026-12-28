@@ -5,12 +5,13 @@ import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
-import { createServer } from "node:https";
+import { createSecureServer } from "node:http2";
 import type { ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
 import { setTimeout as pause } from "node:timers/promises";
+import { gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, Questions } from "./answers.mts";
 import { Arrangement } from "./folders.mts";
@@ -86,6 +87,11 @@ const checkout: Readonly<Record<string, Json>> = {
 const pages = new Set<ServerResponse>();
 /** The person's sign-in, and what the fake issuer does with the next one. */
 let signedIn = true;
+/** Packed bytes per second for the files of the page, as over a mobile line. */
+let rate: number | undefined;
+let free = 0;
+/** The connection is cut when the page asks for one of these files. */
+let cutAt: { readonly file: RegExp; times: number; readonly after: number } | undefined;
 let unreachable = false;
 /** The line is cut, and what is asked over it never gets an answer. */
 let hanging = false;
@@ -448,16 +454,51 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const file = path === "/" ? "/index.html" : normalize(path);
   const bytes = await readFile(join(dist, file)).catch(() => undefined);
-  if (bytes === undefined) return json({}, 401);
+  if (bytes === undefined) return json({}, dist === newest && file.startsWith("/assets/") ? 404 : 401);
+  if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
+    cutAt.times--;
+    pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
+    if (cutAt.after === 0) return;
+  }
+  if (rate !== undefined) return thin(file, bytes, reply);
   reply
     .writeHead(200, {
       "content-type": types[extname(file)] ?? "application/octet-stream",
-      "cache-control": "no-cache",
+      "cache-control": keep(file),
       ...(extname(file) === ".html" && dist === newest
         ? { "content-security-policy": policy(bytes.toString()) }
         : {}),
     })
     .end(bytes);
+}
+
+/** As the service that brings the newest page. */
+const keep = (file: string): string =>
+  dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
+/** One line for all files at once, 200 ms long. */
+async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
+  await pause(200);
+  const packed = gzipSync(bytes);
+  reply.writeHead(200, {
+    "content-type": types[extname(file)] ?? "application/octet-stream",
+    "content-encoding": "gzip",
+    "cache-control": keep(file),
+    ...(extname(file) === ".html" && dist === newest ? { "content-security-policy": policy(bytes.toString()) } : {}),
+  });
+  for (let at = 0; at < packed.length && !reply.destroyed; at += 4096) {
+    const part = packed.subarray(at, at + 4096);
+    free = Math.max(free, Date.now()) + (part.length / (rate ?? Infinity)) * 1000;
+    await pause(free - Date.now());
+    if (!reply.destroyed) reply.write(part);
+  }
+  if (!reply.destroyed) reply.end();
+}
+/** Every connection is cut, and new ones fail for a while. */
+async function away(ms: number): Promise<void> {
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await pause(ms);
+  unreachable = false;
 }
 
 /** The session settings of the present GUI: its sheet or its workbench. */
@@ -696,20 +737,20 @@ const cases: Readonly<
     await type(page, phone, "half a thought");
     await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
     unreachable = true;
-    for (const reply of pages) reply.destroy();
-    await page.reload();
+    for (const line of lines) line.destroy();
+    // WebKit can hold "load" back for an open request. The app must be there anyway.
+    await page.reload({ waitUntil: "commit" });
     await page.getByText(/Can't reach Matrix|Connecting|Offline/i).filter({ visible: true }).first().waitFor();
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     assert.equal(await read(page, phone), "half a thought");
-    if (results !== undefined)
-      await page.screenshot({ path: join(results, `offline-${phone ? "phone" : "desktop"}.png`) });
     commands = [];
     unreachable = false;
     sessions.set("n-meanwhile", []);
     await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
     if (phone) await until("the list is read", () => commands.some((row) => row["tag"] === "list"));
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
-    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor();
+    // WebKit can keep a cut line for a while before it opens a new one.
+    await page.getByText("Title n-meanwhile").filter({ visible: true }).first().waitFor({ timeout: 60_000 });
     assert.equal(await read(page, phone), "half a thought");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
@@ -726,7 +767,7 @@ const cases: Readonly<
       localStorage.setItem(key, JSON.stringify({ ...(kept as object), expiresAt: Date.now() - 1 }));
     });
     unreachable = true;
-    for (const reply of pages) reply.destroy();
+    for (const line of lines) line.destroy();
     await page.reload();
     await page.getByText(/Can't reach Matrix/).filter({ visible: true }).first().waitFor();
     assert.equal(await page.getByText(/^(History of|Title) /).filter({ visible: true }).count(), 0);
@@ -771,6 +812,29 @@ const cases: Readonly<
       if (answer === "cancel") await page.getByText("Sign-in was cancelled. Nothing changed.").waitFor();
     }
     await page.getByText(history("n-third")).filter({ visible: true }).first().waitFor();
+    assert.deepEqual(prompts(), [], "sent by itself");
+  },
+  // A new installation on a thin line. The sign-in happens inside the app, and
+  // the line is cut while the app loads: during its largest file, before it, and
+  // before the very first files. It opens by itself and never calls that an error.
+  thinPart: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 1, after: 2500 }),
+  thinAway: (...it) => install(...it, { file: /^\/assets\/app-.*js$/, times: 3, after: 0 }),
+  thinStart: (...it) => install(...it, { file: /^\/assets\/(main|adapter)-/, times: 2, after: 0 }, true),
+  // A stored app keeps its text over a new release, reloads and cuts.
+  async thinUpdate(context, url, phone) {
+    if (before === undefined) return;
+    const page = await old(context, url, phone);
+    await type(page, phone, "kept");
+    await pause(700);
+    rate = 150_000;
+    renew();
+    for (let load = 0; load < 4; load++) {
+      await pause(4000);
+      await away(1500);
+      await page.reload({ waitUntil: "commit" });
+    }
+    await opens(page, phone);
+    assert.equal(await read(page, phone), "kept");
     assert.deepEqual(prompts(), [], "sent by itself");
   },
   // The first load ends before the live list arrives, so the cached list never
@@ -1524,12 +1588,12 @@ const cases: Readonly<
     requests = [];
     await page.reload();
     await editorOf(page, phone).waitFor();
-    if (requests.some((path) => cut.includes(path))) await until("the new page", () => runs(page, newest));
-    else {
-      // WebKit can hold the part in memory. The old page then works as a whole
-      // and offers the update, because there is text.
-      assert(!(await page.evaluate(() => "userAgentData" in navigator)), "Chromium asks for it");
-      if (!(await runs(page, newest))) await updateButton(page).click();
+    // The new release may keep the part. The old page then works as a whole and
+    // offers the update, because there is text.
+    const kept = await Promise.all(cut.map((path) => readFile(join(newest, path)).then(() => true, () => false)));
+    if (!kept.includes(true) && requests.some((path) => cut.includes(path))) await until("the new page", () => runs(page, newest));
+    else if (!(await runs(page, newest))) {
+      await updateButton(page).click();
       await until("the new page", () => runs(page, newest));
     }
     await editorOf(page, phone).waitFor();
@@ -1608,6 +1672,38 @@ function renew(): void {
   dist = newest;
   lost = false;
   for (const watcher of pages) watcher.end();
+}
+
+async function install(
+  context: BrowserContext,
+  url: string,
+  phone: boolean,
+  cut: NonNullable<typeof cutAt>,
+  atOnce = false,
+): Promise<void> {
+  start([]);
+  signedIn = false;
+  issuer = "approve";
+  rate = 150_000;
+  if (atOnce) cutAt = { ...cut };
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto(url, { waitUntil: "commit" });
+  const signIn = page.locator("a[href='/auth/sign-in']").filter({ visible: true }).last();
+  await signIn.waitFor({ timeout: 120_000 });
+  await signIn.click();
+  await page.getByRole("link", { name: "Continue" }).waitFor();
+  if (!atOnce) cutAt = { ...cut };
+  await page.getByRole("link", { name: "Continue" }).click();
+  await opens(page, phone);
+  assert.equal(cutAt?.times, 0, "the line was cut");
+}
+/** The app opens by itself, and says nothing worse than that it loads. */
+async function opens(page: Page, phone: boolean): Promise<void> {
+  for (const end = Date.now() + 240_000; !(await editorOf(page, phone).isVisible().catch(() => false)); await pause(100)) {
+    const seen = await page.evaluate(() => document.querySelector("[role=alert]")?.textContent ?? "").catch(() => "");
+    assert(!/Something went wrong|Waiting for the connection/.test(seen), "red: " + seen);
+    assert(Date.now() < end, "it never opened");
+  }
 }
 
 /** Sent while the page connects, on a line whose answers take their own time.
@@ -1769,6 +1865,20 @@ async function opened(
   phone: boolean,
   offered: readonly string[] = [],
 ): Promise<Page> {
+  start(offered);
+  const page = context.pages()[0] ?? (await context.newPage());
+  await page.goto(url);
+  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
+  await editorOf(page, phone).waitFor();
+  await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+  // The saved list is written after the live one. Later loads start from it.
+  await until("saved list", async () => await saved(page));
+  return page;
+}
+/** What the service holds when a case begins. */
+function start(offered: readonly string[]): void {
+  rate = undefined;
+  cutAt = undefined;
   offers = new Set(offered);
   chosenModes.clear();
   titles.clear();
@@ -1805,14 +1915,6 @@ async function opened(
       called.set(id, state);
       titles.set(id, "Check " + id);
     }
-  const page = context.pages()[0] ?? (await context.newPage());
-  await page.goto(url);
-  await page.waitForFunction(() => navigator.serviceWorker.controller?.state === "activated");
-  await editorOf(page, phone).waitFor();
-  await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
-  // The saved list is written after the live one. Later loads start from it.
-  await until("saved list", async () => await saved(page));
-  return page;
 }
 /** The device copy of the list, which paints before the service answers. */
 const saved = (page: Page): Promise<boolean> =>
@@ -1883,7 +1985,8 @@ execFileSync(
   ),
   { stdio: "ignore" },
 );
-const server = createServer({ key: await readFile(key), cert: await readFile(cert) }, (ask, reply) => {
+const server = createSecureServer({ allowHTTP1: true, key: await readFile(key), cert: await readFile(cert) }, (ask, answer) => {
+  const reply = answer as unknown as ServerResponse;
   readText(ask)
     .then((body) => serve(new URL(ask.url ?? "/", "https://localhost").pathname, body, reply))
     .catch((error: unknown) => {
@@ -1891,6 +1994,14 @@ const server = createServer({ key: await readFile(key), cert: await readFile(cer
       reply.destroy();
     });
 });
+const lines = new Set<{ destroy(): unknown }>();
+server.on("secureConnection", (line) => {
+  if (unreachable) return void line.destroy();
+  lines.add(line);
+  line.on("close", () => lines.delete(line));
+  line.on("error", () => undefined);
+});
+server.on("sessionError", () => undefined);
 await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
@@ -1938,7 +2049,7 @@ try {
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)
-              await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) });
+              await context.pages()[0]?.screenshot({ path: join(results, `${label}-${String(round)}.png`) }).catch(() => undefined);
           } finally {
             await context.close();
           }
@@ -1946,7 +2057,7 @@ try {
       }
 } finally {
   clearInterval(beats);
-  server.closeAllConnections();
+  for (const line of lines) line.destroy();
   server.close();
   await rm(dir, { recursive: true, force: true });
 }

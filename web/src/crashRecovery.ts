@@ -109,6 +109,7 @@ export function downloadCleanShell(
   onProgress: (done: number, total: number) => void,
   ackMs = WORKER_ACK_MS,
   idleMs = WORKER_IDLE_MS,
+  request: object = { type: "matrix.clean-shell" },
 ): Promise<boolean | undefined> {
   if (!worker || typeof MessageChannel === "undefined") return Promise.resolve(undefined);
   return new Promise((resolve) => {
@@ -120,9 +121,10 @@ export function downloadCleanShell(
     };
     let timer = setTimeout(() => finish(undefined), ackMs);
     channel.port1.onmessage = (event: MessageEvent<unknown>): void => {
-      const reply = (event.data ?? {}) as { type?: string; done?: number; total?: number; ok?: boolean };
+      const reply = (event.data ?? {}) as { type?: string; done?: number; total?: number; ok?: boolean; rolledBack?: boolean };
       if (reply.type !== "progress") {
-        finish(reply.ok === true);
+        // A build this device rejected is not stored; ask the network instead.
+        finish(reply.rolledBack === true ? undefined : reply.ok === true);
         return;
       }
       clearTimeout(timer);
@@ -130,11 +132,83 @@ export function downloadCleanShell(
       if (count(reply.total) > 0) onProgress(count(reply.done), count(reply.total));
     };
     try {
-      worker.postMessage({ type: "matrix.clean-shell" }, [channel.port2]);
+      worker.postMessage(request, [channel.port2]);
     } catch {
       finish(undefined);
     }
   });
+}
+
+/** The worker of this page. On a first visit the cut that stopped the app can
+ *  have stopped its installation too, so that is asked for again. */
+async function startedWorker(limitMs = 8_000): Promise<ServiceWorker | undefined> {
+  const container = navigator.serviceWorker;
+  const found = await container.getRegistration().catch(() => undefined);
+  if (found?.active) return found.active;
+  const ready = container.register("/sw.js").then(() => container.ready).then((it) => it.active ?? undefined);
+  const late = new Promise<undefined>((resolve) => setTimeout(() => resolve(undefined), limitMs));
+  return Promise.race([ready, late]).catch(() => undefined);
+}
+
+/** Read a file to its end. The limit counts silence, so a slow line passes. It
+ *  rejects by itself: WebKit does not always end a read after an abort. */
+async function readWhole(url: string, quietMs = 15_000): Promise<Response> {
+  const stop = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let silent: (reason: Error) => void = () => undefined;
+  const silence = new Promise<never>((_, reject) => { silent = reject; });
+  const heard = <T>(step: Promise<T>): Promise<T> => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      silent(new TypeError("The download went silent."));
+      stop.abort();
+    }, quietMs);
+    return Promise.race([step, silence]);
+  };
+  try {
+    const response = await heard(fetch(url, { cache: url === "/" ? "no-store" : "default", signal: stop.signal }));
+    const reader = response.body?.getReader();
+    while (reader && !(await heard(reader.read())).done);
+    return response;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Without a worker: the parts this page has asked for, each as a whole, into
+ *  the browser's own cache. A part that is gone belongs to an earlier build. */
+async function fetchParts(onProgress: (done: number, total: number) => void): Promise<boolean> {
+  if (!(await readWhole("/")).ok) return false;
+  const links = document.querySelectorAll<HTMLLinkElement>('link[rel="modulepreload"], link[rel="stylesheet"]');
+  const urls = [...new Set(Array.from(links, (link) => link.href))]
+    .filter((url) => url.startsWith(`${location.origin}/assets/`));
+  let done = 0;
+  const next = async (): Promise<void> => {
+    for (let url = urls.pop(); url !== undefined; url = urls.pop()) {
+      for (let attempt = 1; ; attempt++) {
+        const status = await readWhole(url).then((response) => response.status, () => 503);
+        if (status < 500) break;
+        if (attempt === 4) throw new Error("unavailable");
+        await new Promise((resolve) => setTimeout(resolve, 1_500 * attempt));
+      }
+      onProgress(++done, done + urls.length);
+    }
+  };
+  await Promise.all([next(), next(), next(), next()]);
+  return true;
+}
+
+/** Have every file of the app on this device before it is opened again. Only
+ *  what is missing is downloaded. `false`: Matrix cannot be reached now. */
+export async function completeStoredShell(
+  onProgress: (done: number, total: number) => void = () => undefined,
+): Promise<boolean> {
+  const worker = "serviceWorker" in navigator ? await startedWorker() : undefined;
+  const stored = await downloadCleanShell(worker, onProgress, 30_000, 30_000, {
+    type: "matrix.refresh-shell",
+    progress: true,
+  });
+  return stored ?? fetchParts(onProgress).catch(() => false);
 }
 
 /** The URL a clean restart opens, or `undefined` when Matrix is unreachable. */

@@ -58,9 +58,12 @@ above the installed worker. For `off_worker`, join the adapter checkout’s
 `next/gui/push-worker.js` and `next/gui/off-worker.js` in this order.
 
 ```sh
-python3 next/install/assemble.py "$web" adapter.js page "$generation" "$off_worker"
+python3 next/install/assemble.py "$web" adapter.js page "$generation" "$off_worker" "$live_page" "$page_before"
 python3 next/install/check-pages.py page
 ```
+
+Name the pages of the last releases at the end. Open pages of an earlier release
+still ask for its parts, and the new page then keeps them.
 
 Serve `share/matrix-next/page` at the new service’s own address. Configure
 `signin.public_origin` as HTTPS with that same `public_name`. Leave additional

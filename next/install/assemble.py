@@ -7,7 +7,16 @@ import sys
 from pathlib import Path
 
 
-def assemble(base, adapter, output, generation, guard=None):
+def keep_earlier(output, earlier):
+    """An open page of an earlier release still asks for its own parts. Their
+    names hold a hash, so they never replace a file of this release."""
+    for page in earlier:
+        for file in (page / "assets").iterdir():
+            if file.is_file() and not (output / "assets" / file.name).exists():
+                shutil.copyfile(file, output / "assets" / file.name)
+
+
+def assemble(base, adapter, output, generation, guard=None, earlier=()):
     html = (base / "index.html").read_text()
     worker = (base / "sw.js").read_text()
     module, = re.findall(r'<script type="module"[^>]* src="/assets/main-[^"]+\.js"></script>', html)
@@ -27,7 +36,8 @@ def assemble(base, adapter, output, generation, guard=None):
     else:
         # An open page and its recovery find the deployed build by its module
         # tag. A template never runs it.
-        startup = f"<template>{module}</template>"
+        start = (Path(__file__).parent / "start-guard.js").read_text()
+        startup = f"<template>{module}</template><script>{start}</script>"
         startup += f'<script data-old="off" data-main="{main}" src="{path}"></script>'
         # The adapter waits for /v1/me. The main module's load listener can
         # therefore arrive too late to register the old-off fetch guard.
@@ -55,9 +65,10 @@ def assemble(base, adapter, output, generation, guard=None):
         if file.exists():
             file.chmod(0o644)
         file.write_bytes(contents)
+    keep_earlier(output, earlier)
 
 
 if __name__ == "__main__":
-    if len(sys.argv) not in (5, 6):
-        sys.exit("assemble.py WEB ADAPTER OUTPUT GENERATION [OFF_WORKER]")
-    assemble(*map(Path, sys.argv[1:4]), int(sys.argv[4]), Path(sys.argv[5]) if len(sys.argv) == 6 else None)
+    if len(sys.argv) < 5:
+        sys.exit("assemble.py WEB ADAPTER OUTPUT GENERATION [OFF_WORKER [EARLIER_PAGE...]]")
+    assemble(*map(Path, sys.argv[1:4]), int(sys.argv[4]), Path(sys.argv[5]) if len(sys.argv) > 5 else None, list(map(Path, sys.argv[6:])))

@@ -121,7 +121,7 @@ test("mobile error recovery replaces the URL instead of reloading stale WKWebVie
     (await readFile(new URL("./AppErrorBoundary.tsx", import.meta.url), "utf8")) +
     "\n" +
     (await readFile(new URL("./bundleRecovery.ts", import.meta.url), "utf8"));
-  assertEquals(boundary.includes("latestBundleRecoveryUrl("), true);
+  assertEquals(boundary.includes("completeStoredShell("), true);
   assertEquals(boundary.includes("if (force)"), true);
   assertEquals(boundary.includes("forcedBundleRecoveryUrl("), true);
   assertEquals(boundary.includes('markClientReloadIntent("module_error_manual_retry")'), true);

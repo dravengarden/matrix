@@ -306,7 +306,8 @@ function bootAssetUrls(html) {
 }
 
 function validBootAsset(url, response) {
-  if (!response?.ok || response.type !== "basic") return false;
+  // "default" is a whole file this worker has put together itself.
+  if (!response?.ok || !["basic", "default"].includes(response.type)) return false;
   const pathname = new URL(url.url ?? url, self.location.origin).pathname;
   const mime = response.headers.get("content-type") || "";
   if (pathname.endsWith(".js")) return /(?:javascript|ecmascript)/i.test(mime);
@@ -324,6 +325,80 @@ async function cachedBootAsset(url, promoteTo) {
   return hit;
 }
 
+// One download per file, for the page and for the stored app together. A file is
+// handed on only as a whole: WebKit waits forever for a module whose body was
+// cut. The limit counts silence, not time, so a slow line gets through.
+const ASSET_QUIET_MS = 15_000;
+const ASSET_TRIES = 5;
+const downloads = new Map();
+/** Files a page waits for. The rest of the stored app lets them go first. */
+let wanted = 0;
+const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function wholeAsset(url, cache) {
+  const stop = new AbortController();
+  let timer;
+  let silent;
+  // Rejects by itself. WebKit does not always end a read after an abort, and a
+  // cut never reaches the reader of a cloned body, so the body is read directly.
+  const silence = new Promise((_, reject) => { silent = reject; });
+  const heard = (step) => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      silent(new TypeError("The download went silent."));
+      stop.abort();
+    }, ASSET_QUIET_MS);
+    return Promise.race([step, silence]);
+  };
+  try {
+    const response = await heard(fetch(url, { cache, credentials: "omit", signal: stop.signal }));
+    if (!validBootAsset(url, response) || !response.body) return response;
+    const reader = response.body.getReader();
+    const parts = [];
+    for (;;) {
+      const { done, value } = await heard(reader.read());
+      if (done) break;
+      parts.push(value);
+    }
+    const headers = new Headers(response.headers);
+    headers.delete("content-encoding");
+    headers.delete("content-length");
+    return new Response(new Blob(parts), { status: response.status, headers });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** The deployed page, or an error after a while without an answer. */
+function deployedIndex() {
+  return Promise.race([
+    fetch("/", { cache: "no-store", credentials: "same-origin" }),
+    pause(20_000).then(() => { throw new TypeError("No answer."); }),
+  ]);
+}
+
+/** What the page itself has just loaded comes from the browser's cache. */
+function downloadAsset(url, fresh = false) {
+  // Without a network the page must not wait long for a style or a font.
+  const tries = /\.js$/.test(url) ? ASSET_TRIES : 2;
+  let download = downloads.get(url);
+  if (!download) {
+    download = (async () => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const response = await wholeAsset(url, fresh || attempt > 1 ? "reload" : "default");
+          if (response.status < 500 || attempt === tries) return response;
+        } catch (error) {
+          if (attempt === tries) throw error;
+        }
+        await pause(Math.min(500 * 2 ** attempt, 5_000));
+      }
+    })().finally(() => downloads.delete(url));
+    downloads.set(url, download);
+  }
+  return download.then((response) => response.clone());
+}
+
 async function cacheBootAssets(urls, fresh = false) {
   const assets = await caches.open(ASSET_CACHE);
   let next = 0;
@@ -335,8 +410,9 @@ async function cacheBootAssets(urls, fresh = false) {
     while (!failed && next < urls.length) {
       const url = urls[next++];
       try {
+        while (wanted > 0 && !downloads.has(url)) await pause(100);
         if (fresh || !await cachedBootAsset(url, assets)) {
-          const asset = await fetch(url, { cache: "no-store", credentials: "omit" });
+          const asset = await downloadAsset(url, fresh);
           if (!validBootAsset(url, asset)) {
             failed = true;
             return;
@@ -369,7 +445,7 @@ function refreshShell(candidate, fresh = false) {
       // A device that rolled back has already watched this build fail to
       // start. Fetching it again would quietly put it back as the shell.
       if (await rollbackAttempts() > 0) return false;
-      const response = candidate ?? await fetch("/", { cache: "no-store", credentials: "same-origin" });
+      const response = candidate ?? await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, response)) return false;
       const html = await response.clone().text();
       const urls = bootAssetUrls(html);
@@ -415,7 +491,7 @@ function refreshDeployedShell() {
     const background = shellRefresh;
     if (!background) return refreshShell();
     try {
-      const deployed = await fetch("/", { cache: "no-store", credentials: "same-origin" });
+      const deployed = await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, deployed)) return false;
       if (await background) {
         const current = await caches.match("/", { cacheName: SHELL_CACHE });
@@ -467,7 +543,11 @@ self.addEventListener("message", (event) => {
         shellProgressPorts.add(port);
         if (shellProgress) port.postMessage(shellProgress);
       }
+      // A page can then tell a slow download from a worker the system has ended.
+      const alive = watching && setInterval(() =>
+        port.postMessage(shellProgress ?? { type: "progress", done: 0, total: 0 }), 5_000);
       const ok = await refreshDeployedShell();
+      clearInterval(alive);
       if (!port) return;
       if (watching) shellProgressPorts.delete(port);
       port.postMessage({ ok });
@@ -613,7 +693,8 @@ self.addEventListener("fetch", (event) => {
     event.respondWith(
       cachedBootAsset(request).then((cached) => {
         if (cached) return cached;
-        return fetch(request, { credentials: "omit" }).then((resp) => {
+        wanted++;
+        return downloadAsset(url.pathname + url.search).finally(() => wanted--).then((resp) => {
           if (validBootAsset(url, resp)) {
             const copy = resp.clone();
             void caches.open(ASSET_CACHE).then((c) => c.put(request, copy)).catch(reportCacheFailure);
@@ -704,7 +785,10 @@ self.addEventListener("fetch", (event) => {
         }
       }
       try {
-        const resp = await fetch(request);
+        const answer = fetch(request);
+        // A stored app opens instead of a line that does not answer.
+        const slow = pause(8_000).then(cachedShell);
+        const resp = await Promise.race([answer, slow.then((stored) => stored ?? answer)]);
         // Only the app document may become the shell. A shell-network parameter
         // works on any URL, and whatever else answers it (a script, a public
         // file) would otherwise open as the app on the next launch.
