@@ -55,9 +55,17 @@ def assemble(base, adapter, output, generation, guard=None, earlier=()):
         # The adapter waits for /v1/me. The main module's load listener can
         # therefore arrive too late to register the old-off fetch guard.
         startup += (
+            # A new installation shows its first screen before it stores the app.
+            # Otherwise the same large files come twice at the same time.
             '<script>window.addEventListener("load", () => {'
-            'if ("serviceWorker" in navigator) navigator.serviceWorker.register("/sw.js")'
+            'if (!("serviceWorker" in navigator)) return;'
+            'const add = () => navigator.serviceWorker.register("/sw.js")'
             '.catch(() => console.warn("Service worker registration failed"));'
+            'if (navigator.serviceWorker.controller) return void add();'
+            'const wait = setInterval(() => {'
+            'if (document.getElementById("app-splash")) return;'
+            'clearInterval(wait); void add();'
+            '}, 250);'
             '}, {once:true})</script>'
         )
         worker = guard.read_text() + "\n" + worker
