@@ -5,13 +5,9 @@ import {
   fromService,
   Refusal,
 } from "../crates/push/contract.generated.ts";
-import { heldButton, LATER } from "./held.ts";
 import type { Call } from "./service.ts";
 
 const path = "/v1/push";
-const ENABLE = "Enable new session notifications";
-export const AWAY =
-  "Connection problem: the new Matrix did not answer. Open this page again when it is back.";
 const init = (): RequestInit => ({
   cache: "no-store",
   redirect: "error",
@@ -68,96 +64,64 @@ function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
   return key.every((byte, i) => byte === bytes[i]);
 }
 
-// Never replace the original service's subscription on a shared origin.
-// Browser permission is requested only by an explicit press.
-export async function mountPush(box: HTMLElement, call: Call): Promise<void> {
-  const able = "PushManager" in window && "serviceWorker" in navigator;
-  const offer = able ? await sender(call) : undefined;
-  if (!box.isConnected) return;
-  if (offer === "away") {
-    if (Reflect.get(globalThis, "matrixOnlyNew") === true) {
-      const lost = document.createElement("p");
-      lost.setAttribute("role", "status");
-      lost.textContent = AWAY;
-      box.append(heldButton(ENABLE, AWAY), lost);
-    }
-    return;
+/** `other`: this browser already receives notices of another sender. */
+export type Notices = "later" | "unable" | "away" | "other" | "off" | "on";
+export type Changed = "done" | "unclear" | "failed";
+
+/** The notices of this browser. Never replaces the subscription of another
+ *  sender. The browser asks for its permission only after an explicit press. */
+export class Subscription {
+  readonly #call: Call;
+  #manager: PushManager | undefined;
+  #key: Uint8Array<ArrayBuffer> | undefined;
+  #sub: PushSubscription | null = null;
+  constructor(call: Call) {
+    this.#call = call;
   }
-  if (offer === undefined) {
-    // Beside the old server its own notification settings are still there.
-    if (Reflect.get(globalThis, "matrixOnlyNew") === true)
-      box.append(heldButton(ENABLE, able ? LATER : "This browser cannot receive notifications"));
-    return;
+
+  async read(): Promise<Notices> {
+    if (!("PushManager" in window && "serviceWorker" in navigator)) return "unable";
+    const offer = await sender(this.#call);
+    if (offer === "away") return "away";
+    if (offer === undefined) return "later";
+    const key = Uint8Array.from(atob(offer.key.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
+      c.charCodeAt(0),
+    );
+    if (key.length !== 65 || key[0] !== 4) return "later";
+    this.#key = key;
+    this.#manager = (await navigator.serviceWorker.ready).pushManager;
+    this.#sub = await this.#manager.getSubscription();
+    if (this.#sub === null) return "off";
+    return sameSender(this.#sub, key) ? "on" : "other";
   }
-  const key = Uint8Array.from(atob(offer.key.replaceAll("-", "+").replaceAll("_", "/")), (c) =>
-    c.charCodeAt(0),
-  );
-  if (key.length !== 65 || key[0] !== 4) return;
-  const worker = await navigator.serviceWorker.ready;
-  const manager = worker.pushManager;
-  let sub = await manager.getSubscription();
-  const status = document.createElement("p");
-  status.setAttribute("role", "status");
-  if (sub !== null && !sameSender(sub, key)) {
-    status.textContent =
-      "This browser already receives notifications from another sender. Its subscription has been kept.";
-    box.append(status);
-    return;
-  }
-  const enable = document.createElement("button"),
-    remove = document.createElement("button");
-  const buttons = [enable, remove];
-  for (const b of buttons) {
-    b.type = "button";
-    b.style.cssText = "font:inherit;min-height:44px";
-  }
-  enable.textContent = ENABLE;
-  remove.textContent = "Turn off new session notifications";
-  remove.hidden = sub === null;
-  box.append(enable, remove, status);
-  async function change(tag: "subscribe" | "remove"): Promise<void> {
-    for (const b of buttons) b.disabled = true;
+
+  /** Called from the press itself: a browser asks for permission only then. */
+  async change(tag: "subscribe" | "remove"): Promise<Changed> {
+    const key = this.#key;
+    const manager = this.#manager;
+    if (key === undefined || manager === undefined) return "failed";
     try {
-      if (sub === null && tag === "subscribe")
-        sub = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
-      if (sub === null || !sameSender(sub, key)) return;
-      if (!box.isConnected) return;
-      remove.hidden = false;
+      if (this.#sub === null && tag === "subscribe")
+        this.#sub = await manager.subscribe({ userVisibleOnly: true, applicationServerKey: key });
+      const sub = this.#sub;
+      if (sub === null || !sameSender(sub, key)) return "failed";
       const endpoint = await crypto.subtle.digest(
         "SHA-256",
         new TextEncoder().encode(sub.endpoint),
       );
-      const prefix = "matrix.push." + Array.from(new Uint8Array(endpoint)).join(".") + "." + tag;
-      const operation = sessionStorage.getItem(prefix) ?? crypto.randomUUID();
-      sessionStorage.setItem(prefix, operation);
-      if (!(await updateSubscription(call, tag, sub.toJSON(), operation))) {
-        status.textContent = "Change unconfirmed. Try the same action again to check.";
-        return;
-      }
-      sessionStorage.removeItem(prefix);
-      sessionStorage.removeItem(
-        prefix.slice(0, -tag.length) + (tag === "subscribe" ? "remove" : "subscribe"),
-      );
+      const prefix = "matrix.push." + Array.from(new Uint8Array(endpoint)).join(".") + ".";
+      const operation = sessionStorage.getItem(prefix + tag) ?? crypto.randomUUID();
+      sessionStorage.setItem(prefix + tag, operation);
+      if (!(await updateSubscription(this.#call, tag, sub.toJSON(), operation))) return "unclear";
+      sessionStorage.removeItem(prefix + "subscribe");
+      sessionStorage.removeItem(prefix + "remove");
       if (tag === "remove") {
         await sub.unsubscribe();
-        sub = await manager.getSubscription();
-        remove.hidden = sub === null;
+        this.#sub = await manager.getSubscription();
       }
-      status.textContent =
-        tag === "subscribe"
-          ? "New session notifications enabled."
-          : "New session notifications turned off.";
+      return "done";
     } catch {
-      status.textContent =
-        "Could not confirm the change. Check notification permissions and the connection.";
-    } finally {
-      for (const b of buttons) b.disabled = false;
+      return "failed";
     }
   }
-  enable.onclick = () => {
-    change("subscribe").catch(() => undefined);
-  };
-  remove.onclick = () => {
-    change("remove").catch(() => undefined);
-  };
 }

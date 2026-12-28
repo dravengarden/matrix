@@ -274,6 +274,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     .end(bytes);
 }
 
+/** The session settings of the present GUI: its sheet or its workbench. */
+async function settings(page: Page, phone: boolean): Promise<void> {
+  await page
+    .getByRole("button", { name: phone ? /^options/ : "Open session run configuration" })
+    .click();
+  await page.getByRole("dialog").first().waitFor();
+}
+
 const editorOf = (page: Page, phone: boolean) =>
   page
     .locator(
@@ -419,8 +427,8 @@ const cases: Readonly<
     let page = await opened(context, url, phone);
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).first().waitFor();
-    const control = page.getByRole("button", { name: /^Access, model and effort/ });
-    assert.equal(await control.getAttribute("aria-disabled"), "true");
+    await settings(page, phone);
+    await page.getByRole("dialog").locator("[data-service-later]").getByText("Mode").first().waitFor();
     page = await opened(context, url, phone, ["mode"]);
     const form = await creation(page, phone);
     const access = form.getByRole("combobox", { name: /^Access/ });
@@ -433,19 +441,28 @@ const cases: Readonly<
     const create = commands.find((row) => row["tag"] === "create");
     assert.equal(create?.["mode"], "read-only");
     await page.getByText(history(String(create["session"]))).filter({ visible: true }).first().waitFor();
-    await control.click();
-    const field = page.getByRole("dialog").getByRole("combobox", { name: "Access" });
-    await page.getByText("From the next prompt. Until then Full access.").waitFor();
-    assert.equal(await field.textContent(), "Read-only");
-    await field.click();
-    await page.getByRole("option", { name: "Auto review" }).click();
+    await settings(page, phone);
+    const dialog = page.getByRole("dialog");
+    const field = dialog.getByRole("combobox", { name: "Mode" });
+    if (phone) {
+      await page.getByText("From the next prompt. Until then Full access.").waitFor();
+      assert.equal(await field.textContent(), "Read-only");
+      await field.click();
+      await page.getByRole("option", { name: "Auto review" }).click();
+    } else {
+      await dialog.locator("[data-config-option=mode]").getByText("Auto review").click();
+      assert.equal(commands.filter((row) => row["tag"] === "set_option").length, 0, "staged until Apply");
+      await dialog.getByRole("button", { name: /^Apply/ }).click();
+      await page.locator("[data-service-later]").getByRole("button", { name: /^Fork with changes/ }).waitFor();
+      await page.getByRole("button", { name: /^Apply and rebuild/ }).click();
+    }
     await until("set", () => commands.some((row) => row["tag"] === "set_option"));
     assert.deepEqual(
       commands.filter((row) => row["tag"] === "set_option").map((row) => [row["option"], row["value"]]),
       [["mode", "agent"]],
     );
-    await until("shown", async () => (await field.textContent()) === "Auto review");
-    await page.getByRole("button", { name: "Done" }).click();
+    if (phone) await until("shown", async () => (await field.textContent()) === "Auto review");
+    else await until("applied", async () => (await dialog.getByRole("button", { name: /^Apply/ }).count()) === 0);
   },
   // Menu, key and tab. An older service shows the function disabled.
   async rename(context, url, phone) {
@@ -591,8 +608,8 @@ const cases: Readonly<
     trashed.set("n-third", Date.now());
     commands = [];
     for (const watcher of pages) watcher.end();
-    const control = page.getByRole("button", { name: /^Access, model and effort/ });
-    await until("the new function", async () => (await control.getAttribute("aria-disabled")) !== "true");
+    const control = page.getByRole("button", { name: /^Attach/i });
+    await until("the new function", async () => (await control.first().getAttribute("aria-disabled")) !== "true");
     await pause(6000);
     assert.equal(await page.getByText(/cannot be reached|Can't reach Matrix/).filter({ visible: true }).count(), 0);
     assert.equal(commands.filter((row) => row["tag"] === "list").length, 1, "one new connection");

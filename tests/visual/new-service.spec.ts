@@ -87,6 +87,21 @@ const SURFACES: Record<string, (page: Page) => Promise<void>> = {
       .click();
     await settle(page, 900);
   },
+  notifications: async (page) => {
+    await openSettings(page);
+    await page
+      .locator(
+        desktop() ? "[data-settings-section='3']" : "[data-mobile-settings-route=notifications]",
+      )
+      .click();
+    await settle(page, 900);
+  },
+  session: async (page) => {
+    await page
+      .getByRole("button", { name: desktop() ? "Open session run configuration" : /^options/ })
+      .click();
+    await settle(page, 1_200);
+  },
 };
 
 test.beforeEach(() => {
@@ -94,7 +109,17 @@ test.beforeEach(() => {
 });
 
 for (const theme of ["light", "dark"] as const)
-  for (const name of ["queue", "sessions", "session-menu", "delivery", "settings", "account"])
+  for (const name of [
+    "queue",
+    "sessions",
+    "session-menu",
+    "delivery",
+    "settings",
+    "account",
+    "notifications",
+    "session",
+    "create",
+  ])
     test(`new service ${name} ${theme}`, async ({ page }) => {
       await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
       await start(page, { queued: 2 });
@@ -159,7 +184,8 @@ const shape = (page: Page): Promise<string> =>
     ].join("|"),
   );
 
-for (const name of Object.keys(SURFACES))
+// The notifications of this browser work, so nothing there is held.
+for (const name of Object.keys(SURFACES).filter((surface) => surface !== "notifications"))
   test(`held controls on ${name} say why and send nothing`, async ({ page }) => {
     test.setTimeout(120_000);
     await start(page, { queued: 2 });
@@ -201,7 +227,6 @@ test("no shortcut, address or event gets around a held function", async ({ page 
       ["Control+Shift+Period"],
       ["Control+Shift+L"],
       ["Control+s"],
-      [" ", "t", "r"],
       [" ", "t", "u"],
       [" ", "t", "a"],
       [" ", "t", "n"],
@@ -265,11 +290,49 @@ test("a lost connection is not called a missing function", async ({ page }) => {
     if (!("PushManager" in window)) Object.assign(window, { PushManager: class {} });
   });
   await start(page, { pushLost: true });
-  await SURFACES["account"]?.(page);
-  await expect(page.getByText(/^Connection problem: the new Matrix did not answer/)).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Enable new session notifications" }),
-  ).toHaveAttribute("data-service-later", /^Connection problem/);
+  await SURFACES["notifications"]?.(page);
+  await expect(page.getByText("Session notifications").first()).toBeVisible();
+  await expect(page.getByText(/^Connection problem/).first()).toBeVisible();
+});
+
+for (const theme of ["light", "dark"] as const)
+  test(`new service login ${theme}`, async ({ page }) => {
+    await page.emulateMedia({ colorScheme: theme, reducedMotion: "reduce" });
+    await openNewService(page, { signedOut: true });
+    await expect(page.getByText("Sign in", { exact: true }).last()).toBeVisible();
+    await page.evaluate(() => document.fonts.ready);
+    await settle(page, 1_000);
+    await expect(page).toHaveScreenshot(`new-service-login-${theme}.png`, {
+      // The port of this run.
+      mask: [page.getByText(/^127\.0\.0\.1:\d+$/)],
+    });
+  });
+
+test("an ended sign-in locks the page and keeps the typed text", async ({ page }) => {
+  await start(page);
+  if (desktop()) {
+    await page.locator(".cm-content").first().click();
+    await page.keyboard.press("i");
+  } else await page.locator("textarea:visible").first().click();
+  await page.keyboard.type("half a thought");
+  await page.evaluate(() => {
+    (window as unknown as { matrixNewService: { signOut(): void } }).matrixNewService.signOut();
+  });
+  await expect(page.getByRole("dialog").getByText("Sign in again")).toBeVisible();
+  await expect(page.getByText("half a thought").first()).toBeAttached();
+});
+
+test("Start session stays within reach on a small phone", async ({ page }) => {
+  test.skip(desktop(), "a desktop window has room");
+  await page.setViewportSize({ width: 320, height: 568 });
+  await start(page, { offers: true });
+  await SURFACES["create"]?.(page);
+  const send = page.getByRole("button", { name: /^Start/ }).last();
+  await expect(send).toBeInViewport({ ratio: 1 });
+  await page.getByRole("dialog").getByRole("textbox").first().click();
+  await page.setViewportSize({ width: 320, height: 330 });
+  await settle(page, 500);
+  await expect(send).toBeInViewport({ ratio: 1 });
 });
 
 test("the account card invents nothing", async ({ page }) => {

@@ -1,6 +1,7 @@
 import LogoutRounded from "@mui/icons-material/LogoutRounded";
-import { Box, Button, Stack, Typography } from "@mui/material";
+import { Alert, Box, Button, Stack, Typography } from "@mui/material";
 import { useState } from "react";
+import { ServiceGate } from "../service/ServiceGate";
 import { useProductAuth } from "./ProductAuthGate";
 import { retryWithRecentProductAuth } from "./recentAuth";
 
@@ -11,6 +12,7 @@ export function ProductAccountMenu(): React.JSX.Element {
   const [busy, setBusy] = useState<"current" | "provider" | "all" | null>(
     null,
   );
+  const [error, setError] = useState("");
   if (me.auth_enabled === false) return <></>;
   const providerMethod = me.primary_auth_method &&
       me.primary_auth_method !== "password"
@@ -31,11 +33,15 @@ export function ProductAccountMenu(): React.JSX.Element {
   ): void => {
     if (busy) return;
     setBusy(scope);
+    setError("");
     void retryWithRecentProductAuth(
       () => signOut({ scope, providerLogout }),
       reauthenticate,
       { resumeLabel: scope === "all" ? "Sign out all sessions" : "Sign out" },
-    ).finally(() => setBusy(null));
+    ).catch((reason: unknown) => {
+      if (reason instanceof DOMException && reason.name === "AbortError") return;
+      setError(reason instanceof Error ? reason.message : "Could not complete sign-out.");
+    }).finally(() => setBusy(null));
   };
   return (
     <Box
@@ -79,6 +85,7 @@ export function ProductAccountMenu(): React.JSX.Element {
               : `Sign out of Matrix and ${providerLabel}`}
           </Button>
         )}
+        <ServiceGate fn="account.signOutAll" block>
         <Button
           color="error"
           variant="text"
@@ -87,6 +94,8 @@ export function ProductAccountMenu(): React.JSX.Element {
         >
           {busy === "all" ? "Signing out…" : "Sign out all Matrix sessions"}
         </Button>
+        </ServiceGate>
+        {error && <Alert severity="error">{error}</Alert>}
         {logout?.backchannel_logout && providerMethod && (
           <Typography variant="caption" color="text.secondary">
             This service accepts signed {providerLabel} logout notifications,

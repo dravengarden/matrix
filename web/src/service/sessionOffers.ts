@@ -1,5 +1,5 @@
 import type { AvailableCommand, SessionMeta } from "../protocol";
-import { send, useStoreSelector } from "../store";
+import { useStoreSelector } from "../store";
 import { rt } from "../store/state";
 import { heldReason } from "./serviceFunctions";
 
@@ -17,9 +17,4 @@ export function sessionCommands(id: string, row: SessionMeta | undefined): Avail
   const held = heldReason("composer.slash", id, row);
   if (held) return [{ name: "", description: "", held }];
   return Array.isArray(row?.next_commands) ? row.next_commands : [];
-}
-
-/** False when there is no connection to send it on. */
-export function chooseOption(id: string, option: string, value: string | boolean): boolean {
-  return send({ type: "set_config_option", session_id: id, config_id: option, value });
 }

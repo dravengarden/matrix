@@ -19,7 +19,7 @@ function hold(region: HTMLElement, reason: string): void {
   }
 }
 
-function Held({ reason, block, children }: { reason: string; block: boolean; children: ReactNode }) {
+export function Held({ reason, block, children }: { reason: string; block: boolean; children: ReactNode }) {
   const ref = useRef<HTMLSpanElement>(null);
   useLayoutEffect(() => {
     const region = ref.current;
@@ -36,7 +36,7 @@ function Held({ reason, block, children }: { reason: string; block: boolean; chi
   }, [reason]);
   return (
     <HeldControl.Provider value>
-      <span ref={ref} data-service-region="" data-service-later={reason} style={{ display: block ? "block" : "contents" }}>
+      <span ref={ref} data-service-region="" data-service-later={reason} style={{ ...(block ? { display: "grid", gridTemplateColumns: "minmax(0, 1fr)" } : { display: "contents" }) }}>
         {children}
       </span>
     </HeldControl.Provider>

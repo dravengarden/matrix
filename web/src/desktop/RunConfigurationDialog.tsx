@@ -10,6 +10,9 @@ import { SessionAccountDetails } from "../SessionAccountDetails";
 import { SessionContextSettings } from "../SessionContextSettings";
 import { SessionPromptCacheCard } from "../SessionPromptCacheCard";
 import { SessionSupervisorSettings } from "../supervisor/SessionSupervisorSettings";
+import { heldOption, HeldOptions, OptionGate, optionsWithNotice } from "../service/OptionGate";
+import { ServiceGate } from "../service/ServiceGate";
+import { heldReason } from "../service/serviceFunctions";
 import type { SessionSettingsFocus } from "../sessionSettingsOpen";
 import { UI_ICON, UI_TYPE, UI_WEIGHT, uiSize } from "../ui/tokens/designTokens";
 import { DesktopDelegatedQuestions, useDesktopDelegatedQuestionCount } from "./attention";
@@ -88,9 +91,13 @@ function RunConfigContextBody({
       )}
       {liveSession && (
         <Box data-run-config-context-settings sx={runConfigContextSx}>
-          <ContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
+          <ServiceGate fn="session.context" session={sessionId} block>
+            <ContextSettings session={liveSession} inlineLinks disclosureRef={disclosureRef} onDisclosureChange={onDisclosureChange} footerTarget={footerTarget} />
+          </ServiceGate>
           <Divider />
-          <SessionSupervisorSettings sessionId={sessionId} desktop />
+          <ServiceGate fn="session.tools" session={sessionId} block>
+            <SessionSupervisorSettings sessionId={sessionId} desktop />
+          </ServiceGate>
         </Box>
       )}
     </>
@@ -214,7 +221,11 @@ function RunConfigurationDialogContent({
         dead={dead}
         status={status}
         options={options}
-        draftOptions={draft.draftOptions}
+        draftOptions={optionsWithNotice(draft.draftOptions, liveSession?.next_mode_now)}
+        optionHeld={(option) => heldOption(sessionId, liveSession, option) !== undefined}
+        optionGate={(option, control) => (
+          <OptionGate key={option.id} session={sessionId} option={option}>{control}</OptionGate>
+        )}
         configDraft={draft.configDraft}
         optionPresentations={optionPresentations}
         cacheImpactContext={draft.cacheImpactContext}
@@ -232,6 +243,8 @@ function RunConfigurationDialogContent({
         onApply={draft.requestApply}
         onDiscard={draft.discardConfig}
         {...details}
+        serviceSession={sessionId}
+        replaceDisabled={details.replaceDisabled || heldReason("session.fork", sessionId) !== undefined}
         cacheSummary={cacheSummary}
         cacheOpen={disclosure.cacheOpen}
         onToggleCache={disclosure.toggleCache}
@@ -239,16 +252,21 @@ function RunConfigurationDialogContent({
         contextFooter={<div ref={setFooterTarget} />}
         onReplace={liveSession ? disclosure.openReplace : undefined}
         agentHeader={
-          <RunConfigAgentDetails
-            session={liveSession}
-            sessionId={sessionId}
-            options={options}
-            unsaved={draft.unsaved}
-          />
+          <>
+            <RunConfigAgentDetails
+              session={liveSession}
+              sessionId={sessionId}
+              options={options}
+              unsaved={draft.unsaved}
+            />
+            <HeldOptions session={liveSession} options={options} />
+          </>
         }
         toolsContent={
           <Box data-run-config-tools sx={runConfigToolsSx}>
-            <Tools sessionId={sessionId} heading={false} />
+            <ServiceGate fn="session.tools" session={sessionId} block>
+              <Tools sessionId={sessionId} heading={false} />
+            </ServiceGate>
           </Box>
         }
         contextContent={
@@ -271,6 +289,7 @@ function RunConfigurationDialogContent({
           sessionLabel={liveSession?.title || sessionId}
           onApply={() => void draft.applyConfig()}
           onCancel={() => draft.setConfirming(false)}
+          forkHeld={heldReason("session.fork", sessionId)}
           onFork={draft.fork.available ? draft.fork.run : undefined}
         />
       )}

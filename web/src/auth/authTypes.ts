@@ -300,7 +300,8 @@ function parseAuthOidcProviders(rawProviders: unknown): ProductOidcProvider[] {
       typeof c.button_label !== "string" ||
       c.button_label.length === 0 ||
       (c.start_url !== `/api/auth/providers/${c.id}/start` &&
-        !(c.id === "cardea" && c.start_url === "/api/auth/oidc/start"))
+        !(c.id === "cardea" && c.start_url === "/api/auth/oidc/start") &&
+        !(newServiceOnly() && c.start_url === "/auth/sign-in"))
     )
       return [];
     return [

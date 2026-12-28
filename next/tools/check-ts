@@ -3,3 +3,10 @@ set -euo pipefail
 node_modules/.bin/tsc -p tsconfig.json
 mapfile -d '' files < <(find contract packs tools crates web -name '*.ts' -print0)
 node_modules/.bin/oxlint --disable-nested-config --type-aware --tsconfig tsconfig.json -c oxlint.json "${files[@]}"
+# The page of the new service has one look: the GUI's own. Its adapter in gui/
+# holds data and protocol only, so it may not draw or restyle anything.
+if grep -nE 'createElement|createTextNode|innerHTML|outerHTML|insertAdjacent|attachShadow|cloneNode|DOMParser|HTML[A-Za-z]*Element|MutationObserver|showModal|\.cssText|document\.(body|head|documentElement|write|querySelector|getElement)|\b(alert|confirm|prompt)\(' \
+  gui/*.ts --exclude='*.test.ts'; then
+  echo 'gui/ draws on the page. Use a component of web/src and give it the data.' >&2
+  exit 1
+fi

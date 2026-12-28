@@ -11,6 +11,7 @@ import {
   UI_WEIGHT,
   uiSize,
 } from "../../ui";
+import { ServiceGate } from "../../service/ServiceGate";
 import { tokenVar } from "../../ui/themes/variables";
 import { desktopImeOwnsKey, shortcutKey } from "../commands/imeShortcut";
 import { popupOwnsKeys } from "../commands/hintTargets";
@@ -40,6 +41,8 @@ interface RunConfigHeaderProps {
   replaceDisabled?: boolean | undefined;
   replaceShortcutActive?: boolean | undefined;
   forkOnly?: boolean | undefined;
+  /** The session whose service decides about the cache and the fork. */
+  serviceSession?: string | undefined;
   onClose: () => void;
 }
 
@@ -60,6 +63,7 @@ export function RunConfigHeader({
   replaceDisabled,
   replaceShortcutActive = true,
   forkOnly,
+  serviceSession,
   onClose,
 }: RunConfigHeaderProps & { titleId: string; subject: string }) {
   const title = ["Run Configuration", sessionTitle].filter(Boolean).join(" · ");
@@ -116,13 +120,13 @@ export function RunConfigHeader({
         }}
       >
         {onToggleCache && (
-          <ChromeAction label={cacheSummary ? `Prompt cache · ${cacheSummary}` : "Prompt cache"}
+          <ServiceGate fn={serviceSession ? "session.context" : undefined} session={serviceSession}><ChromeAction label={cacheSummary ? `Prompt cache · ${cacheSummary}` : "Prompt cache"}
             icon={<BoltRounded sx={{ ...smallIcon, color: tokenVar("status.warning.fg") }} />}
             text={cacheSummary ?? "Prompt cache"} active={cacheOpen} dropdown={cacheOpen ? "open" : true}
-            popup={{ id: "run-config-cache-details", open: !!cacheOpen }} onClick={onToggleCache} />
+            popup={{ id: "run-config-cache-details", open: !!cacheOpen }} onClick={onToggleCache} /></ServiceGate>
         )}
         {onReplace && (
-          <ChromeAction
+          <ServiceGate fn={serviceSession ? "session.fork" : undefined} session={serviceSession}><ChromeAction
             label={forkOnly ? "Fork" : "Replace or Fork"}
             icon={<ForkRightOutlined sx={smallIcon} />}
             text={forkOnly ? "Fork" : "Replace / Fork"}
@@ -133,7 +137,7 @@ export function RunConfigHeader({
             disabled={replaceDisabled}
             inScope={replaceShortcutActive}
             onClick={onReplace}
-          />
+          /></ServiceGate>
         )}
         <CloseAction subject={subject} onClick={onClose} />
       </Box>
