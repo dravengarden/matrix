@@ -3,6 +3,8 @@
 mod admin;
 #[path = "login.rs"]
 pub(super) mod login;
+#[path = "protected.rs"]
+mod protected;
 use super::{Config, machine::Machines, now};
 use crate::join::{self, Joined, MachineJournal, MachineRoute, StartGate};
 use account_authority::{self as ac, Clock};
@@ -85,6 +87,11 @@ impl Account {
                 super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
                 "Anthropic Machine mismatch"
             );
+            protected::policy(&self.policy)?;
+            ensure!(
+                cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),
+                "Execution route required"
+            );
         }
         ensure!(
             cfg.execution
@@ -93,7 +100,8 @@ impl Account {
                 && cfg.machines.contains_key(&self.place.machine)
                 && self.effective()?.places.contains(&self.place)
                 && !self.provider_account_id.is_default()
-                && matches!(self.provider.as_str(), "codex" | "antigravity")
+                && (matches!(self.provider.as_str(), "codex" | "antigravity")
+                    || protected::admits(&self.provider))
                 && self.provider_directory.is_absolute()
                 && self.provider_policy.is_absolute()
                 && !self.auth_contract_fingerprint.trim().is_empty()
@@ -220,13 +228,13 @@ impl MachineRoute for Route {
         // The link serializes controls with signal handling. Starts and prompts
         // also pass the authority's last check at the writer.
         if !matches!(r.action, Action::Cancel | Action::Hibernate)
-            && (!a.admitted
-                || !self
+            && (!a.admitted || {
+                let state = self
                     .authority
                     .state(&self.scope)
-                    .map_err(|_| Error::Account)?
-                    .holds
-                    .is_empty())
+                    .map_err(|_| Error::Account)?;
+                !state.holds.is_empty() || !protected::moved(&a.provider, &state)
+            })
             && !self.service.is_denial(r).unwrap_or(false)
         {
             return Err(Error::Busy);
@@ -241,6 +249,9 @@ impl MachineRoute for Route {
             .map_err(|_| Error::Storage)?
             .filter(|t| t.request() == r)
             .ok_or(Error::Unclaimed)?;
+        if protected::covers(&a.provider) && ticket.by() != ac::By::Person {
+            return Err(Error::Busy);
+        }
         Ok(Admission {
             account: self.scope.clone(),
             provider: a.provider.clone(),
@@ -416,6 +427,7 @@ pub(super) fn connect(
                     || !a.admitted
                     || state.admitted != Some(true)
                     || state.owner != ac::Owner::New
+                    || !protected::moved(&a.provider, &state)
                 {
                     return StartGate::Held;
                 }
@@ -595,10 +607,10 @@ fn prepare(
     db: &Journal,
 ) -> Result<login::Login> {
     let pin = catalog.pin(&a.provider)?;
-    let kind = if a.provider == "codex" {
-        join::ProviderKind::Codex
-    } else {
-        join::ProviderKind::Antigravity
+    let kind = match a.provider.as_str() {
+        "codex" => join::ProviderKind::Codex,
+        id if protected::covers(id) => join::ProviderKind::Claude,
+        _ => join::ProviderKind::Antigravity,
     };
     ensure!(
         cfg.provider_kinds()

@@ -23,7 +23,7 @@ pub struct Target {
 
 impl Target {
     pub(crate) fn routes(&self, machine: &str, provider: &str) -> bool {
-        machine == self.worker && provider == "codex"
+        machine == self.worker && matches!(provider, "codex" | "claude-code")
     }
     pub(crate) fn valid(&self) -> bool {
         PreparationV1 {
@@ -75,6 +75,7 @@ enum Entry {
         line: Line,
         id: String,
         since: Instant,
+        kind: ProviderKind,
     },
     Active(Box<Relay>),
     Held(Reason),
@@ -275,6 +276,11 @@ impl Network {
                 line,
                 id,
                 since: Instant::now(),
+                kind: if launch.provider == "claude-code" {
+                    ProviderKind::Claude
+                } else {
+                    ProviderKind::Codex
+                },
             }
         } else {
             self.failed(s, Reason::WorkerOffline)?;
@@ -387,7 +393,12 @@ impl Network {
         let mut owner = None;
         for (s, entry) in &mut table.sessions {
             match entry {
-                Entry::Runtime { line: from, id, .. } if from == line && id == request_id => {
+                Entry::Runtime {
+                    line: from,
+                    id,
+                    kind,
+                    ..
+                } if from == line && id == request_id => {
                     owner = Some(s.clone());
                     let t = &self.target;
                     let Response::RuntimePrepared { runtime } = response.as_ref() else {
@@ -411,7 +422,7 @@ impl Network {
                         self.db.clone(),
                         t.service.clone(),
                         s.clone(),
-                        ProviderKind::Codex,
+                        *kind,
                         intent,
                         &mut table.lines,
                     )

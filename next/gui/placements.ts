@@ -6,10 +6,13 @@ import type { Call } from "./service.ts";
 import { heldButton, plainButton } from "./held.ts";
 import type { Saved } from "./shelf.ts";
 
+/** Keeps its place in the list. Only the service can open it. */
+const CLOSED = "claude-code";
+
 interface Placement extends Choice {
   readonly provider: string;
 }
-const providers = ["codex", "antigravity"];
+const providers = ["codex", "antigravity", CLOSED];
 export const supported = (provider: string): boolean => providers.includes(provider);
 export function placements(raw: unknown): Placement[] {
   return providers.flatMap((provider) =>
@@ -147,6 +150,11 @@ function mount(dialog: HTMLElement, close: HTMLButtonElement, ports: Ports): voi
       provider,
       options.map((o) => o.provider),
     );
+    if (!options.some((o) => o.provider === CLOSED)) {
+      const closed = new Option(CLOSED + " · not open yet", CLOSED);
+      closed.disabled = true;
+      provider.append(closed);
+    }
     accounts();
     ready(options.length === 0 ? "No compatible provider, account and project are available." : "");
   }

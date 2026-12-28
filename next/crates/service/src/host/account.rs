@@ -1,5 +1,5 @@
 //! One live authority for browser and local administration. No second ledger open.
-use super::{Config, Machines, Route, ac};
+use super::{Config, Machines, Route, ac, protected};
 use crate::{
     account_client::generated::{AccountCommand as Command, AccountHold, AccountView, LoginView},
     http::Caller,
@@ -51,6 +51,9 @@ impl Route {
         match cmd {
             Command::AccountStatus(_) => {}
             Command::OpenAccount(q) => {
+                if protected::covers(&a.provider) {
+                    return Err(Code::FORBIDDEN);
+                }
                 checked(auth.handover(
                     key,
                     q.number,
@@ -85,6 +88,9 @@ impl Route {
                 if matches!(step, ac::Step::OwnLogin { .. })
                     || matches!(&step,ac::Step::Recorded{carried} if !carried.logins.is_empty())
                 {
+                    return Err(Code::BAD_REQUEST);
+                }
+                if protected::covers(&a.provider) && !protected::step(&step) {
                     return Err(Code::BAD_REQUEST);
                 }
                 checked(auth.handover(key, q.number, step))?;

@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+# The suite of a build whose provider gate is open. Only fakes take part.
+# Run from next/ in the pinned shell with the Wasm target available.
+# With --breaks each rule is removed in a copy, and its test must fail.
+set -euo pipefail
+stage=$(mktemp -d)
+trap 'rm -rf -- "$stage"' EXIT
+wasm=$(bash crates/session-core/build-wasm.sh | tail -1)
+bash packs/session/stage.sh "$wasm" "$stage/session"
+export SESSION_FIXTURE="$stage/session"
+if [ "${1-}" = --breaks ]; then
+  python3 crates/service/test-claude-open-breaks.py "$stage/copy"
+  exit
+fi
+run() { cargo test --locked -p service --features claude-open "$@"; }
+run --lib
+run --test host
+run --test joined -- --ignored --skip recovery
+run --test host -- --ignored websocket::

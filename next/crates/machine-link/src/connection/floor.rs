@@ -22,7 +22,7 @@ pub fn vendor(provider: &str) -> Option<Vendor> {
 }
 
 // Independent of service admission. Only a reviewed release can remove this gate.
-const BEFORE_CUTOVER: bool = true;
+const BEFORE_CUTOVER: bool = !cfg!(feature = "claude-open");
 
 impl<L: Ledger> Inner<L> {
     pub(crate) fn required(

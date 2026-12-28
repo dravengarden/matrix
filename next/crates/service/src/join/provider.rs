@@ -9,8 +9,12 @@ pub enum ProviderKind {
     Claude,
 }
 
-// Remove the temporary restriction only at cutover.
-const BEFORE_CUTOVER: bool = true;
+// Only a reviewed release for the end of the handover sets this feature.
+const BEFORE_CUTOVER: bool = !cfg!(feature = "claude-open");
+/// Lets a release check tell both builds apart without running them.
+#[cfg(feature = "claude-open")]
+#[used]
+static OPENED: [u8; 27] = *b"matrix-provider-gate-opened";
 
 fn protected(id: &str) -> bool {
     machine_link::vendor(id) == Some(machine_link::Vendor::Anthropic)
@@ -41,7 +45,7 @@ impl Joined {
 
     pub(super) fn check_name(id: &str) -> Result<()> {
         ensure!(
-            !BEFORE_CUTOVER || !protected(id),
+            !protected(id) || (!BEFORE_CUTOVER && id == "claude-code"),
             "not accepted: provider not admitted"
         );
         Ok(())
@@ -55,7 +59,11 @@ impl Joined {
         Self::check_name(&reg.provider)?;
         let kind = self.provider_kinds.get(&reg.digest);
         ensure!(
-            kind.is_some() && (!BEFORE_CUTOVER || kind != Some(&ProviderKind::Claude)),
+            match kind {
+                Some(ProviderKind::Claude) => !BEFORE_CUTOVER,
+                Some(_) => !protected(&reg.provider),
+                None => false,
+            },
             "not accepted: provider not admitted"
         );
         Ok(())
@@ -170,8 +178,11 @@ mod tests {
     #[test]
     fn matching_registration_cannot_admit_a_protected_launch() {
         assert!(Joined::permits_launch("fixture", "fixture"));
+        assert_eq!(
+            Joined::permits_launch("claude-code", "claude-code"),
+            cfg!(feature = "claude-open")
+        );
         for name in [
-            "claude-code",
             "claude-code.anthropic",
             "claude-code.anthropic.subscription",
             "matrix-pi.anthropic",

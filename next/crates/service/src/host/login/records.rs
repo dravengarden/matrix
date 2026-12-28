@@ -22,10 +22,10 @@ impl Binding {
             provider: a.provider.clone(),
             account_id: a.provider_account_id.clone(),
             adopted: false,
-            method: if a.provider == "antigravity" {
-                "google-subscription"
-            } else {
-                "chatgpt-subscription"
+            method: match a.provider.as_str() {
+                "antigravity" => "google-subscription",
+                "claude-code" => "claude-subscription",
+                _ => "chatgpt-subscription",
             }
             .into(),
             provider_version: a.provider_version.clone(),

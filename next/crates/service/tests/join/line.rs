@@ -6,7 +6,7 @@ use super::*;
 use a::Attempt;
 use machine_link::{Action, Connection, Error, Ledger as _, Link};
 type Line = Link<account::Adapter>;
-const SESSION: &str = "n-a";
+pub(super) const SESSION: &str = "n-a";
 const ACTOR: &str = "session:n-a";
 
 fn run<T>(f: impl Future<Output = T>) -> T {
@@ -181,7 +181,7 @@ impl Lab {
         candidate.request().attempt.clone()
     }
 }
-fn open(link: &Line, peer: &Machine, id: &str, workers: Vec<Value>) -> Connection {
+pub(super) fn open(link: &Line, peer: &Machine, id: &str, workers: Vec<Value>) -> Connection {
     let c = link.connect(peer.clone(), challenge(id), 0).unwrap();
     peer.deliver(link, c, &hello(id).to_string(), 1).unwrap();
     peer.deliver(link, c, &inventory(workers), 2).unwrap();
@@ -250,7 +250,7 @@ fn ended(n: u64, id: &str) -> String {
         json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
 }
-fn snap(epoch: &str, seq: u64, state: &str) -> String {
+pub(super) fn snap(epoch: &str, seq: u64, state: &str) -> String {
     let mut w = worker(0);
     w["worker_epoch"] = json!(epoch);
     w["last_runtime_seq"] = json!(seq);

@@ -458,11 +458,16 @@ impl Joined {
         }
         if matches!(effect.kind.as_str(), "start_worker" | "write_prompt")
             && self.person_only(&reg.provider, Some(&reg.digest))
-            && !self
-                .db
-                .read_with(|tx| machine::person_command(tx, session, &pending.item))?
         {
-            return Ok(None);
+            // The first prompt leaves after the worker's own event. Its
+            // command is what a person sent, not that event.
+            let source = person_send::source(effect, &pending.item)?;
+            if !self
+                .db
+                .read_with(|tx| machine::person_command(tx, session, &source))?
+            {
+                return Ok(None);
+            }
         }
         if effect.kind == "start_worker" {
             let gate = (self.gate)(session);
@@ -483,6 +488,9 @@ impl Joined {
                 self.changed(session);
             }
             if !open {
+                if self.person_only(&reg.provider, Some(&reg.digest)) {
+                    self.forget_send(session);
+                }
                 return Ok(None);
             }
         }
@@ -545,6 +553,14 @@ impl Joined {
         } else {
             self.check(session, &turn, &reg, None)?
         };
+        if !self.person_send_open(
+            session,
+            &reg,
+            &checked.action,
+            checked.item.as_deref().unwrap_or(&turn.input_id),
+        ) {
+            return Ok(None);
+        }
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
         let number=self.db.read_with(|tx| Ok(tx.query_row(
@@ -687,7 +703,11 @@ impl Joined {
             return Ok(());
         }
         let id = candidate.request.attempt.attempt_id.clone();
+        let action = candidate.request.action.clone();
         let result = candidate.send(link).await?;
+        if !waiting(&result) {
+            self.person_send_used(session, &action, &result);
+        }
         if !waiting(&result) && self.db.attempt(&id)?.is_some() {
             self.wake_dispatch();
         }
@@ -702,6 +722,17 @@ impl Joined {
         stop: tokio::sync::watch::Receiver<bool>,
     ) -> Result<()> {
         self.dispatch_bound(link, stop, |_| true).await
+    }
+
+    /// The same loop with the host's binding of each start.
+    #[cfg(feature = "claude-open")]
+    pub async fn dispatch_with<R: MachineRoute>(
+        &self,
+        link: &machine_link::Link<MachineJournal<R>>,
+        stop: tokio::sync::watch::Receiver<bool>,
+        bind: impl Fn(&machine_link::Request) -> bool,
+    ) -> Result<()> {
+        self.dispatch_bound(link, stop, bind).await
     }
 
     pub(crate) async fn dispatch_bound<L: machine_link::Ledger>(

@@ -292,6 +292,7 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
     for (name, mut policy) in hosts() {
         policy = policy.with(&plugin(&name));
         policy.places.insert(place());
+        let one = policy.limits.sessions_at_once == 1;
         let world = World::with(policy);
         world.worker("a", 1);
         world
@@ -305,6 +306,12 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
         let hold = world.state().holds[0].id;
         assert!(world.accounts.release(ACCOUNT, hold, By::Program).is_err());
         world.accounts.release(ACCOUNT, hold, By::Person).unwrap();
+        if one {
+            world.time.pass(MINUTE);
+            let refusal = world.ask(&start("b", 2)).unwrap_err();
+            assert_eq!(refusal.why, Reason::SessionsAtOnce, "{name}");
+            continue;
+        }
         world.worker("b", 2);
         world.time.pass(MINUTE);
         let refusal = world.ask(&start("c", 3)).unwrap_err();
@@ -338,5 +345,45 @@ fn a_connection_failure_holds_the_whole_account_for_one_minute() {
             world.time.pass(1);
             world.ask(&start("b", 2)).unwrap();
         }
+    }
+}
+
+/// Nothing but a person acts for this account, and nothing but a person opens
+/// it again after any refusal. Time alone never does.
+#[test]
+fn the_protected_account_has_no_automatic_use() {
+    let host = hosts().remove("claude-code").unwrap();
+    for mut policy in [host.clone(), host.with(&plugin("claude-code"))] {
+        assert_eq!(policy.limits.sessions_at_once, 1);
+        assert_eq!(policy.limits.turns_at_once, 1);
+        assert_eq!(policy.alone.session.full, 0);
+        assert_eq!(policy.alone.account.full, 0);
+        assert_eq!(policy.alone.unasked_in_row, 0);
+        assert_eq!(policy.alone.restarts, 0);
+        assert_eq!(policy.aside.per_hour, 0);
+        assert!(policy.admission_needed);
+        policy.places.insert(place());
+        let names: Vec<_> = policy.signals.keys().cloned().collect();
+        for name in names.iter().map(String::as_str).chain(["unknown"]) {
+            let world = World::with(policy.clone());
+            world.accounts.signal(ACCOUNT, signal(name)).unwrap();
+            world.time.pass(30 * 24 * HOUR);
+            let hold = world.state().holds[0].clone();
+            assert!(
+                world
+                    .accounts
+                    .release(ACCOUNT, hold.id, By::Program)
+                    .is_err(),
+                "{name}"
+            );
+            assert!(world.ask(&start("a", 1)).is_err(), "{name}");
+        }
+        let world = World::with(policy);
+        world.worker("a", 1);
+        world.time.pass(2 * MINUTE);
+        // The service refuses unasked starts. Unasked turns have no budget.
+        let timer = common::by(By::Unasked, common::turn("a", 2, 1));
+        assert!(world.ask(&timer).is_err());
+        world.ask(&common::turn("a", 3, 1)).unwrap();
     }
 }

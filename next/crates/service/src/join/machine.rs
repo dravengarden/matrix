@@ -532,6 +532,12 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             return Err(Error::Untrusted);
         }
         match self.service.checkout(&launch.session_id).map_err(storage)? {
+            // The protected provider never runs beside the project it edits.
+            _ if self.service.execution.is_none()
+                && self.service.person_only(&launch.provider, None) =>
+            {
+                return Err(Error::Untrusted);
+            }
             super::project::Checkout::Ready(path) if self.service.execution.is_none() => {
                 launch.cwd = path;
                 launch.execution_binding = self
@@ -554,7 +560,11 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
             .map_err(storage)?
             .ok_or(Error::Untrusted)?;
         if !Joined::permits_launch(&reg.provider, &launch.provider)
-            || self.service.provider_kinds.get(&reg.digest) != Some(&super::ProviderKind::Codex)
+            || !match self.service.provider_kinds.get(&reg.digest) {
+                Some(super::ProviderKind::Codex) => true,
+                Some(super::ProviderKind::Claude) => launch.provider == "claude-code",
+                _ => false,
+            }
         {
             return Err(Error::Untrusted);
         }

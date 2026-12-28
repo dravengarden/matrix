@@ -1,5 +1,6 @@
 # Supply the pinned Rust platform from the build environment.
-{ rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps }:
+# `claudeOpen` builds the reviewed release for the end of the handover.
+{ claudeOpen ? false, rustPlatform, lib, stdenv, fetchurl, autoPatchelfHook, makeWrapper, makeBinaryWrapper, cacert, util-linux, bash, openssh, procps }:
 let
   caFile = "${cacert}/etc/ssl/certs/ca-bundle.crt";
   # Copied from flake.nix at 68e580ad7ad79c634f211474a3e522253b27a265.
@@ -21,6 +22,7 @@ let
     installPhase = "install -Dm755 bin/workerd $out/bin/workerd";
   };
   serviceTools = [ workerd util-linux bash openssh ];
+  gate = lib.optionals claudeOpen [ "--features" "service/claude-open" ];
 in
 rustPlatform.buildRustPackage {
   pname = "next-workspace";
@@ -41,6 +43,6 @@ rustPlatform.buildRustPackage {
     install -Dm644 contract/descriptor.json "$out/share/actor-contract/descriptor.json"
     wrapProgram "$out/bin/service" --prefix PATH : "${lib.makeBinPath serviceTools}"
   '';
-  cargoBuildFlags = [ "--workspace" ];
-  cargoTestFlags = [ "--workspace" ];
+  cargoBuildFlags = [ "--workspace" ] ++ gate;
+  cargoTestFlags = [ "--workspace" ] ++ gate;
 }

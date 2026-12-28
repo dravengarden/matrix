@@ -1,5 +1,6 @@
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
 import type { Service } from "./service.ts";
+import { Retry } from "./retry.ts";
 import type { Json } from "./wire.ts";
 
 type Receipts = Pick<Storage, "getItem" | "setItem">;
@@ -13,16 +14,20 @@ export class Actions {
   uploads = false;
   readonly #rows = new Map<string, T_Summary>();
   readonly service: Service;
+  readonly #retry: Retry;
   constructor(service: Service) {
     this.service = service;
+    this.#retry = new Retry(service);
   }
   reset(offers: unknown): void {
     this.#rows.clear();
+    this.#retry.reset();
     this.#options = record(offers) && offers["session_options"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
   }
   show(row: T_Summary): Json {
     this.#rows.set(row.session, row);
+    this.#retry.see(row);
     return {
       ...(this.#options &&
       array(row.options) &&

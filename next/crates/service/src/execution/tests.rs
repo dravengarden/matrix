@@ -172,6 +172,8 @@ fn preparation_matches_before_start() {
     let dir = tempfile::tempdir().unwrap();
     let mut pair = Pair::new();
     let db = database(&dir);
+    assert!(prepare(db.clone(), &mut pair, ProviderKind::Antigravity).is_err());
+    #[cfg(not(feature = "claude-open"))]
     assert!(prepare(db.clone(), &mut pair, ProviderKind::Claude).is_err());
     assert!(pair.sent.is_empty());
     let mut r = prepare(db.clone(), &mut pair, ProviderKind::Codex).unwrap();

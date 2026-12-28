@@ -527,7 +527,10 @@ impl<L: Ledger> Link<L> {
                 generation,
                 ..
             } => {
-                matches!(provider.as_str(), "codex" | "antigravity")
+                // Reading an existing profile starts no login. A begin for
+                // the protected provider stays refused in every build.
+                (matches!(provider.as_str(), "codex" | "antigravity")
+                    || cfg!(feature = "claude-open") && provider == "claude-code")
                     && !account_id.is_default()
                     && *generation > 0
             }

@@ -1,6 +1,7 @@
 # Assemble an already checked program, page and staged session Pack.
 # No registration export or operator configuration enters the store.
-{ callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
+# A package with the opened gate is refused unless `claudeOpen` names it.
+{ claudeOpen ? false, callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
 let
   uploadUnits = callPackage ./upload.nix {};
   machineUnits = callPackage ./machine.nix { inherit package; };
@@ -21,7 +22,14 @@ let
   '';
 in runCommand "matrix-next-install" {
   inherit package systemd overdue;
+  claudeOpen = if claudeOpen then "yes" else "no";
 } ''
+  opened=no
+  if grep -rqF matrix-provider-gate-opened "$package/bin/"; then opened=yes; fi
+  if [ "$opened" != "$claudeOpen" ]; then
+    echo "Provider gate of the package: $opened, asked for: $claudeOpen" >&2
+    exit 1
+  fi
   units=$out/lib/systemd/system
   share=$out/share/matrix-next
   mkdir -p "$units" "$share"/{page,provider,session} "$out/lib/sysusers.d"
@@ -44,6 +52,10 @@ in runCommand "matrix-next-install" {
   cp -R "${page}/." "$share/page/"
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
   cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
+  if [ "$claudeOpen" = yes ]; then
+    mkdir "$share/provider-claude"
+    cp ${../plugins/claude-code/manifest.json} "$share/provider-claude/manifest.json"
+  fi
   cp ${../crates/service/tests/join/replay.jsonl} "$share/replay.jsonl"
   ${python3}/bin/python3 ${./digests.py} "$share" > "$share/digests"
 ''

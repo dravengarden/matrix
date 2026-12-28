@@ -74,6 +74,8 @@ pub(super) struct FloorPolicy {
 enum ConfiguredKind {
     Codex,
     Antigravity,
+    #[cfg(feature = "claude-open")]
+    Claude,
 }
 
 #[derive(Deserialize)]
@@ -245,6 +247,8 @@ impl Config {
             let kind = match kind {
                 ConfiguredKind::Codex => ProviderKind::Codex,
                 ConfiguredKind::Antigravity => ProviderKind::Antigravity,
+                #[cfg(feature = "claude-open")]
+                ConfiguredKind::Claude => ProviderKind::Claude,
             };
             (digest.clone(), kind)
         })

@@ -688,6 +688,9 @@ mod line;
 
 #[path = "join/calls.rs"]
 mod calls;
+#[cfg(feature = "claude-open")]
+#[path = "join/person_send.rs"]
+mod person_send;
 
 #[path = "join/steer.rs"]
 mod steer;

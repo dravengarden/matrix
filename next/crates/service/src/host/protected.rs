@@ -1,0 +1,150 @@
+//! The provider whose account moves from another service. Its own rules hold
+//! in every build. A build without `claude-open` admits it nowhere.
+use super::ac;
+use anyhow::{Result, ensure};
+
+pub(super) fn covers(provider: &str) -> bool {
+    machine_link::vendor(provider) == Some(machine_link::Vendor::Anthropic)
+}
+
+/// Exactly one name, never an alias.
+pub(super) fn admits(provider: &str) -> bool {
+    cfg!(feature = "claude-open") && provider == "claude-code"
+}
+
+/// The reviewed policy in full. The host only adds the places of the account.
+pub(super) fn policy(policy: &ac::Policy) -> Result<()> {
+    let mut reviewed: ac::Policy =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-code.json"))?;
+    reviewed.places.clone_from(&policy.places);
+    ensure!(*policy == reviewed, "changed account policy");
+    ensure!(policy.places.len() == 1, "one account placement required");
+    Ok(())
+}
+
+/// Two services never use one account. Only the recorded end of the first one
+/// opens the second. A sign-in of its own cannot replace that record.
+pub(super) fn moved(provider: &str, state: &ac::State) -> bool {
+    use ac::Step::*;
+    !covers(provider)
+        || matches!(
+            state.steps.as_slice(),
+            [
+                Disabled { .. },
+                TurnsEnded { .. },
+                Uncertain { .. },
+                Recorded { .. },
+                Enabled
+            ]
+        )
+}
+
+/// The first step names the reviewed evidence by its digest. What the first
+/// service knew is never told by hand, so each restriction starts at its
+/// strictest and a person lifts it.
+pub(super) fn step(step: &ac::Step) -> bool {
+    match step {
+        ac::Step::Disabled { proof } => proof.strip_prefix("cutover:").is_some_and(|hash| {
+            hash.len() == 64
+                && hash
+                    .bytes()
+                    .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+        }),
+        ac::Step::Recorded { carried } => *carried == ac::Carried::default(),
+        ac::Step::OwnLogin { .. } => false,
+        _ => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn steps() -> Vec<ac::Step> {
+        vec![
+            ac::Step::Disabled {
+                proof: format!("cutover:{}", "a".repeat(64)),
+            },
+            ac::Step::TurnsEnded {
+                proof: "end".into(),
+            },
+            ac::Step::Uncertain { items: vec![] },
+            ac::Step::Recorded {
+                carried: ac::Carried::default(),
+            },
+            ac::Step::Enabled,
+        ]
+    }
+
+    fn state(steps: Vec<ac::Step>) -> ac::State {
+        ac::State {
+            steps,
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn only_the_whole_record_of_the_first_service_counts() {
+        for count in 0..5 {
+            let part = state(steps()[..count].to_vec());
+            assert!(!moved("claude-code", &part), "{count}");
+            assert!(moved("codex", &part));
+        }
+        assert!(moved("claude-code", &state(steps())));
+        let own = ac::Step::OwnLogin {
+            approval: "yes".into(),
+        };
+        assert!(!moved("claude-code", &state(vec![own.clone()])));
+        assert!(!step(&own));
+    }
+
+    #[test]
+    fn a_step_names_the_evidence_and_tells_no_restriction_away() {
+        for good in steps() {
+            assert!(step(&good), "{good:?}");
+        }
+        for proof in ["", "done", "cutover:", "cutover:abc"] {
+            let proof = proof.to_owned();
+            assert!(!step(&ac::Step::Disabled { proof }));
+        }
+        let carried = ac::Carried {
+            holds: Some(vec![]),
+            ..Default::default()
+        };
+        assert!(!step(&ac::Step::Recorded { carried }));
+    }
+
+    #[test]
+    fn the_policy_is_the_reviewed_one() {
+        let mut good: ac::Policy =
+            serde_json::from_str(include_str!("../../../../host/accounts/claude-code.json"))
+                .unwrap();
+        assert!(policy(&good).is_err(), "no place");
+        good.places.insert(super::super::settings::place());
+        policy(&good).unwrap();
+        let mut loose = good.clone();
+        loose.own_login_allowed = true;
+        assert!(policy(&loose).is_err());
+        let mut loose = good.clone();
+        loose.limits.sessions_at_once = 2;
+        assert!(policy(&loose).is_err());
+        let mut loose = good;
+        loose.admission_needed = false;
+        assert!(policy(&loose).is_err());
+    }
+
+    #[test]
+    fn only_an_opened_build_admits_the_exact_name() {
+        assert_eq!(admits("claude-code"), cfg!(feature = "claude-open"));
+        for alias in [
+            "claude",
+            "Claude-Code",
+            "claude-code.anthropic",
+            "anthropic",
+        ] {
+            assert!(!admits(alias), "{alias}");
+            assert!(covers(alias), "{alias}");
+        }
+        assert!(!admits("codex") && !covers("codex"));
+    }
+}

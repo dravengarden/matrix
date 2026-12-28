@@ -1,0 +1,97 @@
+"""Remove one rule at a time in a disposable copy. Each test must notice.
+
+Every entry names the file, the exact text, its replacement, the features of
+the build and the test that has to fail.
+"""
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+JOIN = "crates/service/src/join/"
+HOST = "crates/service/src/host/"
+OPEN = ["--features", "claude-open"]
+LAB = ["--test", "joined", "--", "--ignored", "person_send::"]
+LIB = ["--lib", "--", "host::storage"]
+SETTINGS = ["--test", "host", "--", "moved_account_config"]
+BREAKS = [
+    ("a send stays open for ever", JOIN + "person_send.rs",
+     "sent.at.elapsed() < self.person_window\n                    && ", "", OPEN, LAB, "an_old_send_expires"),
+    ("a start needs no fresh send", JOIN + "person_send.rs",
+     "        self.fresh(session, source)\n    }\n\n    /// One send", "        true\n    }\n\n    /// One send",
+     OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
+    ("a send survives the lost line", JOIN + "wait.rs",
+     "        *self.runtime.lock().unwrap() = Runtime::default();",
+     "        let mut rt = self.runtime.lock().unwrap();\n        let person = std::mem::take(&mut rt.person);\n"
+     "        *rt = Runtime { person, ..Default::default() };\n        drop(rt);",
+     OPEN, LAB, "a_lost_line_ends_the_send"),
+    ("an opened gate continues an old send", JOIN + "dispatch.rs",
+     "                    self.forget_send(session);\n", "", OPEN, LAB, "an_opened_gate_starts_nothing"),
+    ("prompts queue behind a turn", JOIN + "person_send.rs",
+     'cursor["phase"] == "ready"', "true || cursor.is_null()", OPEN, LAB, "one_send_is_one_turn"),
+    ("a second session waits for a place", JOIN + "person_send.rs",
+     "!asked && !running,", "true || (!asked && !running),", OPEN, LAB, "a_second_session_waits"),
+    ("an old receipt sends again", JOIN + "mod.rs",
+     "        if !self.repeated(session, &intake)? {\n",
+     "        self.person_sent(session, &intake.registration, request, &intake.id);\n"
+     "        if !self.repeated(session, &intake)? {\n",
+     OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
+    ("no record of the first service", HOST + "protected.rs",
+     "    !covers(provider)\n        || matches!(", "    true || matches!(", OPEN, LIB, "only_the_whole_record"),
+    ("the gate ignores the record", HOST + "protected.rs",
+     "                Recorded { .. },\n                Enabled\n            ]",
+     "                Recorded { .. },\n                Enabled\n            ] | []", OPEN, LIB, "only_the_whole_record"),
+    ("restrictions told by hand", HOST + "protected.rs",
+     "*carried == ac::Carried::default()", "carried.logins.is_empty()", OPEN, LIB, "a_moved_account_opens_only"),
+    ("a new login", HOST + "login.rs",
+     "            !protected::covers(&self.binding.provider)\n", "            true\n", OPEN, LIB,
+     "a_moved_account_opens_only"),
+    ("a program lifts a restriction", HOST + "account.rs",
+     "            && self.service.person_only_account(&a.provider)\n",
+     "            && !self.service.person_only_account(&a.provider)\n", OPEN, LIB, "a_moved_account_opens_only"),
+    ("a login of its own replaces the record", HOST + "account.rs",
+     "                if protected::covers(&a.provider) {\n                    return Err(Code::FORBIDDEN);",
+     "                if false {\n                    return Err(Code::FORBIDDEN);", OPEN, LIB,
+     "a_moved_account_opens_only"),
+    ("a looser policy", HOST + "storage.rs",
+     "            protected::policy(&self.policy)?;\n", "", OPEN, SETTINGS, "moved_account_config"),
+    ("work beside the project", HOST + "storage.rs",
+     "cfg.execution.as_ref().is_some_and(|t| self.uses_relay(t)),", "true,", OPEN, SETTINGS,
+     "moved_account_config"),
+    ("an open gate in an ordinary build", JOIN + "provider.rs",
+     'const BEFORE_CUTOVER: bool = !cfg!(feature = "claude-open");', "const BEFORE_CUTOVER: bool = false;",
+     [], ["--test", "joined", "--", "--ignored", "line::controls::"], "bh_"),
+]
+
+
+def main(copy):
+    root = Path.cwd()
+    shutil.copytree(root.parent, copy, symlinks=True, ignore=shutil.ignore_patterns(
+        ".git", "target", "node_modules", "dist"))
+    copy = copy / root.name
+    for name, file, old, *_ in BREAKS:
+        count = (copy / file).read_text().count(old)
+        assert count == 1, (name, count)
+    only = os.environ.get("ONLY", "")
+    bad = 0
+    for name, file, old, new, features, args, test in BREAKS:
+        if only not in name:
+            continue
+        path = copy / file
+        text = path.read_text()
+        path.write_text(text.replace(old, new))
+        cut = args.index("--")
+        build = ["cargo", "test", "--locked", "-p", "service", *features, *args[:cut]]
+        built = subprocess.run([*build, "--no-run"], cwd=copy, capture_output=True, text=True)
+        assert built.returncode == 0, (name, built.stderr[-3000:])
+        ran = subprocess.run([*build, *args[cut:]], cwd=copy, capture_output=True, text=True)
+        path.write_text(text)
+        failed = [line for line in ran.stdout.splitlines() if line.endswith("FAILED") and test in line]
+        print("CAUGHT" if failed else "MISSED", name, flush=True)
+        bad += not failed
+    raise SystemExit(bad)
+
+
+if __name__ == "__main__":
+    main(Path(sys.argv[1]))

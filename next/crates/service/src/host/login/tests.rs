@@ -931,3 +931,177 @@ fn relay_worker_also_accepts_antigravity() -> Result<()> {
     );
     Ok(())
 }
+
+/// The whole way of an account that moves, without a Machine. In an ordinary
+/// build it ends at its first step.
+#[test]
+fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
+    use super::super::protected;
+    use axum::http::StatusCode as Code;
+    use machine_link::Action;
+    let root = tempfile::tempdir()?;
+    let (version, digest) = native::named(root.path(), "claude-code")?;
+    let mut policy: ac::Policy = serde_json::from_str(include_str!(
+        "../../../../../host/accounts/claude-code.json"
+    ))?;
+    policy.places.insert(settings::place());
+    let mut a: Account = serde_json::from_value(json!({
+        "policy":policy,"place":settings::place(),
+        "plugin":serde_json::from_str::<Value>(include_str!("../../../../../plugins/claude-code/account.json"))?,
+        "provider_policy":root.path().join("grant"),"provider_directory":root.path(),
+        "auth_contract_fingerprint":"native","admitted":true,"provider":"claude-code",
+        "provider_account_id":UUID,"provider_version":version,"provider_generation_digest":digest,
+        "generation":"build","cwd":"/"}))?;
+    protected::policy(&a.policy)?;
+    a.policy = a.effective()?;
+    let db = Journal::create(&root.path().join("ledger"), &root.path().join("witness"))?;
+    let login = Login::open(&a, db.clone(), "scope");
+    if !cfg!(feature = "claude-open") {
+        assert!(login.is_err());
+        return Ok(());
+    }
+    let login = Arc::new(login?);
+    Joined::install_events(&db)?;
+    let registration = json!({"owner":{"Person":"owner"},"provider":"claude-code","digest":"digest","creation":"one"});
+    db.write_with(|tx| {
+        tx.execute(
+            "INSERT INTO service_sessions VALUES('n-a',?)",
+            [serde_json::to_vec(&registration)?],
+        )?;
+        Ok(())
+    })?;
+    let time = Time::new();
+    let auth = Arc::new(Authority::new(
+        Login::store(db.clone(), std::iter::once(login.as_ref())),
+        time.clone(),
+    ));
+    auth.open("scope", a.policy.clone(), &[], None).unwrap();
+    auth.admission("scope", Some(true)).unwrap();
+    login.inventory(&[serde_json::from_value(json!({"plugin_id":"claude-code","plugin_version":a.provider_version,
+        "plugin_kind":"agent_provider","generation_digest":a.provider_generation_digest,"contract_fingerprint":"contract",
+        "state":"active","active_session_leases":0,"replica_state":"absent","materialization_state":"not_installed"}))?]);
+    a.native = Some(login);
+    let (_keep, stop) = tokio::sync::watch::channel(false);
+    let route = Route {
+        machine: "node".into(),
+        scope: "scope".into(),
+        service: Joined::new(db.clone(), Arc::default(), "scope".into()),
+        guard: Guard { stop },
+        time,
+        account: Some(Arc::new(a)),
+        authority: auth,
+    };
+    let frames = RefCell::new(Vec::new());
+    let send = |f| {
+        frames.borrow_mut().push(serde_json::to_value(f).unwrap());
+        true
+    };
+    let tell = |who: &str, cmd: Value| {
+        route.operate(who, serde_json::from_value(cmd).unwrap(), |cmd| {
+            route
+                .login()
+                .unwrap()
+                .operate(&route, cmd, who, true, &send)
+        })
+    };
+    let person = "person:owner";
+    let hand = |step: Value| {
+        tell(
+            "local",
+            json!({"tag":"handover","number":1,"step":step.to_string()}),
+        )
+        .map(|_| ())
+    };
+    let open = || {
+        use {crate::join::MachineRoute, machine_link::Request};
+        route
+            .guard(&Request {
+                attempt: actor_contract::Attempt {
+                    session: "n-a".into(),
+                    epoch: 1,
+                    attempt_id: "one".into(),
+                    number: 1,
+                },
+                action: Action::Start,
+            })
+            .is_ok()
+    };
+    let adopt = json!({"tag":"adopt","account_id":UUID,"generation":4,"request_id":"old"});
+    assert!(!open());
+    let own = json!({"tag":"open","number":1,"approval":"yes"});
+    assert_eq!(tell(person, own.clone()).err(), Some(Code::FORBIDDEN));
+    assert_eq!(tell(person, adopt.clone()).err(), Some(Code::CONFLICT));
+    assert_eq!(
+        hand(json!({"step":"disabled","proof":"done"})),
+        Err(Code::BAD_REQUEST)
+    );
+    // No later step stands without the ones before it.
+    assert_eq!(hand(json!({"step":"enabled"})), Err(Code::CONFLICT));
+    let proof = format!("cutover:{}", "a".repeat(64));
+    hand(json!({"step":"disabled","proof":proof})).unwrap();
+    hand(json!({"step":"turns_ended","proof":"reviewed"})).unwrap();
+    hand(json!({"step":"uncertain","items":[]})).unwrap();
+    assert_eq!(
+        hand(json!({"step":"recorded","carried":{"holds":[]}})),
+        Err(Code::BAD_REQUEST)
+    );
+    assert_eq!(tell(person, adopt.clone()).err(), Some(Code::CONFLICT));
+    hand(json!({"step":"recorded","carried":{}})).unwrap();
+    assert!(!open());
+    hand(json!({"step":"enabled"})).unwrap();
+    assert!(!open(), "every restriction still holds");
+    for cmd in [
+        begin(),
+        json!({"tag":"submit_login_code","request_id":"old","code":"x"}),
+    ] {
+        assert_eq!(tell(person, cmd).err(), Some(Code::CONFLICT));
+    }
+    assert!(frames.borrow().is_empty());
+    tell(person, adopt).unwrap();
+    let query = frames.borrow()[0].clone();
+    assert_eq!(query["command"], "query_native_profile");
+    let a = route.account.as_ref().unwrap();
+    let observed = |method: &str| {
+        json!({"event":"native_profile_observed","request_id":query["request_id"],"profile":{
+            "provider_id":"claude-code","account_id":UUID,"generation":4,"request_id":"old",
+            "provider_version":a.provider_version,"generation_digest":a.provider_generation_digest,
+            "method":method,"auth_contract_fingerprint":"native",
+            "identity":{"authority":"example","subject":"synthetic","tenant":null}}})
+    };
+    assert!(event(&route, observed("api-key")).is_err());
+    assert!(!open());
+    event(&route, observed("claude-subscription"))?;
+    let view = tell("local", json!({"tag":"status"})).unwrap();
+    assert!(view.login_confirmed && !view.holds.is_empty());
+    assert!(!open());
+    for hold in view.holds {
+        let release = json!({"tag":"release","id":hold.id,"reason":hold.reason});
+        assert_eq!(
+            tell("local", release.clone()).err(),
+            Some(Code::FORBIDDEN),
+            "only a signed-in person"
+        );
+        tell(person, release).unwrap();
+    }
+    assert!(open());
+    // Any refusal closes it again, and only a person opens it.
+    route
+        .authority
+        .signal(
+            "scope",
+            ac::Signal {
+                name: "never seen".into(),
+                group: None,
+                login: None,
+                for_ms: None,
+            },
+        )
+        .unwrap();
+    assert!(!open());
+    // The way back takes the login with it.
+    hand(json!({"step":"given_back"})).unwrap();
+    let view = tell("local", json!({"tag":"status"})).unwrap();
+    assert!(view.owner == "old" && !view.login_confirmed);
+    assert_eq!(frames.borrow().len(), 1, "one read, no login");
+    Ok(())
+}

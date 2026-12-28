@@ -224,6 +224,9 @@ impl Joined {
             return Ok(Some(InputIssue{input_id:"approval".into(),state:IssueState::Waiting,reason:"Approval outcome unknown. Waiting for the worker to confirm whether the question is still open.".into()}));
         }
         let Some(row) = self.failure(session)? else {
+            if let Some(issue) = self.unsent_issue(session, reg)? {
+                return Ok(Some(issue));
+            }
             return self.dispatch_error(session);
         };
         Ok(Some(InputIssue {
@@ -318,7 +321,10 @@ impl Joined {
         })?;
         if let Some((id, by)) = prior {
             ensure!(id == q.input_id && by == principal, "operation conflict");
-            if id.starts_with("recover:") || tree_choice(&id).is_some() {
+            if id.starts_with("recover:")
+                || id.starts_with(person_send::PREFIX)
+                || tree_choice(&id).is_some()
+            {
                 return Ok(receipt);
             }
             ensure!(
@@ -346,6 +352,10 @@ impl Joined {
             )?;
             Ok(())
         };
+        if q.input_id.starts_with(person_send::PREFIX) {
+            self.retry_unsent(session, owner, &q.input_id, record)?;
+            return Ok(receipt);
+        }
         if let Some((choice, ticket)) = tree_choice(&q.input_id) {
             ensure!(owner.signed_in(), "signed-in person required");
             self.db.write_with(|tx| {

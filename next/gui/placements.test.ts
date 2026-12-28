@@ -22,6 +22,15 @@ test("cold choices contain only service accounts on the project's Machine", () =
     "antigravity",
   ]);
 });
+test("a protected account appears only when the service offers it", () => {
+  const offered = [...accounts, { provider: "claude-code", machine: "one", scope: "moved" }];
+  expect(placements({ projects, accounts: offered }).filter((x) => x.account === "moved")).toEqual([
+    { provider: "claude-code", machine: "one", account: "moved", project: "alpha" },
+    { provider: "claude-code", machine: "one", account: "moved", project: "third" },
+  ]);
+  expect(placements({ projects, accounts }).some((x) => x.provider === "claude-code")).toBe(false);
+});
+
 test("missing, ambiguous and malformed placement lists offer no default", () => {
   for (const bad of [
     null,

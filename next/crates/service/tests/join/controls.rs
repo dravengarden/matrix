@@ -164,6 +164,8 @@ async fn bh_refuse_protected_create_even_when_installed() -> Result<()> {
     Ok(())
 }
 
+// This pair and the closed name above prove the gate of every ordinary build.
+#[cfg(not(feature = "claude-open"))]
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn bh_protected_restored_session_refuses_all_work() -> Result<()> {
@@ -270,11 +272,13 @@ async fn cd_person_only_claude() -> Result<()> {
         assert!(s.reserve("n-child")?.is_none());
         if source.is_ok() {
             assert!(s.reserve("n-source")?.is_some());
-            call(
-                &s,
-                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"}),
-            )
-            .await?;
+            let next =
+                json!({"tag":"prompt","session":"n-source","operation":"second","text":"next"});
+            assert!(
+                s.execute(person(), serde_json::from_value(next)?)
+                    .await
+                    .is_err()
+            );
             // Only the timeout attached to an existing effect is allowed.
             assert!(matches!(
                 db.next("session:n-source", 30000)?,

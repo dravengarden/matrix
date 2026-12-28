@@ -35,6 +35,7 @@ pub use dispatch::Reservation;
 #[cfg(test)]
 mod gui_read;
 mod options;
+mod person_send;
 mod reads;
 mod steer;
 mod summary;
@@ -90,6 +91,7 @@ pub struct Joined {
     steering: bool,
     uploads: bool,
     idle_delay: Option<std::time::Duration>,
+    person_window: std::time::Duration,
     runtime: Arc<std::sync::Mutex<wait::Runtime>>,
     idle_plugins: std::collections::BTreeSet<String>,
     login_generation: Arc<dyn Fn() -> Option<u64> + Send + Sync>,
@@ -209,6 +211,7 @@ impl Joined {
             steering: false,
             uploads: false,
             idle_delay: None,
+            person_window: person_send::WINDOW,
             runtime: Default::default(),
             idle_plugins: Default::default(),
             login_generation: Arc::new(|| None),
@@ -585,9 +588,18 @@ impl Joined {
                 }
                 self.check_action(session, request)?;
             }
+            // Only a new command counts. Asking for an old receipt again
+            // never opens anything.
+            let (reg, id) = (intake.registration.clone(), intake.id.clone());
+            self.check_person_send(session, &reg, request)?;
+            self.person_sent(session, &reg, request, &id);
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
-                .await?;
+                .await;
+            if !matches!(&result, Ok(done) if *done != a::Commit::Stale) {
+                self.forget_send(session);
+            }
+            let result = result?;
             ensure!(result != a::Commit::Stale, CHANGED);
         }
         Ok(Response::Accepted(Accepted {

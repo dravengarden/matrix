@@ -2,7 +2,7 @@
 //! write is recoverable by observation, never by another automatic begin.
 #[path = "login/records.rs"]
 mod records;
-use super::{Account, Authority, Route, ac, now};
+use super::{Account, Authority, Route, ac, now, protected};
 use crate::account_client::generated::{AccountCommand as Command, LoginView};
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
@@ -55,7 +55,8 @@ impl Login {
         let b = Binding::new(a);
         let r = &package.desired().release;
         ensure!(
-            matches!(r.plugin_id.as_str(), "codex" | "antigravity")
+            (matches!(r.plugin_id.as_str(), "codex" | "antigravity")
+                || protected::admits(&r.plugin_id))
                 && r.plugin_id == b.provider
                 && r.plugin_version == b.provider_version
                 && r.artifact_digest == b.generation_digest
@@ -201,6 +202,16 @@ impl Login {
         online: bool,
         send: &SendFrame,
     ) -> Result<Option<LoginView>> {
+        // The existing login moves with its account. Another one is a separate
+        // decision, never a repair of this handover.
+        ensure!(
+            !protected::covers(&self.binding.provider)
+                || matches!(
+                    cmd,
+                    Command::AdoptLogin(_) | Command::LoginStatus(_) | Command::CancelLogin(_)
+                ),
+            "only the existing login"
+        );
         let mut live = self.live.lock().unwrap();
         let adoption_only =
             self.google() && !who.strip_prefix("person:").is_some_and(|s| !s.is_empty());

@@ -615,13 +615,69 @@ fn provider_kind_config() -> Result<()> {
         fs::write(&path, cfg.to_string())?;
         assert_eq!(
             Config::read(&path).is_ok(),
-            matches!(kind, "codex" | "antigravity"),
+            matches!(kind, "codex" | "antigravity")
+                || kind == "claude" && cfg!(feature = "claude-open"),
             "{kind}"
         );
     }
     cfg["provider_kinds"] = json!({"fixture":"codex"});
     fs::write(&path, cfg.to_string())?;
     assert!(Config::read(&path).is_err());
+    Ok(())
+}
+
+/// The account that moves from another service. An ordinary build refuses it
+/// in every form, an opened one accepts only the reviewed form.
+#[test]
+fn moved_account_config() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = setup(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let hash = "a".repeat(64);
+    let place = json!(policy().places.first());
+    cfg["machines"]["code"] = json!(format!("{:x}", Sha256::digest(b"code-token")));
+    cfg["floors"] = json!({"fixture":{"path":"/floor","digest":hash,"anthropic":true}});
+    cfg["execution"] = json!({"worker":"fixture","code":"code","service":SERVICE_ID,"workspace":"project","source_path":"/source","executor_digest":format!("sha256:{hash}")});
+    cfg["account"] = account();
+    cfg["account"]["provider"] = json!("claude-code");
+    cfg["account"]["admitted"] = json!(false);
+    cfg["account"]["policy"] =
+        serde_json::from_str(include_str!("../../../../host/accounts/claude-code.json"))?;
+    cfg["account"]["policy"]["places"] = json!([place]);
+    let accepted = |cfg: &Value| -> Result<bool> {
+        fs::write(&path, cfg.to_string())?;
+        Ok(Config::read(&path).is_ok())
+    };
+    assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    type Change = fn(&mut Value);
+    let changes: [(&str, Change); 9] = [
+        ("alias", |c| c["account"]["provider"] = json!("claude")),
+        ("no relay", |c| {
+            c.as_object_mut().unwrap().remove("execution");
+        }),
+        ("local code", |c| c["execution"]["code"] = json!("fixture")),
+        ("no floor", |c| c["floors"] = json!({})),
+        ("other floor", |c| {
+            c["floors"]["fixture"]["anthropic"] = json!(false);
+        }),
+        ("two sessions", |c| {
+            c["account"]["policy"]["limits"]["sessions_at_once"] = json!(2);
+        }),
+        ("own login", |c| {
+            c["account"]["policy"]["own_login_allowed"] = json!(true);
+        }),
+        ("restart", |c| {
+            c["account"]["policy"]["alone"]["restarts"] = json!(1);
+        }),
+        ("default account", |c| {
+            c["account"]["provider_account_id"] = json!("default");
+        }),
+    ];
+    for (name, change) in changes {
+        let mut bad = cfg.clone();
+        change(&mut bad);
+        assert!(!accepted(&bad)?, "{name}");
+    }
     Ok(())
 }
 

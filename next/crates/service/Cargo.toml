@@ -38,6 +38,9 @@ tokio = { version = "1", features = ["rt", "macros", "net", "io-util", "signal",
 [features]
 test-fixture = ["server"]
 default = ["server"]
+# Only a reviewed release for the end of the handover, and its tests. Even
+# then the account needs a recorded handover before anything can start.
+claude-open = ["server", "machine-link/claude-open"]
 server = ["dep:session-push", "dep:machine-floor","dep:provider-plugins", "dep:provider-signals", "dep:hyper","dep:hyper-util","dep:tokio-tungstenite","dep:signin", "dep:futures-util", "dep:machine-wire", "dep:base64", "dep:sha2", "dep:tempfile", "dep:getrandom", "dep:axum", "dep:tokio", "dep:actor-contract", "dep:anyhow", "dep:pack-host", "dep:account-authority", "dep:machine-link", "dep:ledger", "dep:transcript", "dep:rusqlite"]
 
 [[bin]]

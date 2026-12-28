@@ -1,0 +1,250 @@
+//! A person's own send opens the one start and the one prompt it asked for.
+//! It lives in memory only. After a restart, a lost Machine line, a closed
+//! gate or a long wait the command stays readable and unsent, and only the
+//! same kind of act by a person opens it again. No queue ever forms.
+use super::*;
+use machine_link::Action;
+use std::time::{Duration, Instant};
+
+/// Enough for the start spacing and for the workspace on the code Machine.
+pub(super) const WINDOW: Duration = Duration::from_secs(300);
+pub(super) const PREFIX: &str = "unsent:";
+
+pub(super) struct Sent {
+    at: Instant,
+    /// `None` after Resume, which names no command of its own.
+    source: Option<String>,
+}
+
+/// The command behind a start or a prompt, whatever input let it go.
+pub(super) fn source(effect: &a::Effect, item: &str) -> Result<String> {
+    if effect.kind != "write_prompt" {
+        return Ok(item.to_owned());
+    }
+    let data: Value = serde_json::from_str(&effect.payload)?;
+    let prompt = data["prompt"]["prompt"]
+        .as_str()
+        .context("missing prompt")?;
+    Ok(command(prompt))
+}
+
+impl Joined {
+    /// Only a shorter time than the fixed one.
+    #[must_use]
+    pub fn with_person_window(mut self, window: Duration) -> Self {
+        self.person_window = window.min(WINDOW);
+        self
+    }
+
+    fn only_person(&self, reg: &Registration) -> bool {
+        self.person_only(&reg.provider, Some(&reg.digest))
+    }
+
+    fn sendable(&self, session: &str, reg: &Registration) -> Result<()> {
+        ensure!(
+            matches!((self.gate)(session), StartGate::Open),
+            "not accepted: start waiting for admission"
+        );
+        ensure!(
+            self.floor_reason(reg).is_none(),
+            "not accepted: Machine route not confirmed"
+        );
+        let now = Instant::now();
+        let asked = self
+            .runtime
+            .lock()
+            .unwrap()
+            .person
+            .iter()
+            .any(|(other, sent)| {
+                other != session && now.duration_since(sent.at) < self.person_window
+            });
+        let running = self.db.read_with(|tx| {
+            let mut rows = tx.prepare(
+                "SELECT DISTINCT session FROM service_runs WHERE exited=0 AND session<>?",
+            )?;
+            let names = rows
+                .query_map([session], |r| r.get::<_, String>(0))?
+                .collect::<Result<Vec<_>, _>>()?;
+            for name in names {
+                if Self::registration_in(tx, &name)?.is_some_and(|r| self.only_person(&r)) {
+                    return Ok(true);
+                }
+            }
+            Ok(false)
+        })?;
+        ensure!(
+            !asked && !running,
+            "not accepted: another session of this account is open, end its worker first"
+        );
+        Ok(())
+    }
+
+    /// Before anything is stored. A refused send leaves nothing behind.
+    pub(super) fn check_person_send(
+        &self,
+        session: &str,
+        reg: &Registration,
+        request: &Request,
+    ) -> Result<()> {
+        if !self.only_person(reg)
+            || !matches!(
+                request,
+                Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
+            )
+        {
+            return Ok(());
+        }
+        self.sendable(session, reg)?;
+        if matches!(request, Request::Prompt(_)) {
+            let turn = self
+                .db
+                .read(&key(session), None)?
+                .context("unknown session")?;
+            let state: Value = serde_json::from_str(&turn.proposal.state)?;
+            let cursor = &state["cursor"];
+            ensure!(
+                cursor["phase"] == "ready"
+                    && cursor["current"].is_null()
+                    && cursor["queue"].as_array().is_some_and(Vec::is_empty),
+                "not accepted: wait until the session is ready, nothing is queued here"
+            );
+        }
+        Ok(())
+    }
+
+    pub(super) fn person_sent(
+        &self,
+        session: &str,
+        reg: &Registration,
+        request: &Request,
+        id: &str,
+    ) {
+        let source = match request {
+            Request::Create(_) | Request::Prompt(_) => Some(id.to_owned()),
+            Request::Resume(_) => None,
+            _ => return,
+        };
+        if self.only_person(reg) {
+            self.mark(session, source);
+        }
+    }
+
+    fn mark(&self, session: &str, source: Option<String>) {
+        self.runtime.lock().unwrap().person.insert(
+            session.into(),
+            Sent {
+                at: Instant::now(),
+                source,
+            },
+        );
+    }
+
+    pub(super) fn forget_send(&self, session: &str) {
+        self.runtime.lock().unwrap().person.remove(session);
+    }
+
+    fn fresh(&self, session: &str, source: &str) -> bool {
+        self.runtime
+            .lock()
+            .unwrap()
+            .person
+            .get(session)
+            .is_some_and(|sent| {
+                sent.at.elapsed() < self.person_window
+                    && sent.source.as_deref().is_none_or(|s| s == source)
+            })
+    }
+
+    /// The last question before the writer. A closed gate also ends the send,
+    /// so its opening alone cannot start anything.
+    pub(super) fn person_send_open(
+        &self,
+        session: &str,
+        reg: &Registration,
+        action: &Action,
+        source: &str,
+    ) -> bool {
+        if !matches!(action, Action::Start | Action::Prompt(_)) || !self.only_person(reg) {
+            return true;
+        }
+        if !matches!((self.gate)(session), StartGate::Open) {
+            self.forget_send(session);
+            return false;
+        }
+        self.fresh(session, source)
+    }
+
+    /// One send is one use. What follows it needs another act of a person.
+    pub(super) fn person_send_used(&self, session: &str, action: &Action, outcome: &a::Outcome) {
+        if matches!(action, Action::Prompt(_))
+            || matches!(action, Action::Start) && matches!(outcome, a::Outcome::NotWritten(_))
+        {
+            self.forget_send(session);
+        }
+    }
+
+    fn unsent(&self, session: &str) -> Result<Option<String>> {
+        let actor = key(session);
+        let mut cursor = 0;
+        loop {
+            let page = self.db.unclaimed(cursor, 64)?;
+            if page.is_empty() {
+                return Ok(None);
+            }
+            for row in page {
+                cursor = row.cursor;
+                if row.actor != actor
+                    || !matches!(row.effect.kind.as_str(), "start_worker" | "write_prompt")
+                {
+                    continue;
+                }
+                return Ok(Some(source(&row.effect, &row.item)?));
+            }
+        }
+    }
+
+    pub(super) fn unsent_issue(
+        &self,
+        session: &str,
+        reg: &Registration,
+    ) -> Result<Option<InputIssue>> {
+        if !self.only_person(reg) {
+            return Ok(None);
+        }
+        let Some(source) = self.unsent(session)? else {
+            return Ok(None);
+        };
+        if self.fresh(session, &source) {
+            return Ok(None);
+        }
+        Ok(Some(InputIssue {
+            input_id: format!("{PREFIX}{source}"),
+            state: IssueState::Held,
+            reason: "Not sent. The connection, the service or the account changed after your request. Nothing is sent by itself. Retry sends it once.".into(),
+        }))
+    }
+
+    /// A person's Retry of exactly the command that is shown as unsent.
+    pub(super) fn retry_unsent(
+        &self,
+        session: &str,
+        owner: &Principal,
+        input: &str,
+        record: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
+        let source = input.strip_prefix(PREFIX).context("wrong held input")?;
+        ensure!(owner.signed_in(), "person required");
+        let reg = self.registration(session)?;
+        ensure!(
+            self.only_person(&reg) && self.unsent(session)?.as_deref() == Some(source),
+            "wrong held input"
+        );
+        self.sendable(session, &reg)?;
+        ensure!(!self.blocked(session)?, "session held");
+        self.db.write_with(record)?;
+        self.mark(session, Some(source.to_owned()));
+        self.wake_dispatch();
+        Ok(())
+    }
+}
