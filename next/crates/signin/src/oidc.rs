@@ -30,6 +30,7 @@ const PENDING_SECONDS: u64 = 300;
 /// five for this service and locks the service out if we ask for more again and
 /// again, so we stop before that.
 const MAX_STARTS: usize = 4;
+const TOO_MANY: &str = "too many started, wait five minutes";
 /// A little longer than the issuer counts, because clocks differ.
 const START_WINDOW: u64 = 320;
 const MAX_LIFETIME: u64 = 30 * 24 * 3600;
@@ -113,7 +114,7 @@ impl Inner {
             starts.pending.retain(|_, p| p.expires > now);
             starts.recent.retain(|at| now.abs_diff(*at) < START_WINDOW);
             if starts.recent.len() >= MAX_STARTS {
-                return Err(Refusal::Unavailable("too many started, wait five minutes"));
+                return Err(Refusal::Unavailable(TOO_MANY));
             }
             // Counted before the issuer is asked, and also if that fails.
             starts.recent.push(now);
@@ -296,13 +297,28 @@ fn redirect<const N: usize>(to: &str, cookies: [HeaderValue; N]) -> Result<Respo
     Ok(private(response))
 }
 
-/// A person sees this, so it offers the way on. Only fixed text goes in.
+/// The words the page has a message for (`web/src/service/signInAnswer.ts`).
+fn word(refusal: Refusal) -> &'static str {
+    match refusal {
+        Refusal::SignIn("not approved") => "cancelled",
+        Refusal::SignIn("expired or already used" | "start again in this browser") => "expired",
+        Refusal::Unavailable(TOO_MANY) => "busy",
+        Refusal::Unavailable(_) => "unavailable",
+        _ => "failed",
+    }
+}
+
+/// Goes back into the app, which says it in its own words. An installed app has
+/// no address bar and no way back from here. The text stays for the case that
+/// the app does not open. It never starts a sign-in by itself.
 fn page(refusal: Refusal) -> Response {
     let (status, _, rule) = refusal.parts();
+    let word = word(refusal);
     let body = format!(
         "<!doctype html><meta charset=utf-8><meta name=viewport content=\"width=device-width\">\
+         <meta http-equiv=refresh content=\"0;url=/?sign-in={word}\">\
          <title>Sign-in</title><p>Sign-in did not work ({rule}).</p>\
-         <p><a href=\"{SIGN_IN}\">Try again</a></p>"
+         <p><a href=\"{SIGN_IN}\">Try again</a></p><p><a href=\"/\">Back to Matrix</a></p>"
     );
     private((status, axum::response::Html(body)).into_response())
 }
