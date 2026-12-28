@@ -47,23 +47,28 @@ impl Settings {
     }
 }
 pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -> Router {
+    let memory = cfg.session_memory;
     let Some(s) = settings(cfg, all).filter(|s| s.open > 0) else {
         return Router::new();
     };
     Router::new().route(
         "/v1/settings/agent-defaults",
         put(
-            move |Extension(caller): Extension<Caller>, Json(row): Json<AgentPolicy>| async move {
+            move |Extension(caller): Extension<Caller>,
+                  Extension(auth): Extension<signin::SignIn>,
+                  headers: axum::http::HeaderMap,
+                  Json(row): Json<AgentPolicy>| async move {
                 let Caller::Person { subject } = caller else {
                     return Err(Code::FORBIDDEN);
                 };
-                let allowed = |name: &str| {
+                let allowed = move |name: &str| {
                     PROVIDERS
                         .into_iter()
                         .zip(s.providers)
                         .any(|(p, on)| on && p == name)
                 };
                 if !allowed(&row.provider)
+                    || (!memory && (row.memory_tools.is_some() || row.memory_recall.is_some()))
                     || row
                         .settings
                         .as_ref()
@@ -72,12 +77,16 @@ pub(super) fn routes(cfg: &Config, all: &BTreeMap<String, Route>, db: Journal) -
                     return Err(Code::UNPROCESSABLE_ENTITY);
                 }
                 tokio::task::spawn_blocking(move || {
-                    db.write_with(|tx| agent_defaults::change(tx, &subject, row, s.open))
+                    let offered: Vec<_> = PROVIDERS.into_iter().filter(|p| allowed(p)).collect();
+                    auth.browser_edit(&headers, &subject, |recent| {
+                        db.write_with(|tx| {
+                            agent_defaults::change(tx, &subject, row, s.open, &offered, recent())
+                        })
+                    })
                 })
                 .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(Code::SERVICE_UNAVAILABLE)?
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)??
+                .map_err(|_| Code::SERVICE_UNAVAILABLE)?
                 .map(Json)
                 .ok_or(Code::CONFLICT)
             },

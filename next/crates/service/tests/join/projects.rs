@@ -435,3 +435,79 @@ mod gateway;
 
 #[path = "live_controls.rs"]
 mod live_controls;
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for field in ["settings_agents", "session_tools", "session_memory"] {
+        v[field] = json!(true)
+    }
+    v["memory_home"] = json!("fixture");
+    v["agent_calls"] = json!({"mode":"reviews"});
+    fs::write(&cfg, v.to_string())?;
+    let db = Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?;
+    db.write_with(|tx|{
+        tx.execute_batch("CREATE TABLE IF NOT EXISTS service_agent_defaults(owner TEXT NOT NULL,provider TEXT NOT NULL,policy BLOB NOT NULL,PRIMARY KEY(owner,provider)) STRICT;")?;
+        tx.execute("INSERT INTO service_agent_defaults VALUES('person','codex',?)",[serde_json::to_vec(&json!({"provider":"codex","revision":1,"memory_tools":true,"memory_recall":true}))?])?;
+        Ok(())
+    })?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    gateway::grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    assert_eq!(
+        start["session"]["extensions"],
+        json!({"schema":1,"memory_tools":true,"memory_recall":true}),
+        "{start}"
+    );
+    let query = |agent| {
+        Message::Text(json!({"type":"event","event":{"event":"memory_relay_request","request_id":"r","session_id":"n-a","agent_no":agent,"request":{"path":"/v1/context","body":"{}"}}}).to_string().into())
+    };
+    ws.send(query(1)).await?;
+    let cmd = gateway::control(&mut ws).await?.clone();
+    assert_eq!(cmd["command"], "memory_relay", "{cmd}");
+    assert_eq!(
+        cmd["identity"],
+        json!({"workspace":"demo","session":"n-a","provider":"codex","machine":"fixture"})
+    );
+    ws.send(Message::Text(json!({"type":"event","event":{"event":"memory_relay_response","request_id":cmd["request_id"],"response":{"status":503,"body":"{}"}}}).to_string().into())).await?;
+    let answer = gateway::control(&mut ws).await?;
+    assert_eq!(answer["request_id"], "r", "{answer}");
+    assert_eq!(answer["response"]["status"], 503);
+    ws.send(query(2)).await?;
+    assert_eq!(gateway::control(&mut ws).await?["response"]["status"], 403);
+    let prompt = workers::ready(&mut ws, &start, "w").await?;
+    assert!(prompt.to_string().contains("keep"));
+    let page = api_reading(
+        &host,
+        &json!({"tag":"history","session":"n-a"}),
+        "memory_notice",
+    )
+    .await?;
+    assert!(
+        page["summary"]["memory_notice"]
+            .as_str()
+            .unwrap_or("")
+            .contains("Zion"),
+        "{page}"
+    );
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    for (rev, enabled, status) in [(0, false, 200), (1, true, 409)] {
+        let change = json!({"session":"n-a","change":{"session":"n-a","provider":"codex","base":1,"revision":rev,"rules":{"memory_recall":enabled}}});
+        let (code, text) = host
+            .request("/v1/session-tools", Some(&change.to_string()), &headers)
+            .await?;
+        assert_eq!(code, status, "{text}");
+        ws.send(query(1)).await?;
+        assert_eq!(gateway::control(&mut ws).await?["response"]["status"], 403);
+    }
+    host.stop().await
+}

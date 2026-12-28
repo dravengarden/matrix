@@ -689,3 +689,28 @@ impl<L: Ledger> Link<L> {
         })
     }
 }
+
+impl<L: Ledger> Link<L> {
+    /// A memory response is private to one authenticated connection.
+    pub fn memory(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+    ) -> Result<(), Error> {
+        use machine_wire::MachineCommand::*;
+        match &command {
+            MemoryRelay { request, .. } if request.valid() => {}
+            MemoryRelayReply { response, .. } if response.body.len() <= 1048576 => {}
+            _ => return Err(Error::Protocol),
+        }
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+}

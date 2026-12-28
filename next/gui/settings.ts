@@ -3,8 +3,11 @@ import { record } from "../crates/service/contract.generated.ts";
 import { decodeSettingsSnapshot, Refusal, type T_LoginView, type T_SettingsSnapshot } from "../crates/service/account/contract.generated.ts";
 
 const SETTINGS_KEYS = [
+  "settings_sign_out_all",
   "settings_about",
   "settings_agents",
+  "settings_integration",
+  "settings_translation",
   "settings_capacity",
   "settings_machines",
   "settings_providers",

@@ -17,7 +17,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn stored(tx: &Transaction<'_>, session: &str) -> Result<Option<SessionPolicy>> {
+pub(super) fn stored(tx: &Transaction<'_>, session: &str) -> Result<Option<SessionPolicy>> {
     let row: Option<String> = tx
         .query_row(
             "SELECT policy FROM service_session_tools WHERE session=?",
@@ -77,7 +77,13 @@ pub(super) fn narrow(
     Ok(())
 }
 
-fn policy(tx: &Transaction<'_>, owner: &str, q: ToolRead) -> Result<SessionPolicy> {
+fn policy(
+    tx: &Transaction<'_>,
+    owner: &str,
+    q: ToolRead,
+    memory: bool,
+    recent: bool,
+) -> Result<SessionPolicy> {
     let session = &q.session;
     let reg = Joined::registration_in(tx, session)?.context("session unavailable")?;
     ensure!(
@@ -132,6 +138,7 @@ fn policy(tx: &Transaction<'_>, owner: &str, q: ToolRead) -> Result<SessionPolic
             "unsupported override"
         );
     }
+    validate_change(&row, &next, &base, memory, recent)?;
     next.revision += 1;
     tx.execute("INSERT INTO service_session_tools VALUES(?,?) ON CONFLICT(session) DO UPDATE SET policy=excluded.policy",
         (session,serde_json::to_string(&next)?))?;
@@ -139,7 +146,7 @@ fn policy(tx: &Transaction<'_>, owner: &str, q: ToolRead) -> Result<SessionPolic
 }
 
 impl Joined {
-    pub(crate) fn tools_routes(&self, on: bool) -> Router {
+    pub(crate) fn tools_routes(&self, on: bool, memory: bool) -> Router {
         if !on {
             return Router::new();
         }
@@ -147,16 +154,24 @@ impl Joined {
         Router::new().route(
             "/v1/session-tools",
             post(
-                move |Extension(w): Extension<Caller>, Json(q): Json<ToolRead>| async move {
+                move |Extension(w): Extension<Caller>,
+                      Extension(auth): Extension<signin::SignIn>,
+                      headers: axum::http::HeaderMap,
+                      Json(q): Json<ToolRead>| async move {
                     let Caller::Person { subject } = w else {
                         return Err(Code::FORBIDDEN);
                     };
                     let data = tokio::task::spawn_blocking(move || {
                         ensure!(!root.db.needs_review(), "review required");
                         if q.change.is_some() {
-                            root.db.write_with(|tx| policy(tx, &subject, q))
+                            auth.browser_edit(&headers, &subject, |recent| {
+                                root.db
+                                    .write_with(|tx| policy(tx, &subject, q, memory, recent()))
+                            })
+                            .map_err(|_| anyhow::anyhow!("session authentication"))?
                         } else {
-                            root.db.read_with(|tx| policy(tx, &subject, q))
+                            root.db
+                                .read_with(|tx| policy(tx, &subject, q, memory, false))
                         }
                     })
                     .await
@@ -167,4 +182,54 @@ impl Joined {
             ),
         )
     }
+}
+
+// Evaluate the effective change, including a reset that restores a grant.
+fn validate_change(
+    before: &SessionPolicy,
+    after: &SessionPolicy,
+    base: &crate::preferences::AgentPolicy,
+    memory: bool,
+    recent: bool,
+) -> Result<()> {
+    let old = before.rules.as_ref();
+    let new = after.rules.as_ref();
+    let switches = |p: &SessionPolicy| {
+        let r = p.rules.as_ref();
+        (
+            r.and_then(|x| x.memory_tools),
+            r.and_then(|x| x.memory_recall),
+        )
+    };
+    let (ot, or) = switches(before);
+    let (nt, nr) = switches(after);
+    ensure!(memory || (nt, nr) == (ot, or), "memory unavailable");
+    if recent {
+        return Ok(());
+    }
+    let widens = |a: Option<bool>, b: Option<bool>, default: Option<bool>| {
+        b.or(default) == Some(true) && a.or(default) != Some(true)
+    };
+    ensure!(
+        !widens(ot, nt, base.memory_tools)
+            && !widens(or, nr, base.memory_recall)
+            && !widens(
+                old.and_then(|p| p.enabled),
+                new.and_then(|p| p.enabled),
+                Some(true)
+            )
+            && !widens(
+                old.and_then(|p| p.self_calls),
+                new.and_then(|p| p.self_calls),
+                Some(true)
+            )
+            && old.and_then(|p| p.preferred.as_ref()) == new.and_then(|p| p.preferred.as_ref())
+            && old.and_then(|p| p.targets.as_ref()).is_none_or(|ts| new
+                .and_then(|p| p.targets.as_ref())
+                .is_some_and(|ns| ns.iter().all(|v| ts.contains(v))))
+            && old.and_then(|p| p.per_turn).unwrap_or(u64::MAX)
+                >= new.and_then(|p| p.per_turn).unwrap_or(u64::MAX),
+        "recent sign-in required"
+    );
+    Ok(())
 }

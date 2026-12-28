@@ -34,3 +34,23 @@ test("sign-in start refusal page returns to the app and never signs in by itself
   expect(page).not.toMatch(/<script|onload|setTimeout/i);
   expect(page.match(/refresh content=\\"0;url=([^\\]*)/)?.[1]).toBe("/?sign-in={word}");
 });
+
+import { endEverywhere } from "./address.ts";
+test("all scopes need an offer and a confirmed response, never replay", async () => {
+  const request = (scope: string) => new Request("https://example.test/api/auth/logout", {
+    method: "POST", body: JSON.stringify({ scope, provider_logout: false }),
+  });
+  const sent: string[] = [];
+  const lost = async (path: string): Promise<Response> => {
+    sent.push(path);
+    throw new Error("lost");
+  };
+  expect(await endEverywhere(lost, request("current"), true)).toBeUndefined();
+  expect((await endEverywhere(lost, request("all"), false))?.status).toBe(403);
+  expect((await endEverywhere(lost, request("provider"), true))?.status).toBe(403);
+  expect((await endEverywhere(lost, request("all"), true))?.status).toBe(503);
+  expect(sent).toEqual(["/auth/sign-out-all"]);
+  for (const status of [204, 428]) {
+    expect((await endEverywhere(async () => new Response(null, { status }), request("all"), true))?.status).toBe(status);
+  }
+});

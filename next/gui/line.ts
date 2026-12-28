@@ -307,6 +307,7 @@ export class Matrix {
     }
     if (start.tag !== "ready") reasons.add(start.reason ?? "Start unconfirmed.");
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
+    if(summary.memory_notice) reasons.add(summary.memory_notice);
     return {
       ...this.#actions.show(summary),
       ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),

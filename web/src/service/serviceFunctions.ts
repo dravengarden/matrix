@@ -19,8 +19,11 @@ type SettingsOffer =
   | "session_tools"
   | "session_provider_update"
   | "create_context"
+  | "settings_sign_out_all"
   | "settings_about"
   | "settings_agents"
+  | "settings_integration"
+  | "settings_translation"
   | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
@@ -128,17 +131,17 @@ export const SERVICE_RULES = {
   "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": { scope: "page", offer: "settings_machines" },
   "settings.usage": { scope: "page", offer: "settings_usage" },
-  "settings.integration": page,
+  "settings.integration": { scope: "page", offer: "settings_integration" },
   "settings.automations": page,
   "settings.observability": page,
   "settings.upgrades": page,
   "settings.experiments": page,
   "settings.about": { scope: "page", offer: "settings_about" },
   "settings.security": page,
-  "account.signOutAll": page,
+  "account.signOutAll": { scope: "page", offer: "settings_sign_out_all" },
   "settings.maintenance": page,
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
-  "settings.translation": page,
+  "settings.translation": { scope: "page", offer: "settings_translation" },
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
 

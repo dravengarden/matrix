@@ -1,0 +1,155 @@
+//! Resolve both enrollment and live request authority from the ledger.
+//! A disable takes effect immediately. Enabling needs a fresh worker descriptor.
+use super::*;
+use machine_wire::{MemoryIdentity, SessionExtensions};
+use rusqlite::Transaction;
+use std::sync::{
+    Mutex,
+    atomic::{AtomicBool, Ordering},
+};
+
+#[derive(Default)]
+pub(crate) struct Memory {
+    pub installed: AtomicBool,
+    failures: Mutex<std::collections::BTreeSet<String>>,
+}
+
+impl Joined {
+    pub(super) fn switches(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        reg: &Registration,
+    ) -> Result<Option<SessionExtensions>> {
+        let Principal::Person(owner) = &reg.owner else {
+            return Ok(None);
+        };
+        if self.memory.is_none()
+            || reg.project().is_none()
+            || !matches!(reg.provider.as_str(), "codex" | "antigravity")
+            || reg.account().unwrap_or(&self.original) != self.scope
+            || manage::resting(tx, s)?
+        {
+            return Ok(None);
+        }
+        let base = agent_defaults::read(tx, owner, &reg.provider)?;
+        let rules = session_tools::stored(tx, s)?.and_then(|r| r.rules);
+        let memory_tools = rules
+            .as_ref()
+            .and_then(|r| r.memory_tools)
+            .or(base.memory_tools)
+            .unwrap_or(false);
+        let memory_recall = rules
+            .as_ref()
+            .and_then(|r| r.memory_recall)
+            .or(base.memory_recall)
+            .unwrap_or(false);
+        Ok(
+            (memory_tools || memory_recall).then_some(SessionExtensions {
+                schema: 1,
+                memory_tools,
+                memory_recall,
+            }),
+        )
+    }
+
+    pub(crate) fn memory_switches(&self, s: &str) -> Result<Option<SessionExtensions>> {
+        if self.memory.is_none() {
+            return Ok(None);
+        }
+        self.db.read_with(|tx| {
+            let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+            self.switches(tx, s, &reg)
+        })
+    }
+
+    pub(crate) fn memory_identity(
+        &self,
+        s: &str,
+        machine: &str,
+        recall: bool,
+    ) -> Result<(MemoryIdentity, u64)> {
+        ensure!(!self.db.needs_review(), "review required");
+        self.db.read_with(|tx| {
+            let reg = Self::registration_in(tx, s)?.context("unknown session")?;
+            let permits = |x: &SessionExtensions| {
+                x.schema == 1
+                    && if recall {
+                        x.memory_recall
+                    } else {
+                        x.memory_tools
+                    }
+            };
+            ensure!(
+                self.switches(tx, s, &reg)?.as_ref().is_some_and(permits),
+                "disabled"
+            );
+            let view = machine::view(tx, s)?.context("no worker")?;
+            let launch = &view.binding.launch;
+            ensure!(
+                !view.exited
+                    && !view.worker_fault
+                    && view.binding.account == self.scope
+                    && launch.session_id == s
+                    && launch.provider == reg.provider
+                    && !launch.system
+                    && launch.extensions.as_ref().is_some_and(permits),
+                "not enrolled"
+            );
+            Ok((
+                MemoryIdentity {
+                    machine: machine.into(),
+                    session: s.into(),
+                    workspace: Some(reg.project().context("no project")?.into()),
+                    provider: reg.provider,
+                },
+                view.binding.epoch,
+            ))
+        })
+    }
+
+    pub(crate) fn memory_result(&self, s: &str, ok: bool) {
+        if let Some(m) = &self.memory {
+            let changed = {
+                let mut failures = m.failures.lock().unwrap();
+                if ok {
+                    failures.remove(s)
+                } else {
+                    failures.insert(s.into())
+                }
+            };
+            if changed {
+                self.changed(s)
+            }
+        }
+    }
+
+    pub(super) fn memory_notice(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        reg: &Registration,
+    ) -> Result<Option<String>> {
+        if let Some(m) = &self.memory
+            && let Some(policy) = self.switches(tx, s, reg)?
+        {
+            if !m.installed.load(Ordering::Relaxed) || m.failures.lock().unwrap().contains(s) {
+                return Ok(Some(
+                    "Zion is unavailable. Work continues without shared memory.".into(),
+                ));
+            }
+            if machine::view(tx, s)?.is_some_and(|v| {
+                !v.exited
+                    && v.binding.launch.extensions.as_ref().is_none_or(|x| {
+                        (policy.memory_tools && !x.memory_tools)
+                            || (policy.memory_recall && !x.memory_recall)
+                    })
+            }) {
+                return Ok(Some(
+                    "Reload the session to enable the new memory settings.".into(),
+                ));
+            }
+        }
+        Ok(None)
+    }
+}

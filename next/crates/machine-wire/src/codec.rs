@@ -406,6 +406,8 @@ impl MachineEvent {
         matches!(
             self,
             Self::ManagedCall { .. }
+                | Self::MemoryRelayRequest { .. }
+                | Self::MemoryRelayResponse { .. }
                 | Self::AdapterResponse { .. }
                 | Self::NativeLogoutObserved { .. }
                 | Self::NativeProfileCompleted { .. }

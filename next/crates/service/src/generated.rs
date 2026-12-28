@@ -7706,6 +7706,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub memory_notice: Option<Detail>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub automatic: Option<AutoPolicy>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdatePlan>,
@@ -7777,6 +7779,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            memory_notice: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
             automatic: Option<AutoPolicy>,
             #[serde(default, deserialize_with = "present")]
             update: Option<UpdatePlan>,
@@ -7843,6 +7847,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.memory_notice.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.memory_notice: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
 
         for value in wire.login_scope.as_slice() {
             if value.len() > 128
@@ -8054,6 +8066,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            memory_notice: wire.memory_notice,
             automatic: wire.automatic,
             update: wire.update,
             login_scope: wire.login_scope,

@@ -247,6 +247,7 @@ impl Joined {
             summary.login_scope = None;
             summary.update = None;
             summary.automatic = None;
+            summary.memory_notice = None;
         }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue

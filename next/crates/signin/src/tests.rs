@@ -1276,3 +1276,71 @@ fn dd1_single_origin_outer_guard_requires_host() {
             .accepts_host(&Ask::default().origin(ORIGIN).headers())
     );
 }
+
+#[tokio::test]
+async fn all_browsers_requires_recent_approval_and_ends_other_browsers_first() {
+    let w = World::new();
+    let old = w.sign_in().await;
+    w.pass(301);
+    let current = w.sign_in().await;
+    let end = |ask| {
+        call(
+            w.signin.all_browsers(|| true),
+            Method::POST,
+            "/auth/sign-out-all",
+            ask,
+        )
+    };
+    let ask = |token: &str| Ask::default().session(token).origin(ORIGIN);
+    assert_eq!(
+        end(ask(&old)).await.status(),
+        StatusCode::PRECONDITION_REQUIRED
+    );
+    assert_eq!(
+        end(Ask::default().session(&current)).await.status(),
+        StatusCode::FORBIDDEN
+    );
+    assert_eq!(w.sessions(), 2);
+    let failed = call(
+        w.signin.all_browsers(|| false),
+        Method::POST,
+        "/auth/sign-out-all",
+        ask(&current),
+    )
+    .await;
+    assert_eq!(failed.status(), StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(w.who(ask(&current)), owner());
+    assert_eq!(end(ask(&current)).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(w.sessions(), 0);
+    assert_eq!(w.who(ask(&old)), Err(Refusal::BadCredential));
+    let later = w.sign_in().await;
+    assert_ne!(end(ask(&current)).await.status(), StatusCode::NO_CONTENT);
+    assert_eq!(w.who(ask(&later)), owner());
+}
+
+#[tokio::test]
+async fn only_the_recent_browser_can_widen_an_edit() {
+    let w = World::new();
+    let old = w.sign_in().await;
+    w.pass(300);
+    let current = w.sign_in().await;
+    let Who::Person { subject } = owner().unwrap() else {
+        panic!()
+    };
+    let headers = |token: &str| Ask::default().session(token).origin(ORIGIN).headers();
+    let check = |token: &str, name: &str| {
+        w.signin
+            .browser_edit(&headers(token), name, |recent| recent())
+    };
+    assert_eq!(check(&old, &subject), Ok(false));
+    assert_eq!(check(&current, &subject), Ok(true));
+    assert_eq!(check(&current, "other"), Err(StatusCode::FORBIDDEN));
+    w.signin
+        .browser_edit(&headers(&current), &subject, |recent| {
+            w.pass(299);
+            assert!(recent());
+            w.pass(1);
+            assert!(!recent());
+        })
+        .unwrap();
+}

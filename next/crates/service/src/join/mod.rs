@@ -14,6 +14,7 @@ pub(crate) mod project;
 pub mod return_check;
 mod session_tools;
 mod side;
+pub(crate) mod skills;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod again;
@@ -46,6 +47,7 @@ pub use provider::ProviderKind;
 mod automatic;
 mod clearing;
 mod drafts;
+pub(crate) mod memory;
 mod pausing;
 mod provider_update;
 mod queue;
@@ -104,6 +106,7 @@ pub struct Joined {
     selected: Option<String>,
     directory_root: bool,
     pub(crate) settings_agents: bool,
+    pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
@@ -113,6 +116,7 @@ pub struct Joined {
     offers: manage::Offers,
     pub(crate) installed_update: Option<(String, String)>,
     pub(crate) auto_machine: Option<String>,
+    pub(crate) memory: Option<Arc<memory::Memory>>,
     steering: bool,
     uploads: bool,
     idle_delay: Option<std::time::Duration>,
@@ -229,6 +233,7 @@ impl Joined {
             selected: None,
             directory_root: false,
             settings_agents: false,
+            settings_integration: false,
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),
@@ -238,6 +243,7 @@ impl Joined {
             offers: Default::default(),
             installed_update: None,
             auto_machine: None,
+            memory: None,
             steering: false,
             uploads: false,
             idle_delay: None,

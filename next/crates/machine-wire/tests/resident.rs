@@ -221,6 +221,7 @@ fn all_release_event_tags_have_a_path() {
         .into_iter()
         .chain(profiles())
         .chain([json!({"event":"native_logout_observed","request_id":"logout-1","observation":null})])
+        .chain([json!({"event":"memory_relay_request","request_id":"r","session_id":"n-p","request":{"path":"/v1/context","body":"{}"}}),json!({"event":"memory_relay_response","request_id":"r","response":{"status":503,"body":"{}"}})])
         .chain([workspace, json!({"event":"managed_call","request_id":"r","grant":{"grant_id":"g","parent_session_id":"n-p","agent_api":true,"agent_actions":true},"action":{"kind":"agent_status"}})])
     {
         machine_tags.insert(event["event"].as_str().unwrap().to_owned());

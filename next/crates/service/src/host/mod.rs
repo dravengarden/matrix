@@ -8,6 +8,8 @@ mod files;
 mod folders;
 mod reviews;
 mod side;
+mod skills;
+mod translation;
 pub use access::credential;
 pub use config::Config;
 mod machine;
@@ -87,6 +89,18 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let hosts = auth.clone();
+    let mut browser_end = Router::new();
+    if cfg.settings_sign_out_all && !db.needs_review() {
+        let journal = db.clone();
+        browser_end = auth.all_browsers(move || {
+            journal.write_with(|tx| {
+                if tx.table_exists(None, "push_devices")? {
+                    tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
+                }
+                Ok(())
+            }).is_ok()
+        });
+    }
     let cfg_uploads = cfg.uploads;
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
@@ -116,16 +130,21 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(reviews::routes(cfg, service.clone()))
         .merge(service.linked_routes(cfg.create_context))
         .merge(service.pin_routes(cfg.message_pins))
-        .merge(service.tools_routes(cfg.tools_enabled()))
+        .merge(
+            service
+                .tools_routes(cfg.tools_enabled(), cfg.session_memory)
+                .layer(axum::Extension(auth.clone())),
+        )
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)
         .merge(side)
         .merge(folders)
-        .merge(account)
+        .merge(account.layer(axum::Extension(auth.clone())))
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
     let router = access::protect(auth, api)
+        .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(
@@ -151,6 +170,8 @@ fn requests(
                 crate::join::uploads::LIMIT
             } else if uploads && path.ends_with(crate::PATH) {
                 crate::http::COMMAND_LIMIT
+            } else if matches!(path, "/v1/translation/blocks" | "/v1/translation/cached") {
+                256 * 1024
             } else if path == folders::PATH {
                 folders::LIMIT
             } else {

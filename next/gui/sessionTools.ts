@@ -5,13 +5,15 @@ import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 function translate(body: unknown): Json | undefined {
-  if (!record(body) || body["schema"] !== 1 || Object.keys(body).some(k=>!["schema","calls"].includes(k))) return undefined;
-  const c=body["calls"];
-  if (c===undefined) return {};
+  if (!record(body) || body["schema"] !== 1 || Object.keys(body).some(k=>!["schema","calls","memory"].includes(k))) return undefined;
+  const mem=body["memory"];
+  if(mem!==undefined && (!record(mem) || Object.keys(mem).some(k=>!["tools","recall"].includes(k)))) return undefined;
+  if(body["calls"]===undefined && mem===undefined) return {};
+  const c=body["calls"]===undefined?{}:body["calls"];
   if (!record(c) || Object.keys(c).some(k=>!["enabled","targets","default","self_calls","max_per_turn"].includes(k))) return undefined;
   const {targets}=c;
   if (targets!==undefined && (!array(targets) || targets.some(t=>!record(t) || Object.keys(t).join()!=="agent"))) return undefined;
-  return {rules:{enabled:c["enabled"],targets:array(targets)?targets.filter(record).map(t=>t["agent"]):undefined,
+  return {rules:{memory_tools:record(mem)?mem["tools"]:undefined,memory_recall:record(mem)?mem["recall"]:undefined,enabled:c["enabled"],targets:array(targets)?targets.filter(record).map(t=>t["agent"]):undefined,
     preferred:c["default"],self_calls:c["self_calls"],per_turn:c["max_per_turn"]}};
 }
 
@@ -26,6 +28,8 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
   const calls=defaults["calls"];
   if (!array(calls["targets"]) || typeof calls["max_per_turn"]!=="number") return conflict();
   const rule=row.rules;
+  const memory=record(defaults["memory"])?defaults["memory"]:{};
+  const overrideMemory=rule?.memory_tools!==undefined || rule?.memory_recall!==undefined ? {tools:rule.memory_tools,recall:rule.memory_recall} : undefined;
   const targets=calls["targets"].filter(record).filter(t=>typeof t["agent"]==="string" &&
     (rule?.targets===undefined || rule.targets.some(a=>a===t["agent"])) && (rule?.self_calls!==false || t["agent"]!==row.provider));
   const preferred=rule?.preferred ?? calls["default"];
@@ -34,13 +38,14 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
     self_calls:targets.some(t=>t["agent"]===row.provider),
     max_per_turn:Math.min(calls["max_per_turn"],rule?.per_turn??Infinity)};
   return Response.json({session_id:row.session,agent:row.provider,defaults,defaults_customized:base["customized"],
-    catalog:list["catalog"],effective:{...defaults,calls:effective},override:{schema:1,...(rule?{calls:{
+    catalog:list["catalog"],effective:{...defaults,memory:{tools:rule?.memory_tools??memory["tools"],recall:rule?.memory_recall??memory["recall"]},calls:effective},override:{schema:1,memory:overrideMemory,...(rule?{calls:{
       enabled:rule.enabled,targets:rule.targets?.map(agent=>({agent})),default:rule.preferred,
       self_calls:rule.self_calls,max_per_turn:rule.per_turn}}:{})}});
 }
 const conflict=()=>new Response("Check the current tools and worker capabilities.",{status:409});
 
 export class SessionTools {
+  #memory=false;
   readonly #saved=new Map<string,T_SessionPolicy>();
   async answer(req:Request,session:string,call:Call):Promise<Response> {
     try{
@@ -48,6 +53,7 @@ export class SessionTools {
       const update=req.method==="PUT";
       const fields=update ? translate(await req.json()) : undefined;
       if (update && (!fields || !before)) return conflict();
+      if(update && fields && record(fields["rules"]) && (fields["rules"]["memory_tools"]===true || fields["rules"]["memory_recall"]===true) && !this.#memory) return conflict();
       const change=update && before ? {session,revision:before.revision,base:before.base,provider:before.provider,...fields}:undefined;
       const reply=await call("/v1/session-tools",{method:"POST",signal:req.signal,
         headers:{"content-type":"application/json"},body:JSON.stringify({session,change})});
@@ -57,7 +63,9 @@ export class SessionTools {
         (change && row.revision!==change.revision+1)) return conflict();
       const projects=await call("/v1/projects",{signal:req.signal});
       if(!projects.ok) return conflict();
-      const result=view(row,await projects.json());
+      const raw:unknown=await projects.json();
+      this.#memory=record(raw) && raw["session_memory"]===true;
+      const result=view(row,raw);
       if(result.ok && row.revision >= (this.#saved.get(session)?.revision??0)) this.#saved.set(session,row);
       return result;
     }catch{

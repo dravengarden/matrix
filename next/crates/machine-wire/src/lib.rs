@@ -5,6 +5,8 @@ use serde::{Deserialize, Serialize};
 mod codec;
 mod connection;
 pub mod execution;
+mod memory;
+pub use memory::*;
 mod plugin;
 mod runtime;
 mod usage;
@@ -60,6 +62,15 @@ pub enum MachineFrame {
 #[serde(tag = "command", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineCommand {
+    MemoryRelay {
+        request_id: String,
+        identity: MemoryIdentity,
+        request: MemoryRequest,
+    },
+    MemoryRelayReply {
+        request_id: String,
+        response: MemoryResponse,
+    },
     ManagedCallReply {
         request_id: String,
         response: serde_json::Value,
@@ -139,6 +150,17 @@ pub enum MachineCommand {
 #[serde(tag = "event", rename_all = "snake_case", deny_unknown_fields)]
 #[allow(clippy::large_enum_variant)]
 pub enum MachineEvent {
+    MemoryRelayRequest {
+        request_id: String,
+        session_id: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        agent_no: Option<u32>,
+        request: MemoryRequest,
+    },
+    MemoryRelayResponse {
+        request_id: String,
+        response: MemoryResponse,
+    },
     ManagedCall {
         request_id: String,
         grant: Grant,

@@ -366,6 +366,18 @@ fn choices(
     let agent_settings = agents::settings(cfg, routes);
     if cfg.tools_enabled() {
         list["session_tools"] = json!(true);
+        if cfg.session_memory {
+            list["session_memory"] = json!(true);
+        }
+    }
+    if cfg.settings_translation.is_some() {
+        list["settings_translation"] = json!(true);
+    }
+    if super::skills::enabled(cfg) {
+        list["settings_integration"] = json!(true);
+    }
+    if cfg.settings_sign_out_all {
+        list["settings_sign_out_all"] = json!(true);
     }
     if cfg.settings_about {
         list["settings_about"] = json!(true);
@@ -694,6 +706,9 @@ pub(super) fn connect(
                     )
                 });
         }
+        if cfg.session_memory {
+            service.memory = Some(Arc::default());
+        }
         service.notices = notices.clone();
         if let Some(target) = &cfg.execution
             && !db.needs_review()
@@ -740,6 +755,7 @@ pub(super) fn connect(
     }
     service.notices = notices;
     service.settings_agents = cfg.settings_agents;
+    service.settings_integration = super::skills::enabled(cfg);
     let machines = Machines::new(cfg, db.clone(), stop.clone(), |id| Adapter {
         original: cfg.scope.clone(),
         execution: execution.clone().filter(|network| network.participates(id)),
@@ -757,6 +773,10 @@ pub(super) fn connect(
     }
     let mut controls = choices(cfg, db.clone(), &routes);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
+    controls = controls.merge(super::skills::routes(cfg, db.clone()));
+    if let Some(settings) = &cfg.settings_translation {
+        controls = controls.merge(super::translation::routes(settings.clone(), db.clone())?);
+    }
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,
@@ -804,7 +824,7 @@ pub(super) fn connect(
                     request.action != Action::Start
                         || (a.generation().is_some()
                             && peers.prepared(&a.place.machine,&joined,&request.attempt.session,(&a.provider=="antigravity").then_some(&a.provider_account_id))
-                            && link.bind(a.binding(&scope, request)).is_ok())
+                            && joined.memory_switches(&request.attempt.session).is_ok_and(|extensions|{let mut binding=a.binding(&scope,request);binding.launch.extensions=extensions;link.bind(binding).is_ok()}))
                 };
                 let mut stop = stop;
                 while joined
@@ -1133,3 +1153,11 @@ pub const ROUTES_SCHEMA: &str = "CREATE TABLE IF NOT EXISTS service_routes(
              ) STRICT;";
 
 pub const UPGRADE_SCHEMA: &str = "CREATE TABLE service_workspace_upgrade(done INTEGER) STRICT";
+
+impl Route {
+    pub(super) fn memory_service(&self) -> Option<&Joined> {
+        self.account.as_ref()?;
+        self.service.memory.as_ref()?;
+        Some(&self.service)
+    }
+}

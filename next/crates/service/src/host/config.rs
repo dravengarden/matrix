@@ -57,6 +57,10 @@ pub struct Config {
     #[serde(default)]
     pub(super) automatic_updates: bool,
     #[serde(default)]
+    pub(super) session_memory: bool,
+    #[serde(default)]
+    pub(super) memory_home: Option<String>,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
@@ -94,9 +98,14 @@ pub struct Config {
     #[serde(default)]
     pub(super) slash_commands: bool,
     #[serde(default)]
+    pub(super) settings_sign_out_all: bool,
+    #[serde(default)]
     pub(super) settings_about: bool,
     #[serde(default)]
     pub(super) settings_agents: bool,
+    #[serde(default)]
+    pub(super) settings_integration: bool,
+    pub(super) settings_translation: Option<super::translation::Settings>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -218,6 +227,9 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        if let Some(settings) = &cfg.settings_translation {
+            settings.validate()?;
+        }
         ensure!(
             !cfg.pi_anthropic,
             "Pi Anthropic requires an accepted release"
@@ -291,6 +303,15 @@ impl Config {
             "invalid Machine floor placement"
         );
         anthropic_machine(&cfg.floors)?;
+        ensure!(
+            !cfg.session_memory
+                || (cfg.tools_enabled()
+                    && cfg
+                        .memory_home
+                        .as_ref()
+                        .is_some_and(|h| cfg.machines.contains_key(h))),
+            "memory needs tools and a configured home Machine"
+        );
         for (id, token) in &cfg.machines {
             ensure!(
                 crate::id("machine", id).is_ok() && digest(token) && used.insert(token),

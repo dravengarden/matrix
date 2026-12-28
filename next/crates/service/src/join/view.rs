@@ -167,6 +167,7 @@ impl Joined {
             login_scope: None,
             update: None,
             automatic: None,
+            memory_notice: None,
             parent: None,
             call: None,
             calls_open: None,
