@@ -88,17 +88,11 @@ fn worker_policy(bytes: &[u8]) -> Result<Option<HeaderValue>> {
 fn policy(html: &[u8]) -> Result<HeaderValue> {
     let html = std::str::from_utf8(html)?;
     let scripts = inline_scripts(html);
-    let source = html
-        .split_once(r#"<meta name="matrix-bundle" content=""#)
-        .and_then(|(_, rest)| rest.split_once('"'))
-        .map(|(origin, _)| bundle_source(origin))
-        .transpose()?
-        .unwrap_or_default();
     Ok(HeaderValue::try_from(format!(
         "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'{scripts}; \
          style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; \
          font-src 'self' data:; media-src 'self' data: blob:; \
-         connect-src 'self' ipc: http://ipc.localhost{source}; worker-src 'self' blob:; \
+         connect-src 'self' ipc: http://ipc.localhost; worker-src 'self' blob:; \
          object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
     ))?)
 }
@@ -134,6 +128,7 @@ struct Asset {
     mime: &'static str,
     device: u64,
     inode: u64,
+    digest: Option<[u8; 32]>,
 }
 
 impl Asset {
@@ -146,6 +141,9 @@ impl Asset {
         );
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
+        if let Some(expected) = self.digest {
+            ensure!(<[u8; 32]>::from(Sha256::digest(&bytes)) == expected, "page digest mismatch");
+        }
         Ok(bytes)
     }
 }
@@ -185,6 +183,7 @@ fn collect(root: &Path, dir: &str, files: &mut Files) -> Result<()> {
                     mime: content_type,
                     device: meta.dev(),
                     inode: meta.ino(),
+                    digest: None,
                 },
             );
         }
@@ -212,7 +211,35 @@ fn files(root: &Path) -> Result<Files> {
             "missing page file {name} or bundled equivalent"
         );
     }
+    bind_digests(root, &mut files)?;
     Ok(files)
+}
+
+// Before the worker has control, a transitive module can come straight
+// from the service. Apply the same release hashes on that path as well.
+fn bind_digests(root: &Path, files: &mut Files) -> Result<()> {
+    let bytes = files["index.html"].read(&root.join("index.html"))?;
+    let html = std::str::from_utf8(&bytes)?;
+    if !html.contains(r#"<meta name="matrix-bundle" "#) {
+        return Ok(());
+    }
+    let block = html
+        .split_once(r#"<script type="application/json" id="bundle-hashes">"#)
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .map(|(json, _)| json)
+        .ok_or_else(|| anyhow::anyhow!("missing bundle manifest"))?;
+    let mut hashes: BTreeMap<String, String> = serde_json::from_str(block)?;
+    for (name, file) in files {
+        if name.starts_with("assets/") {
+            let expected = hashes
+                .remove(&format!("/{name}"))
+                .ok_or_else(|| anyhow::anyhow!("missing bundle digest for {name}"))?;
+            file.digest = Some(STANDARD.decode(expected)?.try_into()
+                .map_err(|_| anyhow::anyhow!("invalid bundle digest for {name}"))?);
+        }
+    }
+    ensure!(hashes.is_empty(), "unexpected bundle digest");
+    Ok(())
 }
 
 pub(super) fn mount(mut router: Router, page: &Path) -> Result<Router> {
@@ -277,11 +304,8 @@ mod tests {
     fn only_connect_to_one_bundle_origin() -> Result<()> {
         let marker = br#"<meta name="matrix-bundle" content="https://files.test">"#;
         let old = policy(b"")?;
-        assert_eq!(
-            policy(marker)?,
-            old.to_str()?
-                .replace("ipc.localhost;", "ipc.localhost https://files.test;")
-        );
+        // Only the worker needs the second origin, never the page itself.
+        assert_eq!(policy(marker)?, old);
         assert!(worker_policy(b"// ordinary")?.is_none());
         assert_eq!(
             worker_policy(b"// bundle https://files.test\ncode")?.unwrap(),
@@ -294,6 +318,33 @@ mod tests {
             "https://a/b",
         ] {
             assert!(bundle_source(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn direct_asset_reads_require_the_release_digest() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir(root.join("assets"))?;
+        fs::write(root.join("app.css"), "a{}")?;
+        let file = root.join("assets/part-12345678.js");
+        fs::write(&file, "good")?;
+        let marker = r#"<meta name="matrix-bundle" content="https://files.test">"#;
+        let index = root.join("index.html");
+        fs::write(&index, marker)?;
+        assert!(validate(root).is_err());
+        let render = |json: &str| format!(r#"{marker}<script type="application/json" id="bundle-hashes">{json}</script>"#);
+        fs::write(&index, render("{}"))?;
+        assert!(validate(root).is_err());
+        let digest = STANDARD.encode(Sha256::digest(b"good"));
+        let manifest = serde_json::json!({"/assets/part-12345678.js": digest});
+        fs::write(&index, render(&manifest.to_string()))?;
+        let router = mount(Router::new(), root)?;
+        for (bytes, expected) in [("good", StatusCode::OK), ("evil", StatusCode::NOT_FOUND)] {
+            fs::write(&file, bytes)?;
+            let request = Request::get("/assets/part-12345678.js").body(Body::empty())?;
+            assert_eq!(router.clone().oneshot(request).await?.status(), expected);
         }
         Ok(())
     }
