@@ -536,3 +536,48 @@ test("an accepted prompt lets the next write proceed even if the history refresh
     line.receive({ type: "submit", session_id: "n-a", cmid, text: cmid })));
   expect(writes).toEqual(["first", "second"]);
 });
+
+for (const link of [false, true]) {
+  test("a cut lookup cannot reject another posted prompt or unblock a fresh write, link " + link, async () => {
+    const marks = new Map<string, string>();
+    const calls: string[] = [];
+    const rejected: unknown[] = [];
+    const stored = ["first", "second"].map(prompt => ({
+      prompt, text: prompt, state: { tag: "waiting", reason: { tag: "queued" } },
+    }));
+    let cut = true;
+    const open = async () => {
+      const line = new Matrix(new Service(async (_, init) => {
+        const { tag, operation } = JSON.parse(String(init.body)) as Record<string, string>;
+        if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
+        if (tag === "history") {
+          if (cut) throw new Error("history unavailable");
+          return Response.json({ tag: "record", summary, items: stored });
+        }
+        calls.push(tag + " " + operation);
+        if (tag === "prompt") return Response.json({ tag: "accepted", session: "n-a", operation });
+        if (cut && operation === "first") throw new Error("lookup cut");
+        return Response.json({ tag: "lookup_result", operation, record: { tag: "record", summary, items: stored } });
+      }), {
+        getItem: key => marks.get(key) ?? null,
+        setItem: (key, value) => { marks.set(key, value); },
+      });
+      await line.connect(m => {
+        if (m["type"] === "command_result") rejected.push(m["cmid"]);
+      }, link ? { link_v2: table } : {});
+      return line;
+    };
+    const replay = async (...ids: string[]) => {
+      const line = await open();
+      await Promise.all(ids.map(cmid => line.receive({ type: "submit", session_id: "n-a", cmid, text: cmid })));
+      line.close();
+    };
+    await replay("first", "second");
+    await replay("first", "second", "fresh");
+    expect(rejected).toEqual(["fresh"]);
+    cut = false;
+    await replay("first", "second");
+    expect(calls).toEqual(["prompt first", "prompt second", "lookup first", "lookup second", "lookup first", "lookup second"]);
+    expect(rejected).toEqual(["fresh"]);
+  });
+}
