@@ -17,6 +17,8 @@ struct Host {
     mark: Option<pausing::Mark>,
     editing: Option<Editing>,
     edit_stopped: bool,
+    slots: steer_source::Slots,
+    reserved: Option<String>,
     /// The prompts behind the one sent now waited for a person.
     others: bool,
     /// The prompt this end of the worker puts back, with its attempt.
@@ -95,6 +97,11 @@ impl TurnHost for Host {
                 t.proposal.state
             }
         };
+        self.slots = db.read_with(|tx| steer_source::slots(tx, &self.session))?;
+        if !self.slots.empty() {
+            let visible = self.slots.visible(&state)?;
+            self.reserved = Some(std::mem::replace(&mut state, visible));
+        }
         if self.intake.as_ref().is_some_and(|i| i.notice.is_some()) {
             let prior: Value = serde_json::from_str(&state)?;
             ensure!(
@@ -254,7 +261,7 @@ impl Host {
                 .db
                 .read(&turn.actor, Some(self.revision))?
                 .context("missing session")?;
-            queue::validate(edit, &prior.proposal.state, p)?;
+            queue::validate(edit, &self.slots.visible(&prior.proposal.state)?, p)?;
         }
         if self.intake.as_ref().is_some_and(|i| i.stop.is_some()) {
             ensure!(
@@ -272,7 +279,7 @@ impl Host {
 
 impl Ledger for Host {
     type Error = anyhow::Error;
-    fn commit(&mut self, turn: a::Turn) -> Result<a::Commit> {
+    fn commit(&mut self, mut turn: a::Turn) -> Result<a::Commit> {
         ensure!(
             turn.actor == key(&self.session)
                 && turn.expected_rev == self.revision
@@ -310,12 +317,17 @@ impl Ledger for Host {
         let (mark, others) = (&self.mark, self.others);
         let decision =
             queue_lease::Decision::new(&p.state, self.editing.as_ref(), self.edit_stopped)?;
+        if let Some(prior) = &self.reserved {
+            self.slots.carry(prior, &mut turn.proposal.state)?;
+        }
+        let p = &turn.proposal;
         let unsent = self.unsent.clone();
         let save = |tx: &rusqlite::Transaction<'_>| -> Result<()> {
             ensure!(
                 Joined::registration_in(tx, session)?.is_some(),
                 "unknown session"
             );
+            self.slots.commit(tx, session)?;
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             decision.commit(
                 tx,
@@ -682,6 +694,8 @@ impl Joined {
             mark: None,
             editing: None,
             edit_stopped: false,
+            slots: Default::default(),
+            reserved: None,
             others: false,
             unsent: None,
             service: self.clone(),

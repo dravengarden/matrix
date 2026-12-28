@@ -475,3 +475,30 @@ test("a delivery policy write never reports success for a mismatched receipt", a
   expect(answer instanceof Response && answer.status).toBe(503);
   expect(writes).toBe(1);
 });
+
+test("restoration between history and draft reads keeps the receipt line connected", async () => {
+  const messages: Json[] = [];
+  const reads: string[] = [];
+  let revision = 2;
+  const line = new Matrix(new Service(async (_path, init) => {
+    const q = parse(init.body);
+    reads.push(String(q["tag"]));
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (q["tag"] === "history")
+      return Response.json({ ...history, summary: { ...summary, drafts: revision } });
+    if (q["tag"] === "drafts" && q["expected"] === 2) {
+      revision = 3;
+      return Response.json({ tag: "error", field: "operation", value: "", rule: "this draft was changed, sent or deleted on another device" }, { status: 409 });
+    }
+    if (q["tag"] === "drafts" && q["expected"] === 3)
+      return Response.json({ tag: "drafts", session, items: [{ id: "saved", revision, text: "returned" }] });
+    throw new Error("unexpected request");
+  }));
+  await line.connect((m) => messages.push(m), { steer_source: true, drafts: true, draft_order: true });
+  reads.length = 0;
+  await line.changed(session);
+  expect(reads).toEqual(["history", "drafts", "history", "drafts"]);
+  expect(messages.findLast((m) => m["state"] === "queue:" + session)?.["value"])
+    .toMatchObject({ drafts: [{ id: "saved", revision: 3, text: "returned" }] });
+  line.close();
+});
