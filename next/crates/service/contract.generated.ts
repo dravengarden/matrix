@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_CallView, decodeCallView, type T_Count, decodeCount, type T_SteerTarget, decodeSteerTarget, type T_SessionOptions, decodeSessionOptions, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Activity, decodeActivity, type T_UsageContext, decodeUsageContext, type T_Start, decodeStart, type T_InputIssue, decodeInputIssue, type T_WorkerView, decodeWorkerView, type T_Body, decodeBody, array, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand, type T_UploadDigest, decodeUploadDigest } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_CallView, decodeCallView, type T_Count, decodeCount, type T_SteerTarget, decodeSteerTarget, type T_SessionOptions, decodeSessionOptions, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_Activity, decodeActivity, type T_UsageContext, decodeUsageContext, type T_Start, decodeStart, type T_InputIssue, decodeInputIssue, type T_WorkerView, decodeWorkerView, type T_Body, decodeBody, array, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand, type T_AnswerInput, decodeAnswerInput, type T_UploadDigest, decodeUploadDigest } from "./contract.part2.generated.ts";
 
 
 export type T_Summary = { readonly parent?: T_Id; readonly call?: T_CallView; readonly calls_open?: T_Count; readonly steer?: T_SteerTarget; readonly options?: T_SessionOptions; readonly mode?: T_Id; readonly trashed_ms?: T_Count; readonly files?: T_CallFlag; readonly commands?: T_Count; readonly title: T_Detail; readonly created_ms: T_Count; readonly changed_ms: T_Count; readonly last: T_Count; readonly activity: T_Activity; readonly approvals: T_Count; readonly questions: T_Count; readonly queued: T_Count; readonly context?: T_UsageContext; readonly session: T_Id; readonly provider: T_Id; readonly project?: T_Id; readonly start: T_Start; readonly issue?: T_InputIssue; readonly worker?: T_WorkerView };
@@ -509,21 +509,23 @@ export function decodeFrameText(raw: unknown): T_FrameText | Refusal {
   return makeFrameText(raw);
 }
 
-export type T_Event = { readonly position: T_Count; readonly prompt?: T_Id; readonly frame: T_FrameText };
+export type T_Event = { readonly position: T_Count; readonly prompt?: T_Id; readonly answer?: T_AnswerInput; readonly frame: T_FrameText };
 
 export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["position", "prompt", "frame"];
+  const keys: readonly string[] = ["position", "prompt", "answer", "frame"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
   const v_position = decodeCount(raw["position"]);
   if (v_position instanceof Refusal) return v_position.at("position");
   const v_prompt = Object.hasOwn(raw, "prompt") ? decodeId(raw["prompt"]) : undefined;
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  const v_answer = Object.hasOwn(raw, "answer") ? decodeAnswerInput(raw["answer"]) : undefined;
+  if (v_answer instanceof Refusal) return v_answer.at("answer");
   if (!Object.hasOwn(raw, "frame")) return new Refusal("frame", "required");
   const v_frame = decodeFrameText(raw["frame"]);
   if (v_frame instanceof Refusal) return v_frame.at("frame");
-  return { position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), frame: v_frame };
+  return { position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), ...(v_answer === undefined ? {} : { answer: v_answer }), frame: v_frame };
 }
 
 export type T_Events = readonly T_Event[];

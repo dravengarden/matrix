@@ -31,7 +31,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands";
+const READS = "files,commands,answers";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -169,7 +169,13 @@ export class Service {
     let rest = "";
     try {
       for (;;) {
-        const { done, value } = await reader.read();
+        // A suspended phone may resume with a half-open stream. A
+        // heartbeat is due every ten seconds. Reconnect for a complete
+        // listing if none arrives, even while other reads still succeed.
+        const timer = setTimeout(() => {
+          reader.cancel().catch(() => undefined);
+        }, 20000);
+        const { done, value } = await reader.read().finally(() => clearTimeout(timer));
         if (done) return;
         const lines = (rest + decoder.decode(value, { stream: true })).split("\n");
         rest = lines.pop() ?? "";

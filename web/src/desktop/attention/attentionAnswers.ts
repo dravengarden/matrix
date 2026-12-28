@@ -132,10 +132,7 @@ export function createAttentionAnswers(ports: AttentionAnswerPorts) {
     try {
       if (course) {
         await ports.sendCourse(request.owner.sessionId, course);
-        if (request.kind === "permission") {
-          const key = courseKey(request.owner.sessionId, request.item.requestId + ":" + request.item.seq);
-          if (courseText(key).trim() === course) keepCourse(key, "");
-        }
+        clearSentCourse(request, course);
       }
       if (active) ports.confirmed(request);
     } catch (error) {
@@ -267,3 +264,10 @@ export function createAttentionAnswers(ports: AttentionAnswerPorts) {
 }
 
 export type AttentionAnswers = ReturnType<typeof createAttentionAnswers>;
+
+function clearSentCourse(request: Answerable, course: string) {
+  if (request.kind === "permission") {
+    const key = courseKey(request.owner.sessionId, request.item.requestId + ":" + request.item.seq);
+    if (courseText(key).trim() === course) keepCourse(key, "");
+  }
+}

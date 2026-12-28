@@ -790,3 +790,29 @@ test("composer text blocks accompany inline images and files but never replace m
     ],
   });
 });
+
+test("only an accepted form carries the service's recorded answer", () => {
+  const answer = JSON.stringify({ pick: "red" });
+  for (const option of ["accept", "decline"]) {
+    const row = frame(2, { event: "permission_resolved", request_id: "q", option_id: option });
+    const result = shown(session, stored({ ...row, answer }));
+    if (result.tag !== "envelope" || result.envelope.kind !== "permission_resolved")
+      throw new Error("missing resolution");
+    expect(result.envelope.answer).toBe(option === "accept" ? answer : undefined);
+  }
+});
+
+test("a silent watch ends so a reconnect can read the complete list", async () => {
+  const wait = globalThis.setTimeout;
+  const service = new Service(async () => new Response(new ReadableStream<Uint8Array>({
+    start(controller) { controller.enqueue(new TextEncoder().encode("{}\n")); },
+  })));
+  const stream = service.watch(new AbortController().signal);
+  expect((await stream.next()).value).toBeNull();
+  try {
+    Object.assign(globalThis, { setTimeout: (run: () => void) => wait(run, 2) });
+    expect((await stream.next()).done).toBe(true);
+  } finally {
+    Object.assign(globalThis, { setTimeout: wait });
+  }
+});

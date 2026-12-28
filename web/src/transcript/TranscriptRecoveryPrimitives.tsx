@@ -53,6 +53,11 @@ export function PermissionCard({
           {item.subagent ? `${item.subagent}: ` : ""}
           {item.title}
         </Typography>
+        {(item.answer || (item.endedUnanswered && item.questions)) && (
+          <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
+            {item.answer || item.questions?.map(([, title]) => title).join("\n")}
+          </Typography>
+        )}
         {course && (
           <Typography variant="body2" sx={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere", userSelect: "text" }}>
             Follow-up kept on this device. Check delivery before sending again.{"\n"}{course}

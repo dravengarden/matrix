@@ -40,6 +40,8 @@ pub struct Config {
     pub(super) steer: bool,
     #[serde(default)]
     pub(super) slash_commands: bool,
+    #[serde(default)]
+    pub(super) answer_history: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
@@ -101,6 +103,7 @@ impl Config {
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,
+            answer_history: self.answer_history,
             files: self.file_search.clone(),
         }
     }

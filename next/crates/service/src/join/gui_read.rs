@@ -324,3 +324,41 @@ fn r7_preferences_are_person_only_and_use_the_pinned_kind() -> Result<()> {
     );
     Ok(())
 }
+
+#[test]
+fn accepted_form_text_needs_a_unique_answer_in_this_worker() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = &db.transaction()?;
+    form::install(tx)?;
+    tx.execute_batch(
+        "CREATE TABLE log (receipt,actor,input_id);
+         CREATE TABLE effects (effect_id,receipt);
+         CREATE TABLE attempts (attempt_id,destination,outcome);
+         CREATE TABLE link_targets (id,worker,action);",
+    )?;
+    let frame = |choice: &str| {
+        json!({"frame":{"event":{"event":"permission_resolved","request_id":"q","option_id":choice}}}).to_string()
+    };
+    let text = r#"{"pick":"red"}"#;
+    for n in [1, 2] {
+        let id = format!("answer{n}");
+        let action = machine_link::Action::Permission {
+            answer: id.clone(),
+            request: "q".into(),
+            option: format!("accept:{text}"),
+        };
+        tx.execute("INSERT INTO log VALUES(?,'session:n-0',?)", (n, &id))?;
+        tx.execute("INSERT INTO effects VALUES(?,?)", (&id, n))?;
+        tx.execute("INSERT INTO attempts VALUES(?,'n-0',NULL)", [&id])?;
+        tx.execute(
+            "INSERT INTO link_targets VALUES(?,'w',?)",
+            (&id, serde_json::to_vec(&action)?),
+        )?;
+        form::save(tx, "n-0", &id, text)?;
+        let answer = |worker, choice| form::confirmed(tx, "n-0", worker, &frame(choice));
+        assert_eq!(answer("w", "accept")?.as_deref(), (n == 1).then_some(text));
+        assert_eq!(answer("other", "accept")?, None);
+        assert_eq!(answer("w", "decline")?, None);
+    }
+    Ok(())
+}
