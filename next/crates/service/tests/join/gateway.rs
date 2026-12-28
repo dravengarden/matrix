@@ -531,6 +531,35 @@ async fn person_clear_only_settled_calls_and_restore_once() -> Result<()> {
         assert_eq!(tx.execute("UPDATE agent_calls SET state='finished',ended_ms=1,notice='queued',notice_text='done' WHERE call=?",[id.as_str().unwrap()])?,1);
         Ok(())
     })?;
+    // Use a real settled call and its actual parent. An unknown parent or
+    // an open call would conflict even without the ownership check.
+    let owner = |subject: &str| -> Result<()> {
+        Journal::open(&root.path().join("ledger"), &root.path().join("witness"))?.write_with(|tx| {
+            let bytes: Vec<u8> = tx.query_row(
+                "SELECT registration FROM service_sessions WHERE session='n-a'",
+                [],
+                |r| r.get(0),
+            )?;
+            let mut registration: Value = serde_json::from_slice(&bytes)?;
+            registration["owner"] = json!({"Person": subject});
+            tx.execute(
+                "UPDATE service_sessions SET registration=? WHERE session='n-a'",
+                [serde_json::to_vec(&registration)?],
+            )?;
+            Ok(())
+        })
+    };
+    owner("other")?;
+    let foreign = Process::start(&cfg).await?;
+    assert_eq!(
+        foreign
+            .request(path, Some(&q.to_string()), &headers)
+            .await?
+            .0,
+        409
+    );
+    foreign.stop().await?;
+    owner("person")?;
     let host = Process::start(&cfg).await?;
     let read = json!({"session":"n-a","call_ids":[id]});
     let mut undo = q.clone();
