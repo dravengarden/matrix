@@ -2,7 +2,7 @@
 # Run in the pinned shell with the unassembled web package as the argument.
 set -euo pipefail
 root=$(mktemp -d)
-trap 'rm -rf "$root"' EXIT
+trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
 export BUNDLE_TEST=1 ROUNDS=1 PAGE_BEFORE="$root/installed"
 origin=https://localhost:34871
 generation=$(date +%s)
@@ -29,6 +29,7 @@ status=0
 for transition in offline off; do
   flags=()
   if [[ $transition == offline ]]; then flags=(--bundle "$origin"); fi
+  echo "Installed bundle to $transition"
   export BUNDLE_TRANSITION=$transition PAGE="$root/$transition"
   python3 -B next/install/assemble.py "${flags[@]}" "$root/web" "$root/adapter" "$PAGE" "$((generation+1))" "$root/guard" "$PAGE_BEFORE"
   bash tests/session-choice/select.sh updateInstalled || status=1
