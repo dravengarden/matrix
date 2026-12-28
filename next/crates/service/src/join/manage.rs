@@ -41,6 +41,8 @@ pub(crate) struct Offers {
     pub tree: BTreeSet<String>,
     /// Machines which can show what a checkout changed.
     pub changes: BTreeSet<String>,
+    pub pulls: BTreeSet<String>,
+    pub extensions: BTreeSet<String>,
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
 }

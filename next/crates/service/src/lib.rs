@@ -390,6 +390,8 @@ impl Response {
                             tree: None,
                             folder: None,
                             changes: None,
+                            pulls: None,
+                            extensions: None,
                             repository: None,
                             worktree: None,
                             calls: None,

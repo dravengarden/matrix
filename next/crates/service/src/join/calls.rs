@@ -525,6 +525,7 @@ fn instruction(q: &CallStart, project: Option<&str>) -> Result<(&'static str, St
     ensure!(
         matches!(base.len(), 40 | 64)
             && base.len() == commit.len()
+            && !base.eq_ignore_ascii_case(commit)
             && [base, commit].iter().all(
                 |id| id.bytes().all(|b| b.is_ascii_hexdigit()) && id.bytes().any(|b| b != b'0')
             ),
@@ -609,6 +610,9 @@ mod tests {
         assert!(text.contains(&format!("{}..{}", "a".repeat(40), "b".repeat(40))));
         assert!(text.contains("Change nothing") && text.contains("one verdict line"));
         assert!(instruction(&q, None).is_err());
+        let mut equal = review();
+        equal.commit = Some("A".repeat(40));
+        assert!(instruction(&equal, Some("example")).is_err());
         q.project = Some("another".into());
         assert!(instruction(&q, Some("example")).is_err());
         for bad in [

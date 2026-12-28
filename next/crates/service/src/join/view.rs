@@ -177,6 +177,8 @@ impl Joined {
             tree: None,
             folder: None,
             changes: None,
+            pulls: None,
+            extensions: None,
             repository: None,
             worktree: None,
             calls: None,
@@ -629,6 +631,8 @@ impl Joined {
                 if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
                     summary.worktree = None;
                     summary.repository = None;
+                    summary.extensions = None;
+                    summary.pulls = None;
                 }
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
@@ -739,6 +743,8 @@ impl Joined {
         if !owner.signed_in() || (reg.owner.signed_in() && owner != &reg.owner) {
             page.summary.worktree = None;
             page.summary.repository = None;
+            page.summary.extensions = None;
+            page.summary.pulls = None;
         }
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {

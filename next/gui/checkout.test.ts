@@ -194,7 +194,7 @@ test("repository questions stay on their session and answer the old protocol", a
         ...commit, message: "Initial", email: "", files: [{ path: "a", status: "added" }], truncated: false,
       });
       expect(asked["path"]).toBe("a");
-      return Response.json({ text: "--- /dev/null\n+++ b/a\n@@ -0,0 +1 @@\n+hi", limited: false, mark: oid });
+      return Response.json({ text: "--- /dev/null\n+++ b/a\n@@ -1 +1,2 @@\n--- before\n+++ after\n+hi", limited: false, mark: oid });
     }),
     (id) => ({ tree: false, changes: false, repository: id === SESSION }),
     async () => ({ files: [] }),
@@ -207,6 +207,25 @@ test("repository questions stay on their session and answer the old protocol", a
     commits: [{ oid, authoredAt: commit.date, decorations: ["HEAD -> main"] }], historyTruncated: false,
   });
   expect(await (await read("commit")).json()).toMatchObject({ oid, authorEmail: "", filesTruncated: false });
-  expect(await (await read("commit-diff")).json()).toMatchObject({ revision: oid, added: 1, removed: 0 });
+  expect(await (await read("commit-diff")).json()).toMatchObject({ revision: oid, added: 2, removed: 1 });
   expect(requests).toEqual(["/v1/repository/log", "/v1/repository/commit", "/v1/repository/patch"]);
+});
+
+test("extension and repository requests share the Machine checkout limit", async () => {
+  const release = Promise.withResolvers<void>();
+  let started = 0;
+  const reader = new Checkout(new Service(async (path) => {
+    started++;
+    await release.promise;
+    return Response.json(path === "/v1/extensions" ? {type:"inventory",extensions:[],remotes:[]} :
+      {head:"a".repeat(40),commits:[],truncated:false});
+  }), () => ({tree:true, changes:true, extensions:true, repository:true}), async () => ({files:[]}));
+  const pending = ["extensions", "extensions", "repository"].map((what) => reader.answer({
+    session:SESSION, what, signal:new AbortController().signal, query:new URLSearchParams(),
+  }));
+  expect(started).toBe(2);
+  release.resolve();
+  const pages = await Promise.all(pending);
+  expect(pages.map((page) => page.status)).toEqual([200,200,200]);
+  expect(started).toBe(3);
 });

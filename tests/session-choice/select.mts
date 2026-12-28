@@ -123,6 +123,7 @@ function summary(id: string): Json {
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
     ...(offers.has("files") ? { files: true } : {}),
     ...(offers.has("tree") ? { tree: true } : {}),
+    ...(offers.has("pulls") ? { pulls: true, extensions: true } : {}),
     ...(offers.has("repository") ? { repository: true, worktree: "/trees/" + id } : {}),
     ...(offers.has("changes") ? { changes: true } : {}),
     ...(offers.has("calls") ? { calls: true } : {}),
@@ -437,6 +438,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
+      ...(offers.has("reviews") ? { reviews:true } : {}),
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
       ...(offers.has("rename") ? { rename: true } : {}),
@@ -465,6 +467,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     pushChoices = asked["choices"];
     return json({ tag: "stored", operation: asked["operation"] });
   }
+  if (offers.has("reviews") && (path === "/v1/reviews" || path === "/v1/reviews/read")) {
+    const row = {call:"c-run",child:"n-review",purpose:"review",state:"finished",approval_waiting:false};
+    assert.equal(asked["session"], "n-first");
+    if (path === "/v1/reviews") {
+      const request = asked["request"];
+      assert.deepEqual(request, {
+        provider:"codex",account:"fixture",project:"demo",purpose:"review",base:"a".repeat(40),commit:"b".repeat(40),
+        title:"Review bbbbbbbbbbbb", text:"Check for concrete defects and regressions.",
+      });
+      return json(row);
+    }
+    if (asked["result"]) {
+      assert.deepEqual(asked["result"], {call:"c-run", offset:0});
+      return json({text:"Review response for the pinned range"});
+    }
+    return json({calls:requests.includes("/v1/reviews") ? [row] : []});
+  }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
   if (path === "/v1/folders") {
     if (body === "") return json(arranged.read());
@@ -491,6 +510,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return machine === "silent"
       ? json({ reason: "The Machine did not answer" }, 504)
       : json({ files: ["src/main.rs", "README.md"] });
+  }
+  if (offers.has("pulls") && path === "/v1/extensions") {
+    return json({type:"inventory",extensions:[{
+      identity:{pluginId:"fixture",pluginVersion:"1",generationDigest:"sha256:"+"a".repeat(64)},
+      label:"Fixture",description:"demo",available:true,
+      views:[{id:"pulls",label:"Pulls",review:"pull_request",discovery:true,filters:[{label:"Open",value:"open"}]}],
+    }],remotes:[{name:"origin",host:"code.invalid",owner:"example",repository:"demo"}]});
+  }
+  if (offers.has("pulls") && path === "/v1/pulls") {
+    const pull = {number:"7",title:"Sample pull",url:"https://code.invalid/example/demo/pull/7",state:"open"};
+    if (asked["discovery"]) return json({type:"pulls",account:"fixture",total:1,incomplete:false,nextPage:null,
+      items:[{...pull,repository:"example/demo",author:"Fixture",draft:false,updatedAt:"2026-01-01T00:00:00Z",
+        headBranch:"review-branch",headRepository:"example/demo",baseBranch:"main"}]});
+    assert(asked["review"]);
+    return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
+      revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
+        additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
@@ -1708,6 +1744,40 @@ const cases: Readonly<
     await shown("Reply of n-done").waitFor();
     if (!phone) await held(clear());
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
+  },
+  async reviews(context, url, phone) {
+    const page = await opened(context, url, phone, ["reviews", "repository","tree","changes"]);
+    const button = (name: RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    if (phone) await button(/^Open code$/).click();
+    await button(/^Review$/).click();
+    await page.getByLabel("Base commit").fill("a".repeat(40));
+    await page.getByLabel("Commit to review").fill("A".repeat(40));
+    assert(await button(/^Start review$/).isDisabled());
+    await page.getByLabel("Commit to review").fill("b".repeat(40));
+    await button(/^Start review$/).click();
+    await button(/^Read result$/).click();
+    await page.getByText("Review response for the pinned range").waitFor();
+    assert.equal(requests.filter(path => path === "/v1/reviews").length, 1);
+  },
+  async pulls(context, url, phone) {
+    const page = await opened(context, url, phone, ["tree", "changes", "repository", "pulls"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) await button("Git changes").click();
+    else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+    }
+    const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await shown("fresh.txt").waitFor();
+    if (phone) {
+      await button("More review actions").click();
+      await button("Associate remote PR").click();
+    } else await page.locator('[data-review-navigator-tab="pulls"]').click();
+    await shown("Sample pull").click();
+    await shown("review.ts").click();
+    await shown("updated").waitFor();
+    if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository"]);

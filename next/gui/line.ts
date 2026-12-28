@@ -169,6 +169,16 @@ export class Matrix {
   readonly #posted = new Set<string>();
   /** Prompts whose fate is asked a second time, see `#settle`. */
   readonly #settling = new Set<string>();
+  // Joined sessions keep tabs on the page. Seed the old capability flag
+  // once, never replay an empty workspace on reconnect or refresh.
+  readonly #reviewReady = new Set<string>();
+  #review(row: T_Summary, send: Send): void {
+    if (!row.pulls || this.#reviewReady.has(row.session)) return;
+    this.#reviewReady.add(row.session);
+    send({ type: "sync_patch", state: "mobile-review:" + row.session, version: 1,
+      value: { mode: "git", tabs: [], progress: {}, positions: {}, remote_selected: false },
+      confirmed: [], resync: true });
+  }
   #generation = 0;
   #revision = 0;
   #places: ReadonlyMap<string, string> = new Map();
@@ -264,6 +274,7 @@ export class Matrix {
 
   loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
+    if (this.#send) this.#review(summary, this.#send);
     const { approvals, questions, context, start } = summary;
     const read = this.#sessions.get(summary.session)?.context;
     const usage = read?.usage ?? context;
@@ -463,6 +474,7 @@ export class Matrix {
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
+    for (const row of rows) this.#review(row, send);
     this.#send = send;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
@@ -472,6 +484,16 @@ export class Matrix {
     this.#places = places(offers);
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
+  }
+  reviewOffer(session: string, name: string): boolean {
+    const row = this.#actions.row(session);
+    if (!row?.repository) return false;
+    return (name === "worktrees" && !!row.worktree) ||
+      (name === "pulls" && row.pulls === true && row.extensions === true) ||
+      (name === "explain" && this.#actions.explain);
+  }
+  reviewSessions(): readonly T_Summary[] {
+    return this.#actions.rows;
   }
   told(): Told[] {
     return this.#actions.told();

@@ -1,5 +1,5 @@
 import {
-  type T_Call, type T_CallPage, type T_CallText,
+  record, type T_Summary, type T_Call, type T_CallPage, type T_CallText,
   decodeCall,
   decodeCallPage,
   decodeCallText,
@@ -11,7 +11,18 @@ import {
 import { choices } from "./placements.ts";
 import type { Call } from "./service.ts";
 
-export function reviews(call: Call) {
+export function reviews(call: Call, sessions: () => readonly T_Summary[] = () => []) {
+  // The page uses the checkout directory for Review and Worktrees. Placement
+  // and review requests need the project name belonging to this session.
+  function projectOf(directory: string, session?: string): string {
+    if (!directory.startsWith("/")) return directory;
+    const projects = new Set(sessions()
+      .filter((row) => row.worktree === directory && (session === undefined || row.session === session))
+      .map((row) => row.project));
+    const [project] = projects;
+    if (projects.size !== 1 || !project) throw new Error("Review project unavailable");
+    return project;
+  }
   async function post(path: string, body: unknown): Promise<unknown> {
     if (body instanceof Refusal) throw new Error("Invalid review request");
     const response = await call(path, {
@@ -24,7 +35,8 @@ export function reviews(call: Call) {
     return response.json();
   }
   return {
-    async accounts(project: string): Promise<{provider:string; account:string}[]> {
+    async accounts(directory: string): Promise<{provider:string; account:string}[]> {
+      const project = projectOf(directory);
       const response = await call("/v1/projects", {
         signal: AbortSignal.timeout(15000),
       });
@@ -36,7 +48,12 @@ export function reviews(call: Call) {
       );
     },
     async start(raw: unknown): Promise<T_Call> {
-      const data = await post("/v1/reviews", decodeReviewStart(raw));
+      if (!record(raw) || typeof raw["session"] !== "string") throw new Error("Invalid review source");
+      const request = raw["request"];
+      const body = record(request) && typeof request["project"] === "string"
+        ? { ...raw, request: { ...request, project: projectOf(request["project"], raw["session"]) } }
+        : raw;
+      const data = await post("/v1/reviews", decodeReviewStart(body));
       const row = fromService(() => decodeCall(data));
       if (row instanceof Refusal || row.purpose !== "review")
         throw new Error("Unconfirmed review");

@@ -57,6 +57,8 @@ const library = new Library(call);
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
+  matrixReviewOffer: (session: string, name: string) => active?.connected()?.reviewOffer(session, name) === true,
+  matrixExtensions: (session: string) => active?.connected()?.checkout.extensions(session) === true,
   matrixRepository: (session: string) => active?.connected()?.checkout.repository(session) === true,
   matrixSettings: settings,
   matrixAccountAction: accountActionForPerson,
@@ -493,7 +495,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   }
 }
 Object.assign(globalThis, { fetch: intercepted });
-Object.assign(globalThis, { matrixReviews: reviews(call) });
+Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
 Object.assign(globalThis, { matrixActivity: activity(call) });
 Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });

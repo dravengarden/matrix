@@ -29,6 +29,9 @@ trait Ask: DeserializeOwned + Send + 'static {
     fn session(&self) -> String;
     fn view(self, root: String) -> CheckoutView;
     fn offered(offers: &Offers) -> &BTreeSet<String>;
+    fn valid(&self) -> bool {
+        true
+    }
     fn siblings(&self) -> bool {
         false
     }
@@ -119,6 +122,111 @@ impl Ask for DiffAsk {
     }
 }
 
+impl Ask for crate::generated::ExtensionAsk {
+    type Shown = machine_wire::extensions::Response;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn view(self, root: String) -> CheckoutView {
+        use machine_wire::extensions::{Identity, Operation, Request};
+        let operation = match self.resource {
+            None => Operation::Inventory,
+            Some(q) => Operation::Read {
+                identity: Identity {
+                    plugin_id: q.plugin,
+                    plugin_version: q.version,
+                    generation_digest: q.digest,
+                },
+                remote: q.remote,
+                view: q.view,
+                item: q.item,
+                filter: q.filter,
+                page: q.page as u32,
+                review: None,
+                discovery: None,
+            },
+        };
+        CheckoutView::Extension(Box::new(Request { root, operation }))
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.extensions
+    }
+}
+
+impl Ask for crate::generated::PullAsk {
+    type Shown = machine_wire::extensions::Response;
+    fn session(&self) -> String {
+        self.session.clone()
+    }
+    fn valid(&self) -> bool {
+        let q = &self.resource;
+        q.filter.is_none()
+            && match (&self.discovery, &self.review) {
+                (Some(d), None) => {
+                    q.item.is_none()
+                        && q.page <= 50
+                        && (q.page == 1 || d.account.is_some())
+                        && matches!(d.state.as_str(), "open" | "closed" | "merged" | "all")
+                        && match d.relation.as_str() {
+                            "branches" => d.current && d.state == "open",
+                            "author" | "review" | "assigned" | "all" => true,
+                            _ => false,
+                        }
+                }
+                (None, Some(r)) => {
+                    q.item
+                        .as_ref()
+                        .is_some_and(|s| s.bytes().all(|b| b.is_ascii_digit()))
+                        && q.page <= 150
+                        && (q.page == 1 || (r.repository_id.is_some() && r.revision.is_some()))
+                }
+                _ => false,
+            }
+    }
+    fn view(self, root: String) -> CheckoutView {
+        use machine_wire::extensions::{Identity, Operation, PullDiscovery, Request, ReviewRead};
+        let q = self.resource;
+        let operation = Operation::Read {
+            identity: Identity {
+                plugin_id: q.plugin,
+                plugin_version: q.version,
+                generation_digest: q.digest,
+            },
+            remote: q.remote,
+            view: q.view,
+            item: q.item,
+            filter: None,
+            page: q.page as u32,
+            review: self.review.map(|r| {
+                Box::new(ReviewRead {
+                    repository_id: r.repository_id,
+                    revision: r.revision,
+                    repository: r.repository,
+                })
+            }),
+            discovery: self.discovery.map(|d| {
+                Box::new(PullDiscovery {
+                    relation: d.relation,
+                    state: d.state,
+                    current_repository: d.current,
+                    account: d.account,
+                })
+            }),
+        };
+        CheckoutView::Extension(Box::new(Request { root, operation }))
+    }
+    fn offered(offers: &Offers) -> &BTreeSet<String> {
+        &offers.pulls
+    }
+    fn sound(reply: &Self::Shown) -> bool {
+        use machine_wire::extensions::Response;
+        matches!(
+            reply,
+            Response::Pulls { .. } | Response::Review { .. } | Response::Unavailable { .. }
+        )
+    }
+}
+
 impl Ask for crate::generated::LogAsk {
     type Shown = crate::generated::LogPage;
     fn siblings(&self) -> bool {
@@ -175,6 +283,14 @@ impl Ask for crate::generated::PatchAsk {
 pub(super) fn routes(service: Joined, machines: Arc<Machines>) -> Router {
     Router::new()
         .route(
+            "/v1/pulls",
+            route::<crate::generated::PullAsk>(&service, &machines),
+        )
+        .route(
+            "/v1/extensions",
+            route::<crate::generated::ExtensionAsk>(&service, &machines),
+        )
+        .route(
             "/v1/repository/log",
             route::<crate::generated::LogAsk>(&service, &machines),
         )
@@ -226,6 +342,9 @@ async fn show<A: Ask>(
     };
     let ask: A = serde_json::from_slice(body)
         .map_err(|_| (StatusCode::UNPROCESSABLE_ENTITY, "invalid question"))?;
+    if !ask.valid() {
+        return Err((StatusCode::UNPROCESSABLE_ENTITY, "invalid question"));
+    }
     let session = ask.session();
     let name = session.clone();
     let siblings = ask.siblings();

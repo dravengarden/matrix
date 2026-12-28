@@ -46,7 +46,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,calls,forked,answers,login_scope,update";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,calls,forked,answers,login_scope,update";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -200,7 +200,7 @@ export class Service {
   ): Promise<Read<T>> {
     try {
       const reply = await this.#call(path, post(ask, 12_000));
-      const raw = strictJson(await reply.text(), 16_777_216, 6);
+      const raw = strictJson(await reply.text(), 16_777_216, path === "/v1/extensions" ? 9 : 6);
       const value = reply.ok ? fromService(() => decode(raw)) : undefined;
       if (value !== undefined && !(value instanceof Refusal)) return { tag: "ok", value };
       if (!reply.ok && record(raw) && typeof raw["reason"] === "string")

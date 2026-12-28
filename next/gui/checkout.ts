@@ -17,12 +17,15 @@ import {
   type T_FilePart,
   type T_Tree,
 } from "../crates/service/contract.generated.ts";
+import { extensionRead } from "./extensions.ts";
 import type { Found, Read, Service } from "./service.ts";
 
 /** What the service offers for one session. */
 export interface Offered {
   readonly tree: boolean;
   readonly changes: boolean;
+  readonly pulls?: boolean;
+  readonly extensions?: boolean;
   readonly repository?: boolean;
   readonly worktree?: string;
 }
@@ -79,7 +82,7 @@ interface Picture {
 /** The addresses above, for a new session. Every other one stays refused. */
 export function checkoutRead(path: string): { session: string; what: string } | undefined {
   const found =
-    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository|commit|commit-diff)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
+    /^\/api\/(?:code\/sessions\/(n-[^/]+)\/(manifest|tree|file|file-raw|search|changes|diff|checks|repository|commit|commit-diff|extensions(?:\/resources)?)|sessions\/(n-[^/]+)\/(artifacts\/tree|artifacts\/file|specs))$/.exec(
       path,
     );
   const session = found?.[1] ?? found?.[3];
@@ -105,6 +108,10 @@ export class Checkout {
     this.#service = service;
     this.#names = names;
     this.#offered = offered;
+  }
+
+  extensions(session: string): boolean {
+    return this.#offered(session).extensions === true;
   }
 
   repository(session: string): boolean {
@@ -147,10 +154,11 @@ export class Checkout {
     if (ask instanceof Refusal) return refuse(422, "Invalid commit path");
     const diff = await this.#ask("/v1/repository/patch", ask, decodeFileDiff, signal);
     if (diff.mark !== oid) return refuse(502, "The Machine returned another patch");
-    const lines = diff.text.split("\n").slice(2);
+    const first = diff.text.search(/^@@ /m);
+    const lines = first < 0 ? [] : diff.text.slice(first).split("\n");
     return Response.json({ apiVersion: 1, path, revision: oid, text: diff.text,
-      added: lines.filter((line) => line.startsWith("+") && !line.startsWith("+++ ")).length,
-      removed: lines.filter((line) => line.startsWith("-") && !line.startsWith("--- ")).length,
+      added: lines.filter((line) => line.startsWith("+")).length,
+      removed: lines.filter((line) => line.startsWith("-")).length,
       limited: diff.limited, truncated: diff.limited,
     });
   }
@@ -159,6 +167,10 @@ export class Checkout {
     const { what, session } = question;
     const empty = EMPTY[what];
     try {
+      if (what === "extensions" || what === "extensions/resources") {
+        if (!this.extensions(session)) return refuse(409, "Extensions are unavailable here");
+        return await this.#slot(() => extensionRead(this.#service, question, this.#offered(session).pulls === true));
+      }
       if (what === "repository" || what === "commit" || what === "commit-diff") {
         if (this.repository(session)) return await this.#history(question);
         if (what !== "repository") return refuse(409, "History is unavailable here");
@@ -410,9 +422,7 @@ export class Checkout {
     decode: (raw: unknown) => T | Refusal,
     signal: AbortSignal,
   ): Promise<T> {
-    if (this.#running >= PARALLEL) await new Promise<void>((next) => this.#waiting.push(next));
-    else this.#running++;
-    try {
+    return this.#slot(async () => {
       for (let again = 0; ; again++) {
         signal.throwIfAborted();
         const read: Read<T> = await this.#service.read(path, ask, decode);
@@ -421,6 +431,16 @@ export class Checkout {
         if (read.status !== 429 || again === 2) throw new Refused(read.status, read.reason);
         await new Promise((resolve) => setTimeout(resolve, 400 * (again + 1)));
       }
+    });
+  }
+
+  // Inventory, pull requests and local Git all use the Machine's same
+  // limited checkout channel. A slow discovery must not crowd out history.
+  async #slot<T>(run: () => Promise<T>): Promise<T> {
+    if (this.#running >= PARALLEL) await new Promise<void>((next) => this.#waiting.push(next));
+    else this.#running++;
+    try {
+      return await run();
     } finally {
       const next = this.#waiting.shift();
       if (next === undefined) this.#running--;
