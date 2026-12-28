@@ -1,3 +1,4 @@
+import { projectChecks } from "./checks.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -461,6 +462,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
+      if (read?.what === "checks") {
+        if (choice === undefined) await readChoice(req.signal);
+        return projectChecks(req, read.session, choice, call);
+      }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       const called = callRead(decodeURIComponent(url.pathname));

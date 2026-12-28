@@ -26,6 +26,7 @@ mod again;
 mod answers;
 mod anyway;
 mod body;
+mod check_policy;
 mod commands;
 mod dismiss;
 mod dispatch;

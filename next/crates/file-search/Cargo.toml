@@ -13,10 +13,13 @@ path = "src/main.rs"
 
 [dependencies]
 anyhow = "1"
+sha2 = "0.10"
+regex-automata = { version = "0.4", default-features = false, features = ["meta","syntax","std","unicode-perl"] }
+getrandom = "0.4"
 base64 = "0.22"
 ignore = "=0.4.33"
 nucleo-matcher = "=0.3.1"
-rustix = { version = "1", features = ["fs"] }
+rustix = { version = "1", features = ["fs","net","process"] }
 serde = { workspace = true }
 serde_json = { workspace = true }
 tempfile = "3"

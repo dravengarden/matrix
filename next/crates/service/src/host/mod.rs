@@ -4,6 +4,7 @@ mod activity;
 mod call_stop;
 mod calls;
 mod checkout;
+mod checks;
 mod config;
 mod files;
 mod folders;
@@ -114,7 +115,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let blocked = db.needs_review();
     let routes = peers.clone().routes();
     let files = files::routes(service.clone(), peers.clone())
-        .merge(checkout::routes(service.clone(), peers.clone()));
+        .merge(checkout::routes(service.clone(), peers.clone()))
+        .merge(checks::routes(service.clone(), peers.clone())?);
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);

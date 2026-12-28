@@ -43,6 +43,7 @@ pub(crate) struct Offers {
     pub changes: BTreeSet<String>,
     pub pulls: BTreeSet<String>,
     pub extensions: BTreeSet<String>,
+    pub project_checks: BTreeSet<String>,
     pub repository: BTreeSet<String>,
     pub worktrees: BTreeSet<String>,
 }
@@ -492,6 +493,55 @@ impl Joined {
             )?;
             Ok(q.query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<_>>()?)
+        })
+    }
+}
+
+impl Joined {
+    /// A worker replacement, hold or end invalidates the permission to continue.
+    pub(crate) fn check_worker(&self, who: &Caller, s: &str) -> Result<Option<String>> {
+        let Caller::Person { subject } = who else {
+            return Ok(None);
+        };
+        let reg = self.registration(s)?;
+        if reg.owner != Principal::Person(subject.clone()) {
+            return Ok(None);
+        }
+        let lane = self.reader(&reg);
+        lane.check_provider(&reg)?;
+        if lane.db.needs_review()
+            || !lane.owns(s)?
+            || !matches!((lane.gate)(s), StartGate::Open)
+            || lane.login_block(s, &reg)?.is_some()
+            || lane.blocked(s)?
+            || lane.pending_end(s)?.is_some()
+        {
+            return Ok(None);
+        }
+        lane.db.read_with(|tx| {
+            if trashed(tx, s)?.is_some() || resting(tx, s)? {
+                return Ok(None);
+            }
+            let Some(v) = machine::view(tx, s)? else {
+                return Ok(None);
+            };
+            if v.exited
+                || v.unreachable
+                || v.crashed
+                || v.worker_fault
+                || v.held
+                || v.uncertain_effect
+                || v.missing_conversation()
+                || v.binding.account != lane.scope
+            {
+                return Ok(None);
+            }
+            let Some(policy) = super::check_policy::grant(tx, s, reg.project())? else {
+                return Ok(None);
+            };
+            Ok(v.binding
+                .worker
+                .map(|w| format!("{}:{w}:{policy}", v.binding.epoch)))
         })
     }
 }

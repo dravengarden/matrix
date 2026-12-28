@@ -36,6 +36,7 @@ const rounds = Number(process.env["ROUNDS"] ?? "2");
 const sessions = new Map<string, Prompt[]>();
 let asks = new Questions();
 let commands: Json[] = [];
+const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
@@ -436,6 +437,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
+      ...(offers.has("checks") ? { project_checks: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true } : {}),
@@ -527,6 +529,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
       revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
         additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
+  }
+  if (path.startsWith("/v1/checks/") && offers.has("checks")) {
+    if (body !== "") {
+      assert.deepEqual(Object.keys(asked).sort(), ["check", "epoch", "operation"]);
+      assert.equal(asked["check"], "lint");
+      assert.equal(asked["epoch"], "test");
+      checks.push(asked);
+      return json({ status: "accepted", run: { runId: asked["operation"] } });
+    }
+    return json({
+      apiVersion: 1, epoch: "test", allowed: true, runnable: true,
+      declared: [{ id: "lint", format: "lines", timeoutSeconds: 10 }],
+      runs: checks.map((q) => ({
+        runId: q["operation"], check: "lint", state: "passed", startedAtMs: Date.now(),
+        finishedAtMs: Date.now(), exitCode: 0, diagnostics: [], outputTruncated: false, truncated: false,
+      })),
+    });
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
@@ -1778,6 +1797,34 @@ const cases: Readonly<
     await shown("review.ts").click();
     await shown("updated").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
+  },
+  async checks(context, url, phone) {
+    checks.length = 0;
+    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) {
+      await button("Worktree files").click();
+      await pause(700);
+      if (await button("Open file tree sidebar").isVisible()) await button("Open file tree sidebar").click();
+      await page.getByText("README.md", { exact: true }).filter({ visible: true }).last().click();
+      await page.getByRole("link", { name: "the code" }).first().click();
+    } else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+      await page.locator('[data-review-navigator-tab="files"]').filter({ visible: true }).first().click();
+      for (const name of ["src", "main.rs"])
+        await page.getByText(name, { exact: true }).filter({ visible: true }).first().click();
+      if (!await page.locator("[data-review-inspector]").first().isVisible()) await button(/Inspector/).click();
+    }
+    const action = page.locator('[data-review-check-action="lint"]').filter({ visible: true }).first();
+    await action.waitFor();
+    assert.equal(checks.length, 0);
+    await action.click();
+    await until("check submitted", () => checks.length === 1);
+    await page.getByText(/Checks · no findings in this file/).filter({ visible: true }).first().waitFor();
+    assert.equal(checks.length, 1);
+    if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
   },
   async repository(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository"]);

@@ -1,5 +1,5 @@
 # Independent of the service closure and the separately pinned resident.
-{ runCommand, writeShellScript, python3, package }:
+{ runCommand, writeShellScript, python3, package, bubblewrap }:
 let
   exportRoots = writeShellScript "matrix-next-workspaces" ''
     exec ${python3}/bin/python3 -I ${./workspaces.py} "$@"
@@ -13,4 +13,5 @@ in runCommand "matrix-next-machine-units" {
   ln -s ${exportRoots} "$out/bin/matrix-next-workspaces"
   # A copy, so that the second Machine does not receive the service.
   cp ${package}/bin/matrix-next-files "$out/bin/matrix-next-files"
+  ln -s ${bubblewrap}/bin/bwrap "$out/bin/matrix-check-sandbox"
 ''
