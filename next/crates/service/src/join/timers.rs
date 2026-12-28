@@ -164,6 +164,7 @@ impl Joined {
             let body: uploads::More = serde_json::from_slice(&body)?;
             let reg = self.registration(&session)?;
             let request = Request::Prompt(Prompt {
+                wrap: None,
                 tag: PromptTag::Prompt,
                 session: session.clone(),
                 operation,

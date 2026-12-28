@@ -1,5 +1,6 @@
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
+import { delivery } from "./delivery.ts";
 import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
@@ -458,6 +459,10 @@ export class Matrix {
     };
   }
 
+  #contexts(rows: readonly T_Summary[], send?: Send): void {
+    const value = Object.fromEntries(rows.flatMap(row => row.handoff_version ? [[`session_context:${row.session}`, row.handoff_version]] : []));
+    if (Object.keys(value).length) send?.({type:"sync_patch",state:"preferences",version:++this.#version,value,confirmed:[],resync:true});
+  }
   async connect(send: Send, offers?: unknown): Promise<void> {
     const generation = ++this.#generation;
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
@@ -472,6 +477,7 @@ export class Matrix {
     const arranged = await this.#folders.open(offered);
     if (generation !== this.#generation) return;
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
@@ -523,6 +529,7 @@ export class Matrix {
     const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
     this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#contexts(rows, this.#send);
     for (const row of rows) {
       if (signal.aborted) return;
       if (!this.#opened.has(row.session)) continue;
@@ -680,10 +687,10 @@ export class Matrix {
   }
 
   /** A copy of one session, with its row as far as it can be read already. */
-  async fork(source: string, body: unknown): Promise<Copied & { readonly row?: Json }> {
-    const copied = this.#actions.explain && record(body) && body["latest_completed"] === true
+  async fork(source: string, body: unknown, linked = false): Promise<Copied & { readonly row?: Json }> {
+    const copied = !linked && this.#actions.explain && record(body) && body["latest_completed"] === true
       ? await explain(this.#service, source, body)
-      : await fork(this.#service, source, body);
+      : await fork(this.#service, source, body, linked);
     if (copied.state !== "done") return copied;
     const history = await this.#history(copied.session).catch(() => undefined);
     return history === undefined ? copied : { ...copied, row: this.#meta(history.summary) };
@@ -827,6 +834,7 @@ export class Matrix {
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
+      this.#contexts([summary], this.#send);
       this.#send?.(await this.#queue(history, []));
     });
   }
@@ -962,6 +970,10 @@ export class Matrix {
     return result;
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
+  async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
+    return delivery(this.#service, this.#actions.row(session), path, operation, req);
+  }
+
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
     const plan=this.#updates ? this.#actions.row(session)?.update : undefined;
@@ -1071,7 +1083,8 @@ export class Matrix {
       });
     const content = message["content"];
     const front = message["front"] === true;
-    if (message["force"] === true || message["wrap_up"] === true)
+    const wrap = message["wrap_up"] === true ? message["wrap_up_target"] : undefined;
+    if (message["force"] === true || (message["wrap_up"] === true && (!front || !wrap)))
       return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
@@ -1135,6 +1148,7 @@ export class Matrix {
           text: message["text"],
           ...(refs.length > 0 ? { content: refs } : {}),
           ...(front ? { front } : {}),
+          ...(wrap ? { wrap } : {}),
         };
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.

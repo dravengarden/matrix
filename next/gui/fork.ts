@@ -1,6 +1,7 @@
 // A new session that begins as a copy of another one. The service copies it and
 // its worker the conversation. Neither the page nor this file starts a turn.
 import { record, type T_Summary } from "../crates/service/contract.generated.ts";
+import { forkTarget } from "./forkTarget.ts";
 import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
@@ -17,18 +18,16 @@ export async function copyId(source: string, operation: string): Promise<string>
   return "n-" + Array.from(bytes.slice(0, 16), (b) => b.toString(16).padStart(2, "0")).join("");
 }
 
-export async function fork(service: Service, source: string, body: unknown): Promise<Copied> {
+export async function fork(service: Service, source: string, body: unknown, linked = false): Promise<Copied> {
   if (!record(body) || typeof body["operation"] !== "string") return refused("Invalid fork.");
   const { operation, message_id: message, ...rest } = body;
-  // Everything else would change the copy, which the service does not do.
-  const other = Object.entries(rest).some(
-    ([, value]) => value !== undefined && value !== null && !(record(value) && Object.keys(value).length === 0),
-  );
-  if (other)
-    return refused("A fork keeps the agent, project and settings of its source. Nothing was sent.");
+  const target = forkTarget(rest,linked);
+  if (target === false || (message != null && (linked || typeof message !== "string")))
+    return refused("This fork target or workspace copy is unavailable. Nothing was sent.");
   const session = await copyId(source, operation);
   const request = {
     tag: "fork",
+    ...(target ? {target} : {}),
     operation,
     session,
     source,

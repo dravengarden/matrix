@@ -318,3 +318,14 @@ test("a scheduled draft has its own offer and confirms the original operation", 
   await line.receive({ type: "unschedule_draft", session_id: session, id: "d" });
   expect(sent[1]).toMatchObject({ session, draft: { id: "d", revision: 1 } });
 });
+
+test("wrap-up requires a front prompt and the exact delivery target", async () => {
+  const { line, sent, ready } = open(three, { prompts: ["a"] }, accept);
+  await ready;
+  const submit = { type: "submit", session_id: session, text: "words", content: [], wrap_up: true };
+  const wrap = {worker_epoch:"w",turn_id:"a"};
+  await line.receive({ ...submit, cmid: "x", front: true });
+  await line.receive({ ...submit, cmid: "y", wrap_up_target: wrap });
+  await line.receive({ ...submit, cmid: "z", front: true, wrap_up_target: wrap });
+  expect(sent).toEqual([{ tag: "prompt", operation: "z", session, text: "words", front: true, wrap }]);
+});

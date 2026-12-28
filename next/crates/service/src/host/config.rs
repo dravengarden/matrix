@@ -72,6 +72,14 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_provider_update: bool,
     #[serde(default)]
+    pub(super) session_replace: bool,
+    #[serde(default)]
+    pub(super) fork_target: bool,
+    #[serde(default)]
+    pub(super) checkpoint: bool,
+    #[serde(default)]
+    pub(super) delivery_steer: bool,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
@@ -244,6 +252,17 @@ impl Config {
             info: self.session_info,
             hibernate: self.hibernate,
             session_reload: self.session_reload,
+            session_replace: self.fork
+                && self.fork_target
+                && self.create_context
+                && self.session_options
+                && self.session_replace,
+            fork_target: self.fork
+                && self.fork_target
+                && self.create_context
+                && self.session_options,
+            checkpoint: self.steer && self.delivery_steer && self.checkpoint,
+            delivery_steer: self.steer && self.delivery_steer,
             mute: self.mute,
             folders: self.folders,
             folder_defaults: self.folder_defaults,

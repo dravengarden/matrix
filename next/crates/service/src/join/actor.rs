@@ -345,6 +345,9 @@ impl Ledger for Host {
                     (session,i.id.strip_prefix("command:").context("invalid command")?),
                     |r|r.get::<_,bool>(0)
                 )?,"operation conflict");
+                if matches!(&i.input,a::Input::Message(m) if serde_json::from_str::<Value>(&m.payload).is_ok_and(|v|v["tag"]=="submit")) {
+                    handoff::guard(tx,session)?;
+                }
                 if i.create {
                     tx.execute(
                         "INSERT INTO service_sessions VALUES(?,?)",

@@ -170,6 +170,7 @@ impl Joined {
             call: None,
             calls_open: None,
             steer: None,
+            wrap: None,
             options: None,
             mode: None,
             trashed_ms: None,
@@ -190,6 +191,10 @@ impl Joined {
             again: None,
             holds: None,
             forked: None,
+            fork_account: None,
+            handoff_version: None,
+            continued_from: None,
+            handoff_resumed: None,
             title: String::new(),
             created_ms: 0,
             changed_ms: 0,
@@ -634,6 +639,7 @@ impl Joined {
                     summary.extensions = None;
                     summary.pulls = None;
                 }
+                service.describe_handoff(owner, &reg, &mut summary)?;
                 Self::private_issue(owner, &mut summary);
                 Ok(summary)
             })
@@ -732,6 +738,7 @@ impl Joined {
             page.summary.worker = self.worker_view(session)?;
             if page.summary.activity == Activity::Busy {
                 page.summary.steer = self.steer_target(session, &reg)?;
+                page.summary.wrap = self.wrap_target(session, &reg)?;
             }
             if let Some(worker) = &mut page.summary.worker
                 && worker.state == WorkerState::Ended
@@ -746,6 +753,7 @@ impl Joined {
             page.summary.extensions = None;
             page.summary.pulls = None;
         }
+        self.describe_handoff(owner, &reg, &mut page.summary)?;
         Self::private_issue(owner, &mut page.summary);
         if matches!(owner, Principal::Agent(_)) {
             for entry in &mut page.items {

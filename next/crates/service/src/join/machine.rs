@@ -999,6 +999,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                         Action::Start
                             | Action::Prompt(_)
                             | Action::Steer { .. }
+                            | Action::Wrap { .. }
                             | Action::Aside { .. }
                     ) {
                         match Joined::checkout_in(tx, &a.session)? {
@@ -1031,7 +1032,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
                     }
                     if v.binding.launch.provider == super::direct::PROVIDER {
                         ensure!(
-                            !matches!(request.action, Action::Steer { .. }),
+                            !matches!(request.action, Action::Steer { .. } | Action::Wrap { .. }),
                             "direct send required"
                         );
                         if matches!(request.action, Action::Prompt(_)) {

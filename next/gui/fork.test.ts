@@ -84,8 +84,8 @@ test("a fork is asked for again under its own name and never twice", async () =>
 test("a fork that would change something is not sent", async () => {
   const { it, asked } = service([], [accepted]);
   for (const more of [
-    { config: { model: "large" } },
-    { agent_id: "service:codex:other" },
+    { config: { mode: "full" } },
+    { agent_id: "service:codex:other:extra" },
     { latest_completed: true },
     { operation: 1 },
   ])
@@ -136,7 +136,7 @@ test("forking follows its offer and only the paths of a new session", async () =
     inspect(new Request("https://matrix.test/api/sessions/" + path, { method }));
   expect(await ask("n-a/fork", "POST")).toBe("new");
   expect(await ask("n-a/fork")).toBe("refused");
-  expect(await ask("n-a/duplicate", "POST")).toBe("refused");
+  expect(await ask("n-a/duplicate", "POST")).toBe("new");
   expect(await ask("n-a/lineage")).toBe("new");
   expect(await ask("n-a/lineage/n-b/history?before_seq=4&edge_version=1&v=0")).toBe("new");
   expect(await ask("n-a/lineage/n-b/history?before_seq=x")).toBe("refused");
@@ -157,4 +157,15 @@ test("lineage names children before siblings and excludes unrelated sessions", a
     { session_id: "n-d", relation: "child", trashed: false },
     { session_id: "n-c", relation: "sibling", trashed: true },
   ]);
+});
+
+test("a fork names its exact agent and settings, a duplicate requests linked context",async()=>{
+  const {it,asked}=service([], [accepted,accepted]);
+  const body={operation:"one", agent_id:"service:codex:fixture",overrides:{model:"large",effort:"low"}};
+  expect((await fork(it,"n-a",body)).state).toBe("done");
+  expect(asked[0]?.["target"]).toEqual({provider:"codex",account:"fixture",model:"large",effort:"low"});
+  expect((await fork(it,"n-a",{...body,operation:"two",project:"demo",inherit_settings:false,before_seq:19},true)).state).toBe("done");
+  expect(asked[1]?.["target"]).toMatchObject({linked:true,project:"demo",inherit:false,before:19});
+  expect((await fork(it,"n-a",{...body,include_uncommitted:true},true)).state).toBe("refused");
+  expect(asked).toHaveLength(2);
 });

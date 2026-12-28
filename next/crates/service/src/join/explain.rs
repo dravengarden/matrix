@@ -43,7 +43,7 @@ impl Joined {
                 "source in trash"
             );
             let (message, before, _) =
-                fork::point(tx, &q.session, None)?.context("no finished turn")?;
+                fork::point(tx, &q.session, None, None)?.context("no finished turn")?;
             let mut reuse = None;
             if let Some(id) = &q.reuse {
                 let stored: Option<(String, u64, String)> = tx

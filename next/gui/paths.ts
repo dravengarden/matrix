@@ -59,7 +59,7 @@ export function classify(path: string): Kind {
   if (/^\/api\/(history\/[^/]+|sessions\/[^/]+\/bootstrap)$/.test(path)) return "read";
   if (/^\/api\/sessions\/[^/]+\/files$/.test(path)) return "files";
   if (/^\/api\/sessions\/[^/]+\/info$/.test(path)) return "info";
-  if (/^\/api\/sessions\/[^/]+\/fork$/.test(path)) return "fork";
+  if (/^\/api\/sessions\/[^/]+\/(fork|duplicate)$/.test(path)) return "fork";
   if (/^\/api\/sessions\/[^/]+\/lineage$/.test(path)) return "lineage";
   if (/^\/api\/sessions\/n-[^/]+\/lineage\/n-[^/]+\/history$/.test(path)) return "inherited";
   if (/^\/api\/(code\/)?(sessions|history)\//.test(path)) return "session";
@@ -152,6 +152,10 @@ export async function inspect(req: Request, allowLinks = false): Promise<Destina
       if (req.method === "POST" && (query.length === 0 || url.search === "?confirm_active_turn=true")) return "new";
       return "refused";
     }
+    if (/^\/api\/sessions\/n-[^/]+\/(delivery-options|delivery\/[^/]+)$/.test(path))
+      return req.method === "GET" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")
