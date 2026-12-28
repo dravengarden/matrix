@@ -172,3 +172,17 @@ test("busy refusal under the scoped offer never resubmits the prompt", async () 
   await line.receive({type:"submit", session_id:"n-one", cmid:"once",text:"hello"});
   expect(posts).toBe(1);
 });
+
+test("a file picked in the original composer occupies its named inline slot", async () => {
+  const text = "read attachment\n![sample.txt](matrix-att:f)";
+  const block = {
+    type: "resource",
+    resource: { uri: "attachment:///sample.txt", mimeType: "text/plain", text: "example" },
+  };
+  const prefix = { type: "text", text: "read attachment\n" };
+  const parts = await prepare([prefix, block], text);
+  expect(parts.map(({ part }) => part)).toMatchObject([{ type: "file", name: "sample.txt" }]);
+  expect(new TextDecoder().decode(parts[0]?.bytes)).toBe("example");
+  await expect(prepare([prefix], text)).rejects.toThrow("Incomplete prompt");
+  await expect(prepare([prefix, block], text.replace("sample.txt", "other.txt"))).rejects.toThrow("Incomplete prompt");
+});

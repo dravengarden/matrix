@@ -32,7 +32,9 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
     throw new Error("Invalid text");
   const tokens = /!\[[^\]]*\]\((?:matrix-att:|cowboy-att:)[^)]+\)/g;
   const sections = textBody.split(tokens);
-  const inline = sections.length - 1;
+  // Both editors insert named tokens for files as well as images. The
+  // worker consumes one block per token, then appends unplaced blocks.
+  const inline = Array.from(textBody.matchAll(tokens), ([token]) => token.slice(2, token.indexOf("]")));
   const fragments: string[] = [];
   if (!array(content) || content.length > 17) throw new Error("Invalid attachments");
   const result: Upload[] = [];
@@ -80,8 +82,10 @@ export async function prepare(content: unknown, textBody: unknown): Promise<Uplo
   // text. Only the original crosses the API. Verify every inline slot.
   if (
     result.length > 8 ||
-    inline > result.length ||
-    result.slice(0, inline).some((v) => v.part.type !== "image") ||
+    inline.some((label, index) => {
+      const part = result[index]?.part;
+      return !part || (part.type === "file" && part.name.replaceAll("]", "") !== label);
+    }) ||
     (fragments.length > 0 &&
       JSON.stringify(fragments) !== JSON.stringify(sections.filter((v) => v.trim().length > 0)))
   )
