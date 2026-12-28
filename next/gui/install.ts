@@ -37,7 +37,7 @@ import { Attachments } from "./uploads.ts";
 import { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
-import { agents, options, placement, supported } from "./placements.ts";
+import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
 import { logout, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
 import { Waiting } from "./waiting.ts";
@@ -522,6 +522,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"),req);
       if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
         return matrix.delivery(session, parts[4], parts[5], req);
+      if (parts[4] === "duplicate" && parts[5] === "options") {
+        const source = matrix.reviewSessions().find(row => row.session === session);
+        const options = source && duplicateOptions(choice, await req.json().catch(() => undefined), source);
+        return options ? Response.json(options) : no("Check the target agent and project.", 409);
+      }
       if (parts[4] === "fork" || parts[4] === "duplicate") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined), parts[4] === "duplicate");
         return copied.state === "done"
