@@ -33,4 +33,8 @@ if (globalThis.location !== undefined) {
   }
 }
 /** Read once per load, so a later reload does not repeat it. */
-export const lastSignInAnswer = (): string | null => message;
+export function lastSignInAnswer(): string | null {
+  const answer = message;
+  message = null;
+  return answer;
+}
