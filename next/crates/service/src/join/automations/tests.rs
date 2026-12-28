@@ -150,3 +150,26 @@ fn take_over_removes_only_the_list_marker() -> Result<()> {
     assert!(!schedule::enqueue(&tx, "owner", "one", 2, None)?);
     Ok(())
 }
+
+#[test]
+fn catching_up_just_before_the_next_slot_does_not_start_a_burst() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    let hour = 3_600_000;
+    stage(&tx, "late", hour)?;
+    for now in [48 * hour - 1, 48 * hour, 48 * hour + 60_000, 49 * hour] {
+        schedule::tick(&tx, "one", now)?;
+        let runs = read(
+            &tx,
+            "owner",
+            &command(json!({"action":"show","id":"late"})),
+            false,
+        )?
+        .runs;
+        assert_eq!(runs.len(), if now == 49 * hour { 2 } else { 1 });
+        assert_eq!(runs.last().unwrap().due, Some(47 * hour));
+        tx.execute("UPDATE automation_runs SET state='completed'", [])?;
+    }
+    Ok(())
+}

@@ -27,6 +27,7 @@ pub(super) fn enqueue(
         SELECT owner,id,?3,title,account,revision,?4,?5,'queued',plan,binding FROM automations
         WHERE owner=?1 AND id=?2 AND state='active'
         AND NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND state IN ('queued','starting','running','unknown'))
+        AND (?5 IS NULL OR NOT EXISTS(SELECT 1 FROM automation_runs WHERE owner=?1 AND id=?2 AND due IS NOT NULL AND created>?4-60000))
         AND (SELECT count(*) FROM automation_runs WHERE owner=?1 AND id=?2 AND created>?4-86400000)<24
         ON CONFLICT(owner,id,due) DO NOTHING",(owner,id,session,now,due))?==1)
 }

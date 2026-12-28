@@ -110,3 +110,28 @@ test("legacy pause and run-now use the revision and the original operation", asy
     ]);
   }
 });
+
+test("saved and built-in agent IDs resolve through the offered subscription account", async () => {
+  const profile = {id:"agt_1234567890", revision:2, name:"Reports", runtime:"codex", backend:"codex", account_id:"one", archived:false, allow_session_override:true};
+  const raw = {...offered, session_login:true, settings_agents:true, projects:[{name:"demo", machine:"local"}],
+    accounts:[{scope:"one",provider:"codex",machine:"local"},{scope:"api",provider:"matrix-pi-openai",machine:"local",ready:true}]};
+  const files = {"automation.jsonc": JSON.stringify({
+    schema:"cowboy.automation/v1",slug:"morning",title:"Morning",trigger:{kind:"manual"},
+    target:{machine:"local", workspace:{mode:"isolated_worktree",project:"demo"}},
+    agent:{provider:"codex",execution_profile:"read_only_offline"},prompt:{file:"task"}}), task:"report"};
+  for (const [id, visible, ok] of [
+    [profile.id, {...raw,agent_profiles:[profile]}, true],
+    [profile.id, {...raw,agent_profiles:[{...profile,archived:true}]}, false],
+    ["service:codex:one",raw,true], ["service:codex:api",raw,false], ["service:matrix-pi-openai:api",raw,false],
+  ] as const) {
+    const sent: string[] = [];
+    const req = new Request(get("stage"), {method:"POST",body:JSON.stringify({files,agent_id:id,operation_id:"create"})});
+    const response = await automationRequest(req,path+"stage",visible,async (_,init) => {
+      const q = JSON.parse(String(init.body));
+      if(q.action === "stage") sent.push(q.plan.account);
+      return Response.json({rows:q.action==="stage"?[row]:[],runs:[],fresh:true});
+    });
+    expect(response?.ok).toBe(ok);
+    expect(sent).toEqual(ok ? ["one"] : []);
+  }
+});

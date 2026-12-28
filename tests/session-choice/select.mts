@@ -634,7 +634,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (action === "stage") assert.deepEqual(asked["plan"], plan);
     if (action === "approve") assert.equal(asked["token"], "proof");
     return json({rows:[{id:"morning",title:"Morning",state:"pending",revision:1}],fresh:true,
-      plan, digest:"fixture", ...(action === "challenge" ? {token:"proof"} : {}),
+      plan, digest:"a".repeat(64), ...(action === "challenge" ? {token:"proof"} : {}),
       runs:[{session:"n-second",revision:2,title:"Morning",created:1,state:"completed",position:1,
         ...(asked["action"]==="seen"?{seen:2}:{})}]});
   }
