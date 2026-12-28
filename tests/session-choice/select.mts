@@ -372,6 +372,7 @@ const cases: Readonly<
   // The card offers no sign-in, and looking sends nothing but the question.
   async moved(context, url, phone) {
     const page = await opened(context, url, phone);
+    commands = [];
     moved.add("account_on_hold").add("rate_limited");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     if (phone) await page.getByRole("button", { name: "Settings", exact: true }).last().click();

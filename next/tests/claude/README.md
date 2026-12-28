@@ -43,17 +43,19 @@ the remote file, the call count, the local directories and the visible hold.
 
 ## The whole way
 
-`whole/` runs one moved account from the frozen first service to daily use,
-cuts, refusals and the way back. It uses the opened installation, both real
-Machines, the release worker, the transfer tool and a signed package made
-from the reviewed manifest. Every program of the provider in it is a fake.
-What counts is the number of requests at the local endpoint.
+`whole/` runs one moved account from the frozen first service to daily
+use, refusals and the way back. `cuts` stops each part during an answer.
+It uses the opened installation, both real Machines, the release worker,
+the transfer tool and a signed package made from the reviewed manifest.
+Every program of the provider in it is a fake. What counts is the number
+of requests at the local endpoint.
 
 Supply the opened installation and a private Nix file with `pkgs`, `previous`
 (an ordinary service package), `machine`, `worker` and `executor`.
 
 ```sh
 bash next/tests/claude/whole/run.sh whole "$installation" "$inputs"
+bash next/tests/claude/whole/run.sh cuts "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh crash "$installation" "$inputs"
 bash next/tests/claude/whole/run.sh shared "$installation" "$inputs"
 ```

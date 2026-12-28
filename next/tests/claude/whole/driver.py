@@ -488,7 +488,7 @@ def ready(world, session, count):
 
 def settled(world, session):
     rows = world.items(session)
-    return rows and all(r["state"]["tag"] in ("delivered", "unknown", "failed") for r in rows)
+    return rows and all(r["state"]["tag"] in ("delivered", "ended", "unknown", "failed") for r in rows)
 
 
 def create(world, session, text):
@@ -779,8 +779,9 @@ def main():
         first(world)
         if paths["scenario"] == "crash":
             return crash(world, 2)
-        count = cuts(world, 2)
-        count = empty(world, count)
+        if paths["scenario"] == "cuts":
+            return cuts(world, 2)
+        count = empty(world, 2)
         floor(world)
         count = refusals(world, count)
         back(world, count)
