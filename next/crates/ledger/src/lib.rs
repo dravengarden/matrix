@@ -4,6 +4,7 @@ mod attached;
 mod attempts;
 mod backup;
 mod database;
+mod erase;
 mod hold;
 mod pages;
 pub use pages::{Cause, Entry, Pending, Unresolved};
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 
 pub use attempts::{Item, Status};
 use database::Database;
+pub use erase::{ERASED, Table};
 
 #[derive(Clone)]
 pub struct Journal(Arc<Mutex<Database>>, snapshots::Owners, u32);

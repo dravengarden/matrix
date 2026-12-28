@@ -77,6 +77,8 @@ pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab>
         settings["drafts"] = json!(trash);
         settings["clear_conversation"] = json!(trash);
         settings["uploads"] = json!(trash);
+        settings["delete_permanently"] = json!(trash);
+        settings["empty_trash"] = json!(trash);
         fs::write(&cfg, settings.to_string())?;
     }
     let host = Process::start(&cfg).await?;

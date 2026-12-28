@@ -14,6 +14,9 @@ pub(crate) struct Offers {
     pub fork: bool,
     pub rename: bool,
     pub trash: bool,
+    pub delete_permanently: bool,
+    /// Also ends the waiting time of a session in Trash.
+    pub empty_trash: bool,
     /// Send one queued prompt now, pause and clear the queue.
     pub queue_control: bool,
     /// A new prompt before the waiting ones.
@@ -126,6 +129,10 @@ impl Joined {
         ensure!(!self.db.needs_review(), "review required");
         let by = serde_json::to_vec(&(kind, caller, request))?;
         self.db.write_with(|tx| {
+            ensure!(
+                Self::registration_in(tx, session)?.is_some(),
+                "unknown session"
+            );
             if let Some(prior) = tx
                 .query_row(
                     "SELECT principal FROM service_reviews WHERE session=? AND operation=?",

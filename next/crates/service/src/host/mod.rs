@@ -8,6 +8,7 @@ mod files;
 mod folders;
 mod reviews;
 mod side;
+mod trash;
 pub use access::credential;
 pub use config::Config;
 mod machine;
@@ -95,6 +96,17 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
+    let deletes = trash::offered(cfg) && !blocked;
+    let trash = trash::routes(service.clone(), deletes);
+    if deletes {
+        trash::run(
+            cfg,
+            service.clone(),
+            peers.clone(),
+            auth.clone(),
+            stop.clone(),
+        );
+    }
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -120,6 +132,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(activity)
         .merge(side)
         .merge(folders)
+        .merge(trash)
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
@@ -151,6 +164,8 @@ fn requests(
                 crate::http::COMMAND_LIMIT
             } else if path == folders::PATH {
                 folders::LIMIT
+            } else if path == trash::PATH {
+                trash::LIMIT
             } else {
                 65536
             };

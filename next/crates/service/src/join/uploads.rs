@@ -124,7 +124,19 @@ impl More {
     pub(super) fn reference(&self) -> Result<String> {
         Ok(format!("{PREFIX}{}", digest(&serde_json::to_vec(self)?)))
     }
+    /// A deletion can have removed an upload that nothing named until now.
+    pub(super) fn present(&self, tx: &Transaction<'_>) -> Result<()> {
+        for part in self.content.iter().flatten() {
+            ensure!(
+                tx.prepare("SELECT 1 FROM service_uploads WHERE digest=?")?
+                    .exists([&part.digest])?,
+                CHANGED
+            );
+        }
+        Ok(())
+    }
     pub(super) fn save(&self, tx: &Transaction<'_>, session: &str, id: &str) -> Result<()> {
+        self.present(tx)?;
         tx.execute(
             "INSERT INTO service_prompt_more VALUES(?,?,?)",
             (session, id, serde_json::to_vec(self)?),

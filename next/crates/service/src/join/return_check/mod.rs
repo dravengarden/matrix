@@ -134,6 +134,7 @@ fn effect(e: &a::Effect) -> Result<()> {
         "answer_permission" => {
             serde_json::from_str::<a::AnswerIntent>(raw)?;
         }
+        ledger::ERASED if raw.is_empty() => {}
         kind => control(kind, raw)?,
     }
     Ok(())
@@ -159,7 +160,7 @@ fn input(actor: &str, payload: &[u8]) -> Result<()> {
     Ok(())
 }
 
-fn contents(db: &Connection) -> Result<()> {
+pub(super) fn contents(db: &Connection) -> Result<()> {
     scan(db, "SELECT actor,body FROM log", |r| {
         let turn: a::Turn = serde_json::from_slice(r.get_ref(1)?.as_blob()?)?;
         ensure!(
@@ -167,7 +168,13 @@ fn contents(db: &Connection) -> Result<()> {
             "unknown actor or output"
         );
         let (kind, session) = turn.actor.split_once(':').context("unknown actor")?;
-        if kind == "session" {
+        // What is left of a session that was deleted for good.
+        if turn.proposal.state.is_empty() && turn.proposal.effects.is_empty() {
+            ensure!(
+                matches!(kind, "session" | "end" | "steer" | "aside"),
+                "unknown actor"
+            );
+        } else if kind == "session" {
             let state: generated::State = serde_json::from_str(&turn.proposal.state)?;
             ensure!(state.session == session, "session mismatch");
         } else {

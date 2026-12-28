@@ -160,6 +160,12 @@ impl Joined {
             .and_then(|t| serde_json::from_str::<Value>(&t.proposal.state).ok())
             .unwrap_or_default();
         let cursor = &state["cursor"];
+        if row.trashed_ms.is_some() {
+            row.trash_kept = self
+                .db
+                .read_with(|tx| self.trash_kept(tx, session, cursor))?
+                .then_some(true);
+        }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
         row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {
             Activity::Stopping

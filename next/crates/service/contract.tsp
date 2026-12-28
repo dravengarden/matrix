@@ -170,6 +170,24 @@ alias SortRowsTag = "sort_rows";
 model SortRows { tag: SortRowsTag; order: RowKeys; }
 union FolderChange { FolderCreate, FolderRename, FolderMove, FolderSort, FolderBind, FolderFile, FolderRemove, SortSessions, SortRows }
 model FolderAsk { operation: Id; change: FolderChange; }
+// Permanent deletion from Trash, for the signed-in person only. Each session has
+// the time at which the person saw it there. Another one refuses the deletion.
+model TrashItem { session: Id; since: Count; }
+alias TrashItems = List<TrashItem, 256>;
+alias EraseTag = "erase";
+model Erase { tag: EraseTag; sessions: TrashItems; }
+alias KeepForTag = "keep_for";
+model KeepFor { tag: KeepForTag; operation: Id; revision: Count; days: Count; }
+alias GoneTag = "gone";
+model Gone { tag: GoneTag; sessions: PlacedSessions; }
+union TrashAsk { Erase, KeepFor, Gone }
+// A deleted session. A copy still shows the part it began with.
+model GoneItem { session: Id; archived: CallFlag; forked?: Forked; }
+alias GoneItems = List<GoneItem, 4096>;
+model KeptItem { session: Id; reason: Detail; }
+alias KeptItems = List<KeptItem, 256>;
+model Retention { revision: Count; days: Count; }
+model TrashState { gone: GoneItems; kept: KeptItems; retention?: Retention; }
 model Notice { session?: Id; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; }
@@ -215,7 +233,7 @@ alias HoldReasons = List<Detail, 16>;
 enum SteerState { waiting, sending, taken, not_delivered, unclear }
 model SteerView { operation: Id; text: Body; state: SteerState; reason?: Detail; }
 alias Steers = List<SteerView, 128>;
-model Summary { parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
+model Summary { trash_kept?: CallFlag; parent?: Id; call?: CallView; calls_open?: Count; steer?: SteerTarget; options?: SessionOptions; mode?: Id; trashed_ms?: Count; files?: CallFlag; tree?: CallFlag; folder?: FileName; changes?: CallFlag; calls?: CallFlag; commands?: Count; muted?: CallFlag; forked?: Forked; paused?: CallFlag; drafts?: Count; clear?: CallFlag; again?: Again; holds?: HoldReasons; title: Detail; created_ms: Count; changed_ms: Count; last: Count; activity: Activity; approvals: Count; questions: Count; queued: Count; context?: UsageContext; session: Id; provider: Id; project?: Id; start: Start; issue?: InputIssue; worker?: WorkerView; }
 alias Sessions = List<Summary, 200>;
 
 alias ApprovalTag = "approval";

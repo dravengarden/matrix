@@ -49,7 +49,7 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate", "mute", "folders", "fork", "undo"];
+const wide = ["info", "hibernate", "mute", "folders", "fork", "undo", "delete_permanently", "empty_trash"];
 /** Each copy, where it comes from and the first position it does not have. */
 const copies = new Map<string, { readonly session: string; readonly before: number }>();
 /** The answer to the next fork is lost after it was stored. */
@@ -58,6 +58,12 @@ let arranged = new Arrangement();
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
+/** Deleted for good, and the sessions that something keeps in Trash. */
+const erased = new Set<string>();
+const kept = new Map<string, string>();
+let retention = { revision: 0, days: 30 };
+/** The answer to the next deletion is lost after it was done. */
+let loseErase = false;
 const asleep = new Set<string>();
 const muted = new Set<string>();
 let pushChoices: Json = {};
@@ -123,6 +129,7 @@ function summary(id: string): Json {
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id) } : {}),
+    ...(kept.has(id) ? { trash_kept: true } : {}),
     approvals: 0,
     questions: 0,
     queued: 0,
@@ -394,6 +401,42 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({ tag: "stored", operation: asked["operation"] });
   }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128), Number(asked["before"] ?? Infinity)));
+  if (path === "/v1/trash") {
+    commands.push(asked);
+    if (!offers.has("delete_permanently") && !offers.has("empty_trash")) return json({}, 404);
+    const gone: string[] = [];
+    const stays: Json[] = [];
+    if (asked["tag"] === "keep_for") {
+      if (asked["revision"] !== retention.revision) return json({ reason: "changed on another device" }, 409);
+      retention = { revision: retention.revision + 1, days: Number(asked["days"]) };
+    }
+    for (const item of Array.isArray(asked["sessions"]) ? asked["sessions"] : []) {
+      const id = String(record(item) ? item["session"] : item);
+      const reason = kept.get(id);
+      if (asked["tag"] === "erase" && !erased.has(id)) {
+        assert(record(item));
+        assert.equal(item["since"], trashed.get(id), "the time that the page showed");
+        if (reason !== undefined) stays.push({ session: id, reason });
+        else {
+          erased.add(id);
+          sessions.delete(id);
+          trashed.delete(id);
+          for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+        }
+      }
+      if (erased.has(id)) gone.push(id);
+    }
+    if (asked["tag"] === "erase" && loseErase) {
+      loseErase = false;
+      reply.destroy();
+      return;
+    }
+    return json({
+      gone: gone.map((session) => ({ session, archived: false })),
+      kept: stays,
+      ...(offers.has("empty_trash") ? { retention } : {}),
+    });
+  }
   if (path === "/v1/folders") {
     if (body === "") return json(arranged.read());
     const { operation, change } = asked;
@@ -1466,6 +1509,51 @@ const cases: Readonly<
     await row.waitFor({ state: "detached" });
     assert.deepEqual([...trashed.keys()], ["n-third"]);
   },
+  // Only from Trash, only after a second question, and what cannot go is named.
+  async purge(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "delete_permanently"]);
+    const other = await context.newPage();
+    await other.goto(url);
+    await other.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    const shelf = async (at: Page) => {
+      if (phone) await at.getByRole("button", { name: /^Open sessions$/ }).click();
+      await openTrash(at, phone);
+    };
+    const sent = () => commands.filter((row) => row["tag"] === "erase").length;
+    for (const id of ["n-second", "n-third"]) trashed.set(id, Date.now() - 1000);
+    for (const id of trashed.keys())
+      for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    kept.set("n-third", "an outcome is unknown, review it first");
+    await shelf(page);
+    await shelf(other);
+    const row = (at: Page, id: string) => at.locator(`[data-desktop-item="trash:session:${id}"]`).filter({ visible: true });
+    const remove = page.getByRole("button", { name: /^Delete permanently/ });
+    await row(other, "n-second").waitFor();
+    commands = [];
+    await row(page, "n-second").click();
+    assert.equal(await remove.getAttribute("aria-disabled"), null);
+    await remove.click();
+    await page.getByText(/^Delete “?"?Title n-second”?"? permanently\?$/).waitFor();
+    assert.equal(sent(), 0, "a second question comes first");
+    loseErase = true;
+    await remove.click();
+    await row(page, "n-second").waitFor({ state: "detached" });
+    // The other device hears of it, and a reload brings nothing back.
+    await row(other, "n-second").waitFor({ state: "detached" });
+    await until("the lost answer is asked for once more", () => sent() === 2);
+    await other.close();
+    await row(page, "n-third").click();
+    await remove.click();
+    await remove.click();
+    await page.getByText('Nothing was deleted. "Title n-third": an outcome is unknown, review it first.').first().waitFor();
+    await row(page, "n-third").waitFor();
+    await page.reload();
+    await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
+    await shelf(page);
+    await row(page, "n-third").waitFor();
+    assert.equal(await row(page, "n-second").count(), 0);
+    assert.equal(sent(), 3);
+  },
   // This device takes back its own change, once. What another device did first stays.
   async undo(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "undo"]);
@@ -1915,6 +2003,10 @@ function start(offered: readonly string[]): void {
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  erased.clear();
+  kept.clear();
+  retention = { revision: 0, days: 30 };
+  loseErase = false;
   asleep.clear();
   pushRefuses = false;
   muted.clear();

@@ -64,6 +64,12 @@ pub struct Config {
     pub(super) rename: bool,
     #[serde(default)]
     pub(super) trash: bool,
+    /// A person can delete a session in Trash for good. It cannot come back.
+    #[serde(default)]
+    pub(super) delete_permanently: bool,
+    /// The same for all of Trash, and by itself after the chosen days.
+    #[serde(default)]
+    pub(super) empty_trash: bool,
     /// The page can take back its own last changes.
     #[serde(default)]
     pub(super) undo: bool,
@@ -181,6 +187,8 @@ impl Config {
             fork: self.fork,
             rename: self.rename,
             trash: self.trash,
+            delete_permanently: self.trash && self.delete_permanently,
+            empty_trash: self.trash && self.empty_trash,
             queue_control: self.queue_control,
             send_first: self.send_first,
             drafts: self.drafts,

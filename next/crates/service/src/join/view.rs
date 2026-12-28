@@ -164,6 +164,7 @@ impl Joined {
             });
         }
         let mut summary = Summary {
+            trash_kept: None,
             parent: None,
             call: None,
             calls_open: None,

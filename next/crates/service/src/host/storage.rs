@@ -414,6 +414,12 @@ fn choices(
     }
     if cfg.trash {
         list["trash"] = json!(true);
+        if cfg.delete_permanently {
+            list["delete_permanently"] = json!(true);
+        }
+        if cfg.empty_trash {
+            list["empty_trash"] = json!(true);
+        }
     }
     if cfg.undo {
         list["undo"] = json!(true);

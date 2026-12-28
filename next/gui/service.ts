@@ -10,6 +10,7 @@ import {
   decodeFolders,
   decodeRequest,
   decodeResponse,
+  decodeTrashState,
   fromService,
   record,
   Refusal,
@@ -17,6 +18,7 @@ import {
   type T_Folders,
   type T_Response,
   type T_Summary,
+  type T_TrashAsk,
 } from "../crates/service/contract.generated.ts";
 import type { Page } from "./wire.ts";
 
@@ -42,7 +44,7 @@ export interface Found {
 }
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
-const READS = "files,commands,muted,paused,drafts,clear,tree,changes,calls,forked,answers";
+const READS = "files,commands,muted,paused,drafts,clear,tree,changes,calls,forked,answers,trash_kept";
 const post = (body: unknown, patience = 15000): RequestInit => ({
   method: "POST",
   signal: AbortSignal.timeout(patience),
@@ -54,6 +56,7 @@ const post = (body: unknown, patience = 15000): RequestInit => ({
 });
 
 import { put, restore } from "./uploads.ts";
+import type { Shelved } from "./trash.ts";
 export class Service {
   upload(item: Parameters<typeof put>[1]): ReturnType<typeof put> {
     return put(this.#call, item);
@@ -168,6 +171,24 @@ export class Service {
   }
   arrange(ask: T_FolderAsk): Promise<Arranged> {
     return this.#folders(post(ask));
+  }
+
+  /** What of the Trash is gone, stays or waits how long. Without a question: only the time. */
+  async trash(ask?: T_TrashAsk): Promise<Shelved> {
+    const { method: _, body: __, ...read } = post({});
+    try {
+      const reply = await this.#call("/v1/trash", ask === undefined ? read : post(ask, 6000));
+      if (reply.status === 401)
+        return { tag: "refused", reason: "Sign in again. Nothing was changed." };
+      const raw = strictJson(await reply.text(), 1_048_576, 6);
+      const state = reply.ok ? fromService(() => decodeTrashState(raw)) : undefined;
+      if (state !== undefined && !(state instanceof Refusal)) return { tag: "ok", state };
+      if (reply.status === 409 && record(raw) && typeof raw["reason"] === "string")
+        return { tag: "refused", reason: raw["reason"] };
+    } catch {
+      /* The answer was lost or is none. */
+    }
+    return { tag: "unknown" };
   }
 
   /** Newest frames without a range, older ones before a position, new ones after it. */

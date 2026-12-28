@@ -105,6 +105,7 @@ impl account_authority::Stream for Controls {
     }
 }
 
+mod reclaim;
 mod search;
 mod workspace;
 pub(super) use search::Refusal;
@@ -130,6 +131,7 @@ pub(super) struct Machines {
     keys: Keys,
     db: Journal,
     stop: watch::Receiver<bool>,
+    reclaims: Mutex<reclaim::Reclaims>,
 }
 impl Machines {
     pub fn new(
@@ -170,6 +172,7 @@ impl Machines {
             keys,
             db,
             stop,
+            reclaims: Default::default(),
         }))
     }
 
@@ -238,7 +241,7 @@ impl Machines {
             .with_state(self)
     }
 
-    async fn serve(&self, io: Socket) -> Result<()> {
+    async fn serve(self: &Arc<Self>, io: Socket) -> Result<()> {
         let random = || -> Result<String> {
             let mut bytes = [0; 32];
             getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("no randomness"))?;
@@ -351,11 +354,13 @@ impl Machines {
                             let floor=text.starts_with(machine_link::FLOOR_PREFIX);
                             let peer=session.peer.clone();
                             let id=session.id;
+                            let host=self.clone();
                             spawn_blocking(move||{
                                 let mut state=peer.presence.lock().unwrap();
                                 if state.active!=Some(id){return Err(Error::Stale)}
                                 peer.link.receive(id,&text,now() as i64)?;
                                 if floor {for route in &peer.routes {route.wake();}return Ok(())}
+                                if host.reclaimed(&peer,id,&text)? {return Ok(())}
                                 let decoded=machine_wire::decode(&text);
                                 if let Ok(MachineFrame::Event{event})=&decoded {
                                     if state.searches.answered(event) || state.views.answered(event) {return Ok(())}

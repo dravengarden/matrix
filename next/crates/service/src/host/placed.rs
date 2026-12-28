@@ -75,7 +75,7 @@ impl Ledger for Placed {
     fn late(&self, s: &str, w: &str, raw: &str) -> Result<bool, Error> {
         match self.lookup(s)? {
             Some(l) => l.late(s, w, raw),
-            None => Ok(false),
+            None => Joined::is_deleted(&self.db, s).map_err(|_| Error::Storage),
         }
     }
     fn idle_returned(&self, v: &View, refused: Option<&str>) -> Result<(), Error> {
@@ -272,6 +272,9 @@ impl Ledger for Placed {
     fn keep(&mut self, raw: &str) -> Result<(), Error> {
         self.db
             .write_with(|tx| {
+                if Joined::forgotten(tx, raw)? {
+                    return Ok(());
+                }
                 tx.execute("INSERT INTO link_private VALUES(?)", [raw])?;
                 Ok(())
             })

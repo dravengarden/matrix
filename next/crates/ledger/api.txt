@@ -1,5 +1,6 @@
 impl Ledger for Journal
 impl Store for Journal
+pub const ERASED: &str = "erased";
 pub enum Cause { NotEvaluated, Failed, AnswerRefused, }
 pub enum Status { Waiting, Evaluated(Option<CommandAnswer>), Held(String), Possible(Attempt), Recorded(Attempt, Outcome), }
 pub fn accept(&self, actor: &str, input_id: &str, input: &Input) -> Result<bool>
@@ -14,6 +15,7 @@ pub fn commit_with( &mut self, turn: Turn, apply: impl FnOnce(&Transaction<'_>) 
 pub fn create(path: &Path, witness: &Path) -> Result<Self>
 pub fn dismiss_with( &self, actor: &str, input_id: &str, apply: impl FnOnce(&Transaction<'_>) -> Result<()>, ) -> Result<()>
 pub fn due(&self, now_ms: u64, after_actor: &str, limit: u32) -> Result<Vec<String>>
+pub fn erase_with<T>( &self, actors: &[String], apply: impl FnOnce(&Transaction<'_>, &[Table]) -> Result<T>, ) -> Result<T>
 pub fn item(&self, actor: &str, input_id: &str) -> Result<Option<Item>>
 pub fn items(&self, actor: &str, after: i64, limit: u32) -> Result<Vec<Entry>>
 pub fn last_backup_ms(&self) -> Result<Option<u64>>
@@ -37,6 +39,8 @@ pub struct Entry { pub cursor: i64, pub input_id: String, pub item: Item, pub tr
 pub struct Item { pub input: Input, pub status: Status, }
 pub struct Journal
 pub struct Pending { pub cursor: i64, pub actor: String, pub revision: u64, pub item: String, pub effect: Effect, }
+pub struct Table { pub name: String, pub columns: Vec<String>, }
 pub struct Unresolved { pub cursor: i64, pub scope: String, pub attempt: Attempt, pub outcome: Option<Outcome>, }
 pub use attempts::{Item, Status};
+pub use erase::{ERASED, Table};
 pub use pages::{Cause, Entry, Pending, Unresolved};

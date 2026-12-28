@@ -1,0 +1,132 @@
+//! Permanent deletion from Trash, for the signed-in person only, and the slow
+//! part after it: what a Machine still has, and sessions whose time is over.
+use super::{Config, machine::Machines};
+use crate::{
+    generated::{TrashAsk, TrashState},
+    http::Caller,
+    join::Joined,
+};
+use axum::{
+    Extension, Json, Router,
+    body::Bytes,
+    http::{StatusCode, header},
+    response::{IntoResponse, Response},
+    routing::get,
+};
+use signin::SignIn;
+use std::{sync::Arc, time::Duration};
+use tokio::{sync::watch, time::Instant};
+
+pub(super) const PATH: &str = "/v1/trash";
+pub(super) const LIMIT: usize = 1 << 20;
+const TICK: Duration = Duration::from_secs(2);
+const SWEEP: Duration = Duration::from_secs(60);
+/// A person can still open the page and restore something after a long pause.
+const FIRST: Duration = Duration::from_secs(120);
+
+pub(super) fn offered(cfg: &Config) -> bool {
+    cfg.trash && (cfg.delete_permanently || cfg.empty_trash)
+}
+
+pub(super) fn routes(service: Joined, offered: bool) -> Router {
+    if !offered {
+        return Router::new();
+    }
+    let reads = service.clone();
+    Router::new().route(
+        PATH,
+        get(move |caller: Extension<Caller>| answer(reads, caller, None)).post(
+            move |caller: Extension<Caller>, body: Bytes| async move {
+                match serde_json::from_slice(&body) {
+                    Ok(ask) => answer(service, caller, Some(ask)).await,
+                    Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid Trash change"),
+                }
+            },
+        ),
+    )
+}
+
+fn refused(status: StatusCode, reason: &str) -> Response {
+    (status, Json(serde_json::json!({"reason":reason}))).into_response()
+}
+
+async fn answer(
+    service: Joined,
+    Extension(caller): Extension<Caller>,
+    ask: Option<TrashAsk>,
+) -> Response {
+    if !matches!(caller, Caller::Person { .. }) {
+        return refused(StatusCode::FORBIDDEN, "person required");
+    }
+    let result: Result<anyhow::Result<TrashState>, _> =
+        tokio::task::spawn_blocking(move || match ask {
+            Some(ask) => service.trash_change(&caller, &ask),
+            None => service.trash_waits(),
+        })
+        .await;
+    match result {
+        Ok(Ok(state)) => ([(header::CACHE_CONTROL, "no-store")], Json(state)).into_response(),
+        // Only this proves that nothing was written.
+        Ok(Err(error)) if error.to_string().starts_with("not accepted: ") => refused(
+            StatusCode::CONFLICT,
+            &error.to_string()["not accepted: ".len()..],
+        ),
+        _ => refused(StatusCode::SERVICE_UNAVAILABLE, "Trash is unavailable"),
+    }
+}
+
+/// Nothing here is needed for a deletion to be complete in this service. It
+/// begins again after a restart with the records that are left.
+pub(super) fn run(
+    cfg: &Config,
+    service: Joined,
+    peers: Arc<Machines>,
+    auth: SignIn,
+    mut stop: watch::Receiver<bool>,
+) {
+    let id = cfg.service_id.clone();
+    let start = Instant::now();
+    tokio::spawn(async move {
+        let mut next = start + FIRST;
+        let first = service.clone();
+        if !matches!(
+            tokio::task::spawn_blocking(move || first.recall_deletions()).await,
+            Ok(Ok(()))
+        ) {
+            eprintln!("Trash cleanup cannot read what is left");
+        }
+        loop {
+            tokio::select! {
+                biased;
+                _ = stop.wait_for(|v| *v) => return,
+                _ = tokio::time::sleep(TICK) => {},
+            }
+            let sweep = Instant::now() >= next;
+            if sweep {
+                next = Instant::now() + SWEEP;
+            }
+            let (service, peers, auth, id) =
+                (service.clone(), peers.clone(), auth.clone(), id.clone());
+            let done = tokio::task::spawn_blocking(move || -> anyhow::Result<()> {
+                let fresh = service.fresh_deletions(sweep);
+                for session in &fresh {
+                    // Its own programs can no longer ask for anything.
+                    auth.credentials().revoke(session)?;
+                }
+                if sweep {
+                    service.erase_late(&fresh)?;
+                }
+                peers.reclaim(&service, &id)?;
+                if sweep {
+                    service.expire_trash()?;
+                }
+                Ok(())
+            })
+            .await;
+            if !matches!(done, Ok(Ok(()))) {
+                eprintln!("Trash cleanup failed, trying again later");
+                next = next.max(Instant::now() + SWEEP);
+            }
+        }
+    });
+}

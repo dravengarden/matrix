@@ -1142,6 +1142,9 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn keep(&mut self, raw: &str) -> Result<(), Error> {
         self.db()
             .write_with(|tx| {
+                if Joined::forgotten(tx, raw)? {
+                    return Ok(());
+                }
                 tx.execute("INSERT INTO link_private VALUES(?)", [raw])?;
                 Ok(())
             })

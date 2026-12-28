@@ -38,6 +38,9 @@ fn change(
     mark: &DraftMark,
     body: Option<&More>,
 ) -> Result<()> {
+    if let Some(more) = body {
+        more.present(tx)?;
+    }
     let body = body.map(serde_json::to_vec).transpose()?;
     ensure!(
         tx.execute(
@@ -94,7 +97,10 @@ impl Joined {
         let own = ("save_draft", &q.operation, &q.session);
         self.store_once(caller, own, q, |tx| match &q.draft {
             Some(mark) => change(tx, &q.session, mark, Some(&body)),
-            None => keep(tx, &q.session, &q.operation, &body),
+            None => {
+                body.present(tx)?;
+                keep(tx, &q.session, &q.operation, &body)
+            }
         })
     }
 

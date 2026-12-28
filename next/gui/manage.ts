@@ -40,6 +40,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews", "undo"].filter(on).map((name) => [name, true])),
     fork: alone && on("fork"),
     folders: alone && on("folders"),
+    ...Object.fromEntries(["delete_permanently"].filter((name) => alone && on(name)).map((name) => [name, true])),
     createOptions: on("session_options"),
   };
 }

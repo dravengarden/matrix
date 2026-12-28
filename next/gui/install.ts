@@ -207,11 +207,31 @@ async function form(req: Request, path: string): Promise<Response | undefined> {
     }
     case "GET /api/agents/options":
       return Response.json(options(choice, active?.connected()?.told() ?? []));
+    case "POST /api/trash/purge-plan": {
+      const matrix = active?.connected();
+      return matrix === undefined ? no(away("new")) : purge(req, matrix);
+    }
     case "POST /api/agents/placement":
       return Response.json(placement(choice, await req.text()));
     default:
       return undefined;
   }
+}
+
+/** A plan can name drafts of the library too. Those have an address of their own. */
+async function purge(req: Request, matrix: Matrix): Promise<Response> {
+  const path = "/api/drafts/purge";
+  return matrix.purge(await req.json(), (drafts) =>
+    local(
+      new Request(new URL(path, req.url), {
+        method: "POST",
+        headers: req.headers,
+        signal: req.signal,
+        body: JSON.stringify({ targets: drafts }),
+      }),
+      path,
+    ),
+  );
 }
 
 /** The answers of this page alone. */
@@ -423,6 +443,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      if (migrating && url.pathname.startsWith("/api/trash/"))
+        return no("This action is unavailable for new sessions.", 409);
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       const read = checkoutRead(decodeURIComponent(url.pathname));
@@ -434,6 +456,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const session = parts[3] ?? "";
       if (parts[2] === "sessions" && parts[4] === "files")
         return Response.json(await matrix.files(session, url.searchParams.get("q") ?? ""));
+      if (parts[2] === "trash") return purge(req, matrix);
       if (parts[4] === "fork") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined));
         return copied.state === "done"
@@ -444,7 +467,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
-              ? matrix.lineage(session)
+              ? await matrix.lineage(session)
               : await matrix.inherited(session, parts[5], Number(url.searchParams.get("before_seq")))
             : parts[4] === "info"
             ? infoOffered ? await matrix.info(session) : undefined
@@ -692,6 +715,7 @@ class Line extends EventTarget {
             this.#both.receive("new", message);
         },
         offers.finally(() => this.#answered()),
+        (saved().read("new") ?? []).map((row) => String(row["id"])),
       );
       this.#connected();
       this.#heard = Date.now();

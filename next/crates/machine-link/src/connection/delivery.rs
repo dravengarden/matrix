@@ -637,6 +637,70 @@ impl<L: Ledger> Link<L> {
 }
 
 impl<L: Ledger> Link<L> {
+    /// Only for a session that was deleted for good. The Machine keeps that
+    /// decision, so this must never name a session that still exists.
+    pub fn forget_session(
+        &self,
+        conn: Connection,
+        command_id: String,
+        session: &str,
+    ) -> Result<(), Error> {
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if i.ledger.view(session)?.is_some() {
+                return Err(Error::Conflict);
+            }
+            i.send(machine_wire::MachineFrame::Runtime {
+                frame: machine_wire::Frame::CoreCommand {
+                    command: machine_wire::CoreCommand::StopSession {
+                        session_id: session.into(),
+                        command_id,
+                    },
+                },
+            })
+        })
+    }
+
+    /// The answer comes back to the caller of `receive` as it is.
+    pub fn clean_checkout(
+        &self,
+        conn: Connection,
+        request_id: String,
+        service_id: String,
+        operation: machine_wire::execution::Cleanup,
+    ) -> Result<(), Error> {
+        use machine_wire::execution as ex;
+        self.with(|i| {
+            if i.connection != conn {
+                return Err(Error::Stale);
+            }
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Err(Error::Busy);
+            }
+            if !request_id.starts_with(crate::CLEANUP_PREFIX) {
+                return Err(Error::Protocol);
+            }
+            let packet = ex::Frame::Command {
+                command: ex::Control::Execution {
+                    request_id,
+                    request: Box::new(ex::Request {
+                        service_id,
+                        machine_id: i.machine.clone(),
+                        action: ex::Action::WorktreeCleanup { operation },
+                    }),
+                },
+            };
+            i.write(&packet.encode().map_err(|_| Error::Protocol)?)
+        })
+    }
+}
+
+impl<L: Ledger> Link<L> {
     /// Reads only. A write in progress goes first, the caller asks again.
     pub fn search_files(
         &self,

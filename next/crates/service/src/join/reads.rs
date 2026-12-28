@@ -183,11 +183,15 @@ impl Joined {
         let result = tokio::task::spawn_blocking(move || {
             self.db
                 .read_with(|tx| {
-                    let reg = Self::registration_in(tx, &q.session)?.context("unknown session")?;
-                    ensure!(
-                        self.selected.is_none() || self.member(&reg).is_some(),
-                        "wrong account"
-                    );
+                    if let Some(reg) = Self::registration_in(tx, &q.session)? {
+                        ensure!(
+                            self.selected.is_none() || self.member(&reg).is_some(),
+                            "wrong account"
+                        );
+                    } else {
+                        // What a copy still shows of its deleted source.
+                        purge::archive(tx, &q.session)?.context("unknown session")?;
+                    }
                     let answers = self.offers.answer_history
                         && headers
                             .get(crate::http::READS)

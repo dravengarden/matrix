@@ -55,19 +55,9 @@ impl Access {
                 CreateTable { .. } | CreateIndex { .. } | Reindex { .. } => access == WRITE,
                 Insert { table_name } | Update { table_name, .. } | Delete { table_name } => {
                     access == WRITE
-                        && ![
-                            "home",
-                            "log",
-                            "effects",
-                            "interruptions",
-                            "deliveries",
-                            "attempts",
-                            "snapshots",
-                            "reviews",
-                            "backup_history",
-                        ]
-                        .iter()
-                        .any(|name| table_name.eq_ignore_ascii_case(name))
+                        && !crate::erase::OWN
+                            .iter()
+                            .any(|name| table_name.eq_ignore_ascii_case(name))
                 }
                 _ => false,
             };
