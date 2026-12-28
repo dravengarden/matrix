@@ -85,7 +85,19 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
         }
     }
     quiet(&mut l.ws).await?;
-    let page = history(&l.host, "n-a").await?;
+    // A quiet socket alone does not establish that the final turn ended.
+    let page = timeout(Duration::from_secs(5), async {
+        loop {
+            let page = history(&l.host, "n-a").await?;
+            let tag = &page["items"][2]["state"]["tag"];
+            if tag == "ended" || tag == "delivered" {
+                return Ok::<_, anyhow::Error>(page);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await??;
+    assert_eq!(page["items"][2]["prompt"], "third", "{page}");
     assert!(page["summary"]["again"].is_null(), "{page}");
     for item in page["items"].as_array().context("items")? {
         let tag = &item["state"]["tag"];

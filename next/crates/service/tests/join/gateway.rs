@@ -395,10 +395,17 @@ async fn sleep_parent(
     .await?;
     let history = json!({"tag":"history","session":"n-a"});
     timeout(Duration::from_secs(5), async {
-        while api(host, &history).await?["summary"]["worker"]["state"] != "available" {
+        // The worker is also available before turn_started reaches the ledger.
+        // Wait for the parent prompt to finish before requesting sleep.
+        loop {
+            let page = api(host, &history).await?;
+            if page["summary"]["worker"]["state"] == "available"
+                && page["items"][0]["state"]["tag"] == "ended"
+            {
+                return Ok::<_, anyhow::Error>(());
+            }
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
-        Ok::<_, anyhow::Error>(())
     })
     .await??;
     api(
