@@ -29,3 +29,15 @@ test("a closed offer makes no request and an ambiguous registry fails closed",as
  expect(await dashboard(request,api,{},dataset,async()=>{throw Error("unexpected read")})).toBeUndefined();
  await expect(dashboard(request,api,raw,dataset,async()=>Response.json({providers:[row,row]}))).rejects.toThrow();
 });
+import {resources} from "./resources.ts";
+test("the resource directory pages through real accounts and omits private hold data",async()=>{
+ const signal=new AbortController().signal;
+ const query=(q:unknown)=>resources(q,raw,async path=>Response.json(path.endsWith("/usage")?{usage:[]}:{providers:[{...row,release:[{id:"1",reason:"internal",releasable:true}]},{...row,label:"other"}]}),signal);
+ const list=await query({from:"account",take:1});
+ const data=await list.json();
+ expect(data).toMatchObject({items:[{ref:"account:personal",state:"On hold · Usage limit"}],next:"1"});
+ expect(JSON.stringify(data)).not.toContain("internal");
+ expect(await(await query({from:"account",cursor:"1"})).json()).toMatchObject({items:[{ref:"account:other"}]});
+ expect(await(await query({ref:"account:other"})).json()).toMatchObject({name:"other"});
+ expect(await(await query({ref:"account:unknown"})).json()).toEqual({error:"not_found"});
+});

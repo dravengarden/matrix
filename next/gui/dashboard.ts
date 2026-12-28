@@ -17,10 +17,10 @@ export async function snapshot<K extends keyof T_SettingsSnapshot>(key:K, call:C
 const id=(name:string)=>"bound-"+name;
 const answer=(data:unknown)=>Response.json(data,{headers:{"cache-control":"no-store"}});
 const refusal=()=>Response.json({error:{code:"unavailable"}},{status:409});
-function hold(row:T_ProviderRow){
+export function hold(row:T_ProviderRow){
  return row.uncertain?"Outcome unconfirmed":row.pending?"Sign-in pending":row.holds.length?"On hold · "+row.holds.join(" · "):undefined;
 }
-function reading(t:T_TurnReading) {
+export function reading(t:T_TurnReading) {
  const count=t.context_size===undefined?t.total+" tokens":t.total+" of "+t.context_size+" context tokens";
  return [count,...(["input","output","cached","reasoning"] as const).flatMap(k=>t[k]===undefined?[]:[t[k]+" "+k]),"Read "+new Date(t.read_ms).toISOString()].join(" · ");
 }
