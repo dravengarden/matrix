@@ -1360,7 +1360,20 @@ const cases: Readonly<
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
   },
-  // The calls of the session. They open here, a person cannot stop or clear one.
+  async callsReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["calls", "activity"]);
+    held = 2000;
+    await page.reload({ waitUntil: "domcontentloaded" });
+    const response = await page.evaluate(async () => {
+      const read = await fetch("/api/sessions/n-first/calls");
+      if (!read.ok) return read.status;
+      const body: unknown = await read.json();
+      return typeof body === "object" && body !== null && "calls" in body ? body.calls : null;
+    });
+    assert(!requests.includes("/v1/documents"), "unoffered document read during restore");
+    assert(Array.isArray(response), String(response));
+    assert.deepEqual(response.map((call: Json) => call["call_id"]).sort(), ["c-n-done", "c-n-open"]);
+  },
   async combinedTasks(context, url, phone) {
     const page = await opened(context, url, phone, ["calls", "activity"]);
     if (phone) await page.locator("[data-mobile-session-activity]").filter({ visible: true }).first().click();
