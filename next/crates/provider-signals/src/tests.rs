@@ -493,6 +493,10 @@ fn claude_refusals() {
             r#"error: Internal error: it printed: {"errorKind":"verification_required"}: {"errorKind":"server_error"}"#,
             "unknown_refusal",
         ),
+        (
+            r#"error: Internal error: region: {"errorKind":"unsupported_region"}"#,
+            "unknown_refusal",
+        ),
         ("error: Please run /login", "unknown_refusal"),
         (
             "error: the model said Provider authentication required - x",

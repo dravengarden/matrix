@@ -584,7 +584,7 @@ def finish(world, session):
 def refusals(world, count):
     """T1 to T3. The account stops at once, also after a restart."""
     for mode, reason in (("verification", "verification_required"), ("held", "account_on_hold"),
-                         ("disabled", "unknown_refusal"), ("unknown", "unknown_refusal"),
+                         ("disabled", "unknown_refusal"), ("region", "unknown_refusal"), ("unknown", "unknown_refusal"),
                          ("429", "rate_limit"), ("529", "unknown_refusal"), ("login", "login_rejected")):
         session = "n-" + mode
         world.mode(mode)

@@ -18,6 +18,7 @@ ERRORS = {
     "held": (403, "permission_error", "account_on_hold"),
     "disabled": (400, "invalid_request_error", "account disabled"),
     "authentication": (403, "authentication_error", "authentication failed"),
+    "region": (403, "permission_error", "unsupported_region"),
     "unknown": (400, "fixture_error", "unlisted"),
     "429": (429, "rate_limit_error", "limited"),
     "529": (529, "overloaded_error", "overloaded"),

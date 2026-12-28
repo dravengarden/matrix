@@ -10,6 +10,12 @@ the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
 Here `installation` is the assembled output. The guest uses synthetic data.
 
+`claudeOpen = true` needs a `package` built the same way. It is a separate,
+reviewed release and never an ordinary one. It stays closed until the recorded
+handover is finished and the operator admits the account. Rehearse it with
+`next/tests/claude/whole/run.sh` first. The Claude package itself is made from
+`next/plugins/claude-code/source.py`, which removes the automatic repeats.
+
 The service has a 1,536 MiB hard memory limit and restarts automatically
 after a cgroup OOM kill. Leave MemoryHigh at infinity. Remove any old
 throttling override and check the effective limits and restart count with
