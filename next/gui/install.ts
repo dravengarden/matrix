@@ -13,6 +13,7 @@ import type { Json } from "./wire.ts";
 import { agents, options, placement, supported } from "./placements.ts";
 import { endHere, me, status } from "./address.ts";
 import { Subscription } from "./push.ts";
+import { Waiting } from "./waiting.ts";
 import { LATER } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
@@ -41,6 +42,8 @@ const Native = globalThis.WebSocket;
 // Plain text, like the refusals of the old server. The page shows it as it is.
 const no = (error: string, status = 503): Response => new Response(error, { status });
 let active: Line | undefined;
+const notices = new Subscription((path, init) => network(path, init));
+const waiting = new Waiting();
 Object.assign(globalThis, {
   // The page then keeps every function in its place and holds what is missing.
   matrixOnlyNew: !migrating,
@@ -48,7 +51,7 @@ Object.assign(globalThis, {
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
     (await active?.connected()?.manage(session, wish)) ?? { state: "refused", reason: away("new") },
-  matrixNotices: new Subscription((path, init) => network(path, init)),
+  matrixNotices: notices,
   matrixSteer: async (session: string, prompt: string, text: string, operation: string) => {
     const matrix = active?.connected();
     return matrix === undefined
@@ -65,6 +68,8 @@ let timer: ReturnType<typeof setTimeout> | undefined;
 /** When the service last confirmed this sign-in for a line that is not open yet. */
 let confirmed = 0;
 
+/** The GUI's own note of who was signed in, and until when. */
+const IDENTITY = "cowboy:auth-status-cache";
 let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
@@ -81,7 +86,10 @@ function publish(next: Access, finishReply = false): void {
   // The open page locks itself, and opens again after a sign-in elsewhere.
   if (!migrating && next !== "away" && descriptor !== undefined)
     globalThis.dispatchEvent(new CustomEvent("cowboy:product-auth-session", { detail: person() }));
-  if (next === "signed-out") confirmed = 0;
+  if (next === "signed-out") {
+    confirmed = 0;
+    if (!migrating) localStorage.removeItem(IDENTITY);
+  }
   if (next !== "ready") {
     const line = active;
     // Block new work immediately. Let the command handler deliver its
@@ -100,7 +108,7 @@ function person(): Json | undefined {
 // Use only the principal the GUI can still open offline. Never extend
 // its idle, primary login or passkey deadline.
 function principal(): string | undefined {
-  const raw: unknown = JSON.parse(localStorage.getItem("cowboy:auth-status-cache") ?? "null");
+  const raw: unknown = JSON.parse(localStorage.getItem(IDENTITY) ?? "null");
   if (!record(raw) || !record(raw["me"])) return undefined;
   const until = raw["expiresAt"];
   const user = raw["me"]["user_id"];
@@ -206,8 +214,14 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   await opening;
   if (path === "/api/auth/logout" && req.method === "POST") {
-    if (!(await endHere(network)) && state !== "signed-out")
+    // Its address can be taken back only with the sign-in that is still there.
+    await notices.forget();
+    if (!(await endHere(network)) && state !== "signed-out") {
+      notices.renew().catch(() => undefined);
       return no("Sign-out could not be confirmed. Check your connection and try again.");
+    }
+    notices.signedOut();
+    waiting.clear().catch(() => undefined);
     signedOut();
     return Response.json({ ok: true });
   }
@@ -285,6 +299,10 @@ async function check(signal: AbortSignal): Promise<boolean> {
   }
   publish(next);
   confirmed = next === "ready" ? Date.now() : 0;
+  if (!migrating && next === "ready" && !started) {
+    recallCreation();
+    started = true;
+  }
   return next === "ready";
 }
 
@@ -418,8 +436,13 @@ const CONNECTED = "matrix-connected";
 /** How long the service may take for one answer while a line is opened. The
  *  joined page has two sides to wait for and keeps its one short limit. */
 const ANSWER_MS = migrating ? 4000 : 15_000;
+/** The same right after the page comes back: what a phone cut hangs, it is not slow. */
+const BACK_MS = 6000;
+let cameBack = 0;
 /** A sign-in confirmed for the page or for a failed attempt counts this long. */
 const KEPT_MS = 30_000;
+/** The service says something every ten seconds. */
+const QUIET_MS = 25_000;
 
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
@@ -434,6 +457,9 @@ class Line extends EventTarget {
   onclose: ((event: CloseEvent) => void) | null = null;
   onerror: ((event: Event) => void) | null = null;
   readonly #end = new AbortController();
+  readonly #begun = Date.now();
+  /** Since when the watch waits for the content of a changed session. */
+  #reading: number | undefined;
   readonly #both = new Both(saved(), (message) => this.#emit(message));
   readonly #matrix = new Matrix(
     new Service(async (path, init) => {
@@ -443,6 +469,8 @@ class Line extends EventTarget {
     }),
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
+  /** The last sign of life of the watch. */
+  #heard = Date.now();
   readonly #alive: ReturnType<typeof setInterval> | undefined;
   readonly #lostSides = new Set<Side>();
   connected(): Matrix | undefined {
@@ -472,11 +500,22 @@ class Line extends EventTarget {
   // A side that stays silent must not keep the other one from working.
   #wait(): void {
     clearTimeout(this.#limit);
-    this.#limit = setTimeout(() => {
-      if (this.readyState === Line.CLOSED || this.#both.open) return;
-      if (this.#both.up.size === 0) return this.#finish(1006, false);
-      for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
-    }, ANSWER_MS);
+    this.#limit = setTimeout(
+      () => {
+        if (this.readyState === Line.CLOSED || this.#both.open) return;
+        if (this.#both.up.size === 0) return this.#finish(1006, false);
+        for (const side of sides) if (!this.#both.up.has(side)) this.#lost(side);
+      },
+      this.#begun - cameBack < BACK_MS ? BACK_MS : ANSWER_MS,
+    );
+  }
+
+  /** An attempt from before the return waits for an answer the phone has cut.
+   *  Its end lets the GUI open the next one at once. A line that is up is asked
+   *  by the GUI's own probe, unless it waits for such an answer itself. */
+  returned(): void {
+    const since = this.#both.open ? this.#reading : this.#begun;
+    if (since !== undefined && cameBack - since > 2000) this.#finish(1006, false);
   }
 
   // Without an old side the limit is one per answer: a slow line gets through
@@ -492,6 +531,19 @@ class Line extends EventTarget {
     globalThis.dispatchEvent(new Event(CONNECTED));
     // An open form then reads its choices anew.
     globalThis.dispatchEvent(new Event("cowboy:agents-updated"));
+    if (!migrating) notices.renew().catch(() => undefined);
+  }
+
+  /** The GUI asks when it comes back from the background or the network has
+   *  changed. A stream cut by the phone still looks open, so only the service
+   *  can answer, and its answer is the list of now. */
+  #probe(message: Json): void {
+    if (migrating || !this.#both.up.has("new")) return this.#emit(message);
+    if (Date.now() > this.#heard + QUIET_MS) return this.#finish(1012, false);
+    this.#matrix.refresh(this.#end.signal).then(
+      () => this.#emit(message),
+      () => this.#finish(1012, false),
+    );
   }
 
   #emit(message: Json): void {
@@ -499,6 +551,7 @@ class Line extends EventTarget {
       this.readyState = Line.OPEN;
       this.onopen?.(new Event("open"));
     }
+    if (!migrating && this.#both.up.has("new")) waiting.take(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
   }
@@ -576,9 +629,9 @@ class Line extends EventTarget {
           offerRead(list);
           return list;
         });
-      const notices = this.#matrix.watch(this.#end.signal);
+      const watch = this.#matrix.watch(this.#end.signal);
       const [greeting, ready] = await Promise.all([
-        notices.next(),
+        watch.next(),
         signed.then((ok) => {
           if (migrating || !ok) return ok;
           if (this.#end.signal.aborted || state !== "ready") return false;
@@ -602,9 +655,15 @@ class Line extends EventTarget {
         offers.finally(() => this.#answered()),
       );
       this.#connected();
-      for await (const session of notices) {
+      this.#heard = Date.now();
+      for await (const session of watch) {
+        this.#heard = Date.now();
         if (session === null) this.#both.receive("new", { type: "ping" });
-        else if (session.startsWith("n-")) await this.#matrix.changed(session);
+        else if (session.startsWith("n-")) {
+          this.#reading = Date.now();
+          await this.#matrix.changed(session);
+          this.#reading = undefined;
+        }
       }
     } catch {
       // The missing side retains its shelf until the next complete connection.
@@ -631,7 +690,7 @@ class Line extends EventTarget {
     if (this.readyState !== Line.OPEN) return;
     const message: unknown = JSON.parse(raw);
     if (!record(message)) return;
-    if (message["type"] === "connection_probe") return this.#emit(message);
+    if (message["type"] === "connection_probe") return this.#probe(message);
     // The page holds settings, folders and the like; the refusal is the last guard.
     if (!migrating && message["type"] === "auth_activity") return;
     const target = route(message, this.#both.up, !migrating);
@@ -667,15 +726,13 @@ Object.assign(globalThis, {
 });
 
 // In the old-off shell this classic script owns loading the unchanged module.
-// The answer to its first question decides what it shows. A missing or expired
-// new sign-in must never boot a cached user.
+// The answer to its first question decides what stays. An expired new sign-in
+// must never boot a cached user.
 let started = false;
 let opening: Promise<void> | undefined;
 async function open(): Promise<void> {
   try {
-    if (!(await check(AbortSignal.timeout(ANSWER_MS)))) return;
-    if (!started) recallCreation();
-    started = true;
+    await check(AbortSignal.timeout(ANSWER_MS));
   } catch {
     publish("away");
   } finally {
@@ -684,9 +741,24 @@ async function open(): Promise<void> {
 }
 if (!migrating) {
   const start = (): void => {
-    localStorage.removeItem("cowboy:auth-status-cache");
+    // A sign-in that still runs opens the copy on this device at once, as in the
+    // old Matrix. An ended one never does, not even without a network.
+    const ended = new URLSearchParams(location.search).has("sign-in");
+    if (ended || principal() === undefined) localStorage.removeItem(IDENTITY);
     opening = open();
     openMain(main);
+    // After the GUI's own handlers, which allow the next attempt to start at once.
+    const back = (): void => {
+      if (document.visibilityState === "hidden") return;
+      cameBack = Date.now();
+      setTimeout(() => active?.returned(), 0);
+    };
+    globalThis.addEventListener("online", back);
+    globalThis.addEventListener("pageshow", back);
+    document.addEventListener("visibilitychange", () => {
+      back();
+      if (active?.connected() !== undefined) waiting.show().catch(() => undefined);
+    });
   };
   if (document.readyState === "loading")
     document.addEventListener("DOMContentLoaded", start, { once: true });

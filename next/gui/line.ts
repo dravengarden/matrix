@@ -352,22 +352,28 @@ export class Matrix {
       if (signal.aborted) return;
       if (initial && notice !== null) throw new Error("Missing watch greeting.");
       if (!initial && notice === null) {
-        const rows = await this.#listing();
+        await this.refresh(signal);
         if (signal.aborted) return;
-        this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-        for (const row of rows) {
-          if (signal.aborted) return;
-          if (!this.#opened.has(row.session)) continue;
-          const known = this.#known(row.session);
-          if (
-            row.last > known.position ||
-            JSON.stringify(row) !== JSON.stringify(known.record?.summary)
-          )
-            await this.changed(row.session);
-        }
       }
       initial = false;
       yield notice;
+    }
+  }
+
+  /** The list of now, and what is new in the conversations that are open. */
+  async refresh(signal: AbortSignal): Promise<void> {
+    const rows = await this.#listing();
+    if (signal.aborted) return;
+    this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    for (const row of rows) {
+      if (signal.aborted) return;
+      if (!this.#opened.has(row.session)) continue;
+      const known = this.#known(row.session);
+      if (
+        row.last > known.position ||
+        JSON.stringify(row) !== JSON.stringify(known.record?.summary)
+      )
+        await this.changed(row.session);
     }
   }
 
