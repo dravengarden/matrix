@@ -8,7 +8,8 @@ export function watchSessionMenus(offers: () => Record<string, unknown> | undefi
         !menu.textContent.includes("Mute notifications") && !menu.textContent.includes("Unmute notifications")) return;
     for (const item of menu.querySelectorAll<HTMLElement>('[role="menuitem"]')) {
       const label = item.textContent.trim();
-      const flag = item.hasAttribute("data-session-new-from") ? "fork" :
+      const flag = item.hasAttribute("data-session-new-from")
+        ? "fork" :
         /^(Mute|Unmute) notifications/.test(label) ? "mute" :
         item.dataset["sessionShortcut"] === "r" || label === "Rename" ? "rename" :
         label === "Info" ? "info" : undefined;
