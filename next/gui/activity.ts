@@ -8,7 +8,7 @@ import {
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
-export function activity(call: Call) {
+export function activity(call: Call, available: (session: string) => boolean) {
   async function post(
     path: string,
     body: unknown,
@@ -24,6 +24,7 @@ export function activity(call: Call) {
   }
   return {
     async list(session: string, signal: AbortSignal): Promise<T_WorkList> {
+      if (!available(session)) throw new Error("No live worker");
       const response = await post(
         "/v1/activity",
         decodeWorkRead({ session }),

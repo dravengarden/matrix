@@ -500,6 +500,10 @@ export class Matrix {
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
   }
+  hasWorker(session: string): boolean {
+    const row = this.#actions.row(session);
+    return row?.start.tag === "ready" && row.worker?.state === "available";
+  }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
   }
