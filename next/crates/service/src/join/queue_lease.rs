@@ -265,3 +265,33 @@ fn only_the_current_page_can_extend_a_live_lease() -> Result<()> {
     assert!(update(&tx, &renew, "person", 99 + TTL).is_err());
     Ok(())
 }
+
+#[test]
+fn a_queue_decision_rechecks_the_edit_token_in_the_write() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let read = db.transaction()?;
+    install(&read)?;
+    read.execute(
+        "INSERT INTO queue_leases VALUES('n-a','row','old','page','person',100)",
+        [],
+    )?;
+    let editing = current(&read, "n-a", 10)?.context("missing lease")?;
+    // This decision would remove the edited row and clear its lease.
+    let decision = Decision::new(r#"{"cursor":{"queue":[]}}"#, Some(&editing), false)?;
+    read.commit()?;
+
+    // The same row is now being edited on another page.
+    db.execute("UPDATE queue_leases SET token='new',owner='other'", [])?;
+    let write = db.transaction()?;
+    let error = decision
+        .commit(&write, "n-a", 11, Some(&editing), "command:remove", 1)
+        .unwrap_err();
+    assert_eq!(error.to_string(), CHANGED);
+    let replacement = current(&write, "n-a", 11)?.context("replacement lease lost")?;
+    assert_eq!(replacement.token, "new");
+    let fresh = Decision::new(r#"{"cursor":{"queue":[]}}"#, Some(&replacement), false)?;
+    fresh.commit(&write, "n-a", 11, Some(&replacement), "command:remove", 1)?;
+    assert_eq!(current(&write, "n-a", 11)?, None);
+    write.commit()?;
+    Ok(())
+}
