@@ -5,12 +5,12 @@ import {
 } from "../crates/service/contract.generated.ts";
 import type { Call } from "./service.ts";
 
-function metadata(m: T_PinMeta) {
+function metadata(m: T_PinMeta, ranges?: ReplyRanges) {
   return {
     id: m.id, session_id: m.session, owner_user_id: "", presented_by: "human",
     status: "active", source_kind: "session_message", title: m.title,
     title_source: "controller", summary: null, change_id: null, workspace_path: null,
-    message_id: `reply-${m.first}-${m.last}`, draft_id: null, machine_id: null,
+    message_id: ranges?.message(m) ?? `reply-${m.first}-${m.last}`, draft_id: null, machine_id: null,
     branch: null, worktree_head_sha: null, closed_commit_sha: null,
     revision_label: "Reply", spec_digest: null, snapshot_sha: m.digest,
     previous_snapshot_sha: null, promoted_to_sidebar: false, sidebar_folder_id: "",
@@ -19,7 +19,7 @@ function metadata(m: T_PinMeta) {
   };
 }
 
-export async function documents(call: Call, request: Request): Promise<Response> {
+export async function documents(call: Call, request: Request, ranges?: ReplyRanges): Promise<Response> {
   const trashed = new URL(request.url).searchParams.get("include_trashed") === "true";
   const docs: ReturnType<typeof metadata>[] = [];
   let before: number | undefined;
@@ -34,7 +34,7 @@ export async function documents(call: Call, request: Request): Promise<Response>
     const raw: unknown = await res.json();
     const list = fromService(() => decodeDocumentList(raw));
     if (list instanceof Refusal) break;
-    docs.push(...list.docs.map(metadata));
+    docs.push(...list.docs.map(doc => metadata(doc,ranges)));
     if (list.before === undefined) return Response.json({ docs });
     if (before !== undefined && list.before >= before) break;
     before = list.before;
@@ -46,7 +46,14 @@ export async function documents(call: Call, request: Request): Promise<Response>
 // only against observed text, including pages arriving in reverse order.
 // The service verifies completion, identity and every intervening frame.
 export class ReplyRanges {
-  readonly #ranges = new Map<string,{first:number;last:number}>();
+  readonly #ranges = new Map<string,{first:number;last:number;key:string}>();
+  readonly #messages = new Map<string,string>();
+  message(doc:T_PinMeta): string | undefined {
+    const id = this.#messages.get(JSON.stringify([doc.session,doc.first]));
+    if (!id) return;
+    const range = this.find(doc.session,id);
+    return range?.last === doc.last ? id : undefined;
+  }
   observe(envelope: Envelope): void {
     if (envelope.kind !== "update") return;
     const {sessionUpdate,messageId,content} = envelope.update;
@@ -56,11 +63,24 @@ export class ReplyRanges {
     const seq = envelope.seq;
     const range = this.#ranges.get(key);
     if (range) {
-      range.first = Math.min(range.first,seq);
+      if (seq < range.first) {
+        this.#messages.delete(range.key);
+        range.key = JSON.stringify([envelope.session_id,seq]);
+        this.#messages.set(range.key,messageId);
+        range.first = seq;
+      }
       range.last = Math.max(range.last,seq);
     } else {
-      this.#ranges.set(key,{first:seq,last:seq});
-      if (this.#ranges.size > 8192) this.#ranges.delete(this.#ranges.keys().next().value ?? "");
+      const firstKey = JSON.stringify([envelope.session_id,seq]);
+      this.#ranges.set(key,{first:seq,last:seq,key:firstKey});
+      this.#messages.set(firstKey,messageId);
+      if (this.#ranges.size > 8192) {
+        const oldest = this.#ranges.entries().next().value;
+        if (oldest) {
+          this.#ranges.delete(oldest[0]);
+          this.#messages.delete(oldest[1].key);
+        }
+      }
     }
   }
   find(session:string,id:string): {first:number;last:number} | undefined {
@@ -68,9 +88,9 @@ export class ReplyRanges {
   }
 }
 
-function detail(snapshot:T_PinDetail, message?:string) {
+function detail(snapshot:T_PinDetail, ranges?:ReplyRanges) {
   return {
-    doc: {...metadata(snapshot.doc),...(message ? {message_id:message} : {})},
+    doc: metadata(snapshot.doc,ranges),
     state:"live", text:snapshot.text, previous_text:null, snapshot_truncated:false,
     disk_changed:false, provenance:{machine_id:null,branch:null,head_sha:null},
     spec:null, closed_in:null, living_spec_targets:[], originating_session_status:null, diagnostic:null,
@@ -95,7 +115,7 @@ export async function documentRequest(req:Request, call:Call, offers:unknown, ra
       if (list?.[2] === "delegated-reviews")
         return get ? Response.json({planner_session_id:session,children:[]}) : unavailable();
       if (get) return Response.json({
-        docs:enabled ? (await client.list(session,req.signal)).map(metadata) : [],active_spec_id:null,
+        docs:enabled ? (await client.list(session,req.signal)).map(doc => metadata(doc,ranges)) : [],active_spec_id:null,
       });
       if (!enabled || req.method !== "POST") return unavailable();
       const body:unknown = await req.json();
@@ -103,12 +123,12 @@ export async function documentRequest(req:Request, call:Call, offers:unknown, ra
           typeof body["message_id"] !== "string") return unavailable();
       const range = ranges?.find(session,body["message_id"]);
       if (!range) return unavailable();
-      return Response.json(detail(await client.save(session,range.first,range.last,req.signal),body["message_id"]));
+      return Response.json(detail(await client.save(session,range.first,range.last,req.signal),ranges));
     }
     const id = item?.[1];
     if (!enabled || !id) return unavailable();
     if (item?.[2] ? req.method === "POST" && !req.body : get)
-      return Response.json(detail(await client.get(id,false,req.signal)));
+      return Response.json(detail(await client.get(id,false,req.signal),ranges));
     if (item?.[2]) return unavailable();
     if (req.method === "PATCH") {
       const body:unknown = await req.json();
@@ -116,7 +136,7 @@ export async function documentRequest(req:Request, call:Call, offers:unknown, ra
     } else if (req.method !== "DELETE" || req.body) return unavailable();
     const removed = await client.get(id,true,req.signal);
     return req.method === "DELETE" ? new Response(null,{status:204}) :
-      Response.json({...metadata(removed.doc),status:"unpinned"});
+      Response.json({...metadata(removed.doc,ranges),status:"unpinned"});
   } catch {
     req.signal.throwIfAborted();
     return Response.json({error:"Document unconfirmed. Check the list before trying again."},{status:409});

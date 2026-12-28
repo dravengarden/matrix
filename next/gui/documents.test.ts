@@ -44,8 +44,8 @@ test("old pin requests resolve only observed assistant chunks and send no caller
   expect(sent).toHaveLength(0);
   expect(await (await ask(list,"POST",input))?.json()).toMatchObject({state:"live",text:"Stored",doc:{message_id:"m1"}});
   expect(sent).toEqual([["/v1/pins",{session:"n-one",first:2,last:6}]]);
-  expect(await (await ask(list))?.json()).toMatchObject({docs:[{id:doc.id}],active_spec_id:null});
-  expect((await ask(pin))?.ok).toBe(true);
+  expect(await (await ask(list))?.json()).toMatchObject({docs:[{id:doc.id,message_id:"m1"}],active_spec_id:null});
+  expect(await (await ask(pin))?.json()).toMatchObject({doc:{message_id:"m1"}});
   expect((await ask(pin+"/reload","POST"))?.ok).toBe(true);
   expect((await ask(pin,"PATCH",{status:"unpinned",trashed:true}))?.ok).toBe(false);
   expect(await (await ask(pin,"PATCH",{status:"unpinned"}))?.json()).toMatchObject({status:"unpinned"});

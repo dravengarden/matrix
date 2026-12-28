@@ -260,7 +260,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     switch (path) {
       case "/api/pinned-docs":
         if (choice === undefined) await readChoice(req.signal).catch(() => false);
-        return record(choice) && choice["documents"] === true ? documents(call, req) : Response.json({docs:[]});
+        return record(choice) && choice["documents"] === true ? documents(call, req, active?.connected()?.replies) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
