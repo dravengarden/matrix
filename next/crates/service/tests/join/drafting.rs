@@ -240,3 +240,35 @@ async fn drafting_belongs_to_a_person_and_an_offer() -> Result<()> {
     assert_eq!(seen, 100);
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn moving_survives_restart_and_rejects_stale_edits() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    api(&l.host, &create("n-b")).await?;
+    api(&l.host, &save("mine", "parked")).await?;
+    let send = |from: &str, to: &str, op: &str| json!({"session":from,"to_session":to,"operation":op,"draft":mark("mine",1)});
+    async fn transfer(host: &Process, q: Value) -> Result<u16> {
+        Ok(host
+            .request(
+                "/v1/drafts/move",
+                Some(&q.to_string()),
+                &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+            )
+            .await?
+            .0)
+    }
+    let go = send("n-a", "n-b", "go");
+    assert_eq!(transfer(&l.host, go.clone()).await?, 200);
+    assert_eq!(drafts(&l).await?, json!([]));
+    kill_host(&mut l, true, 3).await?;
+    assert_eq!(transfer(&l.host, go.clone()).await?, 200);
+    assert_eq!(transfer(&l.host, send("n-b", "n-a", "return")).await?, 200);
+    assert_eq!(transfer(&l.host, go).await?, 200);
+    assert_eq!(transfer(&l.host, send("n-a", "n-b", "late")).await?, 409);
+    assert_eq!(
+        drafts(&l).await?,
+        json!([{"id":"mine","revision":3,"text":"parked"}])
+    );
+    l.host.stop().await
+}

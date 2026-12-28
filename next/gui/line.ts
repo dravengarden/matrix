@@ -787,6 +787,20 @@ export class Matrix {
     switch (message["type"]) {
       case "submit":
         return this.#submit(session, message);
+      case "move_draft": {
+        const to = message["to_session"];
+        if (!this.#actions.moveDraft || typeof to !== "string" || !newSession(to))
+          return this.#error(session, LATER);
+        const item = this.#known(session).drafts.items.find((d) => d.id === message["id"]);
+        if (!item) return this.#error(session, "Check the original draft before moving it.");
+        const draft = { id: item.id, revision: item.revision };
+        const moved = await this.#service.moveDraft({
+          session, to_session: to, draft, operation: "c-" + crypto.randomUUID(),
+        }).catch(() => false);
+        await Promise.all([this.changed(session), this.changed(to)]);
+        if (!moved) this.#error(session, "Move unconfirmed. Check both sessions’ drafts.");
+        return;
+      }
       case "add_draft":
         // The page keeps a text of unknown delivery with its reason. It is no draft.
         if (this.#actions.drafts && message["kept_reason"] === undefined)

@@ -4290,6 +4290,73 @@ impl TryFrom<String> for LookupTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct MoveDraft {
+    pub session: Id,
+    pub to_session: Id,
+    pub draft: DraftMark,
+    pub operation: Id,
+}
+impl<'de> serde::Deserialize<'de> for MoveDraft {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            to_session: Id,
+            draft: DraftMark,
+            operation: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "MoveDraft.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.to_session.len() > 128
+            || !wire.to_session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.to_session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "MoveDraft.to_session: expected Id token up to 128, got {:?}",
+                wire.to_session
+            )));
+        }
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "MoveDraft.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            to_session: wire.to_session,
+            draft: wire.draft,
+            operation: wire.operation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Mute {
     pub tag: MuteTag,
     pub operation: Id,

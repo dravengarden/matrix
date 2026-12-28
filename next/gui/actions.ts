@@ -15,6 +15,7 @@ export class Actions {
   #options = false;
   uploads = false;
   drafts = false;
+  moveDraft = false;
   #compact = false;
   #fork = false;
   readonly #rows = new Map<string, T_Summary>();
@@ -28,6 +29,7 @@ export class Actions {
     this.#fork = record(offers) && offers["fork"] === true;
     this.uploads = record(offers) && offers["uploads"] === true;
     this.drafts = record(offers) && offers["drafts"] === true;
+    this.moveDraft = this.drafts && record(offers) && offers["move_draft"] === true;
     this.#compact = record(offers) && offers["compact"] === true;
   }
   row(session: string): T_Summary | undefined {

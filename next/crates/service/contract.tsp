@@ -45,6 +45,7 @@ model ClearConversation { tag: ClearConversationTag; operation: Id; session: Id;
 alias SaveDraftTag = "save_draft";
 // One state of one draft. Another device cannot replace or send it unseen.
 model DraftMark { id: Id; revision: Count; }
+model MoveDraft { session: Id; to_session: Id; draft: DraftMark; operation: Id; }
 model SaveDraft { tag: SaveDraftTag; operation: Id; session: Id; text: PromptText; content?: Attachments; draft?: DraftMark; }
 alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }

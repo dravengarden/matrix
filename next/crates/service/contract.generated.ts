@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FolderChange, decodeFolderChange, array, type T_Folder, decodeFolder, type T_Count, decodeCount, type T_RowKeys, decodeRowKeys, type T_DraftMark, decodeDraftMark, type T_UploadDigest, decodeUploadDigest, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Body, decodeBody, type T_Events, decodeEvents, brand, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_FilePath, decodeFilePath } from "./contract.part4.generated.ts";
 
 
 export type T_FolderAsk = { readonly operation: T_Id; readonly change: T_FolderChange };
@@ -82,6 +82,27 @@ export function decodeFolders(raw: unknown): T_Folders | Refusal {
   const v_rows = decodeRowKeys(raw["rows"]);
   if (v_rows instanceof Refusal) return v_rows.at("rows");
   return { revision: v_revision, folders: v_folders, places: v_places, sessions: v_sessions, rows: v_rows };
+}
+
+export type T_MoveDraft = { readonly session: T_Id; readonly to_session: T_Id; readonly draft: T_DraftMark; readonly operation: T_Id };
+
+export function decodeMoveDraft(raw: unknown): T_MoveDraft | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "to_session", "draft", "operation"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "to_session")) return new Refusal("to_session", "required");
+  const v_to_session = decodeId(raw["to_session"]);
+  if (v_to_session instanceof Refusal) return v_to_session.at("to_session");
+  if (!Object.hasOwn(raw, "draft")) return new Refusal("draft", "required");
+  const v_draft = decodeDraftMark(raw["draft"]);
+  if (v_draft instanceof Refusal) return v_draft.at("draft");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  return { session: v_session, to_session: v_to_session, draft: v_draft, operation: v_operation };
 }
 
 export type T_Notice = { readonly session?: T_Id };

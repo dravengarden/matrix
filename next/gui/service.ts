@@ -3,6 +3,7 @@ import { decodeCommandAnswer, Refusal as ContractRefusal } from "../contract/con
 import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeTranscriptAsk,
+  decodeMoveDraft,
   decodeNotice,
   decodeTranscript,
   decodeFiles,
@@ -64,6 +65,17 @@ export class Service {
   readonly #call: Call;
   constructor(call: Call) {
     this.#call = call;
+  }
+
+  async moveDraft(raw: unknown): Promise<boolean> {
+    const q = decodeMoveDraft(raw);
+    if (q instanceof Refusal) return false;
+    const response = await this.#call("/v1/drafts/move", post(q));
+    if (!response.ok) return false;
+    const receipt = decodeMoveDraft(strictJson(await response.text(), 4096, 8));
+    return !(receipt instanceof Refusal) && receipt.session === q.session &&
+      receipt.operation === q.operation && receipt.to_session === q.to_session &&
+      receipt.draft.id === q.draft.id && receipt.draft.revision === q.draft.revision;
   }
 
   async command(raw: unknown): Promise<Answer> {

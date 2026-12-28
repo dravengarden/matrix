@@ -70,6 +70,8 @@ pub struct Config {
     pub(super) send_first: bool,
     #[serde(default)]
     pub(super) drafts: bool,
+    #[serde(default)]
+    pub(super) move_draft: bool,
     /// The exact context figures a worker reports.
     #[serde(default)]
     pub(super) context: bool,

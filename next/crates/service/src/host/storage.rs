@@ -423,6 +423,9 @@ fn choices(
     }
     if cfg.drafts {
         list["drafts"] = json!(true);
+        if cfg.move_draft {
+            list["move_draft"] = json!(true);
+        }
     }
     if cfg.context {
         list["context"] = json!(true);

@@ -257,3 +257,37 @@ test("drafts are read once per change and stay apart from kept texts", async () 
   await line.receive({ ...add, cmid: "lost", kept_reason: "Not confirmed" });
   expect(sent.filter((body) => body["tag"] === "save_draft")).toHaveLength(2);
 });
+
+test("move_draft uses the displayed revision and refreshes both queues", async () => {
+  const calls: Json[] = [];
+  const loaded: unknown[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    const body: unknown = JSON.parse(String(init.body));
+    if (!record(body)) throw new Error("object");
+    if (path === "/v1/drafts/move") {
+      calls.push(body);
+      return Response.json(body);
+    }
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    const id = body["session"];
+    if (body["tag"] === "history") {
+      loaded.push(id);
+      return Response.json({ tag: "record", summary: { ...summary, session: id, drafts: 1 }, items: [] });
+    }
+    return Response.json({ tag: "drafts", session: id, items: [{ id: "d", revision: 7, text: "body" }] });
+  }));
+  const move = { type: "move_draft", session_id: session, id: "d", to_session: "n-main" };
+  await line.connect(() => {}, { drafts: true });
+  await line.changed(session);
+  await line.receive(move);
+  expect(calls).toHaveLength(0);
+  await line.connect(() => {}, { drafts: true, move_draft: true });
+  await line.changed(session);
+  loaded.length = 0;
+  await line.receive(move);
+  expect(calls).toHaveLength(1);
+  expect(calls[0]).toMatchObject({ session, to_session: "n-main", draft: { id: "d", revision: 7 } });
+  expect(loaded).toContain(session);
+  expect(loaded).toContain("n-main");
+});
