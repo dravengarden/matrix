@@ -348,6 +348,7 @@ device-cache web/src/main.tsx | key "cowboy-update"
 device-cache web/src/main.tsx | key "cowboy-update"
 device-cache web/src/main.tsx | key "cowboy.cache-failure"
 device-cache web/src/main.tsx | key "cowboy:native-resume"
+device-cache web/src/main.tsx | key "matrix.refresh-shell"
 device-cache web/src/main.tsx | localStorage
 durable-local web/src/main.tsx | useThemeMode
 device-cache web/src/mobile/MobileConnectionBanner.tsx | access globalThis.localStorage
