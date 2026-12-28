@@ -1,6 +1,7 @@
 // A second TLS server with a real CORS boundary, no Playwright routing.
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { createSecureServer } from "node:http2";
 import { extname, join } from "node:path";
 
@@ -21,7 +22,9 @@ export function assertPrivate() {
 }
 
 export async function secondServer(key: Buffer, cert: Buffer, site: string, root: string,
-  types: Readonly<Record<string, string>>, offline: () => boolean) {
+  types: Readonly<Record<string, string>>, offline: () => boolean,
+  /** A phone reaches both hosts over the same line. */
+  line: (path: string, bytes: Buffer, reply: ServerResponse, headers: OutgoingHttpHeaders) => void) {
   async function script(page: string, prefix: string) {
     const html = await readFile(join(page, "index.html"), "utf8");
     const path = html.match(new RegExp('src="(/assets/' + prefix + '-[^"]+\\.js)"'))?.[1];
@@ -49,13 +52,15 @@ export async function secondServer(key: Buffer, cert: Buffer, site: string, root
       fault === "old" ? join(earlier, old) : join(root, path);
     void readFile(source).then((bytes) => {
       if (answer.destroyed) return;
-      answer.writeHead(200, {
+      const headers = {
         "content-type": fault === "header" ? "text/html" : types[extname(path)] ?? "application/octet-stream",
         "access-control-allow-origin": fault === "cors" ? "https://other.invalid" : site,
         "access-control-expose-headers": "Access-Control-Allow-Origin, Cross-Origin-Resource-Policy, X-Content-Type-Options",
         "cross-origin-resource-policy": "cross-origin",
         "x-content-type-options": "nosniff",
-      }).end(fault === "content" || (fault === "lazy" && path.endsWith(".ttf")) ? "globalThis.corrupt = true;" : bytes);
+      };
+      const wrong = fault === "content" || (fault === "lazy" && path.endsWith(".ttf"));
+      line(path, wrong ? Buffer.from("globalThis.corrupt = true;") : bytes, answer as unknown as ServerResponse, headers);
     }, () => answer.writeHead(404).end());
   });
   server.on("sessionError", () => undefined);

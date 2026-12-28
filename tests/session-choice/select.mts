@@ -7,7 +7,7 @@ import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { createSecureServer } from "node:http2";
-import type { ServerResponse } from "node:http";
+import type { OutgoingHttpHeaders, ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { extname, join, normalize } from "node:path";
 import { text as readText } from "node:stream/consumers";
@@ -585,11 +585,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (gap.how === "refused") reply.writeHead(503).end();
     return;
   }
-  if (cutAt !== undefined && cutAt.times > 0 && cutAt.file.test(path)) {
-    cutAt.times--;
-    pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
-    if (cutAt.after === 0) return;
-  }
+  if (cuts(path)) return;
   if (transition === "offline" && file === "/sw.js" && dist === before) {
     // WebKit has no stop-worker protocol. Recreate the bundle closure from
     // the installed worker source, losing exactly its volatile bindings.
@@ -618,14 +614,22 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     .end(bytes);
 }
 
+/** Cuts the line when the page asks for the chosen file. True: no answer. */
+function cuts(path: string): boolean {
+  if (cutAt === undefined || cutAt.times <= 0 || !cutAt.file.test(path)) return false;
+  cutAt.times--;
+  pause(cutAt.after).then(() => away(2500)).catch(() => undefined);
+  return cutAt.after === 0;
+}
+
 /** As the service that brings the newest page. */
 const keep = (file: string): string =>
   dist === newest && file.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache";
 /** One line for all files at once, 200 ms long. */
-async function thin(file: string, bytes: Buffer, reply: ServerResponse): Promise<void> {
+async function thin(file: string, bytes: Buffer, reply: ServerResponse, headers?: OutgoingHttpHeaders): Promise<void> {
   await pause(bundle ? 300 : 200);
   const packed = gzipSync(bytes);
-  reply.writeHead(200, {
+  reply.writeHead(200, headers ? { ...headers, "content-encoding": "gzip" } : {
     "content-type": types[extname(file)] ?? "application/octet-stream",
     "content-encoding": "gzip",
     "cache-control": keep(file),
@@ -1236,7 +1240,7 @@ const cases: Readonly<
     }, build).catch(() => false), 120_000);
     gap = { file: /^\/assets\//, times: 1000, how: "silent" };
     await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-    assert(await looks(page, 20_000) < 3000, "plain text for too long");
+    assert(await lookOf(page, 20_000) < 3000, "plain text for too long");
     assert(await runs(page, newest));
   },
   // A picture of the last screen is not taken from a conversation without its look.
@@ -2211,7 +2215,7 @@ const version = async (): Promise<string> =>
   /name="cowboy-web-build" content="([^"]+)"/.exec(await readFile(join(newest, "index.html"), "utf8"))?.[1] ?? "";
 /** Watches the prompt until it is Markdown. It never loses its bubble, its wrap
  *  or the reading font meanwhile. Tells how long it was source text. */
-async function looks(page: Page, within: number): Promise<number> {
+async function lookOf(page: Page, within: number): Promise<number> {
   let since: number | undefined;
   const fonts = new Set<string>();
   const end = Date.now() + within;
@@ -2255,7 +2259,7 @@ async function reads(context: BrowserContext, url: string, phone: boolean, missi
   let loads = 0;
   page.on("domcontentloaded", () => loads++);
   await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-  const plain = await looks(page, 150_000);
+  const plain = await lookOf(page, 150_000);
   console.log(`   plain text for ${String(plain)} ms`);
   assert.equal(gap?.times ?? 0, 0, "the file was missed");
   assert.equal(loads, 1, "no reload");
@@ -2582,18 +2586,24 @@ const server = createSecureServer({ allowHTTP1: true, key: await readFile(key), 
     });
 });
 const lines = new Set<{ destroy(): unknown }>();
-server.on("secureConnection", (line) => {
+const counted = (line: { destroy(): unknown; on(event: string, done: () => void): unknown }): void => {
   if (unreachable) return void line.destroy();
   lines.add(line);
   line.on("close", () => lines.delete(line));
   line.on("error", () => undefined);
-});
+};
+server.on("secureConnection", counted);
 server.on("sessionError", () => undefined);
 await new Promise<void>((ready) => server.listen(0, "127.0.0.1", ready));
 const address = server.address();
 assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
-const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable) : undefined;
+const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
+  if (cuts(path)) return;
+  if (rate !== undefined) return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
+  reply.writeHead(200, headers).end(bytes);
+}) : undefined;
+edge?.on("secureConnection", counted);
 const chosen = process.argv.slice(2);
 let failed = 0;
 try {
