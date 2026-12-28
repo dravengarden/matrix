@@ -302,7 +302,7 @@ fn contents(db: &Connection) -> Result<()> {
     );
     decode!(
         "SELECT session,binding FROM service_colocated",
-        machine_wire::ColocatedBindingV1
+        machine_wire::execution::ColocatedBindingV1
     );
     extra(db)?;
     decode!(
