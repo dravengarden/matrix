@@ -26,6 +26,8 @@ def views(paths):
 
 def verify(changed, listed, limit):
     problems = []
+    if len(changed) > 25:
+        problems.append("More than 25 Web exceptions")
     for path in sorted(changed - listed):
         problems.append("Missing reason for " + path)
     for path in sorted(listed - changed):
