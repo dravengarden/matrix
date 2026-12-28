@@ -834,6 +834,9 @@ class Line extends EventTarget {
 
   #finish(code: number, wasClean: boolean): void {
     if (this.readyState === Line.CLOSED) return;
+    // Resolve any open side panel as unconfirmed while the page still
+    // accepts its matched event. A new connection must not resend it.
+    this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);
     clearInterval(this.#alive);
@@ -841,7 +844,6 @@ class Line extends EventTarget {
       active = undefined;
       clearTimeout(timer);
     }
-    this.#matrix.close();
     this.#end.abort();
     this.#old?.close();
     this.onclose?.(new CloseEvent("close", { code, wasClean }));

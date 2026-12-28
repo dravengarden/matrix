@@ -64,6 +64,7 @@ const trashed = new Map<string, number>();
 const asleep = new Set<string>();
 const muted = new Set<string>();
 let pushChoices: Json = {};
+let sideRequest: Json | undefined;
 let pushRefuses = false;
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
@@ -462,6 +463,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
+  if (offers.has("side_questions") && path === "/v1/side/read") {
+    if (!asked["operation"]) return json({ state: "ready", worker: "live" });
+    assert.equal(asked["operation"], sideRequest?.["operation"]);
+    return json({ state: "answered", operation: asked["operation"], question: sideRequest?.["question"], answer: "Side response" });
+  }
+  if (offers.has("side_questions") && path === "/v1/side") {
+    sideRequest = asked;
+    return json({}, 503);
+  }
   if (path === "/v1/push") {
     if (body === "") return json({ public_key: pushKey });
     if (asked["tag"] !== "chosen" && asked["tag"] !== "choose") {
@@ -1781,6 +1791,18 @@ const cases: Readonly<
     await link("the code").click();
     await shown("fn main() {}").waitFor();
     assert.equal(context.pages().length, 1, "no other window");
+  },
+  async sideQuestion(context, url, phone) {
+    const page = await opened(context, url, phone, ["side_questions"]);
+    await page.getByRole("button", { name: /side question/i }).filter({ visible: true }).first().click();
+    const box = page.getByRole("textbox", { name: "Side question", exact: true });
+    await box.fill("Temporary query");
+    await page.locator(phone ? "[role=dialog]" : "[data-btw-panel]").getByRole("button", { name: "Send", exact: true }).click();
+    await page.getByText("Side response", { exact: true }).first().waitFor();
+    assert.equal(requests.filter((path) => path === "/v1/side").length, 1);
+    assert.equal(sideRequest?.["worker"], "live");
+    assert.equal(sideRequest?.["question"], "Temporary query");
+    assert.equal(prompts().length, 0);
   },
   async callsReload(context, url, phone) {
     const page = await opened(context, url, phone, ["calls", "activity"]);
