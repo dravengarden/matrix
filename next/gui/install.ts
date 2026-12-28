@@ -925,6 +925,7 @@ class Line extends EventTarget {
       const first = watchFirst && state === "ready" && Date.now() < expires
         ? await watch.next() : undefined;
       if (first?.done || this.#end.signal.aborted) return this.#lost("new");
+      if (first) this.#answered();
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
       const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
