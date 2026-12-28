@@ -380,6 +380,8 @@ impl Response {
                             login_scope: None,
                             update: None,
                             agent: None,
+                            automatic: None,
+                            memory_notice: None,
                             parent: None,
                             call: None,
                             calls_open: None,

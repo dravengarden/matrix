@@ -3,6 +3,7 @@
 mod account;
 mod activity;
 pub(crate) mod agent_defaults;
+mod call_presets;
 mod call_visibility;
 pub mod calls;
 mod calls_notice;
@@ -54,9 +55,11 @@ mod sleep;
 mod wait;
 mod waking;
 pub use provider::ProviderKind;
+mod automatic;
 mod clearing;
 mod draft_move;
 mod drafts;
+pub(crate) mod memory;
 mod pausing;
 mod provider_update;
 mod queue;
@@ -119,6 +122,7 @@ pub struct Joined {
     pub(crate) review_routing: bool,
     pub(crate) agent_profiles: bool,
     pub(crate) settings_agents: bool,
+    pub(crate) session_tiers: bool,
     pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
@@ -128,6 +132,8 @@ pub struct Joined {
     access_modes: bool,
     offers: manage::Offers,
     pub(crate) installed_update: Option<(String, String)>,
+    pub(crate) auto_machine: Option<String>,
+    pub(crate) memory: Option<Arc<memory::Memory>>,
     steering: bool,
     uploads: bool,
     link_owner: Option<String>,
@@ -252,6 +258,7 @@ impl Joined {
             review_routing: false,
             agent_profiles: false,
             settings_agents: false,
+            session_tiers: false,
             settings_integration: false,
             roots: Default::default(),
             projects: None,
@@ -261,6 +268,8 @@ impl Joined {
             access_modes: false,
             offers: Default::default(),
             installed_update: None,
+            auto_machine: None,
+            memory: None,
             steering: false,
             uploads: false,
             link_owner: None,
@@ -677,7 +686,16 @@ impl Joined {
             _ => bail!("not a command"),
         };
         let mut initial = if let Request::Create(c) = request {
-            self.creation_options(&caller, reg, c)?
+            let mut initial = self.creation_options(&caller, reg, c)?;
+            if let Some(preset) = call.as_ref().and_then(|r| r.preset) {
+                ensure!(
+                    self.session_options
+                        && self.provider_kinds.get(&reg.digest) == Some(&preset.kind()),
+                    "target worker unavailable"
+                );
+                preset.apply(&mut initial);
+            }
+            initial
         } else {
             Default::default()
         };

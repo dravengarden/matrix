@@ -147,7 +147,11 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(service.library_routes(cfg.draft_library))
         .merge(service.child_routes(cfg.worker_subagents))
         .merge(service.document_routes(cfg.documents && cfg.message_pins))
-        .merge(service.tools_routes(cfg.tools_enabled()))
+        .merge(
+            service
+                .tools_routes(cfg.tools_enabled(), cfg.session_memory)
+                .layer(axum::Extension(auth.clone())),
+        )
         .merge(service.read_routes().layer(axum::Extension(stop.clone())))
         .merge(files)
         .merge(activity)

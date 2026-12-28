@@ -171,6 +171,8 @@ impl Joined {
             } else {
                 None
             },
+            automatic: None,
+            memory_notice: None,
             parent: None,
             call: None,
             calls_open: None,

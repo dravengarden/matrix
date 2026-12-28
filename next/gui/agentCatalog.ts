@@ -30,10 +30,10 @@ function policy(data: T_AgentCatalog, row: T_AgentPolicy) {
     });
   return {
     agent: row.provider,
-    customized: saved !== undefined,
+    customized: saved !== undefined || row.memory_tools===true || row.memory_recall===true,
     settings: {
       schema: 1,
-      memory: { tools: false, recall: false },
+      memory: { tools: row.memory_tools??false, recall: row.memory_recall??false },
       calls: {
         enabled: data.enabled && (saved?.enabled ?? true),
         targets,
@@ -66,7 +66,7 @@ export function agentTools(raw: unknown): Json | undefined {
   };
 }
 
-function change(row: T_AgentPolicy, body: unknown) {
+function change(row: T_AgentPolicy, body: unknown, offered:boolean) {
   if (!record(body) || Object.keys(body).length !== 1) return undefined;
   const settings = body["settings"];
   const base = { provider: row.provider, revision: row.revision };
@@ -76,8 +76,8 @@ function change(row: T_AgentPolicy, body: unknown) {
   const memory = settings["memory"];
   if (
     !record(memory) ||
-    memory["tools"] !== false ||
-    memory["recall"] !== false ||
+    typeof memory["tools"]!=="boolean" ||
+    typeof memory["recall"]!=="boolean" || (!offered && (memory["tools"]||memory["recall"])) ||
     !record(calls) ||
     !array(calls["targets"]) ||
     Object.keys(calls).some(
@@ -103,6 +103,7 @@ function change(row: T_AgentPolicy, body: unknown) {
   if (calls["self_calls"] !== targets.includes(row.provider)) return undefined;
   const next = decodeAgentPolicy({
     ...base,
+    ...(offered?{memory_tools:memory["tools"],memory_recall:memory["recall"]}:{}),
     settings: {
       ...pins,
       enabled: calls["enabled"],
@@ -153,7 +154,7 @@ export async function agentRequest(
   const row = data.policies.find((p) => path === "/api/agent-tools/" + p.provider);
   if (!row || !data.enabled)
     return Response.json({ error: "Calls are unavailable" }, { status: 403 });
-  const next = change(row, await req.json().catch(() => undefined));
+  const next = change(row, await req.json().catch(() => undefined),raw["session_memory"]===true);
   if (!next) return Response.json({ error: "Unsupported worker setting" }, { status: 422 });
   const response = await call("/v1/settings/agent-defaults", {
     method: "PUT",

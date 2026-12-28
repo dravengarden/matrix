@@ -409,6 +409,8 @@ impl MachineEvent {
                 | Self::PluginInstallationStep { .. }
                 | Self::PluginInstallationTarget { .. }
                 | Self::ManagedCall { .. }
+                | Self::MemoryRelayRequest { .. }
+                | Self::MemoryRelayResponse { .. }
                 | Self::AdapterResponse { .. }
                 | Self::NativeLogoutObserved { .. }
                 | Self::NativeProfileCompleted { .. }

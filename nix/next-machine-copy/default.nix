@@ -21,6 +21,10 @@ machine.overrideAttrs (old: {
   postPatch = (old.postPatch or "") + ''
     substituteInPlace components/store/src/session_workspace/{git_transport,fork}.rs \
       --replace-fail 'let mut command = Command::new("git");' 'let mut command = Command::new("${checkout}");'
+    # Let the process group deadline (45s + 1s to kill) return its reason
+    # before the Rust wait expires. Two remote steps still fit in 240s.
+    substituteInPlace components/store/src/session_workspace/git_transport.rs \
+      --replace-fail 'GIT_TIMEOUT: Duration = Duration::from_secs(30)' 'GIT_TIMEOUT: Duration = Duration::from_secs(50)'
     ${pkgs.lib.optionalString (registeredWorker != null) ''
       test -x ${registeredWorker.package}/bin/matrix-acp-worker
       substituteInPlace components/machine/src/machine_broker.rs \
