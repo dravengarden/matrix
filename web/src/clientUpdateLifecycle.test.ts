@@ -13,6 +13,7 @@ const lifecycle = new Bun.Transpiler({ loader: "ts" }).transformSync(
 for (const late of [false, true]) test(`lifecycle signals use one authority without waiting for worker updates${late ? ", also when the module starts after load" : ""}`, async () => {
   const worker = Object.assign(new EventTarget(), {
     controller: {},
+    ready: new Promise<never>(() => {}),
     register: async () => ({ update: () => new Promise<void>(() => {}) }),
   });
   const window = new EventTarget();

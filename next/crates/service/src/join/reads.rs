@@ -99,7 +99,7 @@ fn prompt(
     Ok(op.and_then(|id| id.strip_prefix("command:").map(str::to_owned)))
 }
 
-fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk) -> Result<Transcript> {
+fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk, answers: bool) -> Result<Transcript> {
     let last: u64 = tx.query_row(
         "SELECT coalesce(max(position),0) FROM service_frames WHERE session=?",
         [&q.session],
@@ -125,6 +125,11 @@ fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk) -> Result<Transcript
         let prompt = prompt(tx, &q.session, r.get_ref(1)?.as_str()?, r.get(2)?, &frame)?;
         let event = Event {
             position: r.get(0)?,
+            answer: if answers {
+                form::confirmed(tx, &q.session, r.get_ref(1)?.as_str()?, &frame)?
+            } else {
+                None
+            },
             prompt,
             frame,
         };
@@ -157,7 +162,12 @@ impl Joined {
         let _ = self.notices.send(session.to_owned());
     }
 
-    async fn transcript(self, identity: Option<Extension<Caller>>, body: Bytes) -> Reply {
+    async fn transcript(
+        self,
+        identity: Option<Extension<Caller>>,
+        headers: axum::http::HeaderMap,
+        body: Bytes,
+    ) -> Reply {
         if !person(identity) {
             return refused(StatusCode::FORBIDDEN, "person required");
         }
@@ -178,7 +188,12 @@ impl Joined {
                         self.selected.is_none() || self.member(&reg).is_some(),
                         "wrong account"
                     );
-                    let page = transcript_page(tx, &q)?;
+                    let answers = self.offers.answer_history
+                        && headers
+                            .get(crate::http::READS)
+                            .and_then(|v| v.to_str().ok())
+                            .is_some_and(|v| v.split(',').any(|name| name == "answers"));
+                    let page = transcript_page(tx, &q, answers)?;
                     Ok(page)
                 })
                 .and_then(|page| Ok(serde_json::to_vec(&page)?))
@@ -250,7 +265,7 @@ impl Joined {
         Router::new()
             .route(
                 "/v1/transcript",
-                post(move |id, body| s.transcript(id, body)),
+                post(move |id, headers, body| s.transcript(id, headers, body)),
             )
             .route(
                 "/v1/watch",

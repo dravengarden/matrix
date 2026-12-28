@@ -265,6 +265,11 @@ if (import.meta.env.PROD) {
       if (["QuotaExceededError", "SecurityError", "InvalidStateError", "TypeError", "Error", "unknown_error"].includes(data.cause))
         recordActionFailure("service_worker", "cache", data.cause);
     });
+    // The worker did not see the first load of a new install, so it holds no
+    // shell yet. Without one, the next start needs the network.
+    void navigator.serviceWorker.ready.then(async (reg) => {
+      if (!(await caches.match("/"))) reg.active?.postMessage({ type: "matrix.refresh-shell" });
+    }).catch(() => undefined);
     void navigator.serviceWorker.register("/sw.js")
       .then((reg) => { recordActionCompleted("service_worker", "register"); installChecks(() => reg.update()); })
       .catch((error) => {

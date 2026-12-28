@@ -297,6 +297,9 @@ pub enum CoreCommand {
         acknowledged_uncertain_sequence: u64,
     },
     HibernateSession {
+        /// Exact worker cursor and stale requests covered by numbered turn ends.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_questions: Option<(u64, Vec<String>)>,
         session_id: String,
         command_id: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]

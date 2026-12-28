@@ -449,6 +449,7 @@ export type Event =
     }
   | {
       kind: "permission_resolved";
+      answer?: string;
       request_id: string;
       option_id: string | null;
     }

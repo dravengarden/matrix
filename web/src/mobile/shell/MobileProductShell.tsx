@@ -660,7 +660,7 @@ export function MobileProductShell(
 function useReviewPages() {
   const selected = useActiveSessionId();
   const reviews = reviewsAvailable(selected);
-  const workTabs = !heldReason("session.workTabs", selected, useSessionMeta(selected));
+  const workTabs = !heldReason("session.code", selected, useSessionMeta(selected));
   const joined = !reviews && !workTabs;
   const [showReview, setShowReview] = useState(false);
   const reviewing = reviews && (!workTabs || showReview);

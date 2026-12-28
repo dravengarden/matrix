@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_EndedTag, decodeEndedTag, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_Waiting, decodeWaiting, type T_Delivered, decodeDelivered, type T_Kept, decodeKept, type T_Sending, decodeSending, type T_Running, decodeRunning, type T_Unknown, decodeUnknown, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_Id, decodeId, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Detail, decodeDetail, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, newer, type T_EndedTag, decodeEndedTag, type T_HeldReason, decodeHeldReason, type T_Held, decodeHeld, type T_Waiting, decodeWaiting, type T_Delivered, decodeDelivered, type T_Kept, decodeKept, type T_Sending, decodeSending, type T_Running, decodeRunning, type T_Unknown, decodeUnknown, type T_CallOrigin, decodeCallOrigin, type T_Steers, decodeSteers, type T_Id, decodeId, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Detail, decodeDetail, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, type T_FileName, decodeFileName, type T_Count, decodeCount, brand, type T_AnswerInput, decodeAnswerInput } from "./contract.part3.generated.ts";
 
 
 export type T_Ended = { readonly tag: T_EndedTag; readonly reason: T_HeldReason };
@@ -267,21 +267,23 @@ export function decodeFrameText(raw: unknown): T_FrameText | Refusal {
   return makeFrameText(raw);
 }
 
-export type T_Event = { readonly position: T_Count; readonly prompt?: T_Id; readonly frame: T_FrameText };
+export type T_Event = { readonly position: T_Count; readonly prompt?: T_Id; readonly answer?: T_AnswerInput; readonly frame: T_FrameText };
 
 export function decodeEvent(raw: unknown): T_Event | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["position", "prompt", "frame"];
+  const keys: readonly string[] = ["position", "prompt", "answer", "frame"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "position")) return new Refusal("position", "required");
   const v_position = decodeCount(raw["position"]);
   if (v_position instanceof Refusal) return v_position.at("position");
   const v_prompt = Object.hasOwn(raw, "prompt") ? decodeId(raw["prompt"]) : undefined;
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
+  const v_answer = Object.hasOwn(raw, "answer") ? decodeAnswerInput(raw["answer"]) : undefined;
+  if (v_answer instanceof Refusal) return v_answer.at("answer");
   if (!Object.hasOwn(raw, "frame")) return new Refusal("frame", "required");
   const v_frame = decodeFrameText(raw["frame"]);
   if (v_frame instanceof Refusal) return v_frame.at("frame");
-  return { position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), frame: v_frame };
+  return { position: v_position, ...(v_prompt === undefined ? {} : { prompt: v_prompt }), ...(v_answer === undefined ? {} : { answer: v_answer }), frame: v_frame };
 }
 
 export type T_Events = readonly T_Event[];

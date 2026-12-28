@@ -3,6 +3,7 @@ import { joinedSession } from "./joinedSession";
 
 // Option identifiers are opaque. Only the request describes what the chosen option did.
 export function permissionVerdict(item: Extract<RenderItem, { kind: "permission" }>, sessionId: string): string {
+  if (item.endedUnanswered) return "Ended without an answer";
   const matches = item.options.filter((option) => option.optionId === item.chosen);
   const choice = matches[0];
   const question = item.requestKind === "question";

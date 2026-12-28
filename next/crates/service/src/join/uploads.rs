@@ -9,7 +9,7 @@ use axum::{
     routing::get,
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use rusqlite::Transaction;
+use rusqlite::{OptionalExtension, Transaction};
 use sha2::{Digest, Sha256};
 
 pub(crate) const LIMIT: usize = 8 * 1024 * 1024;
@@ -231,13 +231,18 @@ impl Joined {
         if !reference(source) {
             return Ok(None);
         }
-        let raw: Vec<u8> = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT body FROM service_prompt_more WHERE session=? AND id=?",
-                (session, id),
-                |r| r.get(0),
-            )?)
+        // Older ledgers stored literal digest-shaped prompts inline.
+        // Only a matching session and prompt row identifies external text.
+        let raw: Option<Vec<u8>> = self.db.read_with(|tx| {
+            Ok(tx
+                .query_row(
+                    "SELECT body FROM service_prompt_more WHERE session=? AND id=?",
+                    (session, id),
+                    |r| r.get(0),
+                )
+                .optional()?)
         })?;
+        let Some(raw) = raw else { return Ok(None) };
         let more: More = serde_json::from_slice(&raw)?;
         ensure!(more.reference()? == source, "prompt receipt mismatch");
         Ok(Some(more))

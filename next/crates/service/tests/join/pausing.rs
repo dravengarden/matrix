@@ -271,7 +271,7 @@ async fn an_emptied_pause_holds_nothing_back() -> Result<()> {
             .await?;
         }
         soon(&l.host, &pause("hold", true)).await?;
-        api(&l.host, &more("second")).await?;
+        soon(&l.host, &more("second")).await?;
         if !rests {
             finish(&mut l).await?;
         }
@@ -311,8 +311,8 @@ async fn sending_now_starts_the_worker() -> Result<()> {
         )
         .await?;
         soon(&l.host, &pause("hold", true)).await?;
-        api(&l.host, &more("second")).await?;
-        api(&l.host, &more("third")).await?;
+        soon(&l.host, &more("second")).await?;
+        soon(&l.host, &more("third")).await?;
         quiet(&mut l.ws).await?;
         let gone = vec![slept(&l.start, 4)];
         again(&mut l, kill == 1, gone).await?;

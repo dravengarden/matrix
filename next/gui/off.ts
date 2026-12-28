@@ -71,10 +71,10 @@ export function openMain(path: string | undefined): void {
   const src = new URL(path, location.href);
   if (src.origin !== location.origin || !src.pathname.endsWith(".js"))
     throw new Error("Invalid GUI entry.");
-  import(src.href).catch((error: unknown) => {
-    // Left unhandled on purpose: this is what the recovery listens for.
-    throw error;
-  });
+  const script = document.createElement("script");
+  script.type = "module";
+  script.src = src.href;
+  document.head.append(script);
 }
 
 const old = (id: unknown): id is string =>

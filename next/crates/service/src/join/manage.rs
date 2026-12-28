@@ -27,6 +27,7 @@ pub(crate) struct Offers {
     pub usage: bool,
     /// The calls a session made.
     pub calls: bool,
+    pub answer_history: bool,
     /// Machines which can search file names.
     pub files: BTreeSet<String>,
     /// Machines which can show directories and files.

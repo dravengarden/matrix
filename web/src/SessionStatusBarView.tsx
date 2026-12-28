@@ -1,6 +1,6 @@
 import { cssTint, tokenVar } from "./ui/themes/variables";
 import { Bedtime, ErrorOutline, Refresh, WarningAmberRounded } from "@mui/icons-material";
-import { Box, Button, Stack, Typography } from "@mui/material";
+import { Box, Button, type ButtonProps, Stack, Typography } from "@mui/material";
 
 import { type ReactNode } from "react";
 import { prettifyCrashDetail } from "./crashDetail";
@@ -27,6 +27,19 @@ export interface SessionStatusBarViewProps {
   putBackAction?: ReactNode;
   /** Only a person starts this session again. It replaces every other offer. */
   resume?: ResumeOffer | undefined;
+}
+
+function BarButton({ desktop, ...props }: ButtonProps & { desktop: boolean }) {
+  return (
+    <Button
+      size="small"
+      variant="outlined"
+      color="inherit"
+      data-desktop-transcript-stop="action"
+      {...props}
+      sx={{ minHeight: desktop ? 28 : 34, py: 0.1, px: 1, flexShrink: 0, textTransform: "none" }}
+    />
+  );
 }
 
 /** Pure presentational status banner for interrupted, crashed, and asleep sessions. */
@@ -157,44 +170,24 @@ export function SessionStatusBarView({
         )}
       </Box>
       {resume?.resume && (
-        <Button
-          size="small"
-          variant="outlined"
-          color="inherit"
+        <BarButton
+          desktop={desktop}
           disabled={resume.busy}
           data-session-resume
-          data-desktop-transcript-stop="action"
           onClick={resume.resume}
-          sx={{
-            minHeight: desktop ? 28 : 34,
-            py: 0.1,
-            px: 1,
-            flexShrink: 0,
-            textTransform: "none",
-          }}
         >
           Resume
-        </Button>
+        </BarButton>
       )}
       {canReloadCrash && (
-        <Button
-          size="small"
-          variant="outlined"
-          color="inherit"
+        <BarButton
+          desktop={desktop}
           startIcon={<Refresh fontSize="small" />}
           data-session-crash-reload
-          data-desktop-transcript-stop="action"
           onClick={onReload}
-          sx={{
-            minHeight: desktop ? 28 : 34,
-            py: 0.1,
-            px: 1,
-            flexShrink: 0,
-            textTransform: "none",
-          }}
         >
           Reload
-        </Button>
+        </BarButton>
       )}
     </Stack>
   );

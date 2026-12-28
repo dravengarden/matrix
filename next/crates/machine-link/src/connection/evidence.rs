@@ -158,6 +158,8 @@ impl<L: Ledger> Inner<L> {
 
     fn exit(&self, next: &mut View) -> Result<Option<(Attempt, Reported)>, Error> {
         next.exited = true;
+        next.permissions.clear();
+        next.end_refusal = None;
         next.unreachable = false;
         next.ready = None;
         next.held = true;
@@ -360,7 +362,16 @@ impl<L: Ledger> Inner<L> {
         let mut next = v.clone();
         next.position = source.position;
         if let Some(worker) = self.workers.get(source.session) {
-            next.observe_controls(worker);
+            // A returning worker may still list a previous turn's requests.
+            // A new request always restores the guard.
+            let ended = !worker.pending_permissions.is_empty()
+                && v.permissions.is_empty()
+                && v.turn.is_none()
+                && !matches!(source.event, Some(Event::PermissionRequest { .. }))
+                && self
+                    .ledger
+                    .questions_ended(v, &worker.pending_permissions)?;
+            next.observe_controls(worker, ended);
         }
         let mut report = None;
         match source.event {

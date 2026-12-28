@@ -166,7 +166,7 @@ async fn api(host: &Process, command: &Value) -> Result<Value> {
     api_reading(
         host,
         command,
-        "files,commands,muted,paused,drafts,clear,tree,changes,calls,forked",
+        "files,commands,muted,paused,drafts,clear,tree,changes,calls,forked,answers",
     )
     .await
 }
