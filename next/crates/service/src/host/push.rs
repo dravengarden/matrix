@@ -4,13 +4,18 @@ use axum::{
     Extension, Json, Router,
     extract::{DefaultBodyLimit, State},
     http::StatusCode,
+    response::{IntoResponse, Response},
     routing::get,
 };
-use session_push::{Push, Request, ServerKey, Stored};
+use session_push::{Push, Request, ServerKey};
 
-pub(super) fn routes(push: Push) -> Router {
+/// `choices`: a device can choose which notifications it gets.
+pub(super) fn routes(push: Push, choices: bool) -> Router {
     Router::new()
-        .route("/v1/push", get(key).post(edit))
+        .route(
+            "/v1/push",
+            get(key).post(move |push, caller, body| edit(choices, push, caller, body)),
+        )
         .layer(DefaultBodyLimit::max(4096))
         .with_state(push)
 }
@@ -31,16 +36,24 @@ async fn key(
 }
 
 async fn edit(
+    choices: bool,
     State(push): State<Push>,
     Extension(caller): Extension<Caller>,
     body: axum::body::Bytes,
-) -> Result<Json<Stored>, StatusCode> {
+) -> Result<Response, StatusCode> {
     person(caller)?;
     // Never echo subscription material from decoder or transport errors.
     let request: Request = serde_json::from_slice(&body).map_err(|_| StatusCode::BAD_REQUEST)?;
-    tokio::task::spawn_blocking(move || push.edit(request))
-        .await
-        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-        .map(Json)
-        .map_err(|_| StatusCode::CONFLICT)
+    if !choices && matches!(request, Request::Choose(_) | Request::ReadChoices(_)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    tokio::task::spawn_blocking(move || {
+        Ok::<_, anyhow::Error>(match request {
+            Request::ReadChoices(q) => Json(push.choices(&q.endpoint)?).into_response(),
+            change => Json(push.edit(change)?).into_response(),
+        })
+    })
+    .await
+    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+    .map_err(|_| StatusCode::CONFLICT)
 }

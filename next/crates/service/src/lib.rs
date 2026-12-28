@@ -102,7 +102,8 @@ impl Request {
     pub(crate) fn is_stored(&self) -> bool {
         matches!(
             self,
-            Self::Hibernate(_)
+            Self::Mute(_)
+                | Self::Hibernate(_)
                 | Self::Trash(_)
                 | Self::Restore(_)
                 | Self::Rename(_)
@@ -112,6 +113,7 @@ impl Request {
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
+            Self::Mute(x) => Some((&x.operation, &x.session)),
             Self::Hibernate(x) => Some((&x.operation, &x.session)),
             Self::Trash(x) => Some((&x.operation, &x.session)),
             Self::Restore(x) => Some((&x.operation, &x.session)),
@@ -232,9 +234,11 @@ impl Request {
             Self::Info(x) => id("session", &x.session),
             Self::History(x) => id("session", &x.session),
             Self::Reasons(x) => id("session", &x.session),
-            Self::ListSessions(_) | Self::Hibernate(_) | Self::Trash(_) | Self::Restore(_) => {
-                Ok(())
-            }
+            Self::ListSessions(_)
+            | Self::Mute(_)
+            | Self::Hibernate(_)
+            | Self::Trash(_)
+            | Self::Restore(_) => Ok(()),
         }
     }
 }
@@ -324,6 +328,7 @@ impl Response {
                             trashed_ms: None,
                             files: None,
                             commands: None,
+                            muted: None,
                             title: String::new(),
                             created_ms: 0,
                             changed_ms: 0,

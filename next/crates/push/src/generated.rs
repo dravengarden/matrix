@@ -22,6 +22,132 @@ fn present<'de, T: serde::Deserialize<'de>, D: serde::Deserializer<'de>>(
     T::deserialize(d).map(Some)
 }
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Choices {
+    pub input: Flag,
+    pub error: Flag,
+    pub completed: Flag,
+}
+impl<'de> serde::Deserialize<'de> for Choices {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            input: Flag,
+            error: Flag,
+            completed: Flag,
+        }
+        let wire: Wire = object(d)?;
+
+        Ok(Self {
+            input: wire.input,
+            error: wire.error,
+            completed: wire.completed,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Choose {
+    pub tag: ChooseTag,
+    pub operation: Id,
+    pub endpoint: Endpoint,
+    pub choices: Choices,
+}
+impl<'de> serde::Deserialize<'de> for Choose {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ChooseTag,
+            operation: Id,
+            endpoint: Endpoint,
+            choices: Choices,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "Choose.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        if wire.endpoint.chars().count() > 2048 {
+            return Err(serde::de::Error::custom(format!(
+                "Choose.endpoint: expected length <= 2048, got {:?}",
+                wire.endpoint.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            operation: wire.operation,
+            endpoint: wire.endpoint,
+            choices: wire.choices,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ChooseTag {
+    #[serde(rename = "choose")]
+    Choose,
+}
+impl TryFrom<String> for ChooseTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "choose" => Ok(Self::Choose),
+            _ => Err(format!("expected ChooseTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Chosen {
+    pub tag: ChosenTag,
+    pub choices: Choices,
+}
+impl<'de> serde::Deserialize<'de> for Chosen {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ChosenTag,
+            choices: Choices,
+        }
+        let wire: Wire = object(d)?;
+
+        Ok(Self {
+            tag: wire.tag,
+            choices: wire.choices,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ChosenTag {
+    #[serde(rename = "chosen")]
+    Chosen,
+}
+impl TryFrom<String> for ChosenTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "chosen" => Ok(Self::Chosen),
+            _ => Err(format!("expected ChosenTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Contract {
     pub command: Request,
     pub state: Replies,
@@ -47,6 +173,8 @@ impl<'de> serde::Deserialize<'de> for Contract {
 }
 
 pub type Endpoint = String;
+
+pub type Flag = bool;
 
 pub type Id = String;
 
@@ -145,6 +273,34 @@ impl<'de> serde::Deserialize<'de> for Notice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReadChoices {
+    pub tag: ChosenTag,
+    pub endpoint: Endpoint,
+}
+impl<'de> serde::Deserialize<'de> for ReadChoices {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ChosenTag,
+            endpoint: Endpoint,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.endpoint.chars().count() > 2048 {
+            return Err(serde::de::Error::custom(format!(
+                "ReadChoices.endpoint: expected length <= 2048, got {:?}",
+                wire.endpoint.chars().count()
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            endpoint: wire.endpoint,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Remove {
     pub tag: RemoveTag,
     pub operation: Id,
@@ -207,6 +363,7 @@ impl TryFrom<String> for RemoveTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Replies {
     pub stored: Stored,
+    pub chosen: Chosen,
     pub key: ServerKey,
 }
 impl<'de> serde::Deserialize<'de> for Replies {
@@ -215,12 +372,14 @@ impl<'de> serde::Deserialize<'de> for Replies {
         #[serde(deny_unknown_fields)]
         struct Wire {
             stored: Stored,
+            chosen: Chosen,
             key: ServerKey,
         }
         let wire: Wire = object(d)?;
 
         Ok(Self {
             stored: wire.stored,
+            chosen: wire.chosen,
             key: wire.key,
         })
     }
@@ -231,6 +390,8 @@ impl<'de> serde::Deserialize<'de> for Replies {
 pub enum Request {
     Subscribe(Subscribe),
     Remove(Remove),
+    Choose(Choose),
+    ReadChoices(ReadChoices),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]

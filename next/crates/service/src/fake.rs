@@ -336,6 +336,7 @@ impl Session {
             trashed_ms: None,
             files: None,
             commands: None,
+            muted: None,
             title: self
                 .items
                 .first()

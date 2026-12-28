@@ -57,6 +57,8 @@ import {
   TRASH_URGENT_MS,
   type TrashRow,
 } from "../trashModel";
+import { joinedSession } from "../joinedSession";
+import { manageSession } from "../service/manageSession";
 import { groupSessionChildren } from "./sessionChildGroups";
 import type { MovePickSubject } from "./SessionListChrome";
 import type { FolderNamePrompt } from "./SessionListOverlays";
@@ -71,10 +73,19 @@ function useSessionMenuState(
 ) {
   const menuHandedOff = useHistorySession(menuAnchor?.row.id ?? "");
   useSystemNotificationPreferences();
-  const menuSessionMuted = menuAnchor ? sessionNotificationsMuted(menuAnchor.row.id) : false;
+  const menuSessionMuted = menuAnchor
+    ? joinedSession(menuAnchor.row.id)
+      ? menuAnchor.row.next_muted === true
+      : sessionNotificationsMuted(menuAnchor.row.id)
+    : false;
   const toggleMenuSessionNotifications = (): void => {
     if (!menuAnchor) return;
-    setSessionNotificationsMuted(menuAnchor.row.id, !menuSessionMuted);
+    const id = menuAnchor.row.id;
+    if (joinedSession(id))
+      void manageSession(id, { kind: "mute", muted: !menuSessionMuted }).catch((error: Error) =>
+        documentNotice(error.message),
+      );
+    else setSessionNotificationsMuted(id, !menuSessionMuted);
     setMenuAnchor(null);
   };
   const sessionMachines = useStoreSelector((snapshot) => snapshot.machines);

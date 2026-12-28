@@ -5,6 +5,8 @@ export interface ServiceRow {
   next_options?: boolean;
   /** The title alone, where the shown one also names the state of a call. */
   next_title?: string;
+  /** Muted for every device. */
+  next_muted?: boolean;
   /** The access mode can be chosen. */
   next_mode?: boolean;
   /** The mode the worker still reports when it differs from the chosen one. */

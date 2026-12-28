@@ -154,5 +154,8 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         if !reads("commands") {
             row.commands = None;
         }
+        if !reads("muted") {
+            row.muted = None;
+        }
     }
 }

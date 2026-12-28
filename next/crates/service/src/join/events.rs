@@ -313,7 +313,14 @@ impl Position {
             }
             _ => return Ok(()),
         };
-        push.record(tx, session, attempt, request, kind)
+        push.record(
+            tx,
+            session,
+            attempt,
+            request,
+            kind,
+            manage::muted(tx, session)?,
+        )
     }
 }
 

@@ -271,6 +271,7 @@ export class Matrix {
             next_title: named,
           }),
       created_at_ms: summary.created_ms,
+      ...(summary.muted === true ? { next_muted: true } : {}),
       ...(summary.trashed_ms === undefined ? {} : { trashed_at_ms: summary.trashed_ms }),
       status: status(summary),
       origin: "web",

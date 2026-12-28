@@ -1,7 +1,7 @@
 //! Web Push delivery for committed session events.
 #[allow(dead_code)]
 mod generated;
-use anyhow::{Result, ensure};
+use anyhow::{Result, bail, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
 pub use generated::*;
 use ledger::Journal;
@@ -47,12 +47,13 @@ impl Push {
             CREATE TABLE IF NOT EXISTS push_devices(endpoint TEXT PRIMARY KEY,generation TEXT NOT NULL UNIQUE,keys BLOB NOT NULL) STRICT;
             CREATE TABLE IF NOT EXISTS push_seen(event BLOB PRIMARY KEY) STRICT;
             CREATE TABLE IF NOT EXISTS push_queue(id INTEGER PRIMARY KEY,generation TEXT NOT NULL,body BLOB NOT NULL) STRICT;
+            CREATE TABLE IF NOT EXISTS push_choices(endpoint TEXT PRIMARY KEY,input INTEGER NOT NULL,error INTEGER NOT NULL,completed INTEGER NOT NULL) STRICT;
             CREATE INDEX IF NOT EXISTS push_device_queue ON push_queue(generation);")?;
             // Do not revive subscriptions or unsent work from a restored ledger.
             let review:Option<Vec<u8>>=tx.query_row("SELECT generation FROM reviews ORDER BY rowid DESC LIMIT 1",[],|r|r.get(0)).optional()?;
             let stamp=Sha256::digest(serde_json::to_vec(&(owner,&sender.public,review))?);
             if tx.execute("INSERT INTO push_scope VALUES(1,?1) ON CONFLICT(id) DO UPDATE SET stamp=?1 WHERE stamp!=?1",[&stamp[..]])?!=0{
-                tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices;")?;
+                tx.execute_batch("DELETE FROM push_queue; DELETE FROM push_devices; DELETE FROM push_choices;")?;
             }
             Ok(())
         })?;
@@ -73,6 +74,8 @@ impl Push {
         let (operation, endpoint, keys) = match &request {
             Request::Subscribe(q) => (&q.operation, &q.endpoint, Some(&q.keys)),
             Request::Remove(q) => (&q.operation, &q.endpoint, None),
+            Request::Choose(q) => (&q.operation, &q.endpoint, None),
+            Request::ReadChoices(_) => bail!("expected a change"),
         };
         ensure!(!self.db.needs_review(), "ledger needs review");
         if let Some(keys) = keys {
@@ -95,7 +98,18 @@ impl Push {
                 "INSERT INTO push_operations VALUES(?,?)",
                 (operation, &intent[..]),
             )?;
-            if let Some(keys) = keys {
+            if let Request::Choose(q) = &request {
+                ensure!(known(tx, endpoint)?, "unknown device");
+                tx.execute(
+                    "INSERT OR REPLACE INTO push_choices VALUES(?,?,?,?)",
+                    (
+                        endpoint,
+                        q.choices.input,
+                        q.choices.error,
+                        q.choices.completed,
+                    ),
+                )?;
+            } else if let Some(keys) = keys {
                 let bytes = serde_json::to_vec(keys)?;
                 if tx.query_row(
                     "SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=? AND keys=?)",
@@ -117,6 +131,7 @@ impl Push {
                 )?;
             } else {
                 remove(tx, endpoint, None)?;
+                forget_choices(tx)?;
             }
             Ok(())
         })?;
@@ -126,8 +141,38 @@ impl Push {
         })
     }
 
+    /// A device gets every kind until it chose. An unknown one has no choices.
+    pub fn choices(&self, endpoint: &str) -> Result<Chosen> {
+        self.db.read_with(|tx| {
+            ensure!(known(tx, endpoint)?, "unknown device");
+            let choices = tx
+                .query_row(
+                    "SELECT input,error,completed FROM push_choices WHERE endpoint=?",
+                    [endpoint],
+                    |r| {
+                        Ok(Choices {
+                            input: r.get(0)?,
+                            error: r.get(1)?,
+                            completed: r.get(2)?,
+                        })
+                    },
+                )
+                .optional()?
+                .unwrap_or(Choices {
+                    input: true,
+                    error: true,
+                    completed: true,
+                });
+            Ok(Chosen {
+                tag: ChosenTag::Chosen,
+                choices,
+            })
+        })
+    }
+
     /// Called inside the commit that advances the session cursor. A replay of
-    /// the question at a later position has the same turn and request ID.
+    /// the question at a later position has the same turn and request ID. What
+    /// a muted session did is seen and stays quiet for good.
     pub fn record(
         &self,
         tx: &Transaction<'_>,
@@ -135,15 +180,24 @@ impl Push {
         attempt: &str,
         request: Option<&str>,
         kind: Kind,
+        muted: bool,
     ) -> Result<()> {
         let event = Sha256::digest(serde_json::to_vec(&(session, attempt, request))?);
-        if tx.execute("INSERT OR IGNORE INTO push_seen VALUES(?)", [&event[..]])? == 1 {
+        if tx.execute("INSERT OR IGNORE INTO push_seen VALUES(?)", [&event[..]])? == 1 && !muted {
+            let choice = match kind {
+                Kind::Approval | Kind::Question => "input",
+                Kind::Failed => "error",
+                Kind::Finished => "completed",
+            };
             let body = serde_json::to_vec(&Notice {
                 session: session.into(),
                 kind,
             })?;
             tx.execute(
-                "INSERT INTO push_queue(generation,body) SELECT generation,? FROM push_devices",
+                &format!(
+                    "INSERT INTO push_queue(generation,body) SELECT generation,? FROM push_devices
+                    LEFT JOIN push_choices USING(endpoint) WHERE coalesce({choice},1)"
+                ),
                 [body],
             )?;
             self.wake.notify_one();
@@ -183,8 +237,10 @@ impl Push {
         };
         let status = send(self.build(&item)?).await?;
         if matches!(status, 404 | 410) {
-            self.db
-                .write_with(|tx| remove(tx, &item.endpoint, Some(&item.generation)))?;
+            self.db.write_with(|tx| {
+                remove(tx, &item.endpoint, Some(&item.generation))?;
+                forget_choices(tx)
+            })?;
         }
         Ok(true)
     }
@@ -204,6 +260,22 @@ impl Push {
             }
         }
     }
+}
+
+fn known(tx: &Transaction<'_>, endpoint: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM push_devices WHERE endpoint=?)",
+        [endpoint],
+        |r| r.get(0),
+    )?)
+}
+
+fn forget_choices(tx: &Transaction<'_>) -> Result<()> {
+    tx.execute(
+        "DELETE FROM push_choices WHERE endpoint NOT IN (SELECT endpoint FROM push_devices)",
+        [],
+    )?;
+    Ok(())
 }
 
 fn remove(tx: &Transaction<'_>, endpoint: &str, generation: Option<&str>) -> Result<()> {

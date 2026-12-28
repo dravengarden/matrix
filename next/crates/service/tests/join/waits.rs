@@ -241,5 +241,7 @@ mod commands;
 mod hibernate;
 #[path = "idle_recovery.rs"]
 mod idle_recovery;
+#[path = "mute.rs"]
+mod mute;
 #[path = "trash.rs"]
 mod trash;

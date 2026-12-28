@@ -12,12 +12,17 @@ export interface Rename {
 export interface Trash {
   readonly kind: "hibernate" | "trash" | "restore";
 }
-export type Change = Rename | Trash;
+/** For every device, unlike the choices of one browser. */
+export interface Mute {
+  readonly kind: "mute";
+  readonly muted: boolean;
+}
+export type Change = Rename | Trash | Mute;
 export interface Changed {
   readonly state: "done" | "refused" | "unclear";
   readonly reason?: string;
 }
-const NAMES = ["info", "hibernate", "rename", "trash"] as const satisfies readonly T_Request["tag"][];
+const NAMES = ["info", "hibernate", "mute", "rename", "trash"] as const satisfies readonly T_Request["tag"][];
 
 /** Published for the page before the first list. An older service names nothing. */
 export function offered(offers: unknown): Json {

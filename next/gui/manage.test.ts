@@ -142,3 +142,21 @@ test("the details of a session come from its row and its place", async () => {
   expect(await line.info(SESSION)).toMatchObject({ next_info: { cwd: "Not prepared yet" } });
   expect(await line.info(SESSION)).toBeUndefined();
 });
+
+test("a muted session says so in its row", async () => {
+  const sent: Json[] = [];
+  let row = summary;
+  const { it, asked } = service([
+    (one) => {
+      row = { ...summary, muted: true };
+      return stored(one);
+    },
+  ], () => row);
+  const line = new Matrix(it);
+  await line.connect((message) => sent.push(message));
+  expect(await line.manage(SESSION, { kind: "mute", muted: true })).toEqual({ state: "done" });
+  expect(asked[0]).toMatchObject({ tag: "mute", session: SESSION, muted: true });
+  expect(sent.findLast((m) => m["type"] === "session_updated")?.["session"]).toMatchObject({
+    next_muted: true,
+  });
+});

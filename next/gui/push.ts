@@ -1,9 +1,11 @@
 import {
   decodeServerKey,
   decodeRequest,
+  decodeChosen,
   decodeStored,
   fromService,
   Refusal,
+  type T_Choices,
 } from "../crates/push/contract.generated.ts";
 import { heldButton, LATER } from "./held.ts";
 import type { Call } from "./service.ts";
@@ -61,6 +63,97 @@ export async function updateSubscription(
   }
 }
 
+const KINDS = [
+  ["input", "Needs your input", "A tool or an agent call is waiting for your decision"],
+  ["error", "Failures", "A task failed or a session cannot continue normally"],
+  ["completed", "Turns finished", "A session finished its turn"],
+] as const;
+
+async function ask(call: Call, body: unknown): Promise<unknown> {
+  const request = decodeRequest(body);
+  if (request instanceof Refusal) return undefined;
+  try {
+    const reply = await call(path, {
+      ...init(),
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(request),
+    });
+    return reply.ok ? await reply.json() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+/** What this browser gets, or undefined when the service offers no choice. */
+export async function choices(call: Call, endpoint: string): Promise<T_Choices | undefined> {
+  const raw = await ask(call, { tag: "chosen", endpoint });
+  const found = fromService(() => decodeChosen(raw));
+  return found instanceof Refusal ? undefined : found.choices;
+}
+/** True once the service confirmed it. A lost answer is asked for once more. */
+export async function choose(call: Call, endpoint: string, wish: T_Choices): Promise<boolean> {
+  const operation = crypto.randomUUID();
+  for (let i = 0; i < 2; i++) {
+    const raw = await ask(call, { tag: "choose", operation, endpoint, choices: wish });
+    const stored = fromService(() => decodeStored(raw));
+    if (!(stored instanceof Refusal)) return stored.operation === operation;
+  }
+  return false;
+}
+/** Shown only while this browser is subscribed and the service offers it. */
+function kinds(call: Call): { readonly box: HTMLElement; show(endpoint?: string): Promise<void> } {
+  const box = document.createElement("fieldset");
+  box.hidden = true;
+  box.style.cssText = "border:0;margin:12px 0 0;padding:0";
+  const said = document.createElement("p");
+  said.setAttribute("role", "status");
+  let endpoint: string | undefined;
+  let now: T_Choices | undefined;
+  const switches = KINDS.map(([kind, name, about]) => {
+    const label = document.createElement("label");
+    label.style.cssText = "display:flex;align-items:center;gap:10px;min-height:44px;cursor:pointer";
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.setAttribute("role", "switch");
+    input.setAttribute("aria-label", name);
+    const text = document.createElement("span");
+    const detail = document.createElement("small");
+    detail.style.cssText = "display:block;opacity:.7";
+    detail.textContent = about;
+    text.append(name, detail);
+    label.append(input, text);
+    box.append(label);
+    input.onchange = () => {
+      if (endpoint !== undefined && now !== undefined)
+        store(endpoint, { ...now, [kind]: input.checked }).catch(() => undefined);
+    };
+    return { kind, input };
+  });
+  box.append(said);
+  const paint = (): void => {
+    box.hidden = now === undefined;
+    for (const { kind, input } of switches) input.checked = now?.[kind] === true;
+  };
+  async function store(target: string, wish: T_Choices): Promise<void> {
+    for (const { input } of switches) input.disabled = true;
+    const ok = await choose(call, target, wish);
+    if (ok) now = wish;
+    // Shows what is true, or keeps the last known choices.
+    else now = (await choices(call, target)) ?? now;
+    said.textContent = ok ? "" : "Not confirmed. Check the choices before you try again.";
+    paint();
+    for (const { input } of switches) input.disabled = false;
+  }
+  return {
+    box,
+    async show(next) {
+      endpoint = next;
+      now = next === undefined ? undefined : await choices(call, next);
+      paint();
+    },
+  };
+}
+
 function sameSender(sub: PushSubscription, key: Uint8Array): boolean {
   const actual = sub.options.applicationServerKey;
   if (actual === null || actual.byteLength !== key.length) return false;
@@ -114,7 +207,9 @@ export async function mountPush(box: HTMLElement, call: Call): Promise<void> {
   enable.textContent = ENABLE;
   remove.textContent = "Turn off new session notifications";
   remove.hidden = sub === null;
-  box.append(enable, remove, status);
+  const wanted = kinds(call);
+  box.append(enable, remove, status, wanted.box);
+  await wanted.show(sub?.endpoint);
   async function change(tag: "subscribe" | "remove"): Promise<void> {
     for (const b of buttons) b.disabled = true;
     try {
@@ -143,6 +238,7 @@ export async function mountPush(box: HTMLElement, call: Call): Promise<void> {
         sub = await manager.getSubscription();
         remove.hidden = sub === null;
       }
+      await wanted.show(sub?.endpoint);
       status.textContent =
         tag === "subscribe"
           ? "New session notifications enabled."

@@ -219,6 +219,20 @@ itself are refused too. Any later command of the session removes the mark, so
 an old wish never ends a worker that works again. An earlier release ignores
 the mark.
 
+## Muting and notification choices
+
+The optional top-level `mute` flag defaults to false and is reported by
+`GET /v1/projects`. A person's `mute` with `muted` true or false belongs to the
+session, so it holds for every device. No push notification leaves a muted
+session, and nothing about that time follows when it is unmuted. `muted` in the
+summary goes only to a caller that names it in `matrix-reads`. An earlier
+release ignores the mark and notifies again.
+
+With the optional top-level `notification_choices` flag, `POST /v1/push` also
+takes `choose` and `chosen` for one subscribed browser. Its three kinds are what
+needs a person, failures, and finished turns. A browser that never chose gets
+all of them, as before.
+
 ## Renaming
 
 The optional top-level `rename` flag defaults to false and is reported by

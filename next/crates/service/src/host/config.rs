@@ -37,6 +37,11 @@ pub struct Config {
     #[serde(default)]
     pub(super) hibernate: bool,
     #[serde(default)]
+    pub(super) mute: bool,
+    /// Each device can choose which notifications it gets.
+    #[serde(default)]
+    pub(super) notification_choices: bool,
+    #[serde(default)]
     pub(super) rename: bool,
     #[serde(default)]
     pub(super) trash: bool,
@@ -104,6 +109,7 @@ impl Config {
         crate::join::manage::Offers {
             info: self.session_info,
             hibernate: self.hibernate,
+            mute: self.mute,
             rename: self.rename,
             trash: self.trash,
             commands: self.slash_commands,

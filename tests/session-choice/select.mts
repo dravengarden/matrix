@@ -43,11 +43,15 @@ const modes = [
   { value: "agent-full-access", name: "Full access", default: true },
 ];
 /** Offers for every session alike which the page reads by the same name. */
-const wide = ["info", "hibernate"];
+const wide = ["info", "hibernate", "mute"];
 const chosenModes = new Map<string, string>();
 const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 const asleep = new Set<string>();
+const muted = new Set<string>();
+let pushKey: string | undefined;
+let pushChoices: Json = {};
+let pushRefuses = false;
 /** The session with a running turn, which only a stop ends. */
 let running: string | undefined;
 /** Sessions whose worker has named its commands. */
@@ -78,6 +82,7 @@ function summary(id: string): Json {
     queued: 0,
     start: { tag: "ready" },
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } : {}),
+    ...(muted.has(id) ? { muted: true } : {}),
     options: [{ id: "mode", name: "Mode", type: "select", currentValue: "agent-full-access", options: modes }],
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
@@ -170,6 +175,11 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       return [200, { tag: "stored", session: id, operation }];
     case "info":
       return [200, { tag: "info", session: id, account: "main", machine: "fixture", source: "/src/demo", directory: "/tree/" + id }];
+    case "mute":
+      if (asked["muted"] === true) muted.add(id);
+      else muted.delete(id);
+      changed();
+      return [200, { tag: "stored", session: id, operation }];
     case "hibernate":
       asleep.add(id);
       changed();
@@ -242,6 +252,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   const asked: unknown = body === "" ? {} : JSON.parse(body);
   assert(record(asked));
+  if (path === "/v1/push" && pushKey !== undefined) {
+    if (body === "") return json({ public_key: pushKey });
+    if (!offers.has("choices")) return json({}, 404);
+    if (asked["tag"] === "chosen") return json({ tag: "chosen", choices: pushChoices });
+    if (pushRefuses) return json({}, 409);
+    assert(record(asked["choices"]));
+    pushChoices = asked["choices"];
+    return json({ tag: "stored", operation: asked["operation"] });
+  }
   if (path === "/v1/transcript") return json(transcript(String(asked["session"]), Number(asked["after"] ?? 0), Number(asked["limit"] ?? 128)));
   if (path === "/v1/files") {
     searches.push(asked);
@@ -470,6 +489,70 @@ const cases: Readonly<
     for (const watcher of pages) watcher.write(JSON.stringify({ session: running }) + "\n");
     await pause(500);
     assert.equal(await (await item("n-third")).getAttribute("aria-disabled"), "true");
+  },
+  // It belongs to the session, so another device finds it muted as well.
+  async mute(context, url, phone) {
+    let page = await opened(context, url, phone);
+    const item = async (name: RegExp) => (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
+    assert.equal(await (await item(/^Mute notifications/)).getAttribute("aria-disabled"), "true");
+    page = await opened(context, url, phone, ["mute"]);
+    commands = [];
+    if (phone) await (await item(/^Mute notifications/)).click();
+    else {
+      await rowMenu(page, phone, "n-second");
+      await page.keyboard.press("n");
+    }
+    await until("muted", () => muted.has("n-second"));
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await (await item(/^Unmute notifications/)).click();
+    await until("unmuted", () => !muted.has("n-second"));
+    // The reload can cut the first answer, which is then asked for again.
+    const told = new Map(commands.filter((one) => one["tag"] === "mute").map((one) => [one["operation"], one["muted"]]));
+    assert.deepEqual([...told.values()], [true, false]);
+  },
+  // The browser's own push service is replaced, the panel and its writes are real.
+  async notices(context, url, phone) {
+    const key = Buffer.from([4, ...Array<number>(64).fill(1)]);
+    await context.addInitScript((bytes: number[]) => {
+      const it = {
+        endpoint: "https://push.invalid/one",
+        options: { applicationServerKey: new Uint8Array(bytes).buffer },
+        toJSON: () => ({ endpoint: "https://push.invalid/one", keys: { auth: "a", p256dh: "b" } }),
+      };
+      Reflect.set(globalThis, "PushManager", class {});
+      Object.defineProperty(ServiceWorkerRegistration.prototype, "pushManager", {
+        get: () => ({ getSubscription: () => Promise.resolve(it) }),
+      });
+    }, [...key]);
+    const panel = async (offered: readonly string[]): Promise<Page> => {
+      const page = await opened(context, url, phone, offered);
+      await page.evaluate(() => {
+        const account = document.createElement("div");
+        account.setAttribute("data-mobile-account-sections", "");
+        account.style.cssText = "position:fixed;inset:0;z-index:9999;background:Canvas;overflow:auto";
+        document.body.append(account);
+      });
+      await page.getByRole("button", { name: "Turn off new session notifications" }).waitFor();
+      return page;
+    };
+    pushKey = key.toString("base64url");
+    pushChoices = { input: true, error: true, completed: true };
+    let page = await panel([]);
+    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).count(), 0);
+    page = await panel(["choices"]);
+    const finished = page.getByRole("switch", { name: "Turns finished" });
+    assert.equal(await finished.isChecked(), true);
+    await finished.click();
+    await until("choice", () => pushChoices["completed"] === false);
+    page = await panel(["choices"]);
+    assert.equal(await page.getByRole("switch", { name: "Turns finished" }).isChecked(), false);
+    // The service refuses this one, so the switch goes back to what is true.
+    pushRefuses = true;
+    const failures = page.getByRole("switch", { name: "Failures" });
+    await failures.click();
+    await page.getByText("Not confirmed. Check the choices").waitFor();
+    assert.equal(await failures.isChecked(), true);
   },
   async rename(context, url, phone) {
     let page = await opened(context, url, phone);
@@ -759,6 +842,8 @@ async function opened(
   titles.clear();
   trashed.clear();
   asleep.clear();
+  pushRefuses = false;
+  muted.clear();
   named.clear();
   searches = [];
   machine = "here";

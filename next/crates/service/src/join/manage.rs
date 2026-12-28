@@ -8,6 +8,7 @@ use rusqlite::{OptionalExtension, Transaction};
 pub(crate) struct Offers {
     pub info: bool,
     pub hibernate: bool,
+    pub mute: bool,
     pub rename: bool,
     pub trash: bool,
     /// The commands a worker names.
@@ -24,7 +25,8 @@ pub(crate) struct Place {
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_trash(session TEXT PRIMARY KEY,since INTEGER NOT NULL) STRICT;
-         CREATE TABLE IF NOT EXISTS service_rest(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL) STRICT;",
+         CREATE TABLE IF NOT EXISTS service_rest(session TEXT PRIMARY KEY,epoch INTEGER NOT NULL) STRICT;
+         CREATE TABLE IF NOT EXISTS service_muted(session TEXT PRIMARY KEY) STRICT;",
     )?;
     Ok(())
 }
@@ -37,6 +39,15 @@ pub(super) fn trashed(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// No device is told about such a session.
+pub(super) fn muted(tx: &Transaction<'_>, session: &str) -> Result<bool> {
+    Ok(tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_muted WHERE session=?)",
+        [session],
+        |r| r.get(0),
+    )?)
 }
 
 /// A newer command of anyone takes the wish to hibernate back.
@@ -197,6 +208,22 @@ impl Joined {
                 "INSERT INTO service_activity(session,created,changed,title) VALUES(?,0,0,?)
  ON CONFLICT(session) DO UPDATE SET title=excluded.title",
                 (&q.session, &q.title),
+            )?;
+            Ok(())
+        })
+    }
+
+    pub(super) fn mute(&self, caller: &Principal, q: &Mute) -> Result<Response> {
+        self.check_person(caller, &q.session)?;
+        ensure!(self.offers.mute, "not accepted: muting is not available");
+        self.store_once(caller, ("mute", &q.operation, &q.session), q, |tx| {
+            tx.execute(
+                if q.muted {
+                    "INSERT OR IGNORE INTO service_muted VALUES(?)"
+                } else {
+                    "DELETE FROM service_muted WHERE session=?"
+                },
+                [&q.session],
             )?;
             Ok(())
         })

@@ -71,7 +71,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let (service, peers, account) =
         storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
     let notifications = if let Some(sender) = push {
-        let routes = push::routes(sender.clone());
+        let routes = push::routes(sender.clone(), cfg.notification_choices);
         tokio::spawn(sender.run(stop.clone()));
         routes
     } else {
