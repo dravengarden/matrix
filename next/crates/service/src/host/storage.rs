@@ -503,6 +503,9 @@ fn choices(
             list["folder_defaults"] = json!(true);
         }
     }
+    if !cfg.selection_review.is_empty() {
+        list["selection_review"] = json!(cfg.selection_review);
+    }
     if cfg.fork && cfg.review_explain {
         list["review_explain"] = json!(true);
     }

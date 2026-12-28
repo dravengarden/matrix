@@ -2,6 +2,8 @@
 // the session it runs in, so everything here comes from the list the page has
 // already. Nothing stops or removes a call.
 import { array, record, type T_RecordPage, type T_Summary } from "../crates/service/contract.generated.ts";
+import { selectionResult } from "./selection.ts";
+import type { Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 const refuse = (status: number, reason: string): Response =>
@@ -54,7 +56,9 @@ function shown(row: Called): Json {
     request_id: call.id,
     provider: row.provider,
     purpose,
-    labels: { title: row.title === "" ? session : row.title },
+    labels: { title: row.title === "" ? session : row.title,
+      ...(call.selection ? {review_task:call.selection.task, review_base:call.selection.captured.base} : {}) },
+    ...(call.selection ? {input_files:[{path:call.selection.captured.path,blob:call.selection.captured.blob}]} : {}),
     placement: { parent_session_id: row.parent, machine_id: "local", workspace_id: row.project ?? "" },
     child_session_id: session,
     state: state(row),
@@ -79,6 +83,7 @@ export async function answerCalls(
   asked: { readonly session: string; readonly call?: string },
   rows: readonly T_Summary[],
   reply: (session: string) => Promise<T_RecordPage>,
+  service: Service,
 ): Promise<Response> {
   const { call, session } = asked;
   if (rows.find((row) => row.session === session)?.calls !== true)
@@ -92,6 +97,14 @@ export async function answerCalls(
     });
   const row = calls.find((one) => one.call.id === call);
   if (row === undefined) return refuse(404, "This call is not in the list");
+  if (row.call.selection && row.call.state === "finished") {
+    try {
+      const result = await selectionResult(service, session, row.call.id, row.call.selection.captured.path);
+      return Response.json({call:{...shown(row),result}});
+    } catch {
+      return refuse(503, "Review result unavailable");
+    }
+  }
   const done = row.call.state === "finished" ? await reply(row.session) : undefined;
   const last = done?.items.findLast((item) => item.state.tag === "delivered")?.state;
   return Response.json({

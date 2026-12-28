@@ -1,7 +1,34 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, type T_DeliveryTarget, decodeDeliveryTarget, array, type T_Count, decodeCount, type T_Detail, decodeDetail, type T_HeldReason, decodeHeldReason, type T_UpdatePlan, decodeUpdatePlan, type T_CallView, decodeCallView, type T_FileName, decodeFileName, type T_Again, decodeAgain, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Body, decodeBody, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand, type T_UploadDigest, decodeUploadDigest } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, newer, type T_Detail, decodeDetail, type T_Count, decodeCount, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_DeliveryTarget, decodeDeliveryTarget, array, type T_HeldReason, decodeHeldReason, type T_CallView, decodeCallView, type T_FileName, decodeFileName, type T_Again, decodeAgain, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Body, decodeBody, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown, type T_Held, decodeHeld, type T_CallOrigin, decodeCallOrigin, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Request, decodeRequest, brand, type T_UploadDigest, decodeUploadDigest } from "./contract.part3.generated.ts";
 
+
+export type T_UpdatePlan = { readonly source: T_Detail; readonly target: T_Detail; readonly epoch: T_Count; readonly current: T_Detail; readonly version: T_Detail; readonly scheduled: T_CallFlag };
+
+export function decodeUpdatePlan(raw: unknown): T_UpdatePlan | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["source", "target", "epoch", "current", "version", "scheduled"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "source")) return new Refusal("source", "required");
+  const v_source = decodeDetail(raw["source"]);
+  if (v_source instanceof Refusal) return v_source.at("source");
+  if (!Object.hasOwn(raw, "target")) return new Refusal("target", "required");
+  const v_target = decodeDetail(raw["target"]);
+  if (v_target instanceof Refusal) return v_target.at("target");
+  if (!Object.hasOwn(raw, "epoch")) return new Refusal("epoch", "required");
+  const v_epoch = decodeCount(raw["epoch"]);
+  if (v_epoch instanceof Refusal) return v_epoch.at("epoch");
+  if (!Object.hasOwn(raw, "current")) return new Refusal("current", "required");
+  const v_current = decodeDetail(raw["current"]);
+  if (v_current instanceof Refusal) return v_current.at("current");
+  if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
+  const v_version = decodeDetail(raw["version"]);
+  if (v_version instanceof Refusal) return v_version.at("version");
+  if (!Object.hasOwn(raw, "scheduled")) return new Refusal("scheduled", "required");
+  const v_scheduled = decodeCallFlag(raw["scheduled"]);
+  if (v_scheduled instanceof Refusal) return v_scheduled.at("scheduled");
+  return { source: v_source, target: v_target, epoch: v_epoch, current: v_current, version: v_version, scheduled: v_scheduled };
+}
 
 export type T_SteerTarget = { readonly prompt: T_Id; readonly checkpoint?: T_CallFlag; readonly target?: T_DeliveryTarget };
 
@@ -764,32 +791,4 @@ export function decodePinRows(raw: unknown): T_PinRows | Refusal {
     values.push(value);
   }
   return values;
-}
-
-export type T_DocumentList = { readonly docs: T_PinRows; readonly before?: T_Count };
-
-export function decodeDocumentList(raw: unknown): T_DocumentList | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["docs", "before"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "docs")) return new Refusal("docs", "required");
-  const v_docs = decodePinRows(raw["docs"]);
-  if (v_docs instanceof Refusal) return v_docs.at("docs");
-  const v_before = Object.hasOwn(raw, "before") ? decodeCount(raw["before"]) : undefined;
-  if (v_before instanceof Refusal) return v_before.at("before");
-  return { docs: v_docs, ...(v_before === undefined ? {} : { before: v_before }) };
-}
-
-export type T_DocumentRead = { readonly trashed: T_CallFlag; readonly before?: T_Count };
-
-export function decodeDocumentRead(raw: unknown): T_DocumentRead | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["trashed", "before"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "trashed")) return new Refusal("trashed", "required");
-  const v_trashed = decodeCallFlag(raw["trashed"]);
-  if (v_trashed instanceof Refusal) return v_trashed.at("trashed");
-  const v_before = Object.hasOwn(raw, "before") ? decodeCount(raw["before"]) : undefined;
-  if (v_before instanceof Refusal) return v_before.at("before");
-  return { trashed: v_trashed, ...(v_before === undefined ? {} : { before: v_before }) };
 }

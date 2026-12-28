@@ -18,6 +18,7 @@ export class Actions {
   moveDraft = false;
   scheduleDraft = false;
   #compact = false;
+  readonly selection: Set<string> = new Set();
   explain = false;
   #fork = false;
   readonly #rows = new Map<string, T_Summary>();
@@ -27,6 +28,10 @@ export class Actions {
   }
   reset(offers: unknown): void {
     this.#rows.clear();
+    this.selection.clear();
+    if (record(offers) && array(offers["selection_review"])) {
+      for (const machine of offers["selection_review"]) if (typeof machine === "string") this.selection.add(machine);
+    }
     this.#options = record(offers) && offers["session_options"] === true;
     this.#fork = record(offers) && offers["fork"] === true;
     this.explain = this.#fork && record(offers) && offers["review_explain"] === true;

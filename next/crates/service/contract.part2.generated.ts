@@ -1,7 +1,46 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, brand, record, refusal, newer, type T_Count, decodeCount, type T_Detail, decodeDetail, array, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_ChangeStatus, decodeChangeStatus, type T_Body, decodeBody, type T_Attachments, decodeAttachments } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, newer, type T_ChangeEntries, decodeChangeEntries, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, type T_Id, decodeId, brand, type T_Detail, decodeDetail, array, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_ChangeStatus, decodeChangeStatus, type T_Body, decodeBody, type T_Attachments, decodeAttachments } from "./contract.part1.generated.ts";
 
+
+export type T_Changes = { readonly entries: T_ChangeEntries; readonly truncated: T_CallFlag; readonly hidden: T_Count; readonly base: T_CallFlag; readonly revision: T_Id };
+
+export function decodeChanges(raw: unknown): T_Changes | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["entries", "truncated", "hidden", "base", "revision"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "entries")) return new Refusal("entries", "required");
+  const v_entries = decodeChangeEntries(raw["entries"]);
+  if (v_entries instanceof Refusal) return v_entries.at("entries");
+  if (!Object.hasOwn(raw, "truncated")) return new Refusal("truncated", "required");
+  const v_truncated = decodeCallFlag(raw["truncated"]);
+  if (v_truncated instanceof Refusal) return v_truncated.at("truncated");
+  if (!Object.hasOwn(raw, "hidden")) return new Refusal("hidden", "required");
+  const v_hidden = decodeCount(raw["hidden"]);
+  if (v_hidden instanceof Refusal) return v_hidden.at("hidden");
+  if (!Object.hasOwn(raw, "base")) return new Refusal("base", "required");
+  const v_base = decodeCallFlag(raw["base"]);
+  if (v_base instanceof Refusal) return v_base.at("base");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeId(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  return { entries: v_entries, truncated: v_truncated, hidden: v_hidden, base: v_base, revision: v_revision };
+}
+
+export type T_ChangesAsk = { readonly session: T_Id; readonly base: T_CallFlag };
+
+export function decodeChangesAsk(raw: unknown): T_ChangesAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "base"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "base")) return new Refusal("base", "required");
+  const v_base = decodeCallFlag(raw["base"]);
+  if (v_base instanceof Refusal) return v_base.at("base");
+  return { session: v_session, base: v_base };
+}
 
 export type T_FrameText = string & { readonly [brand]: "Service.FrameText" };
 
@@ -743,30 +782,4 @@ export type T_SetOptionTag = "set_option";
 
 export function decodeSetOptionTag(raw: unknown): T_SetOptionTag | Refusal {
   return raw === "set_option" ? raw : refusal;
-}
-
-export type T_OptionValue = null | boolean | number | string | readonly T_OptionValue[] | { readonly [key: string]: T_OptionValue };
-
-export function decodeOptionValue(raw: unknown): T_OptionValue | Refusal {
-  let remaining = 512;
-  function valid(value: unknown, depth: number): value is T_OptionValue {
-    if (depth > 32 || --remaining < 0) return false;
-    if (value === null || typeof value === "boolean") return true;
-    if (typeof value === "number") return Math.abs(value) <= Number.MAX_SAFE_INTEGER;
-    if (typeof value === "string") {
-      remaining -= value.length;
-      return remaining >= 0 && value.isWellFormed();
-    }
-    if (array(value)) {
-      for (const v of value) if (!valid(v, depth + 1)) return false;
-      return true;
-    }
-    if (!record(value)) return false;
-    for (const key of Object.keys(value)) {
-      remaining -= key.length;
-      if (!key.isWellFormed() || !valid(value[key], depth + 1)) return false;
-    }
-    return true;
-  }
-  return valid(raw, 0) && new TextEncoder().encode(JSON.stringify(raw)).length <= 512 ? raw : refusal;
 }

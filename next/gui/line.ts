@@ -494,6 +494,8 @@ export class Matrix {
   reviewOffer(session: string, name: string): boolean {
     const row = this.#actions.row(session);
     if (!row?.repository) return false;
+    if (name === "selection") return this.#actions.selection.has(this.#places.get(row.project ?? "") ?? "") &&
+      row.provider === "codex" && !!row.worktree && this.#actions.explain;
     return (name === "worktrees" && !!row.worktree) ||
       (name === "pulls" && row.pulls === true && row.extensions === true) ||
       (name === "explain" && this.#actions.explain);
@@ -731,7 +733,7 @@ export class Matrix {
 
   calls(asked: { readonly session: string; readonly call?: string }): Promise<Response> {
     return answerCalls(asked, this.#actions.rows, (child) =>
-      this.#serial(child, () => this.#history(child)),
+      this.#serial(child, () => this.#history(child)), this.#service,
     );
   }
 

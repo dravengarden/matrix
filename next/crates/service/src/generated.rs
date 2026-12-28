@@ -1025,6 +1025,8 @@ impl<'de> serde::Deserialize<'de> for CallText {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct CallView {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub selection: Option<ReviewSelection>,
     pub id: Id,
     pub purpose: CallPurpose,
     pub state: CallState,
@@ -1035,12 +1037,15 @@ impl<'de> serde::Deserialize<'de> for CallView {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            selection: Option<ReviewSelection>,
             id: Id,
             purpose: CallPurpose,
             state: CallState,
             notice: CallNotice,
         }
         let wire: Wire = object(d)?;
+
         if wire.id.len() > 128
             || !wire.id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -1056,6 +1061,7 @@ impl<'de> serde::Deserialize<'de> for CallView {
         }
 
         Ok(Self {
+            selection: wire.selection,
             id: wire.id,
             purpose: wire.purpose,
             state: wire.state,
@@ -1065,6 +1071,90 @@ impl<'de> serde::Deserialize<'de> for CallView {
 }
 
 pub type Calls = Vec<Call>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CapturedSelection {
+    pub path: FileName,
+    pub blob: UploadDigest,
+    pub base: UploadDigest,
+    pub commit: UploadDigest,
+}
+impl<'de> serde::Deserialize<'de> for CapturedSelection {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: FileName,
+            blob: UploadDigest,
+            base: UploadDigest,
+            commit: UploadDigest,
+        }
+        let wire: Wire = object(d)?;
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "CapturedSelection.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "CapturedSelection.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.blob.len() > 64
+            || !wire
+                .blob
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .blob
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CapturedSelection.blob: expected UploadDigest token up to 64, got {:?}",
+                wire.blob
+            )));
+        }
+        if wire.base.len() > 64
+            || !wire
+                .base
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .base
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CapturedSelection.base: expected UploadDigest token up to 64, got {:?}",
+                wire.base
+            )));
+        }
+        if wire.commit.len() > 64
+            || !wire
+                .commit
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .commit
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "CapturedSelection.commit: expected UploadDigest token up to 64, got {:?}",
+                wire.commit
+            )));
+        }
+        Ok(Self {
+            path: wire.path,
+            blob: wire.blob,
+            base: wire.base,
+            commit: wire.commit,
+        })
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Change {
@@ -3540,6 +3630,100 @@ impl<'de> serde::Deserialize<'de> for FileAsk {
             path: wire.path,
             offset: wire.offset,
             revision: wire.revision,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileBlob {
+    pub path: FileName,
+    pub oid: UploadDigest,
+}
+impl<'de> serde::Deserialize<'de> for FileBlob {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            path: FileName,
+            oid: UploadDigest,
+        }
+        let wire: Wire = object(d)?;
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "FileBlob.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "FileBlob.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.oid.len() > 64
+            || !wire
+                .oid
+                .starts_with(|c: char| "0123456789abcdef".contains(c))
+            || !wire
+                .oid
+                .chars()
+                .skip(1)
+                .all(|c| "0123456789abcdef".contains(c))
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FileBlob.oid: expected UploadDigest token up to 64, got {:?}",
+                wire.oid
+            )));
+        }
+        Ok(Self {
+            path: wire.path,
+            oid: wire.oid,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FileBlobAsk {
+    pub session: Id,
+    pub path: FileName,
+}
+impl<'de> serde::Deserialize<'de> for FileBlobAsk {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            path: FileName,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "FileBlobAsk.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.path.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "FileBlobAsk.path: expected length <= 1024, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        if wire.path.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "FileBlobAsk.path: expected nonblank text, got {:?}",
+                wire.path.chars().count()
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            path: wire.path,
         })
     }
 }
@@ -8376,6 +8560,143 @@ impl TryFrom<String> for ResumeTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReviewCompletion {
+    pub review_complete: CallFlag,
+    pub verdict: Id,
+    pub summary: Body,
+    pub findings: ReviewFindings,
+}
+impl<'de> serde::Deserialize<'de> for ReviewCompletion {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            review_complete: CallFlag,
+            verdict: Id,
+            summary: Body,
+            findings: ReviewFindings,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.verdict.len() > 128
+            || !wire.verdict.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.verdict.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewCompletion.verdict: expected Id token up to 128, got {:?}",
+                wire.verdict
+            )));
+        }
+        if wire.summary.chars().count() > 8192 {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewCompletion.summary: expected length <= 8192, got {:?}",
+                wire.summary.chars().count()
+            )));
+        }
+        if wire.findings.len() > 64 {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewCompletion.findings: expected length <= 64, got {:?}",
+                wire.findings.len()
+            )));
+        }
+        Ok(Self {
+            review_complete: wire.review_complete,
+            verdict: wire.verdict,
+            summary: wire.summary,
+            findings: wire.findings,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReviewFinding {
+    pub severity: Id,
+    pub file: FileName,
+    pub line_start: Count,
+    pub line_end: Count,
+    pub title: Detail,
+    pub body: Body,
+}
+impl<'de> serde::Deserialize<'de> for ReviewFinding {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            severity: Id,
+            file: FileName,
+            line_start: Count,
+            line_end: Count,
+            title: Detail,
+            body: Body,
+        }
+        let wire: Wire = object(d)?;
+        if wire.severity.len() > 128
+            || !wire.severity.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.severity.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.severity: expected Id token up to 128, got {:?}",
+                wire.severity
+            )));
+        }
+        if wire.file.chars().count() > 1024 {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.file: expected length <= 1024, got {:?}",
+                wire.file.chars().count()
+            )));
+        }
+        if wire.file.trim().is_empty() {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.file: expected nonblank text, got {:?}",
+                wire.file.chars().count()
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.line_start) {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.line_start: expected 0..=9007199254740991, got {:?}",
+                wire.line_start
+            )));
+        }
+        if !(0..=9007199254740991).contains(&wire.line_end) {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.line_end: expected 0..=9007199254740991, got {:?}",
+                wire.line_end
+            )));
+        }
+        if wire.title.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.title: expected length <= 512, got {:?}",
+                wire.title.chars().count()
+            )));
+        }
+        if wire.body.chars().count() > 8192 {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewFinding.body: expected length <= 8192, got {:?}",
+                wire.body.chars().count()
+            )));
+        }
+        Ok(Self {
+            severity: wire.severity,
+            file: wire.file,
+            line_start: wire.line_start,
+            line_end: wire.line_end,
+            title: wire.title,
+            body: wire.body,
+        })
+    }
+}
+
+pub type ReviewFindings = Vec<ReviewFinding>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct ReviewRead {
     pub session: Id,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -8420,6 +8741,40 @@ impl<'de> serde::Deserialize<'de> for ReviewRead {
             session: wire.session,
             before: wire.before,
             result: wire.result,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReviewSelection {
+    pub task: Id,
+    pub captured: CapturedSelection,
+}
+impl<'de> serde::Deserialize<'de> for ReviewSelection {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            task: Id,
+            captured: CapturedSelection,
+        }
+        let wire: Wire = object(d)?;
+        if wire.task.len() > 128
+            || !wire.task.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.task.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReviewSelection.task: expected Id token up to 128, got {:?}",
+                wire.task
+            )));
+        }
+        Ok(Self {
+            task: wire.task,
+            captured: wire.captured,
         })
     }
 }
@@ -8609,6 +8964,176 @@ impl TryFrom<String> for SaveDraftTag {
             "save_draft" => Ok(Self::SaveDraft),
             _ => Err(format!("expected SaveDraftTag, got {:?}", value)),
         }
+    }
+}
+
+pub type SelectedPaths = Vec<FileName>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct SelectionRequest {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub task: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub root: Option<FileName>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base: Option<UploadDigest>,
+    pub files: SelectedPaths,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub focus: Option<Body>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub provider: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub notify: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub title: Option<Detail>,
+}
+impl<'de> serde::Deserialize<'de> for SelectionRequest {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            task: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            root: Option<FileName>,
+            #[serde(default, deserialize_with = "present")]
+            base: Option<UploadDigest>,
+            files: SelectedPaths,
+            #[serde(default, deserialize_with = "present")]
+            focus: Option<Body>,
+            #[serde(default, deserialize_with = "present")]
+            provider: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            notify: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            risk: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
+            title: Option<Detail>,
+        }
+        let wire: Wire = object(d)?;
+        for value in wire.task.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.task: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.root.as_slice() {
+            if value.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.root: expected length <= 1024, got {:?}",
+                    value.chars().count()
+                )));
+            }
+            if value.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.root: expected nonblank text, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.base.as_slice() {
+            if value.len() > 64
+                || !value.starts_with(|c: char| "0123456789abcdef".contains(c))
+                || !value
+                    .chars()
+                    .skip(1)
+                    .all(|c| "0123456789abcdef".contains(c))
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.base: expected UploadDigest token up to 64, got {:?}",
+                    value
+                )));
+            }
+        }
+        if wire.files.len() > 1 {
+            return Err(serde::de::Error::custom(format!(
+                "SelectionRequest.files: expected length <= 1, got {:?}",
+                wire.files.len()
+            )));
+        }
+        for item in &wire.files {
+            if item.chars().count() > 1024 {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.files[]: expected length <= 1024, got {:?}",
+                    item.chars().count()
+                )));
+            }
+            if item.trim().is_empty() {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.files[]: expected nonblank text, got {:?}",
+                    item.chars().count()
+                )));
+            }
+        }
+        for value in wire.focus.as_slice() {
+            if value.chars().count() > 8192 {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.focus: expected length <= 8192, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        for value in wire.provider.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.provider: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+
+        for value in wire.risk.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.risk: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
+        for value in wire.title.as_slice() {
+            if value.chars().count() > 512 {
+                return Err(serde::de::Error::custom(format!(
+                    "SelectionRequest.title: expected length <= 512, got {:?}",
+                    value.chars().count()
+                )));
+            }
+        }
+        Ok(Self {
+            task: wire.task,
+            root: wire.root,
+            base: wire.base,
+            files: wire.files,
+            focus: wire.focus,
+            provider: wire.provider,
+            notify: wire.notify,
+            risk: wire.risk,
+            title: wire.title,
+        })
     }
 }
 

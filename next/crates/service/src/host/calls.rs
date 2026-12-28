@@ -33,7 +33,7 @@ pub(super) struct Policy {
 pub(super) fn install(
     cfg: &Config,
     policy: Policy,
-    machines: &Machines,
+    machines: &std::sync::Arc<Machines>,
     root: &Joined,
 ) -> Result<()> {
     let max = Limits::default();
@@ -47,15 +47,81 @@ pub(super) fn install(
     );
     for id in cfg.machines.keys() {
         let root = root.clone();
+        let peers = std::sync::Arc::downgrade(machines);
+        let enabled = cfg.selection_review.contains(id);
         machines
             .link(id)
             .enable_calls(cfg.service_id.clone(), move |binding, action| {
                 let root = root.clone();
-                async move { handle(&root, policy, binding, action).await }
+                let peers = peers.clone();
+                async move {
+                    if enabled
+                        && policy.mode == Mode::Reviews
+                        && binding.launch.provider == "codex"
+                        && !root.person_only_account("codex")
+                    {
+                        if action["kind"] == "agent_read"
+                            && action["language"] == "js"
+                            && action["code"] == r#"return await cowboy.api.help("review.start");"#
+                        {
+                            return ok(json!(SELECTION_HELP));
+                        }
+                        if action["kind"] == "agent_invoke" && action["action"] == "review.start" {
+                            return selection(&root, policy, peers, binding, action).await;
+                        }
+                    }
+                    handle(&root, policy, binding, action).await
+                }
             })
             .map_err(|_| anyhow::anyhow!("call gateway unavailable"))?;
     }
     Ok(())
+}
+
+const SELECTION_HELP: &str = "On the active Review fork use review.start with a stable operation, files:[selected path], focus and notify:true. Copy task, base and root exactly when supplied. The service captures that file at the original checkout. After an uncertain reply check the receipt of the same operation.";
+
+async fn selection(
+    root: &Joined,
+    policy: Policy,
+    peers: std::sync::Weak<Machines>,
+    binding: machine_link::Session,
+    action: Value,
+) -> Value {
+    let Ok(Action::AgentInvoke {
+        arguments,
+        operation: Some(op),
+        ..
+    }) = serde_json::from_value(action)
+    else {
+        return no("invalid_argument");
+    };
+    let Some(worker) = binding.worker else {
+        return no("worker_unavailable");
+    };
+    let capture = |machine, session, view| async move {
+        peers
+            .upgrade()
+            .ok_or_else(|| anyhow::anyhow!("unavailable"))?
+            .view(machine, session, view)
+            .await
+            .map_err(|_| anyhow::anyhow!("snapshot unavailable"))
+    };
+    match calls::selection::start(
+        root,
+        &binding.launch.session_id,
+        worker,
+        arguments,
+        op,
+        policy.limits,
+        capture,
+    )
+    .await
+    {
+        Ok(v) => ok(v),
+        Err(_) => {
+            json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown"}})
+        }
+    }
 }
 
 #[derive(Deserialize)]

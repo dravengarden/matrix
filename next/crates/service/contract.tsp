@@ -256,7 +256,19 @@ model Call { call: Id; child: Id; purpose: CallPurpose; state: CallState; reason
 model CallPage { calls: Calls; next?: Count; }
 alias Calls = List<Call, 64>;
 model CallText { text: Body; next?: Count; }
-model CallView { id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
+model SelectionRequest {
+  task?: Id; root?: FileName; base?: UploadDigest; files: SelectedPaths; focus?: Body;
+  provider?: Id; notify?: CallFlag; risk?: Id; title?: Detail;
+}
+alias SelectedPaths = List<FileName, 1>;
+model CapturedSelection { path: FileName; blob: UploadDigest; base: UploadDigest; commit: UploadDigest; }
+model ReviewSelection { task: Id; captured: CapturedSelection; }
+model FileBlobAsk { session: Id; path: FileName; }
+model FileBlob { path: FileName; oid: UploadDigest; }
+model ReviewFinding { severity: Id; file: FileName; line_start: Count; line_end: Count; title: Detail; body: Body; }
+alias ReviewFindings = List<ReviewFinding, 64>;
+model ReviewCompletion { review_complete: CallFlag; verdict: Id; summary: Body; findings: ReviewFindings; }
+model CallView { selection?: ReviewSelection; id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
 model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }

@@ -1,7 +1,33 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, newer, type T_SetOptionTag, decodeSetOptionTag, type T_Id, decodeId, type T_OptionValue, decodeOptionValue, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, array, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments, type T_DraftMark, decodeDraftMark, type T_PageCursor, decodePageCursor, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Rename, decodeRename, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag, type T_DraftsTag, decodeDraftsTag } from "./contract.part2.generated.ts";
+import { Refusal, array, record, refusal, newer, type T_SetOptionTag, decodeSetOptionTag, type T_Id, decodeId, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments, type T_DraftMark, decodeDraftMark, type T_PageCursor, decodePageCursor, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_Rename, decodeRename, type T_Approve, decodeApprove, type T_InfoTag, decodeInfoTag, type T_DraftsTag, decodeDraftsTag } from "./contract.part2.generated.ts";
 
+
+export type T_OptionValue = null | boolean | number | string | readonly T_OptionValue[] | { readonly [key: string]: T_OptionValue };
+
+export function decodeOptionValue(raw: unknown): T_OptionValue | Refusal {
+  let remaining = 512;
+  function valid(value: unknown, depth: number): value is T_OptionValue {
+    if (depth > 32 || --remaining < 0) return false;
+    if (value === null || typeof value === "boolean") return true;
+    if (typeof value === "number") return Math.abs(value) <= Number.MAX_SAFE_INTEGER;
+    if (typeof value === "string") {
+      remaining -= value.length;
+      return remaining >= 0 && value.isWellFormed();
+    }
+    if (array(value)) {
+      for (const v of value) if (!valid(v, depth + 1)) return false;
+      return true;
+    }
+    if (!record(value)) return false;
+    for (const key of Object.keys(value)) {
+      remaining -= key.length;
+      if (!key.isWellFormed() || !valid(value[key], depth + 1)) return false;
+    }
+    return true;
+  }
+  return valid(raw, 0) && new TextEncoder().encode(JSON.stringify(raw)).length <= 512 ? raw : refusal;
+}
 
 export type T_SetOption = { readonly tag: T_SetOptionTag; readonly operation: T_Id; readonly session: T_Id; readonly option: T_Id; readonly value: T_OptionValue };
 
@@ -756,31 +782,4 @@ export type T_RecordTag = "record";
 
 export function decodeRecordTag(raw: unknown): T_RecordTag | Refusal {
   return raw === "record" ? raw : refusal;
-}
-
-export type T_UpdatePlan = { readonly source: T_Detail; readonly target: T_Detail; readonly epoch: T_Count; readonly current: T_Detail; readonly version: T_Detail; readonly scheduled: T_CallFlag };
-
-export function decodeUpdatePlan(raw: unknown): T_UpdatePlan | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["source", "target", "epoch", "current", "version", "scheduled"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "source")) return new Refusal("source", "required");
-  const v_source = decodeDetail(raw["source"]);
-  if (v_source instanceof Refusal) return v_source.at("source");
-  if (!Object.hasOwn(raw, "target")) return new Refusal("target", "required");
-  const v_target = decodeDetail(raw["target"]);
-  if (v_target instanceof Refusal) return v_target.at("target");
-  if (!Object.hasOwn(raw, "epoch")) return new Refusal("epoch", "required");
-  const v_epoch = decodeCount(raw["epoch"]);
-  if (v_epoch instanceof Refusal) return v_epoch.at("epoch");
-  if (!Object.hasOwn(raw, "current")) return new Refusal("current", "required");
-  const v_current = decodeDetail(raw["current"]);
-  if (v_current instanceof Refusal) return v_current.at("current");
-  if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
-  const v_version = decodeDetail(raw["version"]);
-  if (v_version instanceof Refusal) return v_version.at("version");
-  if (!Object.hasOwn(raw, "scheduled")) return new Refusal("scheduled", "required");
-  const v_scheduled = decodeCallFlag(raw["scheduled"]);
-  if (v_scheduled instanceof Refusal) return v_scheduled.at("scheduled");
-  return { source: v_source, target: v_target, epoch: v_epoch, current: v_current, version: v_version, scheduled: v_scheduled };
 }
