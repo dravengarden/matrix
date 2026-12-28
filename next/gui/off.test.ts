@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { runInNewContext } from "node:vm";
 import { expect, test } from "bun:test";
 import { Saved } from "./shelf.ts";
-import { carryDrafts, validDataset, deviceDataset, deviceRows } from "./off.ts";
+import { validDataset, deviceDataset, deviceRows } from "./off.ts";
 import { Both } from "./both.ts";
 import type { Json } from "./wire.ts";
 
@@ -109,28 +109,4 @@ test("the retired worker answers a picture itself", () => {
     stopImmediatePropagation: () => undefined,
   });
   expect(replies).toEqual([410]);
-});
-
-test("text typed in an earlier release moves to where the page of today reads it", () => {
-  const { storage, values } = device();
-  let full = true;
-  const store = {
-    get length() { return values.size; },
-    key: storage.key,
-    getItem: storage.getItem,
-    setItem: (key: string, value: string) => {
-      if (full) throw new Error("quota");
-      storage.setItem(key, value);
-    },
-    removeItem: (key: string) => void values.delete(key),
-  };
-  storage.setItem("matrix:joined-draft:n-d", "other");
-  carryDrafts(store);
-  expect(values.get("matrix:joined-draft:n-c")).toBe("typed");
-  full = false;
-  carryDrafts(store);
-  carryDrafts(store);
-  expect(values.get("matrix:composer-draft:n-c")).toBe("typed");
-  expect(values.get("matrix:composer-draft:n-d")).toBe("other");
-  expect([...values.keys()].some((key) => key.startsWith("matrix:joined-draft:"))).toBe(false);
 });

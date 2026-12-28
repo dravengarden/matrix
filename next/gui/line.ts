@@ -1455,12 +1455,28 @@ export class Matrix {
     if (editing && (!source || !array(message["content"])))
       return reject("Check the draft and its attachments before editing.");
     const text = message["text"];
-    const parts = await prepare(message["content"] ?? [], text).catch(() => undefined);
+    const stored = await this.#putDraft(session, operation, text, message["content"] ?? [], source);
+    if (stored === "unclear")
+      return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
+    if (stored !== "stored") return reject(stored.reason);
+    const patch = await this.#queue(await this.#history(session), [operation]);
+    if (source) {
+      const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
+      if (current && current.revision === source.revision + 1 && current.text === text)
+        save.savedRevision = current.revision;
+    }
+    this.#send?.(patch);
+  }
+
+  async #putDraft(
+    session: string, operation: string, text: unknown, content: unknown, source?: T_Draft,
+  ): Promise<"stored" | "unclear" | { readonly reason: string }> {
+    const parts = await prepare(content, text).catch(() => undefined);
     if (parts === undefined || (parts.length && !this.#actions.uploads))
-      return reject("Check attachments and the 256 KiB text limit. The draft was not saved.");
+      return { reason: "Check attachments and the 256 KiB text limit. The draft was not saved." };
     for (const part of parts)
       if (!(await this.#service.upload(session, part)))
-        return reject("Attachment upload not confirmed. The draft was not saved.");
+        return { reason: "Attachment upload not confirmed. The draft was not saved." };
     const answer = await this.#service.command({
       tag: "save_draft",
       ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
@@ -1469,22 +1485,23 @@ export class Matrix {
       text,
       ...(parts.length > 0 ? { content: parts.map((p) => p.part) } : {}),
     });
-    if (answer.tag === "signed_out") return reject("Sign in again. The draft was not saved.");
-    if (answer.tag === "refused") return reject(answer.reason.replace(/^not accepted: /, ""));
-    if (
-      answer.tag !== "ok" ||
-      answer.response.tag !== "stored" ||
-      answer.response.operation !== operation ||
-      answer.response.session !== session
-    )
-      return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
-    const patch = await this.#queue(await this.#history(session), [operation]);
-    if (source) {
-      const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
-      if (current && current.revision === source.revision + 1 && current.text === text)
-        save.savedRevision = current.revision;
-    }
-    this.#send?.(patch);
+    if (answer.tag === "signed_out") return { reason: "Sign in again. The draft was not saved." };
+    if (answer.tag === "refused") return { reason: answer.reason.replace(/^not accepted: /, "") };
+    return answer.tag === "ok" &&
+      answer.response.tag === "stored" &&
+      answer.response.operation === operation &&
+      answer.response.session === session
+      ? "stored"
+      : "unclear";
+  }
+
+  /** Saves a text of an earlier release as a draft. True only once it is stored. */
+  async keepText(session: string, operation: string, text: string, content: unknown): Promise<boolean> {
+    if (!this.#actions.drafts || !newSession(session)) return false;
+    const stored = await this.#serial(session, () => this.#putDraft(session, operation, text, content));
+    if (stored !== "stored") return false;
+    await this.changed(session).catch(() => undefined);
+    return true;
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {

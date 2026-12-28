@@ -48,11 +48,12 @@ import { Subscription } from "./push.ts";
 import { watchSessionMenus } from "../install/session-menu-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
 import { Waiting } from "./waiting.ts";
+import { EarlierText } from "./earlierText.ts";
 import { LATER, heldAction, folderTrashConfirmation } from "./held.ts";
 import type { Edit, Edited } from "./queue.ts";
 import { offered, type Change, type Changed } from "./manage.ts";
 import { signedTransport } from "./proof.ts";
-import { carryDrafts, deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
+import { deviceDataset, deviceRows, localTransport, openMain, validDataset } from "./off.ts";
 const migrating = document.currentScript?.dataset["old"] !== "off";
 const main = document.currentScript?.dataset["main"];
 const integrity = document.currentScript?.dataset["integrity"];
@@ -77,6 +78,11 @@ if (!migrating) watchMute((id, muted) => {
 const notices = new Subscription((path, init) => network(path, init));
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 const waiting = new Waiting();
+const earlier = new EarlierText({
+  keep: ({ session, text, content }, operation) =>
+    active?.connected()?.keepText(session, operation, text, content),
+  tell: (message) => active?.tell(message),
+});
 const library = new Library(call);
 let origins = new Origins();
 Object.assign(globalThis, {
@@ -115,6 +121,7 @@ let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
   targetScreen?.reset(true);
+  earlier.signedOut();
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
@@ -811,6 +818,7 @@ class Line extends EventTarget {
     }
     if (!migrating && this.#both.up.has("new")) waiting.take(message);
     if (!migrating && this.#both.up.has("new") && record(choice) && choice["mute"] === true) showMute(message);
+    if (!migrating && active === this) earlier.take(message);
     if (active === this && targetScreen) message = targetScreen.receive(message);
     if (this.readyState === Line.OPEN)
       this.onmessage?.(new MessageEvent("message", { data: JSON.stringify(message) }));
@@ -1034,7 +1042,7 @@ if (!migrating) {
     opening = open();
     targetScreen?.start();
     // Before the page reads them.
-    carryDrafts(localStorage);
+    earlier.start();
     const enabled = (key: string) => state === "ready" && !!active?.connected() && record(choice) && choice[key] === true;
     phoneEdit(() => enabled("queue_control"));
     if (!ended) phonePin(() => enabled("message_pins"));
