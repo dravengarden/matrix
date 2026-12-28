@@ -123,6 +123,7 @@ export function dashboardPath(path: string): boolean {
       "/api/usage",
       "/api/usage/executors",
       "/api/preferences/about",
+      "/api/preferences",
     ].includes(path) || /^\/api\/provider-accounts\/bound-[\w-]+\/(usage|controls)$/.test(path)
   );
 }
@@ -165,6 +166,25 @@ export async function dashboard(
     }
     return answer(result);
   }
+  const layout = "/v1/settings/layout";
+  if (path === "/api/preferences") {
+    if (req.method !== "PUT" || raw["settings_layout"] !== true || raw["settings_about"] !== true)
+      return undefined;
+    const input: unknown = await req
+      .clone()
+      .json()
+      .catch(() => undefined);
+    if (!record(input) || input["scope"] !== "about") return undefined;
+    if (req.headers.get("x-cowboy-dataset") !== dataset["dataset_id"]) return refusal();
+    const { scope: _, ...edit } = input;
+    return call(layout, {
+      method: "PUT",
+      signal: req.signal,
+      redirect: "error",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(edit),
+    });
+  }
   const placed = accounts(raw);
   const machines = [...new Set(placed.map((a) => a.machine))];
   const providers = async () => {
@@ -195,19 +215,45 @@ export async function dashboard(
       .filter((a) => a.provider === "codex")
       .map((a) => ({ id: id(a.scope), name: a.scope }));
     const machine_order = machines.map((name) => ({ id: name, name }));
-    return answer({
-      dataset,
-      choices: { usage_order, machine_order },
-      preferences: {
-        scope: "about",
-        revision: 0,
-        values: {
-          usage_order: usage_order.map((r) => r.id),
-          machine_order: machines,
-          usage_top_bar_hidden: [],
-        },
+    let preferences: unknown = {
+      scope: "about",
+      revision: 0,
+      values: {
+        usage_order: usage_order.map((r) => r.id),
+        machine_order: machines,
+        usage_top_bar_hidden: [],
       },
-    });
+    };
+    if (raw["settings_layout"] === true) {
+      const response = await call(layout, {
+        signal: req.signal,
+        cache: "no-store",
+        redirect: "error",
+      });
+      if (!response.ok) throw Error("Layout unavailable");
+      const result: unknown = await response.json();
+      if (!record(result) || !record(result["preferences"])) throw Error("Invalid layout");
+      const saved = result["preferences"];
+      const values = saved["values"];
+      if (
+        saved["scope"] !== "about" ||
+        typeof saved["revision"] !== "number" ||
+        !Number.isSafeInteger(saved["revision"]) ||
+        saved["revision"] < 0 ||
+        !record(values) ||
+        Object.entries(values).some(
+          ([k, v]) =>
+            !["usage_order", "machine_order", "usage_windows", "usage_top_bar_hidden"].includes(
+              k,
+            ) ||
+            !Array.isArray(v) ||
+            v.some((x: unknown) => typeof x !== "string"),
+        )
+      )
+        throw Error("Invalid layout");
+      if (saved["revision"] !== 0) preferences = saved;
+    }
+    return answer({ dataset, choices: { usage_order, machine_order }, preferences });
   }
   if (req.method === "GET" && path === "/api/provider-accounts") {
     if (raw["settings_providers"] !== true) return undefined;

@@ -3,6 +3,7 @@
 mod admin;
 mod agents;
 mod dashboard;
+mod layout;
 #[path = "login.rs"]
 pub(crate) mod login;
 use super::{Config, machine::Machines, now};
@@ -409,6 +410,9 @@ fn choices(
         list["settings_integration"] = json!(true);
     }
     if cfg.settings_about {
+        if cfg.settings_layout {
+            list["settings_layout"] = json!(true);
+        }
         list["settings_about"] = json!(true);
     }
     if cfg.settings_capacity {
