@@ -264,8 +264,11 @@ function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element 
       );
     read();
     globalThis.addEventListener("matrix-connected", read);
+    // The permission changes in the settings of the device.
+    globalThis.document.addEventListener("visibilitychange", read);
     return () => {
       shown = false;
+      globalThis.document.removeEventListener("visibilitychange", read);
       globalThis.removeEventListener("matrix-connected", read);
     };
   }, [service]);
@@ -299,8 +302,10 @@ function ServiceNotices({ embedded }: { embedded: boolean }): React.JSX.Element 
       description="Notifications of this browser while Matrix is closed."
     >
       {held === undefined ? row : <Held reason={held} block>{row}</Held>}
-      {(state === "away" || state === "other") && <Alert severity="warning">{held}</Alert>}
-      {answer && (
+      {held !== undefined && state !== "later" && state !== "unable" && (
+        <Alert severity={state === "install" ? "info" : "warning"}>{held}</Alert>
+      )}
+      {answer && held === undefined && (
         <Alert severity="error">
           {answer === "unclear"
             ? "Change unconfirmed. Use the switch again to check."
