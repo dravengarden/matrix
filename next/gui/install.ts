@@ -117,6 +117,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }

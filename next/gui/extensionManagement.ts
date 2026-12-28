@@ -24,6 +24,11 @@ export class ExtensionManagement {
   #machines: Record<string, unknown> = {};
   #revision = 0;
 
+  clear(): void {
+    this.#revision++;
+    this.#machines = {};
+  }
+
   async answer(request: Request, call: Call, publish: (machines: unknown) => void): Promise<Response | undefined> {
     const path = new URL(request.url).pathname;
     const init = { signal: request.signal, cache: "no-store", redirect: "error" } as const;
@@ -45,11 +50,13 @@ export class ExtensionManagement {
     if (machine === undefined || plugin === undefined) return denied();
     const address = root + "/" + machine + "/" + plugin + "/";
     if (action === "lifecycle-history" && request.method === "GET") return call(address + "history", init);
+    const revision = this.#revision;
     const meta = this.#machines[machine];
     if (!record(meta) || !record(meta["targets"]) || request.method !== "POST" || action === "lifecycle-history") return denied();
     const target = meta["targets"][plugin];
     if (typeof target !== "string") return denied();
     const body: unknown = request.body === null ? null : await request.json();
+    if (revision !== this.#revision) return denied();
     if (action === "uninstall-plan" ? body !== null : !record(body)) return denied();
     const change = decodeExtensionAction({ target, ...(action === "install" ? { install: body } :
       action === "uninstall" ? { removal: body } : {}) });

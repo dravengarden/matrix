@@ -30,3 +30,15 @@ test("no dispatch without a displayed target, no replay on loss or expired verif
   expect((await send())?.status).toBe(428);
   expect(seen.length).toBe(2);
 });
+
+test("sign-out retires both displayed and in-flight extension catalogs", async () => {
+  const manager = new ExtensionManagement();
+  const catalog = Promise.withResolvers<Response>();
+  const pending = manager.answer(new Request(base+"plugins"), () => catalog.promise, () => {
+    throw new Error("published after sign-out");
+  });
+  manager.clear();
+  catalog.resolve(Response.json({machines:{demo:{targets:{tools:"old"}}},plugins:[]}));
+  expect((await pending)?.status).toBe(409);
+  expect((await manager.answer(install.clone(), () => { throw new Error("stale target"); }, () => undefined))?.status).toBe(409);
+});
