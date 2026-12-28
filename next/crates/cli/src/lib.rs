@@ -121,6 +121,7 @@ impl From<Action> for Request {
                 first,
             } => Self::Create(Create {
                 sources: None,
+                agent: None,
                 tag: CreateTag::Create,
                 model: None,
                 effort: None,

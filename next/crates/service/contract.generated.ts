@@ -1,7 +1,70 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_Detail, decodeDetail, type T_Id, decodeId, type T_Body, decodeBody, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_Count, decodeCount, type T_TranscriptLimit, decodeTranscriptLimit, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, array, type T_FilePath, decodeFilePath, type T_UploadDigest, decodeUploadDigest, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_FileName, decodeFileName, type T_UploadDigest, decodeUploadDigest, type T_SelectedPaths, decodeSelectedPaths, type T_Body, decodeBody, type T_CallFlag, decodeCallFlag, type T_Detail, decodeDetail, type T_PromptText, decodePromptText, type T_DraftMark, decodeDraftMark, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents, type T_Count, decodeCount, type T_TranscriptLimit, decodeTranscriptLimit, array, type T_FilePath, decodeFilePath, type T_VisibilityIds, decodeVisibilityIds } from "./contract.part6.generated.ts";
 
+
+export type T_SelectionRequest = { readonly task?: T_Id; readonly root?: T_FileName; readonly base?: T_UploadDigest; readonly files: T_SelectedPaths; readonly focus?: T_Body; readonly provider?: T_Id; readonly notify?: T_CallFlag; readonly risk?: T_Id; readonly title?: T_Detail };
+
+export function decodeSelectionRequest(raw: unknown): T_SelectionRequest | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["task", "root", "base", "files", "focus", "provider", "notify", "risk", "title"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_task = Object.hasOwn(raw, "task") ? decodeId(raw["task"]) : undefined;
+  if (v_task instanceof Refusal) return v_task.at("task");
+  const v_root = Object.hasOwn(raw, "root") ? decodeFileName(raw["root"]) : undefined;
+  if (v_root instanceof Refusal) return v_root.at("root");
+  const v_base = Object.hasOwn(raw, "base") ? decodeUploadDigest(raw["base"]) : undefined;
+  if (v_base instanceof Refusal) return v_base.at("base");
+  if (!Object.hasOwn(raw, "files")) return new Refusal("files", "required");
+  const v_files = decodeSelectedPaths(raw["files"]);
+  if (v_files instanceof Refusal) return v_files.at("files");
+  const v_focus = Object.hasOwn(raw, "focus") ? decodeBody(raw["focus"]) : undefined;
+  if (v_focus instanceof Refusal) return v_focus.at("focus");
+  const v_provider = Object.hasOwn(raw, "provider") ? decodeId(raw["provider"]) : undefined;
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  const v_notify = Object.hasOwn(raw, "notify") ? decodeCallFlag(raw["notify"]) : undefined;
+  if (v_notify instanceof Refusal) return v_notify.at("notify");
+  const v_risk = Object.hasOwn(raw, "risk") ? decodeId(raw["risk"]) : undefined;
+  if (v_risk instanceof Refusal) return v_risk.at("risk");
+  const v_title = Object.hasOwn(raw, "title") ? decodeDetail(raw["title"]) : undefined;
+  if (v_title instanceof Refusal) return v_title.at("title");
+  return { ...(v_task === undefined ? {} : { task: v_task }), ...(v_root === undefined ? {} : { root: v_root }), ...(v_base === undefined ? {} : { base: v_base }), files: v_files, ...(v_focus === undefined ? {} : { focus: v_focus }), ...(v_provider === undefined ? {} : { provider: v_provider }), ...(v_notify === undefined ? {} : { notify: v_notify }), ...(v_risk === undefined ? {} : { risk: v_risk }), ...(v_title === undefined ? {} : { title: v_title }) };
+}
+
+export type T_SideAsk = { readonly session: T_Id; readonly operation: T_Id; readonly worker: T_Detail; readonly question: T_Body };
+
+export function decodeSideAsk(raw: unknown): T_SideAsk | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation", "worker", "question"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "worker")) return new Refusal("worker", "required");
+  const v_worker = decodeDetail(raw["worker"]);
+  if (v_worker instanceof Refusal) return v_worker.at("worker");
+  if (!Object.hasOwn(raw, "question")) return new Refusal("question", "required");
+  const v_question = decodeBody(raw["question"]);
+  if (v_question instanceof Refusal) return v_question.at("question");
+  return { session: v_session, operation: v_operation, worker: v_worker, question: v_question };
+}
+
+export type T_SideRead = { readonly session: T_Id; readonly operation?: T_Id };
+
+export function decodeSideRead(raw: unknown): T_SideRead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "operation"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  const v_operation = Object.hasOwn(raw, "operation") ? decodeId(raw["operation"]) : undefined;
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  return { session: v_session, ...(v_operation === undefined ? {} : { operation: v_operation }) };
+}
 
 export type T_SideState = "ready" | "pending" | "answered" | "refused" | "unclear";
 

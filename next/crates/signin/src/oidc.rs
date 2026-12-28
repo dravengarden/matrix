@@ -488,3 +488,29 @@ impl SignIn {
         Ok(private(axum::Json(data).into_response()))
     }
 }
+
+impl SignIn {
+    /// Check the same browser as all-browser sign-out. Keep revocation
+    /// serialized through the write and check the clock inside its transaction.
+    pub fn browser_edit<T>(
+        &self,
+        headers: &HeaderMap,
+        owner: &str,
+        write: impl FnOnce(&dyn Fn() -> bool) -> T,
+    ) -> Result<T, StatusCode> {
+        let _lock = self
+            .0
+            .persons
+            .exclusive()
+            .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+        let denied = StatusCode::FORBIDDEN;
+        let valid = || {
+            self.identify(&axum::http::Method::POST, headers)
+                .is_ok_and(|w| matches!(w, crate::Who::Person {subject} if subject == owner))
+        };
+        if !valid() {
+            return Err(denied);
+        }
+        Ok(write(&|| self.recent_browser(headers).is_ok()))
+    }
+}

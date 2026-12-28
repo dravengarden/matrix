@@ -166,6 +166,7 @@ impl Joined {
                 .as_ref()
                 .and_then(|h| h.sources.clone())
                 .or_else(|| linked.then(|| vec![q.source.clone()])),
+            agent: None,
             tag: CreateTag::Create,
             operation: q.operation.clone(),
             session: q.session.clone(),
@@ -336,6 +337,7 @@ impl Joined {
                 before,
             ),
         )?;
+        profiles::inherit(tx, s, &q.session)?;
         for table in ["service_options", "service_modes"] {
             copy_options(tx, q, table)?;
         }

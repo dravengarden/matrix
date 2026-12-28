@@ -78,8 +78,14 @@ export async function questionPages(
       if (root !== undefined || previous) {
         if (row.seq >= before || row.seq < (root ?? 0)) continue;
         if (previous && summaries.some((s) => s.id < before && s.id > row.seq)) continue;
-        if (++size > 16384) throw new Error("Question exceeds the read limit");
-        rows.push(row);
+        // Only the first turn end after the requested root belongs to
+        // this page. Walking backwards, drop every later turn as we go.
+        if (row.kind === "turn_end") {
+          rows.length = 0;
+          chunks.length = 0;
+          size = 0;
+        }
+        if (++size <= 16384) rows.push(row);
       }
     }
     if (rows.length) chunks.push(rows.reverse());
@@ -97,6 +103,7 @@ export async function questionPages(
   }
   const id = root ?? earlier.at(-1)?.id;
   if (root !== undefined && !earlier.some((s) => s.id === root)) return;
+  if (size > 16384) throw new Error("Question exceeds the read limit");
   const next = earlier.find((s) => s.id > (id ?? Infinity))?.id ?? before;
   const events: Envelope[] = [];
   for (const row of chunks.reverse().flat()) {

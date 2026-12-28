@@ -329,6 +329,7 @@ impl Session {
         Summary {
             login_scope: None,
             update: None,
+            agent: None,
             parent: None,
             call: None,
             calls_open: None,
