@@ -4817,6 +4817,69 @@ impl TryFrom<String> for PendingTag {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct PersonStop {
+    pub session: Id,
+    pub call: Id,
+    pub operation: Id,
+}
+impl<'de> serde::Deserialize<'de> for PersonStop {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            session: Id,
+            call: Id,
+            operation: Id,
+        }
+        let wire: Wire = object(d)?;
+        if wire.session.len() > 128
+            || !wire.session.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.session.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PersonStop.session: expected Id token up to 128, got {:?}",
+                wire.session
+            )));
+        }
+        if wire.call.len() > 128
+            || !wire.call.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.call.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PersonStop.call: expected Id token up to 128, got {:?}",
+                wire.call
+            )));
+        }
+        if wire.operation.len() > 128
+            || !wire.operation.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.operation.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "PersonStop.operation: expected Id token up to 128, got {:?}",
+                wire.operation
+            )));
+        }
+        Ok(Self {
+            session: wire.session,
+            call: wire.call,
+            operation: wire.operation,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PinDetail {
     pub doc: PinMeta,
     pub text: PromptText,

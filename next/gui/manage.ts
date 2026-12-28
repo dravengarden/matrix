@@ -44,6 +44,7 @@ export function offered(offers: unknown, alone = true): Json {
     ...(on("work_tabs") ? { work_tabs: true } : {}),
     ...(on("worker_subagents") ? { worker_subagents: true } : {}),
     ...(alone && on("documents") ? { documents: true } : {}),
+    ...(on("call_stop") ? { call_stop: true } : {}),
     fork: alone && on("fork"),
     folders: alone && on("folders"),
     createOptions: on("session_options"),

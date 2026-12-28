@@ -1,3 +1,4 @@
+import { stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 // Present GUI HTTP families at b509b09c71. Every descendant inherits its
 // family's policy. Only two exact conversation reads, the file names, the
@@ -121,6 +122,8 @@ export async function inspect(req: Request): Promise<Destination> {
     const parts = url.pathname.split("/").map(decodeURIComponent);
     if (parts.some((p) => /[\\/?#%]/.test(p))) return "refused";
     const path = parts.join("/");
+    if (stopPath(path))
+      return req.method === "POST" && url.search === "" && req.body === null ? "new" : "refused";
     const child = childPath(path);
     if (child !== undefined) return child === req.method ? "new" : "refused";
     if (checkoutRead(path) !== undefined || callRead(path) !== undefined)

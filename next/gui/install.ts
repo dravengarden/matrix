@@ -1,3 +1,4 @@
+import { stopCall, stopPath } from "./callStop.ts";
 import { childPath } from "./children.ts";
 import { documents } from "./documents.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
@@ -430,6 +431,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
+      if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });

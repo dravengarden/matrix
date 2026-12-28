@@ -41,6 +41,8 @@ pub struct Config {
     pub(super) work_tabs: bool,
     #[serde(default)]
     pub(super) documents: bool,
+    #[serde(default)]
+    pub(super) call_stop: bool,
     pub listen: SocketAddr,
     pub ledger: PathBuf,
     pub backup: PathBuf,

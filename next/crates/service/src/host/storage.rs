@@ -388,6 +388,14 @@ fn choices(
     if cfg.documents && cfg.message_pins {
         list["documents"] = json!(true);
     }
+    if cfg.call_stop
+        && cfg.call_view
+        && cfg
+            .agent_calls
+            .is_some_and(|p| p.mode != super::calls::Mode::List)
+    {
+        list["call_stop"] = json!(true);
+    }
     if cfg.message_pins {
         list["message_pins"] = json!(true);
     }

@@ -1,6 +1,7 @@
 //! Process boundary. The join owns all session decisions.
 mod access;
 mod activity;
+mod call_stop;
 mod calls;
 mod checkout;
 mod config;
@@ -114,6 +115,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let api = http::router(service.clone())
         .merge(service.upload_routes())
         .merge(reviews::routes(cfg, service.clone()))
+        .merge(call_stop::routes(cfg, service.clone()))
         .merge(service.pin_routes(cfg.message_pins))
         .merge(service.child_routes(cfg.worker_subagents && cfg.activity))
         .merge(service.document_routes(cfg.documents && cfg.message_pins))

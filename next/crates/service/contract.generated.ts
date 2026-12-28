@@ -257,6 +257,24 @@ export function decodeNotice(raw: unknown): T_Notice | Refusal {
   return { ...(v_session === undefined ? {} : { session: v_session }) };
 }
 
+export type T_PersonStop = { readonly session: T_Id; readonly call: T_Id; readonly operation: T_Id };
+
+export function decodePersonStop(raw: unknown): T_PersonStop | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "call", "operation"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "call")) return new Refusal("call", "required");
+  const v_call = decodeId(raw["call"]);
+  if (v_call instanceof Refusal) return v_call.at("call");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  return { session: v_session, call: v_call, operation: v_operation };
+}
+
 export type T_PinDetail = { readonly doc: T_PinMeta; readonly text: T_PromptText };
 
 export function decodePinDetail(raw: unknown): T_PinDetail | Refusal {

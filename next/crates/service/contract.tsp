@@ -272,3 +272,4 @@ model ChildRead { session: Id; child: Detail; before?: Count; after?: Count; }
 model ChildEvent { position: Count; changed: Count; worker: Detail; sequence: Count; data: FrameText; }
 alias ChildEvents = List<ChildEvent, 200>;
 model ChildPage { events: ChildEvents; more: CallFlag; }
+model PersonStop { session: Id; call: Id; operation: Id; }
