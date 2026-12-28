@@ -137,6 +137,7 @@ export const agentId = (provider: string, account: string): string =>
 
 /** `GET /api/agents`, in the order of the providers. */
 export function agents(raw: unknown): Json[] {
+  const saved = profiles(raw);
   const { accounts, projects } = offer(raw);
   const base = providers.flatMap((provider) =>
     accounts
@@ -147,7 +148,7 @@ export function agents(raw: unknown): Json[] {
         name: NAMES[provider] ?? provider,
         runtime: provider,
         backend: provider,
-        account_id: record(raw) && raw["session_login"] === true ? "bound-" + a.scope : a.scope,
+        account_id: !saved && record(raw) && raw["session_login"] === true ? "bound-" + a.scope : a.scope,
         account_label: a.scope,
         model: null,
         effort: null,
@@ -157,7 +158,6 @@ export function agents(raw: unknown): Json[] {
         ...(a.modes === undefined ? {} : { access_modes: a.modes }),
       })),
   );
-  const saved=profiles(raw);
   if(!saved)return base;
   return saved.map(p=>{
     const live=base.find(a=>a.runtime===p["runtime"]&&a.account_id===p["account_id"]);
