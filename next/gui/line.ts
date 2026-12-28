@@ -13,6 +13,7 @@ import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
+import { submitKey } from "./reviewSubmit.ts";
 import { explain } from "./explain.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
@@ -1508,6 +1509,15 @@ export class Matrix {
       : "unclear";
   }
 
+  // A new draft with its own operation does not depend on the history
+  // read that may still be blocking publication of this fork.
+  async keepReview(session: string, operation: string, text: string): Promise<boolean> {
+    if (!this.#actions.drafts || !newSession(session)) return false;
+    if (await this.#putDraft(session, operation, text, []) !== "stored") return false;
+    void this.changed(session).catch(() => undefined);
+    return true;
+  }
+
   /** Saves a text of an earlier release as a draft. True only once it is stored. */
   async keepText(session: string, operation: string, text: string, content: unknown): Promise<boolean> {
     if (!this.#actions.drafts || !newSession(session)) return false;
@@ -1669,7 +1679,7 @@ export class Matrix {
       return reject("Only submission for the next turn is supported.");
     // The GUI can replay its outbox even after a page restart. Mark before
     // calling fetch. A cut, including one before the write, permits lookup only.
-    const key = "matrix.submit." + JSON.stringify([session, operation]);
+    const key = submitKey(session, operation);
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";

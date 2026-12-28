@@ -20,7 +20,8 @@ export class PromptTarget {
   readonly #listed = new Set<string>();
   #opening: string | undefined;
   #current: string | undefined;
-  #review: { source: string; child: string } | undefined;
+  readonly #expected = new Map<string, { source: string; live: boolean }[]>();
+  readonly #bound = new Map<string, string>();
   #received = false;
   #frame = 0;
   #picks = 0;
@@ -66,7 +67,8 @@ export class PromptTarget {
   }
 
   reset(signedOut = false): void {
-    this.#review = undefined;
+    this.#expected.clear();
+    this.#bound.clear();
     if (signedOut) {
       this.#listed.clear();
       this.#steer = undefined;
@@ -82,29 +84,37 @@ export class PromptTarget {
     return this.#opening === undefined && id !== undefined && id === this.#current && this.#listed.has(id) ? id : undefined;
   }
 
-  // Review and Explain submit immediately before asking the page to
-  // select the confirmed fork. Allow one wait for that paint, never a
-  // send to a hidden reader. The ordinary permits checks still apply.
-  expectReview(source: string, child: string): void {
-    this.#review = { source, child };
+  // One confirmed fork receipt admits one automatic question. Concurrent
+  // clicks can create different forks or reuse the same one.
+  expectReview(source: string, child: string, live: boolean): void {
+    this.#expected.set(child, [...(this.#expected.get(child) ?? []), { source, live }]);
   }
 
-  // IndexedDB can restore a pending submit before the first paint of its tab.
-  // Check the screen and live list again after either wait, including
-  // on timeout or a new pick.
+  bindReview(message: Json): "submit" | "draft" | undefined {
+    const id = message["session_id"];
+    const op = message["cmid"];
+    if (message["type"] !== "submit" || typeof id !== "string" || typeof op !== "string" ||
+        !/^(review|explain)-/.test(op) || typeof message["text"] !== "string") return;
+    const fork = this.#expected.get(id)?.shift();
+    if (!fork) return;
+    if (!this.#expected.get(id)?.length) this.#expected.delete(id);
+    if (!fork.live) return "draft";
+    if (this.#opening === fork.source) this.#opening = undefined;
+    this.#bound.set(op, id);
+    return "submit";
+  }
+
+  finishReview(operation: string): void {
+    this.#bound.delete(operation);
+  }
+
+  // A bound question waits only for its own live row. Ordinary restored
+  // messages still wait for their displayed editor and transcript.
   waitForSelection(id: string, operation: string): Promise<void> | undefined {
-    const review = this.#review?.child === id && /^(review|explain)-/.test(operation) ? this.#review : undefined;
-    if (review) this.#review = undefined;
-    const waiting = () => {
-      if (!review && ((this.#opening ?? this.#current) !== id || !this.#listed.has(id))) return false;
-      // A restored Code tab can hide the source transcript throughout
-      // startup. Only its own visible fork supersedes that pending link.
-      if (review && this.#opening === review.source && this.#listed.has(id) && screen() === id) {
-        this.#opening = undefined;
-        this.#schedule();
-      }
-      return this.#ready() !== id;
-    };
+    const review = this.#bound.get(operation) === id;
+    const waiting = () => review
+      ? this.#bound.get(operation) === id && !(this.#received && this.#listed.has(id))
+      : (this.#opening ?? this.#current) === id && this.#listed.has(id) && this.#ready() !== id;
     if (!waiting()) return;
     return new Promise(resolve => {
       let frame: number;
@@ -117,7 +127,7 @@ export class PromptTarget {
         if (!waiting()) return finish();
         frame = requestAnimationFrame(check);
       };
-      const limit = setTimeout(finish, 2000);
+      const limit = setTimeout(finish, review ? 8000 : 2000);
       frame = requestAnimationFrame(check);
     });
   }
@@ -135,6 +145,7 @@ export class PromptTarget {
 
   permits(id: string, operation?: string): boolean {
     if (!this.#received || !this.#listed.has(id)) return false;
+    if (operation !== undefined && this.#bound.get(operation) === id) return true;
     if (this.#ready() === id) return true;
     const dataset = this.#dataset();
     return operation !== undefined && typeof dataset === "string" && authored(dataset, id, operation);

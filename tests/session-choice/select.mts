@@ -261,6 +261,8 @@ function page(id: string): Json {
   }
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
+let forkList: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+const forkRead = new Set<string>();
 async function command(asked: Json): Promise<readonly [number, Json]> {
   const id = String(asked["session"]);
   const operation = String(asked["operation"]);
@@ -358,6 +360,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "drafts":
       return [200, { tag: "drafts", session: id, items: [...(drafted.get(id) ?? [])].map(([id, text]) => ({ id, revision: 1, text })) }];
     case "history":
+      if (forkList && copies.has(id)) {
+        if (forkRead.has(id)) await forkList.promise;
+        forkRead.add(id);
+      }
       return [200, page(id)];
     case "create":
       // The service publishes the committed session to the watch, as for a fork.
@@ -990,8 +996,8 @@ async function openWorkSession(context: BrowserContext, url: string, offered: re
   return page;
 }
 
-async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
-  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork"]);
+async function selection(context: BrowserContext, url: string, phone: boolean) {
+  const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts"]);
   const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
   await button(phone ? "Open code" : /^New work tab/).click();
   if (phone) await button("Git changes").click();
@@ -1002,6 +1008,86 @@ async function askAboutSelection(context: BrowserContext, url: string, phone: bo
   await page.getByText("main.rs").filter({visible:true}).first().click();
   await page.getByText("let answer = 42;").filter({visible:true}).first().waitFor();
   if (phone) await page.locator(".cm-lineNumbers .cm-gutterElement").filter({visible:true}).last().click();
+  return page;
+}
+
+async function reviewWait(context: BrowserContext, url: string, phone: boolean,
+  fault: "late" | "switch" | "reload" | "cut" | "twice" | "timeout" | "after" | "refused") {
+  const page = await selection(context, url, phone);
+  const explain = fault === "cut" || fault === "switch";
+  const control = page.locator(explain ? "[data-review-explain]" :
+    phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first();
+  const count = fault === "twice" ? 2 : 1;
+  // Let the fork receipt through, then hold its publication to the list.
+  const watches = [...pages];
+  pages.clear();
+  forkRead.clear();
+  forkList = Promise.withResolvers<void>();
+  const release = () => {
+    forkList?.resolve();
+    forkList = undefined;
+    for (const watcher of watches) if (!watcher.destroyed) {
+      pages.add(watcher);
+      for (const session of copies.keys()) watcher.write(JSON.stringify({session}) + "\n");
+    }
+  };
+  try {
+    await page.evaluate(() => {
+      const picks: string[] = [];
+      Reflect.set(window, "reviewPicks", picks);
+      window.addEventListener("cowboy:pick-session", e => picks.push((e as CustomEvent).detail.id));
+    });
+    if (count === 2) await control.evaluate(el => { (el as HTMLElement).click(); (el as HTMLElement).click(); });
+    else await control.click();
+    await until("submit before pick", async () => {
+      const picks = await page.evaluate(() => Reflect.get(window, "reviewPicks") as string[]);
+      return copies.size === count && [...copies.keys()].every(id => picks.includes(id));
+    });
+    if (fault === "switch") {
+      await page.evaluate(() =>
+        window.dispatchEvent(new CustomEvent("cowboy:pick-session", { detail: { id: "n-third" } })));
+      await destination(page, phone, "n-third");
+    }
+    await pause(fault === "late" ? 2600 : 250);
+    assert.equal(prompts().length, 0, "before publication");
+    const draft = fault === "reload" || fault === "cut" || fault === "timeout" || fault === "refused";
+    if (fault === "after" || fault === "refused") commandFailure = fault;
+    if (fault === "reload") await page.reload({waitUntil:"commit"});
+    if (fault === "cut") await away(1000);
+    if (fault !== "timeout") release();
+    if (draft) {
+      await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:20000});
+      release();
+    }
+    await until("every fork accounted for", () =>
+      [...copies.keys()].every(id => draft ? draftTexts(id).length : sessions.get(id)?.length), 12000);
+    if (fault === "after") {
+      await page.reload();
+      await page.getByText(/Forked from/).filter({visible:true}).first().waitFor();
+    }
+    await pause(600);
+    assert.equal(prompts().length, draft && fault !== "refused" ? 0 : count);
+    if (fault === "refused") {
+      const rejected = prompts()[0];
+      assert(rejected);
+      assert.deepEqual(draftTexts(String(rejected["session"])), [rejected["text"]]);
+    }
+    for (const id of copies.keys()) {
+      const rows = sessions.get(id) ?? [];
+      const saved = draftTexts(id);
+      assert.deepEqual([rows.length, saved.length], draft ? [0,1] : [1,0]);
+      const text = saved[0] ?? rows[0]?.text ?? "";
+      assert.match(text, explain ? /Explain this code/ : /review\.start/);
+      assert.match(text, /src\/main\.rs/);
+    }
+    assert.deepEqual(draftTexts("n-second"), []);
+  } finally {
+    if (forkList) release();
+  }
+}
+
+async function askAboutSelection(context: BrowserContext, url: string, phone: boolean, review: boolean) {
+  const page = await selection(context, url, phone);
   await page.locator(!review ? "[data-review-explain]" : phone ? "[data-review-ask-review]" : "[data-review-delegate]").filter({visible:true}).first().click();
   await until("review prompt", () => prompts().length > 0);
   assert.equal(copies.size,1);
@@ -3058,6 +3144,14 @@ const cases: Readonly<
     if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
+  reviewWaitLate: (context, url, phone) => reviewWait(context, url, phone, "late"),
+  reviewWaitSwitch: (context, url, phone) => reviewWait(context, url, phone, "switch"),
+  reviewWaitReload: (context, url, phone) => reviewWait(context, url, phone, "reload"),
+  reviewWaitCut: (context, url, phone) => reviewWait(context, url, phone, "cut"),
+  reviewWaitTwice: (context, url, phone) => reviewWait(context, url, phone, "twice"),
+  reviewWaitAfter: (context, url, phone) => reviewWait(context, url, phone, "after"),
+  reviewWaitRefused: (context, url, phone) => reviewWait(context, url, phone, "refused"),
+  reviewWaitTimeout: (context, url, phone) => reviewWait(context, url, phone, "timeout"),
   reviews: (context, url, phone) => askAboutSelection(context, url, phone, true),
   explain: (context, url, phone) => askAboutSelection(context, url, phone, false),
   async pulls(context, url, phone) {

@@ -7,6 +7,17 @@ function visible(selector: string): HTMLElement | undefined {
   return [...document.querySelectorAll<HTMLElement>(selector)].find(el => el.getClientRects().length > 0);
 }
 
+// Mobile reuses an open Snackbar's original dismissal timer. Wait for the
+// actual previous notice to clear, even when startup delayed its first paint.
+export async function waitForNoticeSlot(): Promise<void> {
+  const end = performance.now() + 6000;
+  do {
+    await new Promise(resolve => requestAnimationFrame(resolve));
+    if (!visible(".MuiSnackbar-root")) return;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  } while (performance.now() < end);
+}
+
 /** Read the identity of the rendered title and the editor in this window.
  * A pinned editor or a different pane cannot redirect a send. */
 export function screen(): string | undefined {

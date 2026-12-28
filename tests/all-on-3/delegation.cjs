@@ -2,6 +2,29 @@
 module.exports = async ({ N, U, u, p, e, shot, at, m, signedIn, make, errors, OUT }) => {
   const { assert, pause, until } = U;
   const { step, capture, visible, btn, loc } = require("./steps.cjs")({ p, shot, e, errors, OUT });
+  // Delay publication only. Every response still comes from the installed
+  // service, and the first history read supplies the actual fork receipt.
+  await p.addInitScript(() => {
+    const network = window.fetch;
+    let child;
+    let reads = 0;
+    window.fetch = async (input, init) => {
+      const path = new URL(input.url ?? input, location.href).pathname;
+      const command = path === "/v1/commands" && typeof init?.body === "string" && JSON.parse(init.body);
+      if (command?.tag === "fork") child = command.session;
+      const reply = await network(input, init);
+      if (path === "/v1/watch" && reply.body) {
+        return new Response(reply.body.pipeThrough(new TransformStream({
+          async transform(bytes, stream) {
+            await window.holdList;
+            stream.enqueue(bytes);
+          },
+        })), reply);
+      }
+      if (command?.tag === "history" && command.session === child && ++reads > 1) await window.holdList;
+      return reply;
+    };
+  });
   await signedIn();
   p.setDefaultTimeout(18000);
   const source = await make("codex");
@@ -37,10 +60,18 @@ module.exports = async ({ N, U, u, p, e, shot, at, m, signedIn, make, errors, OU
   let fork;
   assert(await step("review", async () => {
     await openFile();
+    await p.evaluate(() => {
+      window.holdList = new Promise(resolve => { window.publishList = resolve; });
+      window.addEventListener("cowboy:pick-session", e => { window.picked = e.detail.id; });
+    });
     if (m) await loc("[data-review-ask-review]").tap();
     else await loc("[data-review-delegate]").click();
     await until(() => e.log.some(q => q.tag === "fork" && q.source === source), "fork");
     fork = e.log.find(q => q.tag === "fork" && q.source === source).session;
+    await p.waitForFunction(id => window.picked === id, fork);
+    await pause(2700);
+    assert(!e.log.some(q => q.tag === "prompt" && q.session === fork));
+    await p.evaluate(() => window.publishList());
     await until(async () => (await N.cx("selection")).length, "review signal", 17000);
     const [v] = await N.cx("selection");
     assert.equal(v.failed, false);
