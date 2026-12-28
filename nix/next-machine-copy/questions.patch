@@ -1,0 +1,76 @@
+--- a/components/wire/src/runtime_wire.rs
++++ b/components/wire/src/runtime_wire.rs
+@@ -949,4 +949,6 @@
+     HibernateSession {
+         session_id: String,
++        #[serde(default, skip_serializing_if = "Option::is_none")]
++        ended_questions: Option<(u64, Vec<String>)>,
+         command_id: String,
+         #[serde(default, skip_serializing_if = "Option::is_none")]
+--- a/components/machine/src/machine_broker.rs
++++ b/components/machine/src/machine_broker.rs
+@@ -2686,4 +2686,5 @@
+                 if worker.snapshot.current_turn_id.as_deref() == Some(turn_id) {
+                     worker.snapshot.current_turn_id = None;
++                    worker.snapshot.pending_permissions.clear();
+                 }
+                 self.dispatched_prompts.lock().mark_acked_by_turn(
+@@ -4163,4 +4164,5 @@
+         }
+         CoreCommand::HibernateSession {
++            ended_questions,
+             session_id,
+             command_id,
+@@ -4168,5 +4170,5 @@
+         } => {
+             broker
+-                .hibernate_session(session_id, command_id, expected_worker_epoch)
++                .hibernate_session(session_id, command_id, expected_worker_epoch, ended_questions)
+                 .await
+         }
+--- a/components/machine/src/machine_broker/hibernation.rs
++++ b/components/machine/src/machine_broker/hibernation.rs
+@@ -50,4 +50,5 @@
+         command_id: String,
+         expected_worker_epoch: Option<String>,
++        ended_questions: Option<(u64, Vec<String>)>,
+     ) {
+         let cleanup_gate = self.session_lifecycle_gate(&session_id);
+@@ -62,5 +63,5 @@
+         }
+         let (mut snapshot, mut reservation) =
+-            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref()) {
++            match self.reserve_hibernation(&session_id, expected_worker_epoch.as_deref(), ended_questions) {
+                 Ok(snapshot) => snapshot,
+                 Err(reason) => {
+@@ -126,4 +127,5 @@
+         session_id: &'a str,
+         expected_worker_epoch: Option<&str>,
++        ended_questions: Option<(u64, Vec<String>)>,
+     ) -> Result<(WorkerSnapshot, Reservation<'a>), &'static str> {
+         // Use the prompt dispatch lock order. Fence further dispatch while the
+@@ -151,5 +153,16 @@
+             return Err("session has queued prompts");
+         }
+-        if let Some(reason) = hibernation_refusal(worker) {
++        // An installed worker can restore obsolete questions on reattach.
++        // The service attests to the exact inventory from its turn ledger.
++        // Check it under the dispatch fence, without changing the live peer.
++        let mut candidate = worker.clone();
++        if let Some((sequence, ids)) = ended_questions
++            && expected_worker_epoch.is_some()
++            && sequence == worker.last_runtime_seq
++            && ids == worker.pending_permissions
++        {
++            candidate.pending_permissions.clear();
++        }
++        if let Some(reason) = hibernation_refusal(&candidate) {
+             return Err(reason);
+         }
+@@ -161,5 +174,5 @@
+         peer.hibernating = Arc::downgrade(&sequence);
+         Ok((
+-            worker.clone(),
++            candidate,
+             Reservation {
+                 broker: self,

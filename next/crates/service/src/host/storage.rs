@@ -291,6 +291,9 @@ fn choices(cfg: &Config, routes: &std::collections::BTreeMap<String, Route>) -> 
     if cfg.rename {
         list["rename"] = json!(true);
     }
+    if cfg.answer_history {
+        list["answer_history"] = json!(true);
+    }
     if cfg.trash {
         list["trash"] = json!(true);
     }

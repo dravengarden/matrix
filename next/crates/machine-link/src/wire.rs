@@ -51,6 +51,7 @@ pub fn command(
         && !snapshot.is_some_and(live)
     {
         CoreCommand::HibernateSession {
+            ended_questions: None,
             expected_worker_epoch: Some(stream.end_epoch()),
             session_id,
             command_id,
@@ -76,10 +77,10 @@ pub fn command(
             && s.current_turn_id.is_none()
             && s.pending_prompt_count == 0
             // Cancel can end the turn without PermissionResolved. Even a
-            // fresh inventory can still list those requests. Only a prompt
-            // can use this proof; keep the Machine's actual Hibernate guard.
+            // fresh inventory can still list those requests. The Machine
+            // rechecks the exact epoch, cursor and list under its dispatch lock.
             && (s.pending_permissions.is_empty()
-                || (matches!(req.action, Action::Prompt(_))
+                || (matches!(req.action, Action::Prompt(_) | Action::Hibernate)
                     && stream.permissions.is_empty()
                     && ledger.questions_ended(stream, &s.pending_permissions)?));
         let acknowledged = if req.action == Action::Hibernate
@@ -145,6 +146,8 @@ pub fn command(
                     }) == Some(0) =>
             {
                 CoreCommand::HibernateSession {
+                    ended_questions: (!s.pending_permissions.is_empty())
+                        .then(|| (s.last_runtime_seq, s.pending_permissions.clone())),
                     session_id,
                     command_id,
                     expected_worker_epoch: Some(worker_epoch),

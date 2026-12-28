@@ -1,3 +1,4 @@
+import { decodeSummary, Refusal } from "../crates/service/contract.generated.ts";
 import { expect, test } from "bun:test";
 import { Actions } from "./actions.ts";
 import { Matrix } from "./line.ts";
@@ -95,6 +96,8 @@ test("only the file names of a new session go to the new service", async () => {
 
 test("the row says whether files can be searched", () => {
   const actions = new Actions(service(() => new Response()));
-  expect(actions.show(ROW)["next_files"]).toBeUndefined();
-  expect(actions.show({ ...ROW, files: true })["next_files"]).toBe(true);
+  const row = decodeSummary(ROW);
+  if (row instanceof Refusal) throw new Error(row.field);
+  expect(actions.show(row)["next_files"]).toBeUndefined();
+  expect(actions.show({ ...row, files: true })["next_files"]).toBe(true);
 });

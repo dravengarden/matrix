@@ -2,6 +2,7 @@ import { ScrollEdges } from "@cowboy/app-shell";
 import { UnfoldLessRounded, UnfoldMoreRounded } from "@mui/icons-material";
 import { Box } from "@mui/material";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { courseText, keepCourse } from "../../courseDraft";
 import { isMac } from "../../platform";
 import {
   KeyClaim,
@@ -110,19 +111,24 @@ export function ApprovalEvidence({ subject, shell = true }: { subject: string; s
 }
 
 export function ChangeCourseField({
+  draftKey,
   busy,
   onSend,
   onBack,
 }: {
   busy: boolean;
+  draftKey: string | undefined;
   onSend: (text: string) => void;
   onBack: () => void;
 }) {
-  const [text, setText] = useState("");
+  const [text, setText] = useState(() => courseText(draftKey));
+  const [failed, setFailed] = useState(false);
   const [focused, setFocused] = useState(false);
   const ref = useRef<HTMLTextAreaElement>(null);
   const submit = () => {
-    if (!busy && text.trim()) onSend(text.trim());
+    if (busy || !text.trim()) return;
+    if (keepCourse(draftKey, text)) onSend(text.trim());
+    else setFailed(true);
   };
   useEffect(() => ref.current?.focus(), []);
   return (
@@ -158,8 +164,12 @@ export function ChangeCourseField({
             maxRows={8}
             disabled={busy}
             value={text}
-            onChange={(event) => setText(event.target.value)}
+            onChange={(event) => {
+              setText(event.target.value);
+              setFailed(!keepCourse(draftKey, event.target.value));
+            }}
           />
+          {failed && <Text role="caption">Could not save this text. Copy it before leaving.</Text>}
           <Box
             sx={{
               display: "flex",
