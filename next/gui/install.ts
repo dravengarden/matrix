@@ -438,6 +438,8 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.detach(session, await req.json().catch(() => undefined));
       if (parts[4] === "reload")
         return matrix.reload(session, req.method, url.searchParams.has("confirm_active_turn"));
+      if (parts[4] === "delivery-options" || parts[4] === "delivery" || parts[4] === "prompt")
+        return matrix.delivery(session, parts[4], parts[5], req);
       if (parts[4] === "fork") {
         const copied = await matrix.fork(session, await req.json().catch(() => undefined));
         return copied.state === "done"

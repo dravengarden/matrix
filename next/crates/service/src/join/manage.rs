@@ -10,6 +10,7 @@ pub(crate) struct Offers {
     pub info: bool,
     pub hibernate: bool,
     pub session_reload: bool,
+    pub delivery_steer: bool,
     pub mute: bool,
     pub folders: bool,
     pub folder_defaults: bool,

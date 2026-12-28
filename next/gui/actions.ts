@@ -52,6 +52,7 @@ export class Actions {
       ...(row.changes === true ? { next_changes: true } : {}),
       ...(row.calls === true ? { next_calls: true } : {}),
       ...(this.uploads ? { next_uploads: true } : {}),
+      ...(row.steer?.target ? { supports_current_turn: true } : {}),
       ...(row.steer === undefined ? {} : { next_steer_prompt: row.steer.prompt }),
     };
   }

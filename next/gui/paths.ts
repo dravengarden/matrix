@@ -139,6 +139,10 @@ export async function inspect(req: Request): Promise<Destination> {
       if (req.method === "POST" && (query.length === 0 || url.search === "?confirm_active_turn=true")) return "new";
       return "refused";
     }
+    if (/^\/api\/sessions\/n-[^/]+\/(delivery-options|delivery\/[^/]+)$/.test(path))
+      return req.method === "GET" && query.length === 0 ? "new" : "refused";
+    if (/^\/api\/sessions\/n-[^/]+\/prompt$/.test(path))
+      return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "fork" && parts[3]?.startsWith("n-") === true)
       return req.method === "POST" && query.length === 0 ? "new" : "refused";
     if (kind === "inherited")

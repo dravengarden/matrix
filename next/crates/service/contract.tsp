@@ -215,8 +215,9 @@ model CallText { text: Body; next?: Count; }
 model CallView { id: Id; purpose: CallPurpose; state: CallState; notice: CallNotice; }
 model CallOrigin { call: Id; child: Id; }
 alias SteerTag = "steer";
-model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; }
-model SteerTarget { prompt: Id; }
+model DeliveryTarget { worker_epoch: Detail; turn_id: Detail; }
+model Steer { tag: SteerTag; operation: Id; session: Id; prompt: Id; text: Body; target?: DeliveryTarget; }
+model SteerTarget { prompt: Id; target?: DeliveryTarget; }
 /** A person can start the session again: now, after the release of its account, or it is under way. */
 enum Again { offered, held, going }
 /** Why its account is on hold. The page says by them what a person does first. */

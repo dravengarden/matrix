@@ -397,6 +397,9 @@ fn choices(
     if cfg.session_reload {
         list["session_reload"] = json!(true);
     }
+    if cfg.steer && cfg.delivery_steer {
+        list["delivery_steer"] = json!(true);
+    }
     if cfg.hibernate {
         list["hibernate"] = json!(true);
     }

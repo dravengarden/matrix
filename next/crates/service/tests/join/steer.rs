@@ -116,6 +116,9 @@ async fn scenario(case: &str) -> Result<()> {
     assert_eq!(page["summary"]["steer"]["prompt"], "one");
     let q = json!({"tag":"steer","session":"n-a","operation":"edit","prompt":"one","text":"additional"});
 
+    let mut stale = q.clone();
+    stale["target"] = json!({"worker_epoch":"other","turn_id":"previous"});
+    assert!(!post(&service, stale).await?.0.is_success());
     let disabled = service.clone().with_steer(false);
     assert!(history(&disabled).await?["summary"]["steer"].is_null());
     assert!(!post(&disabled, q.clone()).await?.0.is_success());

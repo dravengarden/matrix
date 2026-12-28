@@ -1,3 +1,4 @@
+import { delivery } from "./delivery.ts";
 import { reload } from "./reload.ts";
 import { Actions, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
@@ -883,6 +884,10 @@ export class Matrix {
     return result;
   }
   /** Reads the session again whatever the answer was: it shows what is true. */
+  async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
+    return delivery(this.#service, this.#actions.row(session), path, operation, req);
+  }
+
   async reload(session: string, method: string, confirm: boolean): Promise<Response> {
     if (!this.#reload || !this.#actions.row(session)) return new Response(LATER, { status: 409 });
     if (method === "GET") return Response.json({ current_version: "", upgrade_available: false });

@@ -53,6 +53,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) session_reload: bool,
     #[serde(default)]
+    pub(super) delivery_steer: bool,
+    #[serde(default)]
     pub(super) mute: bool,
     /// Folders and the order of the session list.
     #[serde(default)]
@@ -180,6 +182,7 @@ impl Config {
             info: self.session_info,
             hibernate: self.hibernate,
             session_reload: self.session_reload,
+            delivery_steer: self.steer && self.delivery_steer,
             mute: self.mute,
             folders: self.folders,
             folder_defaults: self.folder_defaults,

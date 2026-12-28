@@ -126,10 +126,16 @@ impl Joined {
             return Ok(None);
         }
         self.db.read_with(|tx| {
-            let Some((prompt, ..)) = target(tx, s)? else {
+            let Some((prompt, turn_id, _, worker_epoch)) = target(tx, s)? else {
                 return Ok(None);
             };
-            Ok(room(tx, s, &prompt)?.then_some(SteerTarget { prompt }))
+            Ok(room(tx, s, &prompt)?.then_some(SteerTarget {
+                prompt,
+                target: self.offers.delivery_steer.then_some(DeliveryTarget {
+                    turn_id,
+                    worker_epoch,
+                }),
+            }))
         })
     }
 
@@ -144,8 +150,8 @@ impl Joined {
             start: None,
         });
         if let Some(same)=self.db.read_with(|tx| Ok(tx.query_row(
-            "SELECT person=? AND prompt=? AND text=? FROM service_steers WHERE session=? AND operation=?",
-            (&person,&q.prompt,&q.text,s,&q.operation),|r|r.get::<_,bool>(0)).optional()?))?{
+            "SELECT person=? AND prompt=? AND text=? AND (?4 IS NULL OR (worker=?4 AND turn=?5)) FROM service_steers WHERE session=?6 AND operation=?7",
+            (&person,&q.prompt,&q.text,q.target.as_ref().map(|t| &t.worker_epoch),q.target.as_ref().map(|t| &t.turn_id),s,&q.operation),|r|r.get::<_,bool>(0)).optional()?))?{
             ensure!(same,"operation conflict");return Ok(receipt)
         }
         let reg = self.registration(s)?;
@@ -172,6 +178,9 @@ impl Joined {
         )?;
         let result=self.db.clone().command_with(turn,&a::Input::Message(a::Message{tag:a::MessageTag::Message,payload:input}),|tx|{
             let (prompt,turn,epoch,worker)=target(tx,s)?.context("turn changed")?;
+            if let Some(named) = &q.target {
+                ensure!(self.offers.delivery_steer && named.turn_id == turn && named.worker_epoch == worker,"not accepted: turn unavailable");
+            }
             ensure!(prompt==q.prompt && machine::pending_review(tx,s)?.is_none(),"turn changed");
             ensure!(room(tx,s,&prompt)?,"steer unavailable");
             ensure!(!tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ops WHERE session=? AND id=?)",(s,command(&q.operation)),|r|r.get::<_,bool>(0))?,"operation conflict");

@@ -1725,6 +1725,39 @@ impl TryFrom<String> for DeliveredTag {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeliveryTarget {
+    pub worker_epoch: Detail,
+    pub turn_id: Detail,
+}
+impl<'de> serde::Deserialize<'de> for DeliveryTarget {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            worker_epoch: Detail,
+            turn_id: Detail,
+        }
+        let wire: Wire = object(d)?;
+        if wire.worker_epoch.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "DeliveryTarget.worker_epoch: expected length <= 512, got {:?}",
+                wire.worker_epoch.chars().count()
+            )));
+        }
+        if wire.turn_id.chars().count() > 512 {
+            return Err(serde::de::Error::custom(format!(
+                "DeliveryTarget.turn_id: expected length <= 512, got {:?}",
+                wire.turn_id.chars().count()
+            )));
+        }
+        Ok(Self {
+            worker_epoch: wire.worker_epoch,
+            turn_id: wire.turn_id,
+        })
+    }
+}
+
 pub type Detail = String;
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
@@ -7207,6 +7240,8 @@ pub struct Steer {
     pub session: Id,
     pub prompt: Id,
     pub text: Body,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<DeliveryTarget>,
 }
 impl<'de> serde::Deserialize<'de> for Steer {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -7218,6 +7253,8 @@ impl<'de> serde::Deserialize<'de> for Steer {
             session: Id,
             prompt: Id,
             text: Body,
+            #[serde(default, deserialize_with = "present")]
+            target: Option<DeliveryTarget>,
         }
         let wire: Wire = object(d)?;
 
@@ -7272,6 +7309,7 @@ impl<'de> serde::Deserialize<'de> for Steer {
             session: wire.session,
             prompt: wire.prompt,
             text: wire.text,
+            target: wire.target,
         })
     }
 }
@@ -7323,6 +7361,8 @@ impl TryFrom<String> for SteerTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct SteerTarget {
     pub prompt: Id,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub target: Option<DeliveryTarget>,
 }
 impl<'de> serde::Deserialize<'de> for SteerTarget {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -7330,6 +7370,8 @@ impl<'de> serde::Deserialize<'de> for SteerTarget {
         #[serde(deny_unknown_fields)]
         struct Wire {
             prompt: Id,
+            #[serde(default, deserialize_with = "present")]
+            target: Option<DeliveryTarget>,
         }
         let wire: Wire = object(d)?;
         if wire.prompt.len() > 128
@@ -7347,6 +7389,7 @@ impl<'de> serde::Deserialize<'de> for SteerTarget {
         }
         Ok(Self {
             prompt: wire.prompt,
+            target: wire.target,
         })
     }
 }
