@@ -2,6 +2,9 @@ import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
 import { transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
+import { projectChecks } from "./checks.ts";
+import { ExtensionManagement } from "./extensionManagement.ts";
+const extensionManager = new ExtensionManagement();
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -123,6 +126,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    extensionManager.clear();
     confirmed = 0;
     if (!migrating) localStorage.removeItem(IDENTITY);
   }
@@ -265,11 +269,15 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (record(choice) && choice["settings_extension_management"] === true) {
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    if (reply !== undefined) return reply;
+  }
   if (req.method === "GET")
     switch (path) {
       case "/api/pinned-docs":
         if (choice === undefined) await readChoice(req.signal).catch(() => false);
-        return record(choice) && choice["documents"] === true ? documents(call, req) : Response.json({docs:[]});
+        return record(choice) && choice["documents"] === true ? documents(call, req, active?.connected()?.replies) : Response.json({docs:[]});
       case "/api/auth/me":
         return Response.json(person());
       case dataset:
@@ -524,6 +532,10 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (stopPath(path)) return record(choice) && choice["call_stop"] === true
         ? stopCall(call, path, req.signal) : no("Call stop unavailable", 409);
       const read = checkoutRead(decodeURIComponent(url.pathname));
+      if (read?.what === "checks") {
+        if (choice === undefined) await readChoice(req.signal);
+        return projectChecks(req, read.session, choice, call);
+      }
       if (read !== undefined)
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       if (dismissPath(path)) return clearOffered ? dismissCalls(call, req) : no("Call dismissal unavailable", 409);

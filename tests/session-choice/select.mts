@@ -36,12 +36,14 @@ const rounds = Number(process.env["ROUNDS"] ?? "2");
 const sessions = new Map<string, Prompt[]>();
 let asks = new Questions();
 let commands: Json[] = [];
+const checks: Json[] = [];
 let requests: string[] = [];
 let held = 0;
 /** How long the next answer of the service takes, like on a slow mobile line. */
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
 const modes = [
@@ -361,6 +363,42 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   }
   if (path.startsWith("/v1/") && !signedIn) return json({}, 401);
   if (path === "/v1/me") return json({ person: "fixture", expires_ms: Date.now() + 3_600_000 });
+  if (offers.has("manageExtensions") && path.startsWith("/v1/extension-management")) {
+    const digest = "sha256:" + "1".repeat(64);
+    const identity = { plugin_id: "tools", plugin_kind: "workspace_extension", plugin_version: "1.0.0" };
+    if (path === "/v1/extension-management") return json({
+      plugins: [{ ...identity, artifact_digest: digest, package_digest: digest, publisher: "fixture", release_state: "ready",
+        supported_platforms: [{os:"linux",architecture:"x86_64"}], compatibility_requirements: {
+          plugin_sdk_version: "1.9.0", manifest_schema: 1, package_schema: 1, release_schema: 3, plugin_kind: identity.plugin_kind, payload_schema: 1,
+        } }],
+      machines: { fixture: { platform: "linux", architecture: "x86_64", targets: {tools:installedExtension ? "active" : "vacant"},
+        plugins: installedExtension ? [{ ...identity, generation_digest: digest, contract_fingerprint: digest, state: "active",
+          active_session_leases: 0, replica_state: "absent", materialization_state: "current" }] : [],
+        plugin_contracts: {
+          plugin_sdk_version: "1.9.0",
+          ...Object.fromEntries(["manifest","package","release","agent_provider","authentication_provider","code_intelligence","host_bundle","host"].flatMap(key=>[
+            ["min_"+key+"_schema",1],["max_"+key+"_schema",key==="release"?3:1],
+          ])),
+        },
+      } },
+    });
+    if (path.endsWith("/history")) return json({}, 503);
+    const asked = JSON.parse(body);
+    assert.equal(asked.target, installedExtension ? "active" : "vacant");
+    if (path.endsWith("/uninstall-plan")) return json({plan_id:"one",machine_id:"fixture",plugin_id:"tools",affected_sessions:[]});
+    if (path.endsWith("/install")) {
+      assert.equal(asked.install.version, "1.0.0");
+      assert.equal(asked.install.digest, digest);
+      assert.match(asked.install.operation_id, /^installation-/);
+      installedExtension = true;
+    } else {
+      assert.equal(path,"/v1/extension-management/fixture/tools/uninstall");
+      assert.deepEqual(asked.removal,{plan_id:"one",confirm_active_sessions:false});
+      installedExtension = false;
+    }
+    reply.writeHead(204).end();
+    return;
+  }
   if (offers.has("experiments") && path === "/v1/settings/experiments") return json({ enabled: false, total: 0 });
   if (offers.has("evaluate") && path === "/v1/settings/evals") return json({ about: "1.0" });
   if (offers.has("observe") && path === "/v1/settings/observability") return json({ about: "1.0" });
@@ -439,12 +477,14 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
+      ...(offers.has("manageExtensions") ? { settings_extension_management: true } : {}),
       ...(offers.has("experiments") ? { settings_experiments: true } : {}),
       ...(offers.has("evaluate") ? { settings_evals: true } : {}),
       ...(offers.has("observe") ? { settings_observability: true } : {}),
       ...(offers.has("maintain") ? { settings_maintenance: true } : {}),
       ...(offers.has("fleet") ? { settings_upgrades: true } : {}),
       ...(offers.has("endAll") ? { settings_sign_out_all: true } : {}),
+      ...(offers.has("checks") ? { project_checks: true } : {}),
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
@@ -532,6 +572,23 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     return json({type:"review",review:{...pull,repositoryId:"42",head:"a".repeat(40),base:"b".repeat(40),
       revision:"c".repeat(64),totalFiles:1,files:[{path:"review.ts",oldPath:null,status:"modified",
         additions:1,deletions:1,patch:"@@ -1 +1 @@\n-old\n+updated",limited:false}],nextPage:null,limited:false}});
+  }
+  if (path.startsWith("/v1/checks/") && offers.has("checks")) {
+    if (body !== "") {
+      assert.deepEqual(Object.keys(asked).sort(), ["check", "epoch", "operation"]);
+      assert.equal(asked["check"], "lint");
+      assert.equal(asked["epoch"], "test");
+      checks.push(asked);
+      return json({ status: "accepted", run: { runId: asked["operation"] } });
+    }
+    return json({
+      apiVersion: 1, epoch: "test", allowed: true, runnable: true,
+      declared: [{ id: "lint", format: "lines", timeoutSeconds: 10 }],
+      runs: checks.map((q) => ({
+        runId: q["operation"], check: "lint", state: "passed", startedAtMs: Date.now(),
+        finishedAtMs: Date.now(), exitCode: 0, diagnostics: [], outputTruncated: false, truncated: false,
+      })),
+    });
   }
   if (path.startsWith("/v1/repository/")) {
     const oid = "a".repeat(40);
@@ -791,6 +848,29 @@ const cases: Readonly<
     await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
     await until("reconnected", () => commands.filter((row) => row["tag"] === "list").length >= 2);
     assert.deepEqual(prompts().map((r) => [r["session"], r["operation"], r["text"]]), [[id, operation, text]]);
+  },
+  async extensionManagement(context, url, phone) {
+    const page = await opened(context, url, phone, ["manageExtensions", "tree", "changes"]);
+    const button = (name: string) => page.getByRole("button", { name, exact: true }).filter({ visible: true }).first();
+    if (phone) {
+      await button("Open code").click();
+      await button("Git changes").click();
+      await page.getByText("fresh.txt").filter({ visible: true }).first().waitFor();
+      await button("More review actions").click();
+      await button("Open extensions").click();
+    } else {
+      await page.getByRole("button",{name:/Open the Desktop leader/}).click();
+      await page.keyboard.press("x");
+    }
+    await button("Manage extensions").click();
+    await button("Install").click();
+    await page.getByText("1.0.0 · active", {exact:true}).first().waitFor();
+    await button("Uninstall").click();
+    await page.getByText("Uninstall extension",{exact:true}).filter({visible:true}).first().waitFor();
+    await page.locator("button.MuiButton-contained").filter({hasText:"Uninstall",visible:true}).last().click();
+    await page.getByText("Extension uninstalled.",{exact:true}).first().waitFor();
+    assert.equal(requests.filter(p => p.endsWith("/tools/install")).length,1);
+    assert.equal(requests.filter(p => p.endsWith("/tools/uninstall")).length,1);
   },
   async emptyExperiments(context, url, phone) {
     const page = await opened(context, url, phone, ["experiments"]);
@@ -1945,6 +2025,34 @@ const cases: Readonly<
     await shown("updated").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `pulls-${phone ? "phone" : "desktop"}.png`) });
   },
+  async checks(context, url, phone) {
+    checks.length = 0;
+    const page = await opened(context, url, phone, ["tree", "changes", "checks"]);
+    const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
+    await button(phone ? "Open code" : /^New work tab/).click();
+    if (phone) {
+      await button("Worktree files").click();
+      await pause(700);
+      if (await button("Open file tree sidebar").isVisible()) await button("Open file tree sidebar").click();
+      await page.getByText("README.md", { exact: true }).filter({ visible: true }).last().click();
+      await page.getByRole("link", { name: "the code" }).first().click();
+    } else {
+      await page.locator("[role=option],[role^=menuitem]").filter({ hasText: "Code" }).filter({ visible: true }).first().click();
+      await button("Show the Navigator").click();
+      await page.locator('[data-review-navigator-tab="files"]').filter({ visible: true }).first().click();
+      for (const name of ["src", "main.rs"])
+        await page.getByText(name, { exact: true }).filter({ visible: true }).first().click();
+      if (!await page.locator("[data-review-inspector]").first().isVisible()) await button(/Inspector/).click();
+    }
+    const action = page.locator('[data-review-check-action="lint"]').filter({ visible: true }).first();
+    await action.waitFor();
+    assert.equal(checks.length, 0);
+    await action.click();
+    await until("check submitted", () => checks.length === 1);
+    await page.getByText(/Checks · no findings in this file/).filter({ visible: true }).first().waitFor();
+    assert.equal(checks.length, 1);
+    if (results !== undefined) await page.screenshot({ path: join(results, `checks-${phone ? "phone" : "desktop"}.png`) });
+  },
   async repository(context, url, phone) {
     const page = await opened(context, url, phone, ["tree", "changes", "repository"]);
     const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
@@ -2579,6 +2687,7 @@ function start(offered: readonly string[]): void {
   cutAt = undefined;
   gap = undefined;
   offers = new Set(offered);
+  installedExtension = false;
   chosenModes.clear();
   titles.clear();
   trashed.clear();

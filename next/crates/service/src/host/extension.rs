@@ -1,0 +1,467 @@
+//! Workspace extension management. Only the host selects publishers and release bytes.
+//! Mutation requests name a displayed target. The Machine journals that exact operation.
+mod catalog;
+mod history;
+use super::{
+    Config,
+    machine::{Machines, extensions::visible},
+    now,
+};
+use crate::account_contract::ExtensionAction;
+use crate::http::Caller;
+use anyhow::ensure;
+use axum::{
+    Extension, Json, Router,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode as Code, header},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+};
+pub(super) use catalog::Pin;
+pub(crate) use history::SCHEMA;
+use ledger::Journal;
+use machine_wire::{
+    InstallLookup, InstallOutcome, InstallStep, InstallTarget, InstallTargetObservation,
+    InstallTargetQuery, MachineCommand as Cmd, MachineEvent as Event, PluginInstallationState,
+    PluginInventory, PluginKind,
+    removal::{StepLookup, StepOutcome, UninstallStep},
+};
+use serde::Serialize;
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+use signin::SignIn;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    sync::{Arc, Mutex},
+};
+type Result<T> = std::result::Result<T, Code>;
+const UNKNOWN: Code = Code::SERVICE_UNAVAILABLE;
+const STALE: Code = Code::CONFLICT;
+
+fn hash(bytes: &[u8]) -> String {
+    format!("sha256:{:x}", Sha256::digest(bytes))
+}
+fn digest<T: Serialize>(row: &T) -> Result<String> {
+    serde_json::to_vec(row)
+        .map(|v| hash(&v))
+        .map_err(|_| UNKNOWN)
+}
+fn nonce() -> Result<String> {
+    let mut bytes = [0; 16];
+    getrandom::fill(&mut bytes).map_err(|_| UNKNOWN)?;
+    Ok(format!("ext-{:032x}", u128::from_be_bytes(bytes)))
+}
+struct Manager {
+    auth: SignIn,
+    db: Journal,
+    machines: Arc<Machines>,
+    service: String,
+    releases: Vec<catalog::Release>,
+    plans: Mutex<BTreeMap<String, UninstallStep>>,
+}
+pub(super) fn routes(
+    cfg: &Config,
+    machines: Arc<Machines>,
+    auth: SignIn,
+    db: Journal,
+) -> anyhow::Result<Router> {
+    if cfg.extension_catalog.is_empty() || db.needs_review() {
+        return Ok(Router::new());
+    }
+    ensure!(cfg.extension_catalog.len() <= 64, "too many extension pins");
+    let mut releases = Vec::new();
+    let mut seen = BTreeSet::new();
+    for pin in &cfg.extension_catalog {
+        let item = pin.load()?;
+        let r = &item.desired.release;
+        ensure!(
+            seen.insert((r.plugin_id.clone(), r.artifact_digest.clone())),
+            "duplicate extension"
+        );
+        releases.push(item);
+    }
+    db.write_with(|tx| {
+        tx.execute_batch(SCHEMA)?;
+        Ok(())
+    })?;
+    let state = Arc::new(Manager {
+        auth,
+        db,
+        machines,
+        service: cfg.service_id.clone(),
+        releases,
+        plans: Mutex::default(),
+    });
+    Ok(Router::new()
+        .route("/v1/extension-management", get(list))
+        .route(
+            "/v1/extension-management/{machine}/{plugin}/history",
+            get(history::list),
+        )
+        .route(
+            "/v1/extension-management/{machine}/{plugin}/{action}",
+            post(change),
+        )
+        .with_state(state))
+}
+fn person(caller: Caller) -> Result<()> {
+    if matches!(caller, Caller::Person { .. }) {
+        Ok(())
+    } else {
+        Err(Code::FORBIDDEN)
+    }
+}
+async fn list(
+    State(m): State<Arc<Manager>>,
+    Extension(caller): Extension<Caller>,
+) -> Result<Response> {
+    person(caller)?;
+    if m.db.needs_review() {
+        return Err(UNKNOWN);
+    }
+    let mut machines = BTreeMap::new();
+    for id in m.machines.extension_machines() {
+        let Some((mut data, plugins)) = m.machines.extension_inventory(&id) else {
+            continue;
+        };
+        let mut targets = BTreeMap::new();
+        let plugins = visible(plugins);
+        for plugin in m
+            .releases
+            .iter()
+            .map(|r| &r.desired.release.plugin_id)
+            .chain(plugins.iter().map(|p| &p.plugin_id))
+            .collect::<BTreeSet<_>>()
+        {
+            if let Ok((target, _)) = m.target(&id, plugin).await {
+                targets.insert(plugin, digest(&target)?);
+            }
+        }
+        data["plugins"] = json!(plugins);
+        data["targets"] = json!(targets);
+        machines.insert(id, data);
+    }
+    let plugins = m.releases.iter().map(|r| &r.public).collect::<Vec<_>>();
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(json!({"machines":machines,"plugins":plugins})),
+    )
+        .into_response())
+}
+
+impl Manager {
+    async fn target(
+        &self,
+        machine: &str,
+        plugin: &str,
+    ) -> Result<(InstallTarget, Option<PluginInventory>)> {
+        let query = InstallTargetQuery {
+            schema: 1,
+            machine_id: machine.into(),
+            service_id: self.service.clone(),
+            plugin_id: plugin.into(),
+        };
+        let expected = digest(&query)?;
+        let request_id = nonce()?;
+        let cmd = Cmd::ObservePluginInstallation {
+            request_id: request_id.clone(),
+            query: Box::new(query),
+        };
+        let Event::PluginInstallationTarget { observation, .. } = self
+            .machines
+            .extension_exchange(machine, request_id, cmd, |_| Ok(None))
+            .await?
+        else {
+            return Err(UNKNOWN);
+        };
+        let InstallTargetObservation::Observed {
+            query_digest,
+            admission_enabled: true,
+            target,
+        } = *observation
+        else {
+            return Err(STALE);
+        };
+        if query_digest != expected {
+            return Err(STALE);
+        }
+        let (_, plugins) = self.machines.extension_inventory(machine).ok_or(UNKNOWN)?;
+        let mut rows = plugins.into_iter().filter(|p| p.plugin_id == plugin);
+        let row = rows.next();
+        if rows.next().is_some() {
+            return Err(STALE);
+        }
+        match (&target, &row) {
+            (
+                InstallTarget::Installed {
+                    revision,
+                    generation_digest,
+                },
+                Some(p),
+            ) if p.plugin_kind == PluginKind::WorkspaceExtension
+                && p.state == PluginInstallationState::Active
+                && p.installation_revision.as_ref() == Some(revision)
+                && &p.generation_digest == generation_digest => {}
+            (InstallTarget::Vacant {} | InstallTarget::Removed { .. }, None) => {}
+            _ => return Err(STALE),
+        }
+        Ok((target, row))
+    }
+
+    async fn confirm(&self, id: String, outcome: Value) -> Result<()> {
+        let db = self.db.clone();
+        tokio::task::spawn_blocking(move || history::complete(&db, &id, outcome))
+            .await
+            .map_err(|_| UNKNOWN)?
+    }
+
+    async fn send(
+        &self,
+        machine: &str,
+        request: String,
+        cmd: Cmd,
+        headers: HeaderMap,
+    ) -> Result<Event> {
+        let platform = if let Cmd::InstallPluginStep { plugin, .. } = &cmd {
+            let (current, _) = self.machines.extension_inventory(machine).ok_or(UNKNOWN)?;
+            let release = self
+                .releases
+                .iter()
+                .find(|r| r.desired.release == plugin.release)
+                .ok_or(STALE)?;
+            if !catalog::compatible(&release.public, &current) {
+                return Err(STALE);
+            }
+            Some(current)
+        } else {
+            None
+        };
+        let auth = self.auth.clone();
+        let db = self.db.clone();
+        let cmd = tokio::task::spawn_blocking(move || {
+            history::claim(&db, &cmd)?;
+            Ok::<_, Code>(cmd)
+        })
+        .await
+        .map_err(|_| UNKNOWN)??;
+        let db = self.db.clone();
+        self.machines
+            .extension_exchange(machine, request, cmd, move |connected| {
+                if platform.as_ref().is_some_and(|before| before != connected) {
+                    return Err(STALE);
+                }
+                let guard = auth.browser_registration().map_err(|_| UNKNOWN)?;
+                auth.recent_browser(&headers)?;
+                if db.needs_review() {
+                    return Err(UNKNOWN);
+                }
+                Ok(Some(guard))
+            })
+            .await
+    }
+}
+
+async fn change(
+    State(m): State<Arc<Manager>>,
+    Extension(caller): Extension<Caller>,
+    Path((machine, plugin, action)): Path<(String, String, String)>,
+    headers: HeaderMap,
+    Json(req): Json<ExtensionAction>,
+) -> Result<Response> {
+    person(caller)?;
+    if m.db.needs_review() {
+        return Err(UNKNOWN);
+    }
+    let auth = m.auth.clone();
+    let check = headers.clone();
+    let deadline = tokio::task::spawn_blocking(move || auth.recent_browser(&check))
+        .await
+        .map_err(|_| UNKNOWN)??;
+    let expires_at_ms = now()
+        .saturating_add(60000)
+        .min(deadline.saturating_mul(1000)) as i64;
+    let trusted = m
+        .releases
+        .iter()
+        .any(|r| r.desired.release.plugin_id == plugin);
+    if !trusted
+        && !m
+            .machines
+            .extension_inventory(&machine)
+            .is_some_and(|(_, rows)| visible(rows).iter().any(|r| r.plugin_id == plugin))
+    {
+        return Err(Code::NOT_FOUND);
+    }
+    let (target, current) = m.target(&machine, &plugin).await?;
+    if digest(&target)? != req.target {
+        return Err(STALE);
+    }
+    let request_id = nonce()?;
+    match (action.as_str(), req.install, req.removal) {
+        ("install", Some(ask), None) => {
+            if !(16..=128).contains(&ask.operation_id.len())
+                || !ask
+                    .operation_id
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b))
+            {
+                return Err(Code::BAD_REQUEST);
+            }
+            let release = m
+                .releases
+                .iter()
+                .find(|item| {
+                    let r = &item.desired.release;
+                    r.plugin_id == plugin
+                        && r.plugin_version == ask.version
+                        && r.artifact_digest == ask.digest
+                })
+                .ok_or(Code::NOT_FOUND)?;
+            if current
+                .as_ref()
+                .is_some_and(|p| p.generation_digest == ask.digest)
+            {
+                return Err(STALE);
+            }
+            let desired = &release.desired;
+            let step = InstallStep {
+                schema: 1,
+                operation_id: ask.operation_id,
+                service_id: m.service.clone(),
+                machine_id: machine.clone(),
+                plan_digest: digest(&(&machine, &plugin, &target, &ask.digest))?,
+                plugin_id: plugin.clone(),
+                plugin_kind: PluginKind::WorkspaceExtension,
+                plugin_version: ask.version,
+                generation_digest: ask.digest,
+                contract_fingerprint: desired.release.contract_fingerprint.clone(),
+                envelope_digest: digest(desired)?,
+                expected: target,
+                expires_at_ms,
+            };
+            let cmd = Cmd::InstallPluginStep {
+                request_id: request_id.clone(),
+                step: Box::new(step.clone()),
+                plugin: Box::new(desired.clone()),
+            };
+            let Event::PluginInstallationStep { observation, .. } =
+                m.send(&machine, request_id, cmd, headers).await?
+            else {
+                return Err(UNKNOWN);
+            };
+            let InstallLookup::Found { receipt } = observation.result else {
+                return Err(UNKNOWN);
+            };
+            if receipt.step != step
+                || receipt.request_digest != digest(&step)?
+                || !matches!(receipt.outcome, InstallOutcome::Applied { .. })
+            {
+                return Err(UNKNOWN);
+            }
+            m.confirm(step.operation_id, json!(receipt.outcome)).await?;
+        }
+        ("uninstall-plan", None, None) => {
+            return removal_plan(&m, machine, plugin, current, target, expires_at_ms);
+        }
+        ("uninstall", None, Some(ask)) => {
+            let step = m
+                .plans
+                .lock()
+                .map_err(|_| UNKNOWN)?
+                .remove(&ask.plan_id)
+                .ok_or(STALE)?;
+            let row = current.as_ref().ok_or(STALE)?;
+            if ask.confirm_active_sessions
+                || row.active_session_leases != 0
+                || step.machine_id != machine
+                || step.plugin_id != plugin
+                || step.expires_at_ms <= now() as i64
+                || step.installation_revision != row.installation_revision
+                || step.generation_digest != row.generation_digest
+            {
+                return Err(STALE);
+            }
+            let cmd = Cmd::UninstallPluginStep {
+                request_id: request_id.clone(),
+                step: Box::new(step.clone()),
+            };
+            let Event::PluginUninstallStep { observation, .. } =
+                m.send(&machine, request_id, cmd, headers).await?
+            else {
+                return Err(UNKNOWN);
+            };
+            let StepLookup::Found { receipt } = observation.result else {
+                return Err(UNKNOWN);
+            };
+            if receipt.step != step
+                || receipt.request_digest != digest(&step)?
+                || !matches!(receipt.outcome, StepOutcome::Applied {})
+            {
+                return Err(UNKNOWN);
+            }
+            m.confirm(step.operation_id, json!(receipt.outcome)).await?;
+        }
+        _ => return Err(Code::BAD_REQUEST),
+    }
+    await_inventory(&m.machines, &machine, &plugin, current.as_ref()).await;
+    Ok(Code::NO_CONTENT.into_response())
+}
+
+fn removal_plan(
+    m: &Manager,
+    machine: String,
+    plugin: String,
+    current: Option<PluginInventory>,
+    target: InstallTarget,
+    expires_at_ms: i64,
+) -> Result<Response> {
+    let row = current.ok_or(STALE)?;
+    if row.active_session_leases != 0 {
+        return Err(STALE);
+    }
+    let plan_id = nonce()?;
+    let step = UninstallStep {
+        schema: 2,
+        operation_id: plan_id.clone(),
+        service_id: m.service.clone(),
+        machine_id: machine.clone(),
+        plan_digest: digest(&(&machine, &plugin, &target, &plan_id))?,
+        plugin_id: plugin.clone(),
+        plugin_version: row.plugin_version,
+        generation_digest: row.generation_digest,
+        installation_revision: row.installation_revision,
+        contract_fingerprint: row.contract_fingerprint,
+        expires_at_ms,
+    };
+    let mut plans = m.plans.lock().map_err(|_| UNKNOWN)?;
+    plans.retain(|_, s| s.expires_at_ms > now() as i64);
+    if plans.len() >= 128 {
+        return Err(Code::TOO_MANY_REQUESTS);
+    }
+    plans.insert(plan_id.clone(), step);
+    Ok(Json(json!({"machine_id":machine,"plugin_id":plugin,"plan_id":plan_id,"affected_sessions":[],"warning":format!("Remove {plugin} from {machine}?")})).into_response())
+}
+
+async fn await_inventory(
+    machines: &Machines,
+    machine: &str,
+    plugin: &str,
+    current: Option<&PluginInventory>,
+) {
+    // The receipt can precede the inventory notification. Do not hand a
+    // refreshing page the previous generation while the notice is in flight.
+    for _ in 0..25 {
+        if machines
+            .extension_inventory(machine)
+            .is_none_or(|(_, rows)| {
+                rows.iter()
+                    .find(|row| row.plugin_id == plugin)
+                    .and_then(|row| row.installation_revision.as_ref())
+                    != current.and_then(|row| row.installation_revision.as_ref())
+            })
+        {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+}

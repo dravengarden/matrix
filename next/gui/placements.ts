@@ -1,4 +1,5 @@
 import { decodeSettingsSnapshot, Refusal as SnapshotError } from "../crates/service/account/contract.generated.ts";
+import { extensionInventory } from "./extensionManagement.ts";
 // The creation form of the present GUI asks its server for agents, projects and
 // a placement. These answers come from the choices of the service. An agent
 // here is one account of one provider.
@@ -22,7 +23,7 @@ export interface Model extends Named {
 }
 function modelList(given: unknown): { models?: readonly Model[] } {
   const list = models(given);
-  return list ? { models: list } : {};
+  return list !== undefined ? { models: list } : {};
 }
 function named(raw: unknown): Named[] {
   if (!array(raw)) return [];
@@ -189,6 +190,7 @@ export function machines(raw: unknown): Json[] {
       generation:"", active_leases:row.used,
     }],
     plugins: [],
+    ...extensionInventory(raw, name),
     ...(record(raw) && (raw["fork"] === true || raw["hibernate"] === true)
       ? { capabilities: {
           ...(raw["fork"] === true ? { native_fork: true } : {}),

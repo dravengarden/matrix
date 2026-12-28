@@ -366,6 +366,9 @@ fn choices(
     if let Some(bounds) = &cfg.link {
         list["link_v2"] = json!(super::link::table(bounds));
     }
+    if !cfg.extension_catalog.is_empty() && !db.needs_review() {
+        list["settings_extension_management"] = json!(true);
+    }
     if cfg.settings_sign_out_all {
         list["settings_sign_out_all"] = json!(true);
     }
@@ -529,6 +532,9 @@ fn choices(
     }
     if cfg.send_first {
         list["send_first"] = json!(true);
+    }
+    if !cfg.project_checks.is_empty() {
+        list["project_checks"] = json!(true);
     }
     if cfg.draft_library {
         list["draft_library"] = json!(true);
