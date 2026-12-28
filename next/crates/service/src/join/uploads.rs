@@ -263,6 +263,13 @@ impl Joined {
             .as_ref()
             .or_else(|| intake.filter(|i| i.id == id)?.more.as_ref());
         let text = self.effective_text(session, id, more.map_or(source, |m| &m.text))?;
+        let mut text = text;
+        if self.command_sender(session, id, intake)?.signed_in()
+            && !intake.is_some_and(|i| i.id == id && i.notice.is_some())
+        {
+            self.db
+                .read_with(|tx| linked::attach(tx, session, &mut text))?;
+        }
         let blocks = if let Some(m) = more {
             ensure!(self.uploads, "uploads disabled");
             self.db.read_with(|tx| m.blocks(tx))?

@@ -38,6 +38,7 @@ export function offered(offers: unknown, alone = true): Json {
   return {
     ...Object.fromEntries(NAMES.map((name) => [name, on(name)])),
     ...Object.fromEntries(["message_pins", "activity", "side_questions", "reviews"].filter(on).map((name) => [name, true])),
+    ...(alone && on("create_context") ? { create_context: true } : {}),
     fork: alone && on("fork"),
     folder_defaults: alone && on("folders") && on("folder_defaults"),
     sidebar_detach: alone && on("folders") && on("sidebar_detach"),

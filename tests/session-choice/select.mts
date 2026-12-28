@@ -353,6 +353,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const name = path.slice("/v1/settings/".length);
     return json({ [name]: settings[name] });
   }
+  if (path === "/v1/linked") return json({ sources: [], claimed: false });
   if (path === "/v1/projects")
     return json({
       accounts: [
@@ -364,6 +365,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           ...later(),
         },
       ],
+      ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
       ...Object.fromEntries(wide.filter((name) => offers.has(name)).map((name) => [name, true])),
@@ -618,6 +620,19 @@ const cases: Readonly<
     await page.reload();
     await reading.waitFor();
     assert.equal(prompts().length, 1);
+  },
+  async linkedCreate(context, url, phone) {
+    const page = await opened(context, url, phone, ["create_context"]);
+    const form = await creation(page, phone);
+    await form.locator("[data-context-picker] button").first().click();
+    await page.locator(phone ? "[data-context-choice-index]" : "[data-session-destination-session]").filter({visible:true}).first().click();
+    await page.getByRole("button", { name: "Done", exact:true }).last().click();
+    await form.getByRole("button", { name: START }).click();
+    await until("linked creation", () => commands.some(row => row["tag"] === "create"));
+    const created = commands.filter(row => row["tag"] === "create");
+    assert.equal(created.length,1);
+    const ids = created[0]?.["sources"];
+    assert(Array.isArray(ids) && ids.length === 1 && sessions.has(ids[0]));
   },
   async create(context, url, phone) {
     const page = await opened(context, url, phone);

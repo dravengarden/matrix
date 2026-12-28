@@ -15,6 +15,7 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "create_context"
   | "settings_about"
   | "settings_capacity"
   | "settings_machines"
@@ -108,7 +109,7 @@ export const SERVICE_RULES = {
   "session.deletePermanently": session,
   // The form for a new session
   "create.options": { scope: "page", offer: "createOptions" },
-  "create.context": page,
+  "create.context": { scope: "page", offer: "create_context" },
   // The rest of the page
   "page.folders": { scope: "page", offer: "folders" },
   "folder.defaults": { scope: "page", offer: "folder_defaults" },
@@ -152,6 +153,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
+  if (key === "create_context") return true;
   return key === "delivery_steer" || key === "checkpoint" || key === "session_reload" || key === "sidebar_detach" || key === "folder_defaults" || key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }
 function pageOffered(offer: PageOffer): boolean {

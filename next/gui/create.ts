@@ -7,6 +7,7 @@ import {
   record,
   Refusal,
 } from "../crates/service/contract.generated.ts";
+import { linkedIds, linksOffered } from "./linked.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import { choices, wanted } from "./placements.ts";
 import { Service, type Call } from "./service.ts";
@@ -130,6 +131,8 @@ export class Creation {
     if (provider === undefined) return refuse("Cannot verify this agent. Check the selection.");
     const side = this.#ports.side(provider);
     if (side === "old") {
+      if (linkedIds(body["context_sources"]) && body["context_sources"].length > 0)
+        return refuse("Cannot send linked sessions to another service.");
       try {
         this.#ports.write(key, JSON.stringify({ operation, hash, side }));
       } catch {
@@ -140,7 +143,7 @@ export class Creation {
       return this.#ports.old(new Request(req, { headers }));
     }
     const sources = body["context_sources"];
-    if (sources !== undefined && (!array(sources) || sources.length > 0))
+    if (sources !== undefined && (!linkedIds(sources) || (sources.length > 0 && !this.#ports.alone)))
       return refuse(
         "Context sources are unavailable for a new session here. Remove them before creating it.",
       );
@@ -178,6 +181,9 @@ export class Creation {
     if (projects?.ok !== true)
       return refuse("Cannot load projects. Check your sign-in and connection.");
     const offer: unknown = await projects.json();
+    const sources = body["context_sources"] ?? [];
+    if (!linkedIds(sources) || (sources.length && (!this.#ports.alone || !linksOffered(offer))))
+      return refuse("Linked sessions are unavailable. Check the selection.");
     const enabled = record(offer) && offer["session_options"] === true;
     if (!enabled && (body["model"] !== undefined || body["effort"] !== undefined))
       return refuse("Model and effort choices are unavailable.");
@@ -205,6 +211,7 @@ export class Creation {
       operation,
       provider,
       project: placement.project,
+      ...(sources.length ? { sources } : {}),
       ...(model === undefined ? {} : { model }),
       ...(effort === undefined ? {} : { effort }),
       ...(mode === undefined ? {} : { mode }),
