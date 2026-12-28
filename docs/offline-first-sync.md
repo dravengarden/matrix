@@ -809,9 +809,19 @@ a narrow desktop window is not. Before that key has ever been written the
 shell approximates with `(pointer: fine) and (hover: hover)`, undone by
 `(any-pointer: coarse)`, in that order.
 
+The first screen is followed by what a conversation needs to be read: Markdown,
+the highlighter and their stylesheet. They belong to the stored boot set, and
+`readingParts.ts` reads them whole, with growing pauses after a failure, before
+they are imported, because WebKit never asks again for a module that failed.
+While they are missing a message is shown as text in its bubble. No stylesheet
+link may hold up that look: WebKit applies no new `<style>` while one loads, and
+Emotion adds each rule as one, so Vite's links start with `media="print"`
+(`looseStylesheets` in `web/bootAssets.ts`).
+
 Layer 2 is the SSG-like part. `bootSnapshot.ts` captures a few seconds after
 the screen settles, re-armed whenever what is on screen changes, and only from
 a *resting* screen: no sheet, dialog, drawer, keyboard, gesture, placeholder,
+message still shown as source text because Markdown has not arrived,
 Review page or turn in flight.
 
 Saving the screen *as the user leaves* looks like the obvious design and does
