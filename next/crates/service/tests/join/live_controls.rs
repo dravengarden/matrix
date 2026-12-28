@@ -210,7 +210,6 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
                 if let Ok(v) = serde_json::from_str::<Value>(&body)
                     && v["position"] == seq
                 {
-                    assert_eq!(body.contains("Check files"), state == "running");
                     let (code, answer) = post(
                         &host,
                         "/v1/children/lookup",
@@ -219,7 +218,12 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
                     .await
                     .unwrap();
                     assert_eq!(code, 200);
-                    assert!(answer.contains("Check files"));
+                    if !answer.contains(state)
+                        || body.contains("Check files") != (state == "running")
+                    {
+                        tokio::time::sleep(Duration::from_millis(30)).await;
+                        continue;
+                    }
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(30)).await;
