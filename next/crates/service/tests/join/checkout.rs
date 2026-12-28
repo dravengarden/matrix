@@ -416,3 +416,83 @@ async fn project_checks_need_a_person_and_live_worker() -> Result<()> {
     assert_eq!(page["runnable"], false);
     Ok(())
 }
+
+// The navigator and inspector can both be loading when Review opens a file
+// and asks for the checks. Hold the first two replies to force that overlap.
+async fn review_burst(checks: bool) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["file_view"] = json!(["fixture"]);
+    data["project_checks"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+    let headers = person();
+    let tree = r#"{"session":"n-a","path":"src"}"#;
+    let (first, second, third) = tokio::try_join!(
+        host.request("/v1/tree", Some(tree), &headers),
+        host.request("/v1/tree", Some(tree), &headers),
+        async {
+            let payload = json!({"type":"tree","root":"/worktrees/n-a","path":"src"});
+            let a = asked_for(&mut ws, payload.clone()).await?;
+            let b = asked_for(&mut ws, payload).await?;
+            let (path, body, ask, reply) = if checks {
+                (
+                    "/v1/checks/n-a",
+                    None,
+                    json!({"type":"checks","root":"/worktrees/n-a","session":"n-a","action":{"kind":"list"}}),
+                    json!({"epoch":"one","apiVersion":1,"runnable":true,"declared":[],"runs":[]}),
+                )
+            } else {
+                (
+                    "/v1/file",
+                    Some(r#"{"session":"n-a","path":"src/a.rs"}"#),
+                    json!({"type":"file","root":"/worktrees/n-a","path":"src/a.rs","offset":0}),
+                    json!({"size":2,"revision":"r","text":"ok"}),
+                )
+            };
+            let request = host.request(path, body, &headers);
+            tokio::pin!(request);
+            tokio::select! {
+                result = &mut request => anyhow::bail!("early {path} response {:?}",result?),
+                id = asked_for(&mut ws,ask.clone()) => anyhow::bail!("exceeded session limit: {:?}",id?),
+                () = tokio::time::sleep(Duration::from_millis(250)) => {},
+            }
+            let listed = json!({"entries":[],"truncated":false});
+            answer(&mut ws, &a, true, listed.clone()).await?;
+            let id = asked_for(&mut ws, ask).await?;
+            answer(&mut ws, &id, true, reply).await?;
+            answer(&mut ws, &b, true, listed).await?;
+            request.await
+        }
+    )?;
+    assert_eq!(first.0, 200);
+    assert_eq!(second.0, 200);
+    let (code, text) = third;
+    assert_eq!(code, 200, "{text}");
+    let value: Value = serde_json::from_str(&text)?;
+    if checks {
+        assert_eq!(value["apiVersion"], 1);
+    } else {
+        assert_eq!(value["text"], "ok");
+    }
+    host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn checks_wait_for_a_review_read_slot() -> Result<()> {
+    review_burst(true).await
+}
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn files_wait_for_a_review_read_slot() -> Result<()> {
+    review_burst(false).await
+}

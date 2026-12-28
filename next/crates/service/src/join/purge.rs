@@ -202,6 +202,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("side_questions", SESSION),
     ("steer_live", SESSION),
     ("steer_sources", SESSION),
+    ("steer_reservations", SESSION),
     ("work_events", SESSION),
     ("work_scan", SESSION),
     ("work_stops", SESSION),
@@ -425,7 +426,11 @@ fn unknown(tx: &Transaction<'_>, session: &str) -> Result<bool> {
 
 /// The fields that hold attachments, as `uploads::More`. A title or a prompt can
 /// have the same characters and is still only a text.
-const ATTACHMENTS: [&str; 2] = ["service_prompt_more", "service_drafts"];
+const ATTACHMENTS: [&str; 3] = [
+    "service_prompt_more",
+    "service_drafts",
+    "steer_reservations",
+];
 
 /// Which of these uploads a text names, in any way. That is no reference, but it
 /// is a doubt, and in doubt an upload stays.
@@ -868,9 +873,14 @@ impl Joined {
         who: Option<(&Principal, &str)>,
         plan: &Plan,
         drafts: &[TrashDraft],
+        folders: Option<&FolderPlan>,
     ) -> Result<Result<Outcome, Vec<KeptItem>>> {
         ensure!(!self.db.needs_review(), "review required");
-        let digest = serde_json::to_vec(&(plan, drafts))?;
+        // Keep old receipts readable across an upgrade.
+        let digest = match folders {
+            None => serde_json::to_vec(&(plan, drafts))?,
+            Some(items) => serde_json::to_vec(&(plan, drafts, items))?,
+        };
         if let Some((who, operation)) = who
             && let Some(done) = self
                 .db
@@ -982,6 +992,10 @@ impl Joined {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
                 self.mark(tx, tables, s)?;
                 remove(tx, tables, s)?;
+            }
+            if let Some(items) = folders {
+                let (_, operation) = who.context("not accepted: person required")?;
+                folder_erase::erase(tx, &self.offers, operation, items)?;
             }
             settle(tx)?;
             self.drop_uploads(tx, tables, uploads, &all)?;
@@ -1207,10 +1221,15 @@ impl Joined {
                 }
                 let drafts = q.drafts.as_deref().unwrap_or_default();
                 ensure!(
-                    !plan.is_empty() || !drafts.is_empty(),
+                    !plan.is_empty() || !drafts.is_empty() || q.folders.is_some(),
                     "not accepted: nothing is named"
                 );
-                match self.erase_all(Some((&who, &q.operation)), &plan, drafts)? {
+                match self.erase_all(
+                    Some((&who, &q.operation)),
+                    &plan,
+                    drafts,
+                    q.folders.as_ref(),
+                )? {
                     Ok(done) => self.told(done),
                     Err(kept) => Ok(TrashState {
                         done: Some(false),
@@ -1343,7 +1362,7 @@ impl Joined {
                 .map(|s| both.get(&s).map(|seen| (s, *seen)))
                 .collect();
             let Some(plan) = plan else { continue };
-            match self.erase_all(None, &plan, &[]) {
+            match self.erase_all(None, &plan, &[], None) {
                 Ok(Ok(outcome)) => done.extend(outcome.gone),
                 Ok(Err(_)) => {}
                 Err(error) if error.to_string().starts_with("not accepted: ") => {}
@@ -2068,7 +2087,7 @@ pub(crate) mod tests {
                 Ok(part)
             })?;
             assert_eq!(part.len(), 2);
-            assert!(shelf.joined.erase_all(None, &part, &[])?.is_err());
+            assert!(shelf.joined.erase_all(None, &part, &[], None)?.is_err());
             shelf.waited(young, 30)?;
             assert!(shelf.look()?.is_empty());
             assert_eq!(shelf.look()?, ["child", "grandchild", "parent"]);
@@ -2157,7 +2176,7 @@ pub(crate) mod tests {
         // A longer time chosen meanwhile counts, also for what was due.
         let shown = shelf.joined.db.read_with(|tx| lying(tx, 0))?;
         shelf.ask(&json!({"tag":"keep_for","operation":"k","revision":0,"days":31}))?;
-        assert!(shelf.joined.erase_all(None, &shown, &[])?.is_err());
+        assert!(shelf.joined.erase_all(None, &shown, &[], None)?.is_err());
         assert!(shelf.look()?.is_empty());
         shelf.waited("a", 31)?;
         assert!(shelf.look()?.is_empty());
@@ -2560,6 +2579,92 @@ pub(crate) mod tests {
             assert!(shelf.look()?.is_empty());
         }
         assert_eq!(shelf.left()?, ["a"]);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_trash_checks_all_folders_and_rolls_back_the_other_deletions() -> Result<()> {
+        let mut shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        shelf.run(
+            "INSERT INTO service_folders VALUES('f','First',NULL,0,NULL),('g','Inside','f',0,NULL);
+             INSERT INTO service_folder_trash VALUES('f','one',5,0,NULL),('g','two',5,0,NULL);
+             INSERT INTO service_folder_defaults VALUES('g','[]');
+             INSERT INTO service_folder_ops(operation,intent) VALUES('one',''),('two','');",
+        )?;
+        let first = json!({"id":"f","batch":"one","trashed_ms":5});
+        let child = json!({"id":"g","batch":"two","trashed_ms":5});
+        let plan = json!({"tag":"erase","operation":"explicit","sessions":shelf.plan(&["a"])?,
+            "folders":{"revision":2,"items":[first,child]}});
+        assert!(shelf.ask(&plan).is_err());
+        shelf.joined.offers.folders = true;
+        shelf.joined.offers.folder_trash = true;
+        shelf.joined.offers.empty_trash = false;
+        assert!(shelf.ask(&plan).is_err());
+        shelf.joined.offers.empty_trash = true;
+        for items in [json!([first]), json!([first, child, child]), json!([])] {
+            let mut bad = plan.clone();
+            bad["folders"]["items"] = items;
+            assert!(shelf.ask(&bad).is_err());
+        }
+        for (path, bad) in [
+            ("/folders/revision", json!(1)),
+            ("/folders/items/0/batch", json!("again")),
+            ("/folders/items/1/trashed_ms", json!(6)),
+        ] {
+            let mut stale = plan.clone();
+            *stale.pointer_mut(path).unwrap() = bad;
+            assert!(shelf.ask(&stale).is_err());
+        }
+        shelf.run("INSERT INTO service_folder_trash_items VALUES('kept','two','g',0,0)")?;
+        assert!(shelf.ask(&plan).is_err());
+        shelf.run(
+            "DELETE FROM service_folder_trash_items;
+                   INSERT INTO service_places VALUES('new','g')",
+        )?;
+        assert!(shelf.ask(&plan).is_err());
+        assert_eq!(shelf.left()?, ["a"]);
+        assert_eq!(shelf.count("service_folders")?, 2);
+        shelf.run(r#"DELETE FROM service_places;
+            INSERT INTO library_documents VALUES('owner','d',CAST('{"parent_id":"f"}' AS BLOB),X'00')"#)?;
+        assert!(shelf.ask(&plan).is_err());
+        assert_eq!(shelf.left()?, ["a"]);
+        shelf.run("DELETE FROM library_documents")?;
+        assert_eq!(shelf.ask(&plan)?.done, Some(true));
+        assert_eq!(shelf.ask(&plan)?.done, Some(true));
+        assert!(shelf.left()?.is_empty());
+        assert_eq!(shelf.count("service_folders")?, 0);
+        assert_eq!(shelf.count("service_folder_defaults")?, 0);
+        assert_eq!(shelf.count("service_folder_trash")?, 0);
+        assert_eq!(shelf.count("service_folder_ops")?, 3);
+        Ok(())
+    }
+
+    #[test]
+    fn empty_trash_forgets_only_the_lift_receipt_and_preserves_the_contents() -> Result<()> {
+        let mut shelf = Shelf::new()?;
+        shelf.joined.offers.folders = true;
+        shelf.joined.offers.folder_trash = true;
+        shelf.run(
+            "INSERT INTO service_folders VALUES('f','First',NULL,0,NULL),('other','Other',NULL,1,NULL);
+             INSERT INTO service_folder_trash VALUES('f','one',5,1,NULL);
+             INSERT INTO service_folder_trash_items VALUES('live','one','f',0,1);
+             INSERT INTO service_places VALUES('live','other');
+             INSERT INTO service_folder_lifts VALUES('one','','other',0,0);",
+        )?;
+        let mut plan = json!({"tag":"erase","operation":"only","sessions":[],
+            "folders":{"revision":0,"items":[{"id":"f","batch":"one","trashed_ms":5}]}});
+        assert_eq!(shelf.ask(&plan)?.done, Some(true));
+        assert_eq!(
+            shelf.ask(&json!({"tag":"erased","operation":"only"}))?.done,
+            Some(true)
+        );
+        plan["folders"]["items"][0]["batch"] = json!("again");
+        assert!(shelf.ask(&plan).is_err());
+        assert_eq!(shelf.texts("SELECT folder FROM service_places")?, ["other"]);
+        assert_eq!(shelf.texts("SELECT id FROM service_folders")?, ["other"]);
+        assert_eq!(shelf.count("service_folder_trash_items")?, 0);
+        assert_eq!(shelf.count("service_folder_lifts")?, 0);
         Ok(())
     }
 

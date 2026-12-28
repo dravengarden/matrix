@@ -664,6 +664,29 @@ test("a page starting with repeated busy does not reintroduce the phase", async 
   expect(object(messages[0])["events"]).toEqual(previous["events"]);
 });
 
+test("only the displayed conversation accepts a new submission, a receipt stays with its original session", async () => {
+  const calls: unknown[] = [];
+  const sent: Json[] = [];
+  const line = new Matrix(new Service(async (_, init) => {
+    const request = parse(init.body);
+    if (request["tag"] === "list") return Response.json(listing);
+    calls.push([request["tag"], request["session"]]);
+    return new Response(null, { status: 502 });
+  }));
+  await line.connect(message => sent.push(message));
+  let displayed = "n-other";
+  line.canSubmit = id => id === displayed;
+  const input = { type: "submit", session_id: session, cmid: "first", text: "draft" };
+  await line.receive(input);
+  expect(calls).toEqual([]);
+  expect(sent.at(-1)?.["outcome"]).toBe("rejected");
+  displayed = session;
+  await line.receive({ ...input, cmid: "second" });
+  displayed = "n-other";
+  await line.receive({ ...input, cmid: "second" });
+  expect(calls).toEqual([["prompt", session], ["lookup", session]]);
+});
+
 test("a prompt 401 releases only its own mark, a lookup 401 cannot permit replay", async () => {
   const calls: unknown[] = [];
   const sent: Json[] = [];

@@ -14,6 +14,10 @@ pub(crate) const FILES: usize = 20;
 const NAME_BYTES: usize = 1024;
 const OPEN: usize = 4;
 const OPEN_FOR_SESSION: usize = 2;
+// One Review tab fans out into several concurrent reads. Bound the local
+// backlog separately from the requests the Machine has actually received.
+pub(super) const WAITERS: usize = 16;
+const WAIT_FOR_SLOT: Duration = Duration::from_millis(1500);
 const RETRY: Duration = Duration::from_millis(50);
 
 #[derive(Debug, PartialEq)]
@@ -171,19 +175,36 @@ impl Machines {
             AdapterPayload::View(_) => Searches::views().patience,
             _ => Searches::names().patience,
         };
+        let wait_for_view = matches!(&payload, AdapterPayload::View(view)
+            if !matches!(view, CheckoutView::Extension(_)));
         let work = async {
+            let began = Instant::now();
+            let mut waiting = None;
             loop {
                 let (peers, name) = (self.clone(), machine.clone());
                 let (session, payload) = (session.clone(), payload.clone());
                 let sent = spawn_blocking(move || peers.ask(&name, session, payload))
                     .await
                     .map_err(|_| Refusal::Unavailable)?;
-                // A write to a worker goes first. It is short.
-                let Some(answer) = sent? else {
-                    tokio::time::sleep(RETRY).await;
-                    continue;
-                };
-                return answer.await.unwrap_or(Err(Refusal::Away));
+                match sent {
+                    Ok(Some(answer)) => {
+                        drop(waiting);
+                        return answer.await.unwrap_or(Err(Refusal::Away));
+                    }
+                    // A worker write goes first. It is short.
+                    Ok(None) => {}
+                    // Full here is local and precedes dispatch. Never resubmit
+                    // after sending, including on a lost reply or a busy reader.
+                    Err(Refusal::Full) if wait_for_view && began.elapsed() < WAIT_FOR_SLOT => {
+                        if waiting.is_none() {
+                            let peer = self.peers.get(&machine).ok_or(Refusal::Unavailable)?;
+                            waiting =
+                                Some(peer.view_waiters.try_acquire().map_err(|_| Refusal::Full)?);
+                        }
+                    }
+                    Err(reason) => return Err(reason),
+                }
+                tokio::time::sleep(RETRY).await;
             }
         };
         timeout(patience, work).await.unwrap_or(Err(Refusal::Slow))

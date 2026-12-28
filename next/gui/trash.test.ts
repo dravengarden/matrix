@@ -31,12 +31,13 @@ const gone = (...sessions: string[]): Json[] =>
 
 const ON = { trash: true, delete_permanently: true, empty_trash: true, draft_library: true };
 /** A service with these rows, where these answers follow each other. */
-function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], offers: Json = ON, kept: [string, string][] = []) {
+function world(rows: Json[], replies: ((ask: Json) => Response)[] = [], offers: Json = ON, kept: [string, string][] = [], folders?: () => Json) {
   const asked: unknown[] = [];
   const told: Json[] = [];
   const commands: Json[] = [];
   const service = new Service((path, init) => {
     const body = init.method === "POST" ? JSON.parse(String(init.body)) : undefined;
+    if (path === "/v1/folders" && folders) return Promise.resolve(Response.json(folders()));
     if (path === "/v1/trash") {
       asked.push(body);
       return Promise.resolve(replies.shift()?.(body) ?? cut());
@@ -609,4 +610,46 @@ test("deletion follows its offer, and one plan never names both sides", async ()
   expect(await ask(plan("n-a"))).toBe("new");
   expect(await ask(plan("sess-a"))).toBe("old");
   expect(await ask(plan("n-a", "sess-a"))).toBe("refused");
+});
+
+test("Empty Trash names the entire displayed folder tree once, even across a lost reply", async () => {
+  const flags = { ...ON, folders: true, folder_trash: true };
+  const root = { id: "f", name: "Work", trashed_ms: 5, trash_batch: "one" };
+  const child = { ...root, id: "g", parent: "f", name: "Inside" };
+  let revision = 3;
+  const shelf = () => ({ revision, folders: revision === 3 ? [root, child] : [], places: [], sessions: [], rows: [] });
+  const it = world([], [cut, () => { revision++; return state({ done: true }); }], flags, [], shelf);
+  await it.connect();
+  const target = { id: "f", expected_trashed_at_ms: 5, expected_sessions: [], expected_subfolders: ["g"] };
+  const body = { ...it.plan(), folders: [target] };
+  for (const changed of [{ expected_subfolders: [] }, { expected_sessions: ["a"] }, { expected_trashed_at_ms: 6 }]) {
+    it.opens("all");
+    expect((await it.yes({ ...body, folders: [{ ...target, ...changed }] })).status).toBe(409);
+  }
+  it.opens("item");
+  expect((await it.yes(body)).status).toBe(409);
+  expect(it.asked).toEqual([]);
+  it.opens("all");
+  expect((await it.yes(body)).status).toBe(200);
+  expect(it.asked).toMatchObject([
+    { tag: "erase", folders: { revision: 3, items: ["f", "g"].map((id) => ({ id, batch: "one", trashed_ms: 5 })) } },
+    { tag: "erased" },
+  ]);
+  expect(it.told.filter((p) => p["state"] === "folders").at(-1)?.["value"]).toEqual({ folders: [], placement: {} });
+});
+
+test("a new folder move at the same time invalidates the entire open question", async () => {
+  let batch = "one";
+  const shelf = () => ({
+    revision: 9, folders: [{ id: "f", name: "Work", trashed_ms: 5, trash_batch: batch }],
+    places: [], sessions: [], rows: [],
+  });
+  const it = world([trashed("n-a", 8)], [], { ...ON, folders: true, folder_trash: true }, [], shelf);
+  await it.connect();
+  it.opens("all");
+  batch = "two";
+  await it.connect();
+  const folders = [{ id: "f", expected_trashed_at_ms: 5, expected_sessions: [], expected_subfolders: [] }];
+  expect((await it.yes({ ...it.plan("n-a"), folders })).status).toBe(409);
+  expect(it.asked).toEqual([]);
 });

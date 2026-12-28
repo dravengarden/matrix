@@ -223,6 +223,9 @@ export class Service {
       }
       if (body.tag !== "error")
         return reply.ok ? { tag: "ok", response: body } : { tag: "unknown" };
+      if (request.tag === "drafts" && request.expected !== undefined && reply.status === 409 &&
+          body.field === "operation" && body.rule === "this draft was changed, sent or deleted on another device")
+        return { tag: "refused", reason: body.rule };
       if (request.tag === "lookup" && (reply.status === 409 || reply.status === 422)) {
         if (
           body.field === "operation" &&

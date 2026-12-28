@@ -48,6 +48,7 @@ mod end;
 mod events;
 mod explain;
 mod folder_defaults;
+mod folder_erase;
 mod folder_trash;
 mod folders;
 mod fork;

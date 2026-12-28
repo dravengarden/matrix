@@ -40,9 +40,10 @@ impl Joined {
                     && q.order.iter().all(|id| ids.remove(id)),
                 "invalid permutation"
             );
+            let order = with_reserved(tx, s, q.order.clone())?;
             tx.execute("DELETE FROM service_draft_positions WHERE session=?", [s])?;
             let mut write = tx.prepare("INSERT INTO service_draft_positions VALUES(?,?,?)")?;
-            for (rank, id) in q.order.iter().enumerate() {
+            for (rank, id) in order.iter().enumerate() {
                 write.execute((s, id, rank))?;
             }
             tx.execute(
@@ -76,4 +77,62 @@ impl Joined {
             ),
         )
     }
+}
+
+fn with_reserved(tx: &Transaction<'_>, s: &str, mut order: DraftIds) -> Result<DraftIds> {
+    // Reorder the visible drafts around any slots awaiting a steer
+    // receipt. A refusal can then restore the original rank.
+
+    let mut positions = tx.prepare(
+        "SELECT id,position FROM (
+                    SELECT d.id, d.body IS NULL AS reserved,
+                           row_number() OVER (ORDER BY p.rank IS NULL,p.rank,d.rowid)-1 AS position
+                    FROM service_drafts d LEFT JOIN service_draft_positions p USING(session,id)
+                    WHERE d.session=? AND (d.body IS NOT NULL OR EXISTS(
+                       SELECT 1 FROM steer_reservations r WHERE r.session=d.session
+                           AND r.id=d.id AND r.body IS NOT NULL)))
+                 WHERE reserved ORDER BY position",
+    )?;
+    let mut rows = positions.query([s])?;
+    while let Some(row) = rows.next()? {
+        order.insert(row.get(1)?, row.get(0)?);
+    }
+    Ok(order)
+}
+
+#[test]
+fn a_refusal_restores_the_exact_draft_in_its_slot_or_rolls_back_with_the_receipt() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    install(&tx)?;
+    drafts::install(&tx)?;
+    steer_source::install(&tx)?;
+    tx.execute_batch(
+        "CREATE TABLE service_steers(session TEXT,operation TEXT,effect TEXT,state TEXT);
+        INSERT INTO service_steers VALUES('s','op','effect','sending');
+        INSERT INTO service_drafts VALUES('s','middle',9,NULL),('s','a',1,x'01'),('s','b',1,x'02');
+        INSERT INTO service_draft_positions VALUES('s','a',0),('s','middle',1),('s','b',2);",
+    )?;
+    let body = serde_json::to_vec(
+        &json!({"text":"stored","content":[{"type":"image","digest":"a".repeat(64),"name":"pic"}]}),
+    )?;
+    tx.execute(
+        "INSERT INTO steer_reservations VALUES('s','op','middle',?)",
+        [&body],
+    )?;
+    assert_eq!(
+        with_reserved(&tx, "s", vec!["b".into(), "a".into()])?,
+        ["b", "middle", "a"]
+    );
+    tx.commit()?;
+    let tx = db.transaction()?;
+    steer::refused(&tx, "effect")?;
+    tx.rollback()?;
+    let tx = db.transaction()?;
+    assert!(tx.prepare("SELECT 1 FROM service_drafts,service_steers WHERE id='middle' AND body IS NULL AND state='sending'")?.exists([])?);
+    steer::refused(&tx, "effect")?;
+    steer::refused(&tx, "effect")?;
+    let restored=tx.query_row("SELECT body FROM service_drafts,service_steers WHERE id='middle' AND revision=10 AND state='not_delivered'",[],|r|r.get::<_,Vec<u8>>(0))?;
+    assert_eq!(restored, body);
+    Ok(())
 }

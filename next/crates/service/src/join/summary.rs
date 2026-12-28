@@ -171,11 +171,14 @@ impl Joined {
                 row.title = session.clone();
             }
         }
-        let state = self
+        let mut state = self
             .db
             .read(&key(session), None)?
             .and_then(|t| serde_json::from_str::<Value>(&t.proposal.state).ok())
             .unwrap_or_default();
+        self.db
+            .read_with(|tx| steer_source::slots(tx, session))?
+            .hide(&mut state);
         let cursor = &state["cursor"];
         if row.trashed_ms.is_some() {
             let ((kept, version, waited), root) = self.db.read_with(|tx| {

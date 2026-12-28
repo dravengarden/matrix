@@ -370,3 +370,82 @@ async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Res
     assert_eq!(list["value"]["calls"], json!([first["value"]]), "{list}");
     rig.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let mut r = Rig::new(root.path(), tasks(), |cfg| {
+        for offer in ["folders", "trash", "folder_trash"] {
+            cfg[offer] = json!(true);
+        }
+    })
+    .await?;
+    r.person(create("n-a")).await?;
+    timeout(Duration::from_secs(8), async {
+        while r.texts("n-a").is_empty() {
+            r.pump(50).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    r.finish("n-a", "EndTurn").await?;
+    timeout(Duration::from_secs(5), async {
+        while r.hist("n-a").await?["items"][0]["state"]["tag"] != "ended" {
+            r.pump(25).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+
+    // File only the idle caller. A running turn in the folder would mask
+    // the call guard even if the guard were removed.
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let path = "/v1/folders";
+    for body in [
+        json!({"operation":"one","change":{"tag":"create","id":"a","name":"One"}}),
+        json!({"operation":"two","change":{"tag":"file","sessions":["n-a"],"folder":"a"}}),
+    ] {
+        let (status, text) = r
+            .host
+            .request(path, Some(&body.to_string()), &headers)
+            .await?;
+        assert_eq!(status, 200, "{text}");
+    }
+    let a = r
+        .ask("n-a", "job", "calls.start", job("child work"))
+        .await?;
+    let child = a["value"]["child"].as_str().context("missing child")?;
+    timeout(Duration::from_secs(8), async {
+        while r.texts(child).is_empty() {
+            r.pump(50).await?;
+        }
+        anyhow::Ok(())
+    })
+    .await??;
+    assert_eq!(r.hist("n-a").await?["summary"]["activity"], "idle");
+    let before = r.host.request(path, None, &headers).await?;
+    assert_eq!(before.0, 200);
+    let body = json!({"operation":"move","change":{"tag":"folder_trash","id":"a","revision":2}});
+    let (status, text) = r
+        .host
+        .request(path, Some(&body.to_string()), &headers)
+        .await?;
+    assert_eq!(status, 409, "{text}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&text)?["reason"],
+        "a call is running"
+    );
+    assert_eq!(r.host.request(path, None, &headers).await?, before);
+    assert!(r.hist("n-a").await?["summary"]["trashed_ms"].is_null());
+    let call = r
+        .ask(
+            "n-a",
+            "read",
+            "calls.get",
+            json!({"call":a["value"]["call"]}),
+        )
+        .await?;
+    assert_eq!(call["value"]["state"], "open", "{call}");
+    r.host.stop().await
+}
