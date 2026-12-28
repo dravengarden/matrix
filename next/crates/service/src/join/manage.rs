@@ -465,6 +465,56 @@ mod tests {
     use super::Place;
 
     #[test]
+    fn worktrees_exclude_another_person_on_the_same_machine_and_source() -> anyhow::Result<()> {
+        use super::{Caller, Joined, Journal, Principal, Registration};
+        let dir = tempfile::tempdir()?;
+        let db = Journal::create(&dir.path().join("db"), &dir.path().join("witness"))?;
+        Joined::install_events(&db)?;
+        let project = super::project::Project {
+            name: "demo".into(),
+            machine: "fixture".into(),
+            source_path: "/source".into(),
+        };
+        let mut service = Joined::new(db.clone(), Default::default(), "fixture".into())
+            .with_projects(&[project], "fixture");
+        db.write_with(|tx| {
+            for (id, person) in [("n-a", "one"), ("n-b", "two"), ("n-c", "one")] {
+                let reg = Registration {
+                    owner: Principal::Person(person.into()),
+                    scope: Some("project/fixture/demo".into()),
+                    provider: "fixture".into(),
+                    digest: "digest".into(),
+                    creation: "setup".into(),
+                    idle_restart: false,
+                };
+                tx.execute(
+                    "INSERT INTO service_sessions(session,registration) VALUES(?,?)",
+                    (id, serde_json::to_vec(&reg)?),
+                )?;
+                service.pin_project(tx, id, &reg)?;
+                tx.execute(
+                    "UPDATE service_projects SET cwd=? WHERE session=?",
+                    (format!("/trees/{id}"), id),
+                )?;
+            }
+            Ok(())
+        })?;
+        service.offers.worktrees.insert("fixture".into());
+        let paths = |person: &str, session: &str| {
+            let caller = Caller::Person {
+                subject: person.into(),
+            };
+            let place = service
+                .place(caller.clone(), session, |offers| &offers.worktrees)?
+                .unwrap();
+            service.worktrees(&caller, session, &place)
+        };
+        assert_eq!(paths("one", "n-c")?, ["/trees/n-c", "/trees/n-a"]);
+        assert_eq!(paths("two", "n-b")?, ["/trees/n-b"]);
+        Ok(())
+    }
+
+    #[test]
     fn names_the_part_of_the_repository_a_checkout_is() {
         let folder = |root: &str| {
             let place = Place {
