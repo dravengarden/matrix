@@ -55,3 +55,11 @@ without reopening the session. Only the new session may receive them.
   every turn/interrupt before replying, with s (session), actual and thread
   from the request, expected and owner from the active turn and thread.
   Keep collecting after turn end so a second interrupt cannot be missed.
+
+For terminal.cjs use the guest-only fake issuer and the TLS test edge with WebSocket
+forwarding. Enable only in that guest by setting the service terminal list to the
+fixture Machine and passing MATRIX_TERMINAL=1 to its resident. Wire test-approval
+to the offline issuer as for person.cjs. Both layouts check a stale cookie, a fresh
+confirmation, a refused second connection, PTY isolation, Interrupt, End, reload
+and the unit's cgroup. Desktop signs out during a background job. Phone cuts the
+service during one and checks that restart requires fresh confirmation.
