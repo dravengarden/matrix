@@ -242,6 +242,17 @@ test("drafts are read once per change and stay apart from kept texts", async () 
     { operation: "", session, tag: "drop_draft", draft },
     { operation: "", session, draft, text: "go", front: true, tag: "prompt" },
   ]);
+  sent.length = 0;
+  for (const message of [
+    { type: "edit_draft", cmid: "one", text: "new", content: [{ type: "text", text: "new" }] },
+    { type: "remove_draft", cmid: "two" },
+    { type: "activate_draft", cmid: "three" },
+  ]) await line.receive({ ...message, session_id: session, id: "d" });
+  expect(sent).toEqual([
+    { operation: "one", session, draft, text: "new", tag: "save_draft" },
+    { operation: "two", session, draft, tag: "drop_draft" },
+    { operation: "three", session, draft, text: "d", tag: "prompt" },
+  ]);
   // The outbox may repeat a new draft: the operation is the same one.
   sent.length = 0;
   changes = 4;
@@ -380,4 +391,11 @@ test("queue commands cannot drop attachments, target call rows or invent offers"
     expect(messages.at(-1)).toMatchObject({ type: "command_result", outcome: "rejected" });
   }
   expect(sent).toEqual([]);
+});
+
+test("a refused lookup is not proof that the queue operation failed", async () => {
+  const { line, ready } = open(three, { prompts: ["a"] }, () =>
+    Response.json({ tag: "not_accepted", reason: "not accepted: busy" }, { status: 409 }));
+  await ready;
+  expect((await line.edit(session, { kind: "check", operation: "edit" })).state).toBe("unclear");
 });
