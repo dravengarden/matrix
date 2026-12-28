@@ -28,3 +28,13 @@ test("question directory, previous page and inherited detail use the same human 
   expect(await answer("/api/sessions/n-b/lineage/n-a/question-pages/2?after_seq=2")).toEqual({ events: [end(3)], next_after_seq: null });
   expect(await answer(path + "/1")).toBeUndefined();
 });
+
+test("the detail limit excludes later turns even across history windows", async () => {
+  const page = pageRequest(path + "/2", new URLSearchParams());
+  if (!page) throw new Error("page");
+  const newer = Array.from({ length: 16385 }, (_, i) => prompt(5 + i, "reply"));
+  expect(await questionPages(page, undefined, async (before) => before === undefined
+    ? { rows: [prompt(4, "second", "p2"), ...newer], from: 4, reached: false }
+    : { rows: [prompt(2, "first", "p1"), end(3)], from: 2, reached: true },
+  new AbortController().signal)).toMatchObject({ events: [{ seq: 2 }, { seq: 3 }] });
+});

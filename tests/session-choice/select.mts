@@ -2033,23 +2033,30 @@ const cases: Readonly<
       else await page.locator("[data-inline-agent-tab]").filter({ hasText: name }).click();
     };
     const shown = (text: string) => page.getByText(text).filter({ visible: true }).first();
-    const held = async (control: Locator): Promise<void> => {
-      await control.waitFor();
-      assert.equal(await control.getAttribute("aria-disabled"), "true");
-    };
+    // The original page has no service offer controls. The adapter must
+    // refuse both actions before they can reach the service.
+    const held = await page.evaluate(async () => {
+      const post = async (suffix: string, body: unknown) =>
+        (await fetch("/api/sessions/n-first/calls/" + suffix, {
+          method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body),
+        })).status;
+      return [await post("c-n-open/cancel", {}), await post("dismiss", { call_ids: ["c-n-done"], dismissed: true })];
+    });
+    assert.deepEqual(held, [409, 409]);
+    assert(!requests.some((path) => path === "/v1/calls/stop" || path === "/v1/calls/dismiss"));
     if (phone) await inside("[data-mobile-session-activity]").click();
     if (phone) await pause(500);
     const clear = () => page.getByRole("button", { name: /^Clear ended calls/ }).filter({ visible: true }).first();
-    if (phone) await held(clear());
+    if (phone) await clear().waitFor();
     await pick("Check n-open");
     await shown("History of n-open").waitFor();
-    await held(inside("[data-task-detail-stop]"));
+    await inside("[data-task-detail-stop]").waitFor();
     if (results !== undefined) await page.screenshot({ path: join(results, `call-${phone ? "phone" : "desktop"}.png`) });
     if (phone) await inside("[data-mobile-tasks-all]").click();
     if (phone) await pause(500);
     await pick("Check n-done");
     await shown("Reply of n-done").waitFor();
-    if (!phone) await held(clear());
+    if (!phone) await clear().waitFor();
     assert.deepEqual(commands.filter((asked) => asked["tag"] === "stop"), []);
   },
   async reviews(context, url, phone) {
