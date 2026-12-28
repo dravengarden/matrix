@@ -19,7 +19,10 @@ export function activity(call: Call, available: (session: string) => boolean = (
     if (body instanceof Refusal) throw new Error("Invalid activity request");
     return call(path, {
       method: "POST",
-      headers: { "content-type": "application/json" },
+      headers: {
+        "content-type": "application/json",
+        ...(path === "/v1/activity" ? { "matrix-reads": "activity_absent" } : {}),
+      },
       signal,
       body: JSON.stringify(body),
     });
@@ -32,7 +35,8 @@ export function activity(call: Call, available: (session: string) => boolean = (
         decodeWorkRead({ session }),
         signal,
       );
-      if (!response.ok) throw new Error("No live worker");
+      // No current worker is different from a current report with zero rows.
+      if (response.status === 204 || !response.ok) throw new Error("No live worker");
       const raw: unknown = await response.json();
       const answer = fromService(() => decodeWorkList(raw));
       if (answer instanceof Refusal) throw new Error("Invalid worker report");

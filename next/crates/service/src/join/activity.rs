@@ -191,14 +191,13 @@ impl Work {
         }
     }
 }
-fn read(tx: &Transaction<'_>, w: &WorkerSnapshot) -> Result<Work> {
+fn read(tx: &Transaction<'_>, w: &WorkerSnapshot) -> Result<Option<Work>> {
     let id = &w.session_id;
-    ensure!(!manage::resting(tx, id)?, "session unavailable");
-    let view = machine::view(tx, id)?.context("missing worker")?;
-    ensure!(
-        view.accepts(w) && view.cursor() == w.last_runtime_seq,
-        "worker changed"
-    );
+    if manage::resting(tx, id)?
+        || !machine::view(tx, id)?.is_some_and(|v| v.accepts(w) && v.cursor() == w.last_runtime_seq)
+    {
+        return Ok(None);
+    }
     let mut work = Work {
         rows: vec![],
         targets: BTreeMap::new(),
@@ -222,7 +221,7 @@ fn read(tx: &Transaction<'_>, w: &WorkerSnapshot) -> Result<Work> {
             work.observe(&raw["frame"]["event"], r.get(0)?, r.get(2)?, w);
         }
     }
-    Ok(work)
+    Ok(Some(work))
 }
 impl Joined {
     pub(crate) fn worker_machine(&self, who: Caller, id: &str) -> Result<String> {
@@ -235,15 +234,17 @@ impl Joined {
             )?)
         })
     }
-    pub(crate) fn work_list(&self, w: &WorkerSnapshot) -> Result<WorkList> {
-        let work = self.db.read_with(|tx| read(tx, w))?;
-        Ok(WorkList {
+    pub(crate) fn work_list(&self, w: &WorkerSnapshot) -> Result<Option<WorkList>> {
+        let Some(work) = self.db.read_with(|tx| read(tx, w))? else {
+            return Ok(None);
+        };
+        Ok(Some(WorkList {
             worker: w.worker_epoch.clone(),
             position: w.last_runtime_seq,
             background: w.background_tasks.map(u64::from),
             rows: work.rows,
             truncated: work.partial,
-        })
+        }))
     }
     pub(crate) fn claim_stop(
         &self,
@@ -257,6 +258,7 @@ impl Joined {
         );
         self.db.write_with(|tx| {
             let target = read(tx, w)?
+                .context("worker changed")?
                 .targets
                 .remove(&(q.position, q.slot))
                 .context("no current assignment")?;

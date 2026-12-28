@@ -4,7 +4,11 @@ use crate::{
     http::Caller,
     join::Joined,
 };
-use axum::{Extension, Json, Router, http::StatusCode as Code, routing::post};
+use axum::{
+    Extension, Json, Router,
+    http::{HeaderMap, StatusCode as Code},
+    routing::post,
+};
 use std::sync::Arc;
 
 pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Router {
@@ -18,7 +22,19 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
         Router::new().route(
             "/v1/activity",
             post(
-                move |Extension(who): Extension<Caller>, Json(q): Json<WorkRead>| async move {
+                move |Extension(who): Extension<Caller>,
+                      headers: HeaderMap,
+                      Json(q): Json<WorkRead>| async move {
+                    // Background polls can run before launch or between snapshots.
+                    // Older readers expect a conflict and Stop never opts in.
+                    let absent = if headers
+                        .get(crate::http::READS)
+                        .is_some_and(|v| v == "activity_absent")
+                    {
+                        Code::NO_CONTENT
+                    } else {
+                        Code::CONFLICT
+                    };
                     tokio::task::spawn_blocking(move || {
                         let machine = reader
                             .worker_machine(who, &q.session)
@@ -27,11 +43,15 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                             .active_link(&machine)
                             .ok_or(Code::CONFLICT)?
                             .activity_worker(&q.session)
-                            .map_err(|_| Code::CONFLICT)?;
+                            .map_err(|e| match e {
+                                machine_link::Error::Stale => absent,
+                                _ => Code::CONFLICT,
+                            })?;
                         reader
                             .work_list(&worker)
+                            .map_err(|_| Code::CONFLICT)?
                             .map(Json)
-                            .map_err(|_| Code::CONFLICT)
+                            .ok_or(absent)
                     })
                     .await
                     .map_err(|_| Code::INTERNAL_SERVER_ERROR)?

@@ -97,6 +97,11 @@ impl Searches {
                 .is_some_and(|text| text.contains("too many file searches"))
             {
                 Err(Refusal::Full)
+            } else if detail.as_deref() == Some("Code adapter is not configured on this Machine") {
+                Err(Refusal::Said((
+                    503,
+                    "The Machine has no checkout reader configured",
+                )))
             } else {
                 let said = (SAID.into_iter()).find(|(_, text)| detail.as_deref() == Some(text));
                 Err(said.map_or(Refusal::Unavailable, Refusal::Said))
