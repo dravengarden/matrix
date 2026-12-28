@@ -317,9 +317,9 @@ function validBootAsset(url, response) {
 
 async function cachedBootAsset(url, promoteTo) {
   const current = await caches.match(url, { cacheName: ASSET_CACHE });
-  if (validBootAsset(url, current)) return current;
+  if (validBootAsset(url, current) && (!self.matrixBundle || await self.matrixBundle.matches(url, current))) return current;
   const hit = await caches.match(url);
-  if (!validBootAsset(url, hit)) return undefined;
+  if (!validBootAsset(url, hit) || (self.matrixBundle && !await self.matrixBundle.matches(url, hit))) return undefined;
   // A boot dependency must survive eviction of its original generation.
   if (promoteTo) await promoteTo.put(url, hit.clone());
   return hit;
@@ -386,7 +386,10 @@ function downloadAsset(url, fresh = false) {
     download = (async () => {
       for (let attempt = 1; ; attempt++) {
         try {
-          const response = await wholeAsset(url, fresh || attempt > 1 ? "reload" : "default");
+          const mode = fresh || attempt > 1 ? "reload" : "default";
+          const response = self.matrixBundle
+            ? await self.matrixBundle.download(url, mode, wholeAsset)
+            : await wholeAsset(url, mode);
           if (response.status < 500 || attempt === tries) return response;
         } catch (error) {
           if (attempt === tries) throw error;
@@ -448,6 +451,7 @@ function refreshShell(candidate, fresh = false) {
       const response = candidate ?? await deployedIndex();
       if (!isShellResponse({ pathname: "/" }, response)) return false;
       const html = await response.clone().text();
+      self.matrixBundle?.learn(html);
       const urls = bootAssetUrls(html);
       if (!await cacheBootAssets(urls, fresh)) return false;
       // Re-checked: a rollback can land while this refresh is in flight, and
@@ -690,6 +694,8 @@ self.addEventListener("fetch", (event) => {
   // cache-first, populating the cache on first fetch. Safe to pin forever — a
   // new build produces new filenames.
   if (url.pathname.startsWith("/assets/")) {
+    // An unknown file belongs to another generation. Leave it to the origin.
+    if (self.matrixBundle && !self.matrixBundle.has(url.pathname)) return;
     event.respondWith(
       cachedBootAsset(request).then((cached) => {
         if (cached) return cached;

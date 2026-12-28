@@ -73,6 +73,13 @@ export function openMain(path: string | undefined): void {
     throw new Error("Invalid GUI entry.");
   const script = document.createElement("script");
   script.type = "module";
+  const entry = document.querySelector<HTMLTemplateElement>("#bundle-entry")?.content.querySelector(
+    'script[type="module"]',
+  );
+  if (entry instanceof HTMLScriptElement && entry.src === src.href && entry.integrity) {
+    script.integrity = entry.integrity;
+    script.crossOrigin = "anonymous";
+  }
   script.src = src.href;
   document.head.append(script);
 }
