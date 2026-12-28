@@ -3259,7 +3259,10 @@ assert(record(address));
 const url = `https://localhost:${String(address["port"])}/`;
 const edge = bundle ? await secondServer(await readFile(key), await readFile(cert), new URL(url).origin, newest, types, () => unreachable, (path, bytes, reply, headers) => {
   if (cuts(path)) return;
-  if (gap?.how === "refused" && gap.times > 0 && gap.file.test(path)) return void reply.writeHead(503).end();
+  if (gap !== undefined && gap.times > 0 && gap.file.test(path)) {
+    if (gap.how === "refused") reply.writeHead(503).end();
+    return;
+  }
   if (rate !== undefined) return void thin(path, bytes, reply, headers).catch(() => reply.destroy());
   reply.writeHead(200, headers).end(bytes);
 }) : undefined;
