@@ -48,9 +48,9 @@ export interface Found {
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
 const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,login_scope,update,handoff,delivery,agent,automatic,memory_notice";
-const post = (body: unknown, patience = 15000): RequestInit => ({
+const post = (body: unknown, patience: number | AbortSignal = 15000): RequestInit => ({
   method: "POST",
-  signal: AbortSignal.timeout(patience),
+  signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
   headers: { "content-type": "application/json", "matrix-reads": READS },
   credentials: "same-origin",
   cache: "no-store",
@@ -58,13 +58,14 @@ const post = (body: unknown, patience = 15000): RequestInit => ({
   body: JSON.stringify(body),
 });
 
-import { policy, type Link } from "./link.ts";
+import { download, policy, type Link } from "./link.ts";
 import { put, restore, Attachments } from "./uploads.ts";
 export class Service {
   readonly children: Children;
   readonly questions: SideQuestions;
   #link: Link | undefined;
   readonly #cache: Attachments;
+  progress?: () => void;
 
   configure(offers: unknown): void {
     this.#link = policy(offers);
@@ -83,7 +84,7 @@ export class Service {
   }
   attachment(session: string, item: Parameters<typeof restore>[1]): ReturnType<typeof restore> {
     return this.#link
-      ? this.#cache.run(() => restore(this.#call, item, session, this.#cache))
+      ? this.#cache.fetch(session, item.digest, () => restore(this.#call, item, session, this.#cache, this.progress))
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
@@ -99,10 +100,19 @@ export class Service {
     const link = this.#link;
     const start = link ? performance.now() : 0;
     try {
-      const reply = await this.#call(path, post(request, link?.step.timeout_ms));
-      const text = reply.ok ? await reply.text() : "";
-      if (reply.ok) link?.observe(performance.now() - start, new TextEncoder().encode(text).length);
-      else if (reply.status >= 500) link?.failed();
+      if (!link) {
+        const reply = await this.#call(path, post(request));
+        return { reply, text: reply.ok ? await reply.text() : "" };
+      }
+      const { reply, data } = await download(
+        (signal) => this.#call(path, post(request, signal)),
+        link.step.timeout_ms,
+        path === "/v1/transcript" ? 2 ** 27 : 8_388_608,
+        this.progress,
+      );
+      const text = new TextDecoder().decode(data);
+      if (reply.ok) link.observe(performance.now() - start, data.byteLength);
+      else if (reply.status >= 500) link.failed();
       return { reply, text };
     } catch (error) {
       link?.failed();
@@ -144,11 +154,11 @@ export class Service {
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
-      const measured = this.#link && (request.tag === "history" || request.tag === "list")
+      const measured = this.#link && (request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup")
         ? await this.#readBody("/v1/commands", request) : undefined;
       const reply = measured?.reply ?? await this.#call("/v1/commands", post(request));
       if (reply.status === 401) return { tag: "signed_out" };
-      const rawReply = strictJson(measured && reply.ok ? measured.text : await reply.text(), 8_388_608, 64);
+      const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
       if (body instanceof Refusal) {
         const answer = decodeCommandAnswer(rawReply);
