@@ -2198,6 +2198,32 @@ const cases: Readonly<
     assert.equal(await remove.count(), 0);
     assert.equal(sent(), 2);
   },
+  // Another device restored it and moved it again. The old Undo leaves that move alone.
+  async undoStale(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo", "delete_permanently", "empty_trash"]);
+    const menu = await rowMenu(page, phone, "n-second");
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await rowOf(page, "n-second").waitFor({ state: "detached" });
+    await until("trash", () => trashed.has("n-second"));
+    // The page has read it again before the other device comes.
+    await pause(1000);
+    const first = moves.get("n-second");
+    trashed.delete("n-second");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+    await pause(1000);
+    move("n-second");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-second" }) + "\n");
+    await pause(1000);
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button").filter({ hasText: /^Undo history$/ }).click();
+    const entry = page.locator("[data-undo-history] [data-undo-entry]").filter({ hasText: "Title n-second" });
+    await entry.getByRole("button", { name: "Undo" }).click();
+    await entry.locator("[data-undo-state=unavailable]").waitFor();
+    assert.equal(commands.findLast((row) => row["tag"] === "restore")?.["version"], first);
+    assert.equal(trashed.size, 1);
+  },
   // This device takes back its own change, once. What another device did first stays.
   async undo(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "undo"]);

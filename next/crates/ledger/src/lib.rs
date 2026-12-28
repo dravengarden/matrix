@@ -17,7 +17,7 @@ use std::sync::{Arc, Mutex};
 
 pub use attempts::{Item, Status};
 use database::Database;
-pub use erase::{ERASED, OWN, Table};
+pub use erase::{ERASED, Table};
 
 #[derive(Clone)]
 pub struct Journal(Arc<Mutex<Database>>, snapshots::Owners, u32);

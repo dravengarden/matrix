@@ -1359,7 +1359,8 @@ const STAYS: &str = "not accepted: something in the plan stays in Trash";
 type PlanRow = (Option<Vec<u8>>, Option<Outcome>);
 /// A plan that ended, or that was asked for before it arrived.
 fn plan_row(tx: &Transaction<'_>, who: &Principal, operation: &str) -> Result<Option<PlanRow>> {
-    let row: Option<(String, Option<Vec<u8>>, Option<Vec<u8>>)> = tx
+    type Raw = (String, Option<Vec<u8>>, Option<Vec<u8>>);
+    let row: Option<Raw> = tx
         .query_row(
             "SELECT owner,plan,done FROM service_trash_plans WHERE operation=?",
             [operation],
@@ -1778,6 +1779,18 @@ mod tests {
             "destination",
             "attempt",
         ];
+        // The journal empties its own rows, see `erase_with`.
+        const JOURNAL: [&str; 9] = [
+            "home",
+            "log",
+            "effects",
+            "interruptions",
+            "deliveries",
+            "attempts",
+            "snapshots",
+            "reviews",
+            "backup_history",
+        ];
         // They mean something else in these tables.
         const OTHER: [(&str, &str); 9] = [
             ("service_reloads", "caller"),
@@ -1800,7 +1813,7 @@ mod tests {
         assert!(names.len() > 120);
         let mut open = Vec::new();
         for name in &names {
-            if ledger::OWN.contains(&name.as_str()) {
+            if JOURNAL.contains(&name.as_str()) {
                 continue;
             }
             let rule = TABLES.iter().find(|(known, _)| known == name);
