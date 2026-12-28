@@ -125,28 +125,7 @@ module.exports = async function work({ N, U, u, p, at, shot, signedIn, make, err
     await pause(500);
     await capture("down");
   });
-  await step("edit", async () => {
-    await row(/^Edit( message)?$/i);
-    await capture("edit");
-    const editor = m ? loc("[data-mobile-pending-editor] textarea") : u.ed();
-    await editor.click();
-    if (!m) {
-      await key("Escape");
-      await key("i");
-    }
-    await key("Control+End");
-    await p.keyboard.insertText("-edited");
-    await pause(500);
-    await capture("editing");
-    await btn(/^Save changes to pending message|^Save changes$|^Save$/i).click();
-    await pause(700);
-    await capture("edited");
-    await until(
-      async () => (await N.hist(s)).items.some((x) => x.text.endsWith("-edited")),
-      "saved queue edit",
-      4000,
-    );
-  });
+  await step("edit", () => editQueued({ N, U, p, s, m, e, loc, btn, capture }));
   await step("remove", async () => {
     await row(/^Remove( message)?$/i);
     await capture("remove");
@@ -264,3 +243,61 @@ module.exports = async function work({ N, U, u, p, at, shot, signedIn, make, err
   console.log("TRACE", JSON.stringify((await N.ran(s)).map((x) => x.slice(0, 55))));
   record();
 };
+
+// Exercise the active pending buffer. The ordinary composer can remain mounted
+// behind it, and Escape in normal mode closes the buffer without saving.
+async function editQueued({ N, U, p, s, m, e, loc, btn, capture }) {
+  const { until, pause, assert } = U;
+  let edited, id;
+  const start = e.log.length;
+  if (m) {
+    await loc("[data-pending-edit-target]").click();
+    // Headless WebKit never raises the software keyboard on focus.
+    await p.evaluate(() => {
+      const v = visualViewport;
+      Object.defineProperty(v, "height", { value: v.height - 300, configurable: true });
+      v.dispatchEvent(new Event("resize"));
+    });
+  } else await btn(/^Edit message/i).click();
+  const editor = loc(m
+    ? "[data-mobile-pending-editor] textarea"
+    : "[data-desktop-active-editor=true] [contenteditable=true]");
+  const read = () => editor.evaluate((el) => el.value ?? el.textContent);
+  try {
+    await pause(600);
+    await capture("edit");
+    await editor.click();
+    const original = await read();
+    const source = (await N.hist(s)).items.find((x) => x.text === original);
+    assert(source);
+    id = source.prompt;
+    edited = original + "-edited";
+    if (m) await editor.fill(edited);
+    else {
+      await p.keyboard.press("Shift+a");
+      await p.keyboard.insertText("-edited");
+    }
+    await pause(300);
+    assert.equal(await read(), edited);
+    await capture("editing");
+    await btn(m ? /^Hide keyboard|^Collapse editor/ : /^Save changes to pending message/).click();
+  } finally {
+    if (m) await p.evaluate(() => {
+      const v = visualViewport;
+      delete v.height;
+      v.dispatchEvent(new Event("resize"));
+    });
+  }
+  await until(async () => {
+    const saved = (await N.hist(s)).items.find((x) => x.prompt === id);
+    const body = await p.locator("body").innerText();
+    return saved?.text === edited && !(await editor.isVisible()) && body.includes(edited)
+      && !/Unsaved|unconfirmed|Sending…/.test(body);
+  }, "saved queue edit in service and page", 8000);
+  const writes = e.log.slice(start).filter((q) => q.tag === "replace");
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].prompt, id);
+  assert.equal(writes[0].text, edited);
+  await capture("edited");
+}
+module.exports.editQueued = editQueued;
