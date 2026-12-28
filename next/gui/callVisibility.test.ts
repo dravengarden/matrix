@@ -23,6 +23,8 @@ test("only named settled calls leave the roster and undo restores them", async (
     const receipt = await dismissCalls(call, req);
     expect(await receipt.json()).toEqual({ call_ids: ["c-one"] });
     const calls = [{ call_id: "c-one" }, { call_id: "c-two" }];
+    const detail = await visibleCalls(call, "n-parent", Response.json({ call: calls[0] }), req.signal);
+    expect(await detail.json()).toEqual({ call: calls[0], dismissed });
     const list = await visibleCalls(call, "n-parent", Response.json({ calls }), req.signal);
     expect(await list.json()).toEqual({ calls: dismissed ? calls.slice(1) : calls });
   }

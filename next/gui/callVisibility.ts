@@ -35,8 +35,11 @@ export async function dismissCalls(call: Call, req: Request): Promise<Response> 
 export async function visibleCalls(call: Call, session: string, list: Response, signal: AbortSignal): Promise<Response> {
   if (!list.ok) return list;
   const raw: unknown = await list.json();
-  if (!record(raw) || !Array.isArray(raw["calls"])) return new Response(null, { status: 502 });
-  const calls: unknown[] = raw["calls"];
+  if (!record(raw)) return new Response(null, { status: 502 });
+  const detail = record(raw["call"]);
+  const rows = detail ? [raw["call"]] : raw["calls"];
+  if (!Array.isArray(rows)) return new Response(null, { status: 502 });
+  const calls: unknown[] = rows;
   const visible: unknown[] = [];
   for (let at = 0; at < calls.length; at += 100) {
     const batch = calls.slice(at, at + 100);
@@ -52,5 +55,5 @@ export async function visibleCalls(call: Call, session: string, list: Response, 
     const hidden = new Set<string>(result.call_ids);
     for (const [i, id] of query.call_ids.entries()) if (!hidden.has(id)) visible.push(batch[i]);
   }
-  return Response.json({ calls: visible });
+  return Response.json(detail ? { ...raw, dismissed: visible.length === 0 } : { calls: visible });
 }

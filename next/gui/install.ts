@@ -438,7 +438,7 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return matrix.checkout.answer({ ...read, query: url.searchParams, signal: req.signal });
       const called = callRead(decodeURIComponent(url.pathname));
       if (dismissPath(decodeURIComponent(url.pathname))) return dismissCalls(call, req);
-      if (called !== undefined && called.call === undefined && clearOffered)
+      if (called !== undefined && clearOffered)
         return visibleCalls(call, called.session, await matrix.calls(called), req.signal);
       if (called !== undefined) return matrix.calls(called);
       const parts = decodeURIComponent(url.pathname).split("/");

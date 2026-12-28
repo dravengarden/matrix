@@ -20,6 +20,8 @@ type SettingsOffer =
   | "settings_machines"
   | "settings_providers"
   | "settings_usage"
+  | never;
+type WorkAreaOffer =
   | "message_document"
   | "conversation_pages"
   | "conversation_branches"
@@ -29,7 +31,7 @@ type SettingsOffer =
   | "call_stop"
   | "call_clear"
   | never;
-type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer;
+type PageOffer = "fork" | "folders" | "message_pins" | "reviews" | "activity" | "side_questions" | "queue_control" | "send_first" | "drafts" | "context" | "info" | "mute" | "hibernate" | "rename" | "trash" | "createOptions" | SettingsOffer | WorkAreaOffer;
 type Offer = RowOffer | PageOffer;
 interface Rule {
   /** "session" follows the conversation, "page" the whole page. */
