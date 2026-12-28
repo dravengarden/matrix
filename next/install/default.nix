@@ -45,6 +45,8 @@ in runCommand "matrix-next-install" {
   cp ${session}/{index.js,manifest.json,*.wasm} "$share/session/"
   mkdir -p "$share/provider-matrix-pi-openai"
   cp ${../plugins/matrix-pi-openai/manifest.json} "$share/provider-matrix-pi-openai/manifest.json"
+  mkdir -p "$share/provider-matrix-pi-anthropic"
+  cp ${../plugins/matrix-pi-anthropic/manifest.json} "$share/provider-matrix-pi-anthropic/manifest.json"
   cp ${../plugins/codex/manifest.json} "$share/provider/manifest.json"
   mkdir "$share/provider-codex-deepseek"
   cp ${../plugins/codex-deepseek/manifest.json} "$share/provider-codex-deepseek/manifest.json"

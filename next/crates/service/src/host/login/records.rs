@@ -24,7 +24,7 @@ impl Binding {
             adopted: false,
             method: if matches!(
                 a.provider.as_str(),
-                "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+                "matrix-pi-anthropic" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
             ) {
                 "api-key"
             } else if a.provider == "antigravity" {

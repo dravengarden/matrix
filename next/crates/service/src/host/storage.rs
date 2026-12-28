@@ -78,7 +78,10 @@ impl Account {
         });
         ensure!(policy.unlisted_signal_holds, "unlisted signals must hold");
         policy.check().map_err(anyhow::Error::msg)?;
-        if self.provider == "matrix-pi-openai" {
+        if matches!(
+            self.provider.as_str(),
+            "matrix-pi-openai" | "matrix-pi-anthropic"
+        ) {
             ensure!(
                 policy.limits.turns_at_once <= 1
                     && policy.limits.sessions_at_once <= 1
@@ -113,6 +116,7 @@ impl Account {
                 && matches!(
                     self.provider.as_str(),
                     "matrix-pi-openai"
+                        | "matrix-pi-anthropic"
                         | "codex-deepseek"
                         | "deepseek-harness"
                         | "codex"
@@ -282,8 +286,10 @@ impl MachineRoute for Route {
             .map_err(|_| Error::Storage)?
             .filter(|t| t.request() == r)
             .ok_or(Error::Unclaimed)?;
-        if a.provider == "matrix-pi-openai"
-            && (!matches!(ticket.by(), ac::By::Person) || !a.pi_ready())
+        if matches!(
+            a.provider.as_str(),
+            "matrix-pi-openai" | "matrix-pi-anthropic"
+        ) && (!matches!(ticket.by(), ac::By::Person) || !a.pi_ready())
         {
             return Err(Error::Account);
         }
@@ -694,7 +700,9 @@ fn prepare(
     db: &Journal,
 ) -> Result<login::Login> {
     let pin = catalog.pin(&a.provider)?;
-    let kind = if a.provider == "matrix-pi-openai" {
+    let kind = if a.provider == "matrix-pi-anthropic" {
+        join::ProviderKind::PiAnthropic
+    } else if a.provider == "matrix-pi-openai" {
         join::ProviderKind::PiOpenAi
     } else if matches!(a.provider.as_str(), "codex-deepseek" | "deepseek-harness") {
         join::ProviderKind::DeepSeek

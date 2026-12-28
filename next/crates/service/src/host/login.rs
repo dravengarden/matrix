@@ -63,7 +63,8 @@ impl Login {
         ensure!(
             matches!(
                 r.plugin_id.as_str(),
-                "matrix-pi-openai"
+                "matrix-pi-anthropic"
+                    | "matrix-pi-openai"
                     | "codex-deepseek"
                     | "deepseek-harness"
                     | "codex"

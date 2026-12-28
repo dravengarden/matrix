@@ -40,6 +40,6 @@ function Reading({ sessionId, timeline }: { sessionId: string; timeline: Envelop
 }
 
 export function PiUsage(props: { provider: string; sessionId: string; timeline: Envelope[] }) {
-  if (!newServiceOnly() || props.provider !== "matrix-pi-openai") return null;
+  if (!newServiceOnly() || (props.provider !== "matrix-pi-openai" && props.provider !== "matrix-pi-anthropic")) return null;
   return <Reading {...props} />;
 }

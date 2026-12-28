@@ -3,6 +3,7 @@
 mod account;
 pub mod calls;
 mod calls_notice;
+mod direct;
 mod paid_models;
 mod placement;
 pub(crate) mod project;

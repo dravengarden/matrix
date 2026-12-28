@@ -131,7 +131,7 @@ fn check_call_rollback(path: &Path) -> Result<()> {
           JOIN service_ops o ON o.session=m.session AND o.id=m.id
           JOIN attempts a ON a.attempt_id=o.attempt
           WHERE json_extract(CAST(m.body AS TEXT),'$.content') IS NOT NULL
-        UNION SELECT session FROM service_sessions WHERE json_extract(CAST(registration AS TEXT),'$.provider') IN ('matrix-pi-openai')
+        UNION SELECT session FROM service_sessions WHERE json_extract(CAST(registration AS TEXT),'$.provider') IN ('matrix-pi-openai','matrix-pi-anthropic')
         UNION SELECT session FROM service_colocated ORDER BY 1",
         &[],
     )?;

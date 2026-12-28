@@ -307,7 +307,7 @@ fn a_refusal_that_nobody_knows_closes_the_account_until_a_person_looks() {
         world.accounts.release(ACCOUNT, hold, By::Person).unwrap();
         if matches!(
             name.as_str(),
-            "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
+            "matrix-pi-anthropic" | "matrix-pi-openai" | "codex-deepseek" | "deepseek-harness"
         ) {
             assert_eq!(
                 world.ask(&start("b", 2)).unwrap_err().why,

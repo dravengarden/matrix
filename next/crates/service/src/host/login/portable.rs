@@ -114,6 +114,7 @@ impl Login {
         live.challenge = Some((
             row.id.clone(),
             match self.binding.provider.as_str() {
+                "matrix-pi-anthropic" => "https://console.anthropic.com/settings/keys",
                 "matrix-pi-openai" => "https://platform.openai.com/api-keys",
                 "codex-deepseek" | "deepseek-harness" => "https://platform.deepseek.com/api_keys",
                 _ => anyhow::bail!("unsupported key provider"),
@@ -142,6 +143,7 @@ impl Login {
             generation_digest: b.generation_digest.clone(),
             auth_contract_fingerprint: b.fingerprint.clone(),
             portable_schema: match b.provider.as_str() {
+                "matrix-pi-anthropic" => "anthropic-api-key-v1",
                 "matrix-pi-openai" => "openai-api-key-v1",
                 "codex-deepseek" | "deepseek-harness" => "deepseek-api-key-v1",
                 _ => anyhow::bail!("unsupported key provider"),

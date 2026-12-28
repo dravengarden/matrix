@@ -5,6 +5,7 @@ use super::*;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum ProviderKind {
     PiOpenAi,
+    PiAnthropic,
     Codex,
     DeepSeek,
     Antigravity,
@@ -34,7 +35,12 @@ impl Joined {
     pub(crate) fn person_only(&self, provider: &str, digest: Option<&str>) -> bool {
         matches!(provider, "codex-deepseek" | "deepseek-harness")
             || provider == "matrix-pi-openai"
-            || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::PiOpenAi))
+            || digest.is_some_and(|d| {
+                matches!(
+                    self.provider_kinds.get(d),
+                    Some(ProviderKind::PiOpenAi | ProviderKind::PiAnthropic)
+                )
+            })
             || protected(provider)
             || digest.is_some_and(|d| self.provider_kinds.get(d) == Some(&ProviderKind::Claude))
     }
@@ -46,7 +52,7 @@ impl Joined {
 
     pub(super) fn check_name(id: &str) -> Result<()> {
         ensure!(
-            !BEFORE_CUTOVER || !protected(id),
+            !id.eq_ignore_ascii_case(direct::PROVIDER) && (!BEFORE_CUTOVER || !protected(id)),
             "not accepted: provider not admitted"
         );
         Ok(())
@@ -62,6 +68,7 @@ impl Joined {
         ensure!(
             (reg.provider == "matrix-pi-openai") == (kind == Some(&ProviderKind::PiOpenAi))
                 && kind.is_some()
+                && kind != Some(&ProviderKind::PiAnthropic)
                 && (!BEFORE_CUTOVER || kind != Some(&ProviderKind::Claude)),
             "not accepted: provider not admitted"
         );
@@ -86,7 +93,9 @@ impl Joined {
 
     pub(super) fn plugin_vendor(&self, reg: &Registration) -> Option<machine_link::Vendor> {
         match self.provider_kinds.get(&reg.digest) {
-            Some(ProviderKind::Claude) => Some(machine_link::Vendor::Anthropic),
+            Some(ProviderKind::Claude | ProviderKind::PiAnthropic) => {
+                Some(machine_link::Vendor::Anthropic)
+            }
             Some(ProviderKind::Antigravity) => Some(machine_link::Vendor::Google),
             _ => None,
         }
@@ -182,6 +191,7 @@ mod tests {
             "claude-code.anthropic",
             "claude-code.anthropic.subscription",
             "matrix-pi.anthropic",
+            "matrix-pi-anthropic",
         ] {
             assert!(!Joined::permits_launch(name, name));
         }

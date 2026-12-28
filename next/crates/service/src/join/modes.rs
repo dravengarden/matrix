@@ -132,7 +132,10 @@ impl Joined {
             ProviderKind::Codex => "codex",
             ProviderKind::Antigravity => "antigravity",
             ProviderKind::DeepSeek if reg.provider == "codex-deepseek" => "codex",
-            ProviderKind::PiOpenAi | ProviderKind::DeepSeek | ProviderKind::Claude => return None,
+            ProviderKind::PiAnthropic
+            | ProviderKind::PiOpenAi
+            | ProviderKind::DeepSeek
+            | ProviderKind::Claude => return None,
         })
     }
     fn has_modes(&self, reg: &Registration) -> bool {
