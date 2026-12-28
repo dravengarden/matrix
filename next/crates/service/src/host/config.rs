@@ -87,6 +87,7 @@ pub struct Config {
     pub(super) settings_agents: bool,
     #[serde(default)]
     pub(super) settings_integration: bool,
+    pub(super) settings_translation: Option<super::translation::Settings>,
     #[serde(default)]
     pub(super) settings_capacity: bool,
     #[serde(default)]
@@ -199,6 +200,9 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        if let Some(settings) = &cfg.settings_translation {
+            settings.validate()?;
+        }
         ensure!(
             !cfg.pi_anthropic,
             "Pi Anthropic requires an accepted release"

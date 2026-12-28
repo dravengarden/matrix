@@ -360,6 +360,9 @@ fn choices(
         .collect();
     let mut list = json!({"projects":projects,"accounts":accounts});
     let agent_settings = agents::settings(cfg, routes);
+    if cfg.settings_translation.is_some() {
+        list["settings_translation"] = json!(true);
+    }
     if super::skills::enabled(cfg) {
         list["settings_integration"] = json!(true);
     }
@@ -720,6 +723,9 @@ pub(super) fn connect(
     let mut controls = choices(cfg, db.clone(), &routes);
     controls = controls.merge(agents::routes(cfg, &routes, db.clone()));
     controls = controls.merge(super::skills::routes(cfg, db.clone()));
+    if let Some(settings) = &cfg.settings_translation {
+        controls = controls.merge(super::translation::routes(settings.clone(), db.clone())?);
+    }
     controls = controls.merge(dashboard::routes(
         cfg,
         &routes,

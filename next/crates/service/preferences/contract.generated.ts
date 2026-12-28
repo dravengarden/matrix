@@ -58,6 +58,60 @@ export function decodeAgentPolicy(raw: unknown): T_AgentPolicy | Refusal {
   return { provider: v_provider, revision: v_revision, ...(v_settings === undefined ? {} : { settings: v_settings }) };
 }
 
+export type T_BlockInput = { readonly id: T_Id; readonly block_hash: T_Id; readonly en_markdown: T_Source };
+
+export function decodeBlockInput(raw: unknown): T_BlockInput | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "block_hash", "en_markdown"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "block_hash")) return new Refusal("block_hash", "required");
+  const v_block_hash = decodeId(raw["block_hash"]);
+  if (v_block_hash instanceof Refusal) return v_block_hash.at("block_hash");
+  if (!Object.hasOwn(raw, "en_markdown")) return new Refusal("en_markdown", "required");
+  const v_en_markdown = decodeSource(raw["en_markdown"]);
+  if (v_en_markdown instanceof Refusal) return v_en_markdown.at("en_markdown");
+  return { id: v_id, block_hash: v_block_hash, en_markdown: v_en_markdown };
+}
+
+export type T_BlockResult = { readonly id: T_Id; readonly block_hash: T_Id; readonly status: T_Id; readonly translated_md?: T_Source; readonly unverified_reason?: T_Description };
+
+export function decodeBlockResult(raw: unknown): T_BlockResult | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "block_hash", "status", "translated_md", "unverified_reason"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "block_hash")) return new Refusal("block_hash", "required");
+  const v_block_hash = decodeId(raw["block_hash"]);
+  if (v_block_hash instanceof Refusal) return v_block_hash.at("block_hash");
+  if (!Object.hasOwn(raw, "status")) return new Refusal("status", "required");
+  const v_status = decodeId(raw["status"]);
+  if (v_status instanceof Refusal) return v_status.at("status");
+  const v_translated_md = Object.hasOwn(raw, "translated_md") ? decodeSource(raw["translated_md"]) : undefined;
+  if (v_translated_md instanceof Refusal) return v_translated_md.at("translated_md");
+  const v_unverified_reason = Object.hasOwn(raw, "unverified_reason") ? decodeDescription(raw["unverified_reason"]) : undefined;
+  if (v_unverified_reason instanceof Refusal) return v_unverified_reason.at("unverified_reason");
+  return { id: v_id, block_hash: v_block_hash, status: v_status, ...(v_translated_md === undefined ? {} : { translated_md: v_translated_md }), ...(v_unverified_reason === undefined ? {} : { unverified_reason: v_unverified_reason }) };
+}
+
+export type T_BlockResults = readonly T_BlockResult[];
+
+export function decodeBlockResults(raw: unknown): T_BlockResults | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 512) return new Refusal("", "length <= 512", raw.length);
+  const values = new Array<T_BlockResult>();
+  for (const item of raw) {
+    const value = decodeBlockResult(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
 export type T_CallDefaults = { readonly enabled: T_Flag; readonly targets: T_Providers; readonly preferred: T_Id; readonly concurrent: T_Count; readonly per_turn: T_Count };
 
 export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
@@ -239,6 +293,40 @@ export function decodeDirectory(raw: unknown): T_Directory | Refusal {
   return values;
 }
 
+export type T_DocumentReply = { readonly provider_model: T_Description; readonly degraded_reason?: T_Id; readonly degraded_message?: T_Description; readonly results: T_BlockResults };
+
+export function decodeDocumentReply(raw: unknown): T_DocumentReply | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["provider_model", "degraded_reason", "degraded_message", "results"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "provider_model")) return new Refusal("provider_model", "required");
+  const v_provider_model = decodeDescription(raw["provider_model"]);
+  if (v_provider_model instanceof Refusal) return v_provider_model.at("provider_model");
+  const v_degraded_reason = Object.hasOwn(raw, "degraded_reason") ? decodeId(raw["degraded_reason"]) : undefined;
+  if (v_degraded_reason instanceof Refusal) return v_degraded_reason.at("degraded_reason");
+  const v_degraded_message = Object.hasOwn(raw, "degraded_message") ? decodeDescription(raw["degraded_message"]) : undefined;
+  if (v_degraded_message instanceof Refusal) return v_degraded_message.at("degraded_message");
+  if (!Object.hasOwn(raw, "results")) return new Refusal("results", "required");
+  const v_results = decodeBlockResults(raw["results"]);
+  if (v_results instanceof Refusal) return v_results.at("results");
+  return { provider_model: v_provider_model, ...(v_degraded_reason === undefined ? {} : { degraded_reason: v_degraded_reason }), ...(v_degraded_message === undefined ? {} : { degraded_message: v_degraded_message }), results: v_results };
+}
+
+export type T_Documents = { readonly target_lang: T_Id; readonly blocks: T_SourceBlocks };
+
+export function decodeDocuments(raw: unknown): T_Documents | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["target_lang", "blocks"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "target_lang")) return new Refusal("target_lang", "required");
+  const v_target_lang = decodeId(raw["target_lang"]);
+  if (v_target_lang instanceof Refusal) return v_target_lang.at("target_lang");
+  if (!Object.hasOwn(raw, "blocks")) return new Refusal("blocks", "required");
+  const v_blocks = decodeSourceBlocks(raw["blocks"]);
+  if (v_blocks instanceof Refusal) return v_blocks.at("blocks");
+  return { target_lang: v_target_lang, blocks: v_blocks };
+}
+
 export type T_EffortName = string & { readonly [brand]: "Preferences.EffortName" };
 
 export function isEffortName(raw: unknown): raw is T_EffortName {
@@ -354,6 +442,86 @@ export function decodeProviders(raw: unknown): T_Providers | Refusal {
     values.push(value);
   }
   return values;
+}
+
+export type T_Reader = { readonly enabled: T_Flag; readonly default_mode: T_Id; readonly target_lang: T_Id; readonly reasoning_effort: T_Id; readonly model_name: T_Id };
+
+export function decodeReader(raw: unknown): T_Reader | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["enabled", "default_mode", "target_lang", "reasoning_effort", "model_name"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "enabled")) return new Refusal("enabled", "required");
+  const v_enabled = decodeFlag(raw["enabled"]);
+  if (v_enabled instanceof Refusal) return v_enabled.at("enabled");
+  if (!Object.hasOwn(raw, "default_mode")) return new Refusal("default_mode", "required");
+  const v_default_mode = decodeId(raw["default_mode"]);
+  if (v_default_mode instanceof Refusal) return v_default_mode.at("default_mode");
+  if (!Object.hasOwn(raw, "target_lang")) return new Refusal("target_lang", "required");
+  const v_target_lang = decodeId(raw["target_lang"]);
+  if (v_target_lang instanceof Refusal) return v_target_lang.at("target_lang");
+  if (!Object.hasOwn(raw, "reasoning_effort")) return new Refusal("reasoning_effort", "required");
+  const v_reasoning_effort = decodeId(raw["reasoning_effort"]);
+  if (v_reasoning_effort instanceof Refusal) return v_reasoning_effort.at("reasoning_effort");
+  if (!Object.hasOwn(raw, "model_name")) return new Refusal("model_name", "required");
+  const v_model_name = decodeId(raw["model_name"]);
+  if (v_model_name instanceof Refusal) return v_model_name.at("model_name");
+  return { enabled: v_enabled, default_mode: v_default_mode, target_lang: v_target_lang, reasoning_effort: v_reasoning_effort, model_name: v_model_name };
+}
+
+export type T_ReaderView = { readonly dataset: T_Id; readonly revision: T_Count; readonly values: T_Reader; readonly route_hash: T_Id; readonly daily_tokens_used: T_Count; readonly daily_token_budget: T_Count; readonly total_rows: T_Count; readonly total_bytes: T_Count; readonly deleted_rows?: T_Count };
+
+export function decodeReaderView(raw: unknown): T_ReaderView | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["dataset", "revision", "values", "route_hash", "daily_tokens_used", "daily_token_budget", "total_rows", "total_bytes", "deleted_rows"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
+  const v_dataset = decodeId(raw["dataset"]);
+  if (v_dataset instanceof Refusal) return v_dataset.at("dataset");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "values")) return new Refusal("values", "required");
+  const v_values = decodeReader(raw["values"]);
+  if (v_values instanceof Refusal) return v_values.at("values");
+  if (!Object.hasOwn(raw, "route_hash")) return new Refusal("route_hash", "required");
+  const v_route_hash = decodeId(raw["route_hash"]);
+  if (v_route_hash instanceof Refusal) return v_route_hash.at("route_hash");
+  if (!Object.hasOwn(raw, "daily_tokens_used")) return new Refusal("daily_tokens_used", "required");
+  const v_daily_tokens_used = decodeCount(raw["daily_tokens_used"]);
+  if (v_daily_tokens_used instanceof Refusal) return v_daily_tokens_used.at("daily_tokens_used");
+  if (!Object.hasOwn(raw, "daily_token_budget")) return new Refusal("daily_token_budget", "required");
+  const v_daily_token_budget = decodeCount(raw["daily_token_budget"]);
+  if (v_daily_token_budget instanceof Refusal) return v_daily_token_budget.at("daily_token_budget");
+  if (!Object.hasOwn(raw, "total_rows")) return new Refusal("total_rows", "required");
+  const v_total_rows = decodeCount(raw["total_rows"]);
+  if (v_total_rows instanceof Refusal) return v_total_rows.at("total_rows");
+  if (!Object.hasOwn(raw, "total_bytes")) return new Refusal("total_bytes", "required");
+  const v_total_bytes = decodeCount(raw["total_bytes"]);
+  if (v_total_bytes instanceof Refusal) return v_total_bytes.at("total_bytes");
+  const v_deleted_rows = Object.hasOwn(raw, "deleted_rows") ? decodeCount(raw["deleted_rows"]) : undefined;
+  if (v_deleted_rows instanceof Refusal) return v_deleted_rows.at("deleted_rows");
+  return { dataset: v_dataset, revision: v_revision, values: v_values, route_hash: v_route_hash, daily_tokens_used: v_daily_tokens_used, daily_token_budget: v_daily_token_budget, total_rows: v_total_rows, total_bytes: v_total_bytes, ...(v_deleted_rows === undefined ? {} : { deleted_rows: v_deleted_rows }) };
+}
+
+export type T_ReaderWrite = { readonly dataset: T_Id; readonly operation: T_Id; readonly expected_revision: T_Count; readonly values: T_Reader };
+
+export function decodeReaderWrite(raw: unknown): T_ReaderWrite | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["dataset", "operation", "expected_revision", "values"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
+  const v_dataset = decodeId(raw["dataset"]);
+  if (v_dataset instanceof Refusal) return v_dataset.at("dataset");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "expected_revision")) return new Refusal("expected_revision", "required");
+  const v_expected_revision = decodeCount(raw["expected_revision"]);
+  if (v_expected_revision instanceof Refusal) return v_expected_revision.at("expected_revision");
+  if (!Object.hasOwn(raw, "values")) return new Refusal("values", "required");
+  const v_values = decodeReader(raw["values"]);
+  if (v_values instanceof Refusal) return v_values.at("values");
+  return { dataset: v_dataset, operation: v_operation, expected_revision: v_expected_revision, values: v_values };
 }
 
 export type T_Review = { readonly tiers: T_Tiers; readonly quota_conserve_threshold_percent: T_Percent; readonly quota_conserve_tiers: T_Conserve; readonly avoid_same_family: T_Flag; readonly explicit_only: T_Candidates; readonly availability_fallback_order: T_Providers; readonly rounds: T_Rounds; readonly default_skip_categories: T_Slugs; readonly default_high_risk_areas: T_Slugs };
@@ -520,6 +688,33 @@ export function decodeSlugs(raw: unknown): T_Slugs | Refusal {
   const values = new Array<T_Slug>();
   for (const item of raw) {
     const value = decodeSlug(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Source = string & { readonly [brand]: "Preferences.Source" };
+
+export function isSource(raw: unknown): raw is T_Source {
+  return typeof raw === "string" && raw.isWellFormed() && /[^\p{White_Space}]/u.test(raw) && Array.from(raw).length <= 65536;
+}
+export function makeSource(raw: unknown): T_Source | Refusal {
+  return isSource(raw) ? raw : new Refusal("", "Source", raw);
+}
+
+export function decodeSource(raw: unknown): T_Source | Refusal {
+  return makeSource(raw);
+}
+
+export type T_SourceBlocks = readonly T_BlockInput[];
+
+export function decodeSourceBlocks(raw: unknown): T_SourceBlocks | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 512) return new Refusal("", "length <= 512", raw.length);
+  const values = new Array<T_BlockInput>();
+  for (const item of raw) {
+    const value = decodeBlockInput(item);
     if (value instanceof Refusal) return value.at(String(values.length));
     values.push(value);
   }

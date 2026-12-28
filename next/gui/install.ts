@@ -1,3 +1,4 @@
+import { translationRequest } from "./translation.ts";
 import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
@@ -253,6 +254,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  const translation = await translationRequest(req, path, choice, call, descriptor);
+  if (translation) return translation;
   const skill = await skillRequest(req, path, choice, call);
   if (skill) return skill;
   const before = choice;

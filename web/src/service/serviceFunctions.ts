@@ -18,6 +18,7 @@ type SettingsOffer =
   | "settings_about"
   | "settings_agents"
   | "settings_integration"
+  | "settings_translation"
   | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
@@ -135,7 +136,7 @@ export const SERVICE_RULES = {
   "account.signOutAll": page,
   "settings.maintenance": page,
   "settings.capacity": { scope: "page", offer: "settings_capacity" },
-  "settings.translation": page,
+  "settings.translation": { scope: "page", offer: "settings_translation" },
 } satisfies Record<string, Rule>;
 export type ServiceFunction = keyof typeof SERVICE_RULES;
 

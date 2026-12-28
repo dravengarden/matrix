@@ -9,6 +9,7 @@ mod folders;
 mod reviews;
 mod side;
 mod skills;
+mod translation;
 pub use access::credential;
 pub use config::Config;
 mod machine;
@@ -150,6 +151,8 @@ fn requests(
                 crate::join::uploads::LIMIT
             } else if uploads && path.ends_with(crate::PATH) {
                 crate::http::COMMAND_LIMIT
+            } else if matches!(path, "/v1/translation/blocks" | "/v1/translation/cached") {
+                256 * 1024
             } else if path == folders::PATH {
                 folders::LIMIT
             } else {

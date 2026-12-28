@@ -56,3 +56,24 @@ alias Description = Text<256>;
 alias Digest = Text<80>;
 alias Markdown = Text<4096>;
 alias EffortName = Text<16>;
+
+alias Source = NonBlankText<65536>;
+alias SourceBlocks = List<BlockInput, 512>;
+model BlockInput { id: Id; block_hash: Id; en_markdown: Source; }
+model Documents { target_lang: Id; blocks: SourceBlocks; }
+model Reader { enabled: Flag; default_mode: Id; target_lang: Id; reasoning_effort: Id; model_name: Id; }
+model ReaderWrite { dataset: Id; operation: Id; expected_revision: Count; values: Reader; }
+model ReaderView {
+    dataset: Id;
+    revision: Count;
+    values: Reader;
+    route_hash: Id;
+    daily_tokens_used: Count;
+    daily_token_budget: Count;
+    total_rows: Count;
+    total_bytes: Count;
+    deleted_rows?: Count;
+}
+model BlockResult { id: Id; block_hash: Id; status: Id; translated_md?: Source; unverified_reason?: Description; }
+alias BlockResults = List<BlockResult, 512>;
+model DocumentReply { provider_model: Description; degraded_reason?: Id; degraded_message?: Description; results: BlockResults; }
