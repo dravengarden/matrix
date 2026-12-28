@@ -379,15 +379,17 @@ function deployedIndex() {
 
 /** What the page itself has just loaded comes from the browser's cache. */
 function downloadAsset(url, fresh = false) {
+  // Without a network the page must not wait long for a style or a font.
+  const tries = /\.js$/.test(url) ? ASSET_TRIES : 2;
   let download = downloads.get(url);
   if (!download) {
     download = (async () => {
       for (let attempt = 1; ; attempt++) {
         try {
           const response = await wholeAsset(url, fresh || attempt > 1 ? "reload" : "default");
-          if (response.status < 500 || attempt === ASSET_TRIES) return response;
+          if (response.status < 500 || attempt === tries) return response;
         } catch (error) {
-          if (attempt === ASSET_TRIES) throw error;
+          if (attempt === tries) throw error;
         }
         await pause(Math.min(500 * 2 ** attempt, 5_000));
       }
