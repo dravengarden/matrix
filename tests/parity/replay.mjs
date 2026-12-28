@@ -50,27 +50,41 @@ const all=[...sessions.values()];
 const who={account:"demo",user_id:"demo",role:"owner",auth_enabled:false};
 const path="README.md",text="# Read this\n\nThe result is **five**.\n",size=text.length,revision="a-1";
 const file={path,name:path,kind:"file",size,mtime_ms:null,mime_hint:"text/plain"};
+const diff="diff --git a/README.md b/README.md\n--- a/README.md\n+++ b/README.md\n@@ -1 +1 @@\n-Old result\n+The result is five\n";
+const studio={id:"studio",display_name:"studio",platform:"linux",architecture:"x86_64",status:"online",local:false,connected:true,schedulable:true,workspaces:[{id:"demo",display_name:"demo",canonical_path:"demo"}],components:[],plugins:[],capacity:{max_sessions:4,draining:false},active_sessions:1};
 const answers={
- "/api/auth/status":{registration:{enabled:false,mode:"disabled",accepts_registration:false},me:who},
+ "/api/agents":{agents:[{id:"demo",name:"Codex",runtime:"codex",backend:"codex",account_id:"personal",account_label:"personal",revision:1,model:null,effort:null,allow_session_override:true,archived:false,usable:true}]},
+ "/api/agents/options":{runtimes:[{id:"codex",backends:[{id:"codex",accounts:[],choices:[]}]}]},
+ "/api/agents/placement":{ready:true,agent_id:"demo",agent_revision:1,machine_id:"studio",runtime_machine_id:"studio",cwd:"demo"},
+ "/v1/diff":{text:diff,limited:false,mark:"m-1"},
+ "/v1/settings/usage":{usage:[]},
+ "/v1/settings/about":{about:"fixture"},
+ "/v1/settings/machines":{machines:[{machine:"studio",connected:true,since_ms:1796277000000,used:1,maximum:4,version:"fixture"}]},
+ "/v1/settings/capacity":{capacity:[]},
+ "/v1/settings/providers":{providers:[{label:"personal",provider:"codex",primary:true,signed_in:true,generation:1,holds:[],pending:false,can_login:false,can_logout:false,uncertain:false}]},
+ "/api/cards/query":"agent",
+ "/api/project-policies":{schema:1,revision:"fixture",default_runtime_machine_id:null,machines:{}},
+ "/api/auth/status":{product_capabilities:["cards_query_v1","agent_placement_v1"],registration:{enabled:false,mode:"disabled",accepts_registration:false},me:who},
  "/api/auth/me":who,
  "/api/sync/dataset":{schema:"dravengarden.cowboy.product-sync-dataset/v1",dataset_id:"dataset-"+"0".repeat(64),user_id:"demo",database_version:2,outbox_contract:"atomic-delta-v1"},
  "/api/plugins":{providers:[],authentications:[],authentication_executors:[],platform:{hosts:[]}},
  "/api/workspaces":{workspaces:[{id:"demo",name:"demo",path:"demo",machine_id:"studio"}]},
  "/v1/me":{person:"demo",expires_ms:Date.now()+3600000},
- "/v1/projects":{accounts:[{machine:"studio",provider:"codex",scope:"personal"}],projects:[{machine:"studio",name:"demo"}],uploads:true,rename:true},
+ "/v1/projects":{accounts:[{machine:"studio",provider:"codex",scope:"personal"}],projects:[{machine:"studio",name:"demo"}],uploads:true,rename:true,settings_providers:true,settings_usage:true,settings_about:true,settings_machines:true,settings_capacity:true},
  "/v1/tree":{entries:[{name:path,directory:false}],truncated:false},
  "/v1/file":{size,revision,text},
  "/v1/changes":{entries:[{path,status:"modified",added:1,removed:1,mark:"m-1"}],truncated:false,hidden:0,base:false,revision},
 };
-export function serve(dist,modern){
+export function serve(dist,modern,earlier=false){
  return Bun.serve({hostname:"127.0.0.1",port:0,idleTimeout:0,
  websocket:{open(ws){
- for(const msg of [{type:"sessions",sessions:all.map(s=>s.row)},{type:"machines",revision:1,machines:[],resync:true},...["title","order","workspace-order","folders"].map(state=>({type:"sync_patch",state,version:1,confirmed:[],resync:true,value:state==="title"?{}:state==="folders"?{folders:[],placement:{}}:[]})),{type:"bootstrap_complete"}])ws.send(JSON.stringify(msg));
+ for(const msg of [{type:"sessions",sessions:all.map(s=>s.row)},{type:"machines",revision:1,machines:[studio],resync:true},...["title","order","workspace-order","folders"].map(state=>({type:"sync_patch",state,version:1,confirmed:[],resync:true,value:state==="title"?{}:state==="folders"?{folders:[],placement:{}}:[]})),...all.map(({row})=>({type:"sync_patch",state:"mobile-review:"+row.id,version:0,resync:true,confirmed:[],value:{mode:"git",tabs:[],progress:{},positions:{}}})),{type:"bootstrap_complete"}])ws.send(JSON.stringify(msg));
  },message(ws,raw){if(JSON.parse(raw).type==="connection_probe")ws.send(raw)}},
  async fetch(req,server){
  const p=new URL(req.url).pathname,json=Response.json;
  if(!modern&&p==="/device-proof.js")return new Response("self.CowboyDeviceProof={install(){},resetChallenge(){},proof:async()=>\"fixture\"}",{headers:{"content-type":"application/javascript"}});
  if(p.endsWith("/manifest"))return json({apiVersion:1,provider:"worktree",revision,project:"",changeCount:1,bufferMode:"unavailable",language:{provider:"",state:"unavailable",diagnostics:false,inlayHints:false,semanticTokens:false,hover:false,navigation:false,outline:false}});
+ if(p==="/version")return json({version:"fixture"});
  if(p==="/ws"&&!modern&&server.upgrade(req))return;
  if(p.startsWith("/v1/")&&modern){
  if(p==="/v1/watch")return new Response(new ReadableStream({start(c){c.enqueue(new TextEncoder().encode("{}\n"))}}),{headers:{"content-type":"application/x-ndjson"}});
@@ -81,7 +95,10 @@ export function serve(dist,modern){
  return json({first:1,last:s.transcript.length,events:b.after===undefined?events.slice(-128):events.slice(0,128)});
  }
  if(b.tag==="list")return json({tag:"listing",sessions:all.map(s=>s.summary)});
- if(b.tag==="history")return json(s.record);
+ if(b.tag==="history"){
+ const from=b.after?.position??0,position=from+32;
+ return json({...s.record,items:s.record.items.slice(from,position),...(position<s.record.items.length?{next:{position}}:{})});
+ }
  throw Error("Unexpected command "+b.tag);
  }
  if(answers[p])return json(answers[p]);
@@ -91,9 +108,14 @@ export function serve(dist,modern){
  if(p.endsWith("/bootstrap"))return json(sessions.get(p.split("/")[3]).bootstrap);
  if(p.endsWith("/artifacts/tree"))return json({root:"",entries:[file],truncated:false,total_count:null});
  if(p.endsWith("/artifacts/file"))return json({...file,encoding:"utf8",text,truncated:false});
+ if(p.endsWith("/diff"))return json({apiVersion:1,path,revision:"m-1",changeFingerprint:"m-1",text:diff,added:1,removed:1,truncated:false,limited:false});
+ if(p.endsWith("/tree"))return json({apiVersion:1,path:"",revision:"",entries:[{name:path,path,kind:"file",ignored:false}],truncated:false});
+ if(p.endsWith("/file"))return json({apiVersion:1,path,size,revision,text,truncated:false,limited:false});
  if(p.endsWith("/changes"))return json({apiVersion:1,revision,changes:[{path,status:"modified",staged:false,unstaged:false,fingerprint:"m-1",additions:1,deletions:1}],truncated:false,hiddenCount:0,comparisons:[],fetchAvailable:false});
  }
+ if(p==="/advance"&&req.method==="POST"){earlier=false;return json({})}
  const asset=Bun.file(dist+(p==="/"?"/index.html":p));
+ if(earlier&&(p==="/"||p==="/sw.js"))return new Response((await asset.text()).replace(/cowboy-v(\d+)/g,(_,n)=>"cowboy-v"+(Number(n)-1)),{headers:{"Content-Type":asset.type}});
  return await asset.exists()?new Response(asset):json({},{status:404});
  }});
 }
