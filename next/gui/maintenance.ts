@@ -3,7 +3,7 @@ import type { T_Summary } from "../crates/service/contract.generated.ts";
 
 export type Located = { readonly machine: string | undefined; readonly summary: T_Summary };
 export function maintenance(snapshot: T_SettingsSnapshot, sessions: readonly Located[]): Response {
-  if (!snapshot.machines) throw new Error("Missing fleet");
+  if (snapshot.machines === undefined) throw new Error("Missing fleet");
   const only = snapshot.machines.length === 1 ? snapshot.machines[0]?.machine : undefined;
   return Response.json(snapshot.machines.map(m => {
     const rows = sessions.filter(s => (s.machine ?? only) === m.machine).map(s => s.summary);
@@ -21,7 +21,7 @@ export function maintenance(snapshot: T_SettingsSnapshot, sessions: readonly Loc
       starting: rows.filter(s => s.activity === "starting").length,
       updating: 0,
       waiting: rows.filter(s => s.queued > 0).map(s => ({
-        id: s.session, title: s.title || s.session, paused: s.paused === true,
+        id: s.session, title: s.title.length > 0 ? s.title : s.session, paused: s.paused === true,
         reason: s.start.tag === "ready" ? "Queued" : s.start.tag,
       })),
     };

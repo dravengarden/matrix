@@ -3,9 +3,9 @@ import type { T_SettingsSnapshot } from "../crates/service/account/contract.gene
 // Only the new release path installs programs. There is no legacy plugin
 // catalog, reconciliation queue or ACP generation selector in this service.
 export function upgrades(snapshot: T_SettingsSnapshot, now: number): Response {
-  if (!snapshot.about || !snapshot.machines) throw new Error("Missing release evidence");
+  if (snapshot.about === undefined || snapshot.machines === undefined) throw new Error("Missing release evidence");
   const [version, digest] = snapshot.about.split(" ");
-  if (!version || !digest || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Invalid release");
+  if (version === undefined || version.length === 0 || digest === undefined || !/^[0-9a-f]{64}$/.test(digest)) throw new Error("Invalid release");
   const drift = {
     plugins_outdated: 0, plugins_missing: 0, plugins_extra: 0, components_attention: 0,
     blocked: 0, draining: 0, requires_reconciliation: 0,

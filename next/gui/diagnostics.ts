@@ -7,7 +7,7 @@ function issues(rows: readonly Located[]) {
     const status = s.start.tag === "refused" || s.start.tag === "unknown" || s.start.tag === "held"
       ? "start_" + s.start.tag : s.worker?.state === "unknown" ? "worker_unknown"
       : s.issue?.state === "held" ? "input_held" : undefined;
-    if (!status) return [];
+    if (status === undefined) return [];
     return [{
       id: s.session + "." + String(s.changed_ms) + "." + status,
       occurred_at_ms: s.changed_ms, kind: "session_error", severity: "error",
@@ -15,7 +15,7 @@ function issues(rows: readonly Located[]) {
       agent: s.provider, classification: status, session_ref: s.session,
       summary: "Last session update · " + status.replaceAll("_", " "),
     }];
-  }).sort((a,b) => b.occurred_at_ms - a.occurred_at_ms || a.id.localeCompare(b.id));
+  }).sort((a,b) => a.occurred_at_ms === b.occurred_at_ms ? a.id.localeCompare(b.id) : b.occurred_at_ms - a.occurred_at_ms);
 }
 
 export function diagnostics(url: URL, rows: readonly Located[], now: number): Response {
@@ -24,7 +24,7 @@ export function diagnostics(url: URL, rows: readonly Located[], now: number): Re
   const bad = () => new Response("Invalid diagnostics query.", { status: 400 });
   if (url.pathname.startsWith("/api/logs/")) {
     const found = all.find(row => row.id === decodeURIComponent(url.pathname.slice(10)));
-    if (!found) return new Response("Session status has changed.", { status: 404 });
+    if (found === undefined) return new Response("Session status has changed.", { status: 404 });
     return Response.json({ ...found, sections: [{ title: "Current session", fields: [
       { label: "Session", value: found.session_ref, copyable: true },
       { label: "Provider", value: found.provider, copyable: true },
@@ -35,14 +35,14 @@ export function diagnostics(url: URL, rows: readonly Located[], now: number): Re
     const limit = Number(q.get("limit") ?? 25);
     if (![from,to,limit].every(Number.isSafeInteger) || from > to || limit < 1 || limit > 100) return bad();
     const filtered = all.filter(row => row.occurred_at_ms >= from && row.occurred_at_ms <= to &&
-      (["severity","state","kind","agent"] as const).every(key => !q.has(key) || q.get(key)?.split(",").includes(row[key])));
+      (["severity","state","kind","agent"] as const).every(key => !q.has(key) || q.get(key)?.split(",").includes(row[key]) === true));
     const start = q.has("cursor") ? filtered.findIndex(row => row.id === q.get("cursor")) : 0;
     if (start < 0) return bad();
     return Response.json({ items: filtered.slice(start, start + limit), next_cursor: filtered[start + limit]?.id });
   }
   const window = q.get("window");
   const hours = window === "1h" ? 1 : window === "24h" ? 24 : window === "7d" ? 168 : 0;
-  if (!hours) return bad();
+  if (hours === 0) return bad();
   const range = { window, from_ms: now - hours * 3600000, to_ms: now };
   const ui = { oldest_record_ms: null, retention_limited: false, truncated: false,
     issues: ["UI telemetry is not collected by this service."] };

@@ -234,7 +234,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
       signedOut();
       const count = all.headers.get("x-matrix-revoked");
       return Response.json({ ok: true, scope: "all", provider_logout_url: null,
-        revoked_sessions: count && /^\d{1,15}$/.test(count) ? Number(count) : undefined });
+        revoked_sessions: count !== null && /^\d{1,15}$/.test(count) ? Number(count) : undefined });
     }
     // Its address can be taken back only with the sign-in that is still there.
     await notices.forget();
@@ -264,7 +264,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         });
     }
   const report = await operationalRead(req, network, () => active?.connected()?.located()).catch(() => no("Settings could not be read."));
-  if (report) return report;
+  if (report !== undefined) return report;
   return form(req, path);
 }
 
