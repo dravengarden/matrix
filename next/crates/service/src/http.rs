@@ -298,6 +298,7 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
             row.trash_kept = None;
             row.trash_kept_reason = None;
             row.trash_version = None;
+            row.trash_content = None;
             row.trash_waited_ms = None;
         }
         if !reads("handoff") {

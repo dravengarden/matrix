@@ -271,7 +271,7 @@ async fn brake_covers_a_prompt_queued_during_hibernation() -> Result<()> {
 
 // A snapshot can arrive at the link before the Pack has applied the exit.
 // Wait for both pieces of evidence for this worker, even on a busy host.
-async fn confirmed_sleep(root: &Path) -> Result<()> {
+pub(super) async fn confirmed_sleep(root: &Path) -> Result<()> {
     let db = rusqlite::Connection::open(root.join("ledger/ledger.sqlite"))?;
     timeout(Duration::from_secs(4), async {
         while !db.query_row(

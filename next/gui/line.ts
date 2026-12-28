@@ -58,15 +58,22 @@ interface Drafts {
   readonly rows: readonly Json[];
 }
 const NO_DRAFTS: Drafts = { changes: 0, incomplete: new Set(), items: [], rows: [] };
+interface DraftSave {
+  readonly source: T_Draft | undefined;
+  savedRevision?: number;
+}
+
 interface Known {
   /** Last transcript position handed to the GUI. */
   position: number;
   projection: Projection;
   pending: Promise<void>;
+  savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
   record: T_RecordPage | undefined;
   drafts: Drafts;
+  readonly saving: Map<string, DraftSave>;
   /** The last report of the worker, and when a compaction made it history. */
   context: { readonly usage?: Json; readonly compacted?: number };
   /** Whether it reported since the last compaction began. */
@@ -180,6 +187,8 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
 
 type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
 
+class DraftRevisionChanged extends Error {}
+
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
@@ -262,6 +271,7 @@ export class Matrix {
       (session, query) => this.files(session, query),
     );
     this.#folders = new Folders(service, (message) => this.#send?.(message));
+    this.#trash.folders = () => this.#folders.trashSnapshot();
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)
@@ -276,9 +286,11 @@ export class Matrix {
       position: 0,
       projection: new Projection(),
       pending: Promise.resolve(),
+      savedEdits: new Set(),
       notices: new Map(),
       record: undefined,
       drafts: NO_DRAFTS,
+      saving: new Map(),
       context: {},
       reported: false,
       options: undefined,
@@ -476,6 +488,8 @@ export class Matrix {
           session,
           ...(after === undefined ? {} : { after }),
         });
+        if (this.#actions.draftOrder && answer.tag === "refused")
+          throw new DraftRevisionChanged("Drafts changed while reading the queue.");
         if (
           answer.tag !== "ok" ||
           answer.response.tag !== "drafts" ||
@@ -509,9 +523,19 @@ export class Matrix {
   }
 
   async #queue(record: T_RecordPage, confirmed: readonly string[], opening = false): Promise<Json> {
-    const drafts = await this.#drafts(record.summary, opening);
+    // A steer can reserve or return the draft between the two reads.
+    // Refresh both once without dropping the receipt line or replaying a write.
+    let drafts: readonly Json[];
+    try {
+      drafts = await this.#drafts(record.summary, opening);
+    } catch (error) {
+      if (!(error instanceof DraftRevisionChanged)) throw error;
+      record = await this.#history(record.summary.session);
+      drafts = await this.#drafts(record.summary, opening);
+    }
+    const saved = this.#known(record.summary.session).savedEdits;
     this.#version += 1;
-    return {
+    const patch = {
       type: "sync_patch",
       state: `queue:${record.summary.session}`,
       version: this.#version,
@@ -525,8 +549,12 @@ export class Matrix {
           ...drafts,
         ],
       },
-      confirmed,
+      confirmed: saved.size ? [...confirmed, ...saved] : confirmed,
     };
+    // Drain only after all reads succeeded. A lease update may be the first
+    // complete snapshot after a saved edit lost its history response.
+    saved.clear();
+    return patch;
   }
 
   #contexts(rows: readonly T_Summary[], send?: Send): void {
@@ -554,6 +582,7 @@ export class Matrix {
     this.#places = places(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
     this.#trash.deletes = this.#deletes;
+    this.#trash.empty = record(offered) && offered["empty_trash"] === true;
     this.#library = record(offered) && offered["draft_library"] === true;
     const arranged = await this.#folders.open(offered);
     const lost = await this.#lost(shelf, rows);
@@ -599,6 +628,10 @@ export class Matrix {
       view: this.#trash,
       title: (session) => this.#actions.row(session)?.title || session,
       removed: (items) => this.#removed(items),
+      refreshFolders: () => this.#folders.read(),
+      again: (sessions) => {
+        for (const session of sessions) void this.changed(session).catch(() => undefined);
+      },
     });
   }
   trashWaits(dataset: unknown): Promise<Response | undefined> {
@@ -1392,6 +1425,18 @@ export class Matrix {
   }
   /** The GUI repeats this from its outbox. The operation then stores nothing new. */
   async #saveDraft(session: string, message: Json): Promise<void> {
+    const known = this.#known(session);
+    const id = message["type"] === "edit_draft" ? message["id"] : undefined;
+    const save: DraftSave = { source: known.drafts.items.find((d) => d.id === id) };
+    if (typeof id === "string") known.saving.set(id, save);
+    try {
+      await this.#serial(session, () => this.#storeDraft(session, message, save));
+    } finally {
+      if (typeof id === "string" && known.saving.get(id) === save) known.saving.delete(id);
+    }
+  }
+
+  async #storeDraft(session: string, message: Json, save: DraftSave): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
     const reject = (reason: string): void =>
@@ -1403,7 +1448,7 @@ export class Matrix {
         message: reason,
       });
     const editing = message["type"] === "edit_draft";
-    const source = editing ? this.#known(session).drafts.items.find((d) => d.id === message["id"]) : undefined;
+    const source = save.source;
     // The original editor replaces all attachments with its visible blocks.
     if (source && this.#known(session).drafts.incomplete.has(source.id))
       return reject("Attachment unavailable. Reopen the session before editing. The draft was not changed.");
@@ -1433,9 +1478,13 @@ export class Matrix {
       answer.response.session !== session
     )
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
-    await this.#serial(session, async () => {
-      this.#send?.(await this.#queue(await this.#history(session), [operation]));
-    });
+    const patch = await this.#queue(await this.#history(session), [operation]);
+    if (source) {
+      const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
+      if (current && current.revision === source.revision + 1 && current.text === text)
+        save.savedRevision = current.revision;
+    }
+    this.#send?.(patch);
   }
 
   async #pageQueue(session: string, message: Json): Promise<void> {
@@ -1460,9 +1509,18 @@ export class Matrix {
     const operation = typeof cmid === "string" ? cmid : "c-" + crypto.randomUUID();
     const key = "matrix.queue." + JSON.stringify([session, operation]);
     const storage = this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    const { record, drafts } = this.#known(session);
+    const known = this.#known(session);
+    const { record, drafts: shown } = known;
+    // Skill expansion sends edit and activate back to back. Only the exact
+    // revision saved by that edit may replace the one the person saw.
+    const id = message["id"];
+    const save = message["type"] === "activate_draft" && typeof id === "string" ? known.saving.get(id) : undefined;
     await this.#serial(session, async () => {
+      const drafts = save ? known.drafts : shown;
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      if (!posted && save && (save.savedRevision === undefined ||
+          !drafts.items.some((d) => d.id === id && d.revision === save.savedRevision)))
+        return reject("Draft save not confirmed or draft changed. Check the draft before sending.");
       if (!posted && this.#actions.row(session)?.holds?.length &&
           (message["type"] === "activate_draft" || message["type"] === "request_send_queued"))
         return reject("Account on hold. Check the account before retrying.");
@@ -1471,14 +1529,25 @@ export class Matrix {
       if ((edit?.kind === "send_draft" || edit?.kind === "send_now") && this.canSubmit?.(session) === false)
         return reject(WRONG_TARGET);
       if (!edit) return reject("This change is unavailable. Check the current queue and attachments.");
-      const result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
+      let result = await editQueue(this.#service, session, record, edit, drafts.items, operation, () => {
         if (typeof cmid === "string") {
           storage?.setItem(key, "1");
           this.#posted.add(key);
         }
       });
+      if (edit.kind === "replace" && result.state === "unclear") {
+        // A matching row alone could be another device's edit. Ask only
+        // for this operation's receipt, never repeat the replacement.
+        result = await editQueue(this.#service, session, record, { kind: "check", operation });
+      }
       if (result.state === "refused") reject(result.reason ?? "Queue change refused.");
       if (result.state === "unclear") this.#error(session, "Queue change unconfirmed. Check before acting again.");
+      if (message["type"] === "edit_queued" && result.state === "done") {
+        this.#known(session).savedEdits.add(operation);
+        const history = await this.#history(session).catch(() => this.#history(session));
+        this.#send?.(await this.#queue(history, []));
+        return;
+      }
       const confirmed = result.state === "done" && typeof cmid === "string" ? [cmid] : [];
       this.#send?.(await this.#queue(await this.#history(session), confirmed));
     });
@@ -1516,7 +1585,7 @@ export class Matrix {
     });
   }
 
-  canSubmit?: (session: string) => boolean;
+  canSubmit?: (session: string, operation?: string) => boolean;
 
   // The page replays a durable outbox in a burst. Keep prompt order separate
   // from the snapshot cursor: confirmation itself needs that cursor, and a
@@ -1575,7 +1644,7 @@ export class Matrix {
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
     const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1";
-    if (!sent() && this.canSubmit?.(session) === false)
+    if (!sent() && this.canSubmit?.(session, operation) === false)
       return reject(WRONG_TARGET);
     if (!sent() && this.#actions.row(session)?.holds?.length)
       return reject("Account on hold. Check the account before retrying.");
@@ -1627,7 +1696,7 @@ export class Matrix {
     if (!current()) return;
     const already = sent();
     // The conversation may have changed while preparing attachments.
-    if (!already && this.canSubmit?.(session) === false) return reject(WRONG_TARGET);
+    if (!already && this.canSubmit?.(session, operation) === false) return reject(WRONG_TARGET);
     if (!already) {
       storage?.setItem(key, "1");
       this.#posted.add(key);
@@ -1649,7 +1718,7 @@ export class Matrix {
     // A worker that just started reports for a moment.
     for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       await new Promise((resolve) => setTimeout(resolve, this.busyMs));
-      if (!current()) break;
+      if (!current() || this.canSubmit?.(session, operation) === false) break;
       answer = await this.#service.command(request);
     }
     // What the service never accepted may be sent under the same ID, by a person.

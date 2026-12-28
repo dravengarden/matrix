@@ -73,7 +73,7 @@ if (!migrating) watchMute((id, muted) => {
   }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
 });
 const notices = new Subscription((path, init) => network(path, init));
-const targetScreen = migrating || main === undefined ? undefined : new PromptTarget();
+const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
 const waiting = new Waiting();
 const library = new Library(call);
 let origins = new Origins();
@@ -112,6 +112,7 @@ let uploads = new Attachments();
 let signOutGeneration = 0;
 function signedOut(): void {
   signOutGeneration++;
+  targetScreen?.reset(true);
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
@@ -720,7 +721,7 @@ class Line extends EventTarget {
   constructor(url: string, protocols: readonly string[]) {
     super();
     activate(this);
-    if (targetScreen) this.#matrix.canSubmit = id => active === this && targetScreen.permits(id);
+    if (targetScreen) this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     this.url = url;
     this.protocol = protocols[0] ?? "";
     if (migrating && !protocols.includes("cowboy-device.offline")) this.#oldSide(protocols);

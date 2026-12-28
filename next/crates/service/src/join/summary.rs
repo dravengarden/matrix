@@ -171,11 +171,14 @@ impl Joined {
                 row.title = session.clone();
             }
         }
-        let state = self
+        let mut state = self
             .db
             .read(&key(session), None)?
             .and_then(|t| serde_json::from_str::<Value>(&t.proposal.state).ok())
             .unwrap_or_default();
+        self.db
+            .read_with(|tx| steer_source::slots(tx, session))?
+            .hide(&mut state);
         let cursor = &state["cursor"];
         if row.trashed_ms.is_some() {
             let ((kept, version, waited), root) = self.db.read_with(|tx| {
@@ -189,6 +192,9 @@ impl Joined {
             row.trash_kept_reason = kept;
             row.trash_version = version;
             row.trash_waited_ms = waited;
+        }
+        if row.trashed_ms.is_none() || !self.erases() {
+            row.trash_content = None;
         }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);
         row.activity = if cursor["stop_id"].is_string() || self.pending_end(session)?.is_some() {

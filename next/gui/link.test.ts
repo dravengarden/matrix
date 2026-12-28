@@ -449,7 +449,7 @@ test("concurrent draft and detail reads transfer one picture and check access tw
 });
 
 for (const link of [false, true]) {
-  for (const outcome of ["busy", "refused", "cut", "closed"]) {
+  for (const outcome of ["busy", "refused", "cut", "closed", "switched"]) {
     test("offline outbox preserves session order with link " + link + " and " + outcome, async () => {
       const marks = new Map<string, string>();
       const receipts = {
@@ -492,10 +492,12 @@ for (const link of [false, true]) {
       await send(line, "other", "n-b");
       const before = [...attempts];
       if (outcome === "closed") line.close();
+      if (outcome === "switched") line.canSubmit = id => id === "n-b";
       resume.resolve();
       await Promise.all(pending);
       line.close();
       expect(before).toEqual(["first", "other"]);
+      if (outcome === "switched") expect(attempts).toEqual(before);
       if (outcome === "busy") {
         expect(attempts).toEqual(["first", "other", "first", "second", "third"]);
         expect(accepted).toEqual(["other", "first", "second", "third"]);

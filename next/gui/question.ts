@@ -17,14 +17,15 @@ interface Watched {
   /** The changes that the page takes back at the moment. */
   readonly undoing: () => readonly string[];
 }
-/** What the page asks for follows its button at once. */
+/** What the page asks for follows its button at once. No change of the clock counts. */
 const FRESH_MS = 10_000;
+const NEVER = Number.NEGATIVE_INFINITY;
 
 export class Question {
   readonly #drafts = new Map<string, string>();
   #watched: Watched = { shelf: () => new Map(), undoing: () => [] };
   #open: { readonly kind: Kind; readonly seen: Shelf } | undefined;
-  #confirmed = 0;
+  #confirmed = NEVER;
   #before: ReadonlySet<string> | undefined;
   #restore: { readonly at: number; readonly around: string } | undefined;
 
@@ -48,23 +49,23 @@ export class Question {
   /** The confirmation shows what is there now. Later news change no answer. */
   opens(kind: Kind): void {
     this.#open = { kind, seen: this.#now() };
-    this.#confirmed = 0;
+    this.#confirmed = NEVER;
   }
   confirms(): void {
-    this.#confirmed = Date.now();
+    this.#confirmed = performance.now();
   }
   undoes(): void {
     this.#before = new Set(this.#watched.undoing());
     this.#restore = undefined;
   }
   restores(around: string): void {
-    this.#restore = { at: Date.now(), around };
+    this.#restore = { at: performance.now(), around };
   }
 
   /** What the person said yes to, once for each time. */
   confirmed(): Confirmed | undefined {
-    const fresh = Date.now() - this.#confirmed <= FRESH_MS;
-    this.#confirmed = 0;
+    const fresh = performance.now() - this.#confirmed <= FRESH_MS;
+    this.#confirmed = NEVER;
     return fresh && this.#open !== undefined ? { ...this.#open, now: this.#now() } : undefined;
   }
   /** Whether this change is one that the last Undo button started. */
@@ -74,7 +75,7 @@ export class Question {
   /** Once for each time the button was used, and only for the item beside it. */
   restored(title: string): boolean {
     const found = this.#restore;
-    if (found === undefined || Date.now() - found.at > FRESH_MS || !found.around.includes(title)) return false;
+    if (found === undefined || performance.now() - found.at > FRESH_MS || !found.around.includes(title)) return false;
     this.#restore = undefined;
     return true;
   }

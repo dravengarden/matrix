@@ -69,6 +69,10 @@ const titles = new Map<string, string>();
 const trashed = new Map<string, number>();
 /** Which move to the Trash it was. No number comes twice. */
 const moves = new Map<string, number>();
+// A parent relation alone never places a session in another move's confirmation.
+const trashRoots = new Map<number, number>();
+/** How often something in it was written since. */
+const contents = new Map<string, number>();
 const move = (id: string, at = Date.now()): number => {
   moveCount += 1;
   moves.set(id, moveCount);
@@ -162,7 +166,8 @@ function summary(id: string): Json {
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
     activity: id === running ? "busy" : "idle",
-    ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id) } : {}),
+    ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
+    ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
@@ -606,11 +611,25 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       for (const item of items) {
         const id = String(item["session"]);
         assert.equal(item["version"], moves.get(id), "the move that the page showed");
+        assert.equal(item["content"], 1 + (contents.get(id) ?? 0), "the content that the page showed");
         const reason = kept.get(id);
         if (reason !== undefined) stays.push({ session: id, reason });
       }
       done = stays.length === 0;
       if (done) {
+        const tree = asked["folders"];
+        if (tree !== undefined) {
+          assert(record(tree) && Array.isArray(tree["items"]));
+          assert.equal(tree["revision"], arranged.revision);
+          for (const target of tree["items"]) {
+            assert(record(target));
+            const f = arranged.folders.find((it) => it.id === target["id"]);
+            assert(f && f.trashed_ms !== undefined && f.trash_batch !== undefined);
+            assert.deepEqual(target, { id: f.id, batch: f.trash_batch, trashed_ms: f.trashed_ms });
+            arranged.folders = arranged.folders.filter((it) => it !== f);
+          }
+          arranged.revision++;
+        }
         plans.set(String(operation), { sessions: items.map((item) => item["session"]) });
         for (const item of items) {
           const id = String(item["session"]);
@@ -647,7 +666,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       assert(offers.has("folder_trash"));
       assert.equal(change["revision"], arranged.revision);
       for (const [session, folder] of arranged.places) if (folder === change["id"]) {
-        if (change["tag"] === "folder_trash") trashed.set(session, Date.now());
+        if (change["tag"] === "folder_trash" && change["only"] === true) arranged.places.set(session, undefined);
+        else if (change["tag"] === "folder_trash") trashed.set(session, Date.now());
         else trashed.delete(session);
       }
     }
@@ -998,7 +1018,7 @@ const cases: Readonly<
       await page.getByRole("button", { name: "Open sessions", exact: true }).click();
       await page.getByText("Title n-second", { exact: true }).filter({ visible: true }).first().click();
     } else {
-      await page.keyboard.press("Control+Shift+p");
+      await shortcut(page, "Shift+p");
       const search = page.locator('input[aria-label="Search"]:visible');
       await search.fill("Title n-second");
       await search.press("Enter");
@@ -1011,8 +1031,27 @@ const cases: Readonly<
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
     await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
-    const menu = await rowMenu(page, phone, "n-second");
-    await menu.getByRole("menuitem", { name: /^Info/ }).click();
+    if (phone) {
+      const menu = await rowMenu(page, phone, "n-second");
+      await menu.getByRole("menuitem", { name: /^Info/ }).click();
+    } else {
+      // Desktop has a details peek rather than the phone's Info menu.
+      await rowOf(page, "n-second").focus();
+      await page.keyboard.press("g");
+      await page.keyboard.press("h");
+      const peek = page.locator("[data-sidebar-peek-card]:visible");
+      await peek.waitFor();
+      const details = await peek.innerText();
+      assert.match(details, /fixture/i);
+      assert.match(details, /demo/);
+      const info = await page.evaluate(async () => {
+        const reply = await fetch("/api/sessions/n-second/info");
+        if (!reply.ok) throw Error(String(reply.status));
+        return reply.text();
+      });
+      for (const text of ["/tree/n-second", "/src/demo", "fixture"]) assert(info.includes(text));
+      return;
+    }
     for (const text of ["/tree/n-second", "/src/demo", "fixture"])
       await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
   },
@@ -1035,10 +1074,7 @@ const cases: Readonly<
       await menu.getByRole("menuitem", { name: /^Move to folder/ }).click();
       await page.locator(`[data-folder-pick="${id}"]`).click();
     } else {
-      await rowOf(page, "n-second").focus();
-      await page.keyboard.press("m");
-      const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
-      await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
+      await fileInFirstFolder(page);
     }
     await until("filed", () => arranged.places.get("n-second") === id);
     arranged.change("other", { tag: "rename", id, name: "Renamed folder" });
@@ -1315,6 +1351,29 @@ const cases: Readonly<
       await page.getByText("README.md", { exact: true }).filter({ visible: true }).first().waitFor();
     }
     if (results) await page.screenshot({ path: join(results, phone ? "work-phone.png" : "work-desktop.png") });
+  },
+  async renewal(context, url, phone) {
+    start(["settings", "session_tools"]);
+    const page = context.pages()[0] ?? (await context.newPage());
+    await page.goto(url + "?session=n-second");
+    await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+    if (phone) {
+      await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
+      await page.getByRole("button", {name:"Settings",exact:true}).last().click();
+      await page.locator("[data-mobile-settings-route=agent]").click();
+    } else {
+      await page.locator("[data-desktop-global-action=settings]").click();
+      await page.locator('[data-settings-section="4"]').click();
+      await page.getByText("Agent tools and context rollover", { exact: true }).click();
+    }
+    const panel = page.locator("[data-context-rollover-preferences]").filter({ visible: true }).first();
+    const toggle = panel.locator('input[type="checkbox"]').first();
+    await toggle.or(panel.getByText(/Could not load prompt-cache/)).first().waitFor({state:"attached"});
+    assert(!/Could not load prompt-cache/.test(await panel.innerText()));
+    assert.equal(await toggle.isChecked(), false);
+    await toggle.click();
+    await panel.getByText("This service does not renew prompt caches.").waitFor();
+    assert.equal(await toggle.isChecked(), false);
   },
   async settings(context, url, phone) {
     start(["settings"]);
@@ -1744,6 +1803,56 @@ const cases: Readonly<
   },
   // Started without a network, as after iOS ended the app: the conversation and
   // the typed text are there, and the line opens by itself.
+  async offlineOrder(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.goto(url + "?session=n-second");
+    const visible = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await visible(history("n-second")).waitFor();
+    await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await pause(1500);
+    const messages = (id: string) => [1, 2, 3].map(i => id + " offline " + String(i));
+    for (const id of ["n-second", "n-first"]) {
+      if (id === "n-first") {
+        if (phone) {
+          await page.getByRole("button", { name: /^Open sessions$/ }).click();
+          await page.getByText("Title n-first", { exact: true }).filter({ visible: true }).first().click();
+        } else await rowOf(page, id).click();
+      }
+      await visible(history(id)).waitFor();
+      const texts = messages(id);
+      for (const text of texts) {
+        await type(page, phone, text);
+        if (phone) {
+          await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+          await pause(1100);
+          const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+          if (await next.isVisible()) await next.click();
+        } else await send(page, phone, 5000);
+        await until("composer cleared", async () => !(await read(page, phone))?.includes(text));
+        await visible(text).waitFor();
+      }
+    }
+    await context.setOffline(false);
+    await page.reload({ waitUntil: "commit" });
+    await visible(history("n-first")).waitFor();
+    await context.setOffline(true);
+    commands = [];
+    unreachable = false;
+    await context.setOffline(false);
+    await page.evaluate(() => window.dispatchEvent(new Event("online")));
+    await until("both conversations drained", () => prompts().length >= 6, 90000);
+    await page.reload({ waitUntil: "commit" });
+    await visible(history("n-first")).waitFor();
+    await pause(1200);
+    for (const id of ["n-first", "n-second"])
+      assert.deepEqual(prompts().filter(row => row["session"] === id).map(row => row["text"]), messages(id));
+    assert.equal(prompts().length, 6);
+    assert.equal(new Set(prompts().map(row => row["operation"])).size, 6);
+  },
   async offlineRefusal(context, url, phone) {
     const page = await opened(context, url, phone);
     await page.goto(url + "?session=n-second");
@@ -2109,10 +2218,8 @@ const cases: Readonly<
   },
   // Folders are made, filled and removed on one device and show on the others.
   async folders(context, url, phone) {
-    let page = await opened(context, url, phone);
+    const page = await opened(context, url, phone, ["folders", "trash", "folder_trash"]);
     const item = async (name: RegExp) => (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
-    assert.equal(await (await item(/^Move to folder/)).getAttribute("aria-disabled"), "true");
-    page = await opened(context, url, phone, ["folders"]);
     const folder = (name: string) =>
       page.locator("[data-desktop-item^='folder:']").filter({ hasText: name }).filter({ visible: true }).first();
     const drawer = async (): Promise<void> => {
@@ -2125,6 +2232,7 @@ const cases: Readonly<
       await form.getByRole("textbox", { name: "Folder name" }).fill(name);
       await form.getByRole("button", { name: /^Create folder/ }).click();
       await until("folder " + name, () => arranged.folders.some((it) => it.name === name));
+      await form.waitFor({ state: "hidden" });
     };
     // The answer is lost once: the page asks again and makes no second folder.
     arranged.lose = true;
@@ -2138,9 +2246,7 @@ const cases: Readonly<
       await (await item(/^Move to folder/)).click();
       await page.locator(`[data-folder-pick="${String(work)}"]`).click();
     } else {
-      await (await item(/^Move to folder/)).click();
-      const label = folder("Work").locator("[data-move-pick-label]");
-      await page.keyboard.press(String(await label.getAttribute("data-move-pick-label")));
+      await fileInFirstFolder(page);
     }
     await until("filed", () => arranged.places.get("n-second") === work);
     await page.reload();
@@ -2172,20 +2278,30 @@ const cases: Readonly<
     assert.equal(arranged.places.get(made), work);
     await page.getByText(history(made)).filter({ visible: true }).first().waitFor();
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).waitFor();
-    // Refused: the page takes its own display back.
-    await menu("Renamed");
+    // Move only the folder in one request. Refusal leaves the sheet open.
+    const move = async () => {
+      await drawer();
+      if (phone) {
+        await menu("Renamed");
+        await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+      } else {
+        await folder("Renamed").focus();
+        await page.keyboard.press("x");
+      }
+      const sheet = page.getByRole("dialog").filter({ has: page.locator("[data-delete-folder-item]") });
+      return sheet.getByRole("button", { name: /^Move folder only to Trash/ });
+    };
+    const confirm = await move();
     arranged.refuse = true;
-    await page.getByText("Delete folder", { exact: true }).click();
-    await page.getByRole("button", { name: /^Delete folder/ }).click();
-    await page.getByText("this folder no longer exists").first().waitFor();
-    await drawer();
-    await folder("Renamed").waitFor();
-    await menu("Renamed");
-    await page.getByText("Delete folder", { exact: true }).click();
-    await page.getByRole("button", { name: /^Delete folder/ }).click();
-    await until("removed", () => arranged.folders.length === 0);
-    await folder("Renamed").waitFor({ state: "detached" });
+    await confirm.click();
+    await until("refusal", () => !arranged.refuse);
+    await until("ready for explicit retry", () => confirm.isEnabled());
+    assert.equal(arranged.folders[0]?.trashed_ms, undefined);
+    assert.deepEqual([...arranged.places.values()], [work, work]);
+    await confirm.click();
+    await until("folder in Trash", () => arranged.folders[0]?.trashed_ms !== undefined);
     assert.deepEqual([...arranged.places.values()], [undefined, undefined]);
+    assert.equal(trashed.size, 0);
     await drawer();
     await page.getByText("Title n-second").filter({ visible: true }).first().waitFor();
   },
@@ -2740,6 +2856,35 @@ const cases: Readonly<
     assert.equal(sent(), 2);
   },
   // What nothing holds goes, the rest is counted and stays. The time is one choice.
+  async emptyFolders(context, url, phone) {
+    start(["trash", "empty_trash", "delete_permanently", "folders", "folder_trash"]);
+    for (const id of ["empty", "protected"]) {
+      arranged.change("make-" + id, { tag: "create", id, name: id });
+      arranged.change("move-" + id, { tag: "folder_trash", id });
+    }
+    arranged.places.set("n-third", "protected");
+    for (const id of ["n-second", "n-third"]) move(id, Date.now());
+    kept.set("n-third", "review the folder first");
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
+    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
+    await openTrash(page, phone);
+    const folder = (id: string) => rowOf(page, "trash:folder:" + id);
+    await folder("empty").waitFor();
+    await folder("protected").waitFor();
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button", { name: /^Empty Trash/ }).click();
+    await page.getByText(/^1 sessions, 0 drafts, .*1 folders .*1 kept sessions/).waitFor();
+    loseErase = true;
+    await page.getByRole("button", { name: /^Delete permanently/ }).click();
+    await folder("empty").waitFor({ state: "detached" });
+    await folder("protected").waitFor();
+    assert.deepEqual(arranged.folders.map((f) => f.id), ["protected"]);
+    assert.deepEqual([...erased], ["n-second"]);
+    assert.equal(commands.filter((c) => c["tag"] === "erase").length, 1);
+    assert.equal(commands.filter((c) => c["tag"] === "erased").length, 1);
+  },
   async empties(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "delete_permanently", "empty_trash"]);
     const asks = (tag: string) => commands.filter((row) => row["tag"] === tag);
@@ -2766,7 +2911,7 @@ const cases: Readonly<
     await page.getByRole("button", { name: /^Delete permanently/ }).click();
     await row("n-second").waitFor({ state: "detached" });
     await row("n-third").waitFor();
-    assert.deepEqual(asks("erase").map((it) => it["sessions"]), [[{ session: "n-second", version: moves.get("n-second") }]]);
+    assert.deepEqual(asks("erase").map((it) => it["sessions"]), [[{ session: "n-second", version: moves.get("n-second"), content: 1 }]]);
     await page.reload();
     await page.getByText(/^History of /).filter({ visible: true }).first().waitFor();
     assert.deepEqual([...erased], ["n-second"]);
@@ -2781,23 +2926,28 @@ const cases: Readonly<
       for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
     };
     const at = Date.now() - 86_400_000;
-    for (const id of ["n-first", "n-second"]) {
-      move(id, at);
-      tell(id);
-    }
+    const root = move("n-first", at);
+    trashRoots.set(move("n-second", at), root);
+    tell("n-first");
+    tell("n-second");
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
     await openTrash(page, phone);
     const row = page.locator('[data-desktop-item="trash:session:n-first"]').filter({ visible: true });
     const button = (name: RegExp) => page.getByRole("dialog").getByRole("button", { name }).filter({ visible: true });
     const changed = page.getByText(/^The list changed since this question was opened\. Nothing was deleted\./);
     commands = [];
-    // The session it started was restored and moved again. The words stay the same.
-    const again = async (press: () => Promise<void>) => {
+    // An independent second move leaves the original group. The single-item
+    // count changes, while Empty Trash still shows the same total.
+    const again = async (press: () => Promise<void>, late = false) => {
       const words = await page.getByRole("dialog").innerText();
-      move("n-second", at);
+      // Or another device left a draft in it, which this list does not show.
+      if (late) contents.set("n-second", (contents.get("n-second") ?? 0) + 1);
+      else move("n-second", at);
       tell("n-second");
       await pause(1500);
-      assert.equal(await page.getByRole("dialog").innerText(), words);
+      const now = await page.getByRole("dialog").innerText();
+      if (!late && words.includes("1 sub-session")) assert.match(now, /Delete “Title n-first” permanently\?/);
+      else assert.equal(now, words);
       await press();
       await changed.first().waitFor();
       assert.deepEqual(erases(), []);
@@ -2805,21 +2955,28 @@ const cases: Readonly<
     };
     await row.click();
     await button(/^Delete permanently…/).click();
-    await page.getByText(/permanently\?$/).waitFor();
+    await page.getByText(/and its 1 sub-session permanently\?$/).waitFor();
+    await again(() => button(/^Delete permanently/).click(), true);
+    await button(/^Back/).click();
+    await button(/^Delete permanently…/).click();
+    await page.getByText(/and its 1 sub-session permanently\?$/).waitFor();
     await again(() => button(/^Delete permanently/).click());
     await button(/^Back/).click();
     await button(/^Close/).click();
     await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
     await button(/^Empty Trash/).click();
     await page.getByText(/^2 sessions, 0 drafts/).waitFor();
-    await again(() => (phone ? button(/^Delete permanently/).click() : page.keyboard.press("ControlOrMeta+Enter")));
+    await again(() => (phone ? button(/^Delete permanently/).click() : shortcut(page, "Enter")));
+    await button(/^Back/).click();
+    await button(/^Empty Trash/).click();
+    await again(() => button(/^Delete permanently/).click(), true);
     // A new question is about the new list.
     await button(/^Back/).click();
     await button(/^Empty Trash/).click();
     await button(/^Delete permanently/).click();
     await row.waitFor({ state: "detached" });
     assert.deepEqual(erases(), [
-      ["n-first", "n-second"].map((session) => ({ session, version: moves.get(session) })),
+      ["n-first", "n-second"].map((session) => ({ session, version: moves.get(session), content: 1 + (contents.get(session) ?? 0) })),
     ]);
   },
   // The browser keeps nothing more at the moment of the Undo. A newer move stays.
@@ -2832,6 +2989,48 @@ const cases: Readonly<
       };
     });
     await cases["undoStale"]?.(context, url, phone);
+  },
+  // Moved, restored elsewhere, and moved again while the clock was turned back.
+  // Each entry of the history takes back its own move.
+  async undoClock(context, url, phone) {
+    await context.addInitScript(() => {
+      const now = Date.now.bind(Date);
+      Date.now = () => now() - Number(localStorage.getItem("test.clock") ?? 0);
+    });
+    const page = await opened(context, url, phone, ["trash", "undo", "delete_permanently", "empty_trash"]);
+    const history = () =>
+      page.evaluate((): unknown => JSON.parse(localStorage.getItem("matrix.undoHistory.v1") ?? "[]")).then((list) =>
+        (Array.isArray(list) ? list : []).filter(record).map((entry) => String(entry["id"])));
+    const away = async (): Promise<void> => {
+      const menu = await rowMenu(page, phone, "n-second");
+      await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+      if (!phone) await page.locator("[data-session-trash-confirm]").click();
+      await until("trash", () => trashed.has("n-second"));
+      await pause(1000);
+    };
+    await away();
+    const [first] = await history();
+    const version = moves.get("n-second");
+    trashed.delete("n-second");
+    await page.evaluate(() => { localStorage.setItem("test.clock", "120000"); });
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await away();
+    assert.equal((await history()).length, 2);
+    const second = moves.get("n-second");
+    assert.notEqual(second, version);
+    commands = [];
+    await openTrash(page, phone);
+    await page.getByRole("button", { name: "Trash actions", exact: true }).filter({ visible: true }).click();
+    await page.getByRole("button").filter({ hasText: /^Undo history$/ }).click();
+    const entry = page.locator(`[data-undo-history] [data-undo-entry="${String(first)}"]`);
+    await entry.getByRole("button", { name: "Undo" }).click();
+    await entry.locator("[data-undo-state=unavailable]").waitFor();
+    assert.deepEqual(
+      commands.filter((row) => String(row["tag"]).startsWith("restore")).map((row) => [row["tag"], row["version"]]),
+      [["restore", version]],
+    );
+    assert.equal(trashed.size, 1);
   },
   // Another device restored it and moved it again. The old Undo leaves that move alone.
   async undoStale(context, url, phone) {
@@ -3378,6 +3577,18 @@ async function openTrash(page: Page, phone: boolean): Promise<void> {
 }
 const rowOf = (page: Page, id: string) =>
   page.locator(`[data-desktop-item="${id}"]`).filter({ visible: true }).first();
+async function shortcut(page: Page, keys: string): Promise<void> {
+  // WebKit can advertise a Mac even when the test runner runs on Linux.
+  const mac = await page.evaluate(() => /mac/i.test(navigator.platform) || /Macintosh/i.test(navigator.userAgent));
+  await page.keyboard.press((mac ? "Meta+" : "Control+") + keys);
+}
+async function fileInFirstFolder(page: Page): Promise<void> {
+  // Let Create restore sidebar focus on the next frame before choosing the source.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await rowOf(page, "n-second").press("m");
+  const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
+  await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
+}
 async function rowMenu(page: Page, phone: boolean, id: string) {
   if (phone) {
     const drawer = page.getByRole("button", { name: /^Open sessions$/ });
@@ -3468,6 +3679,7 @@ function start(offered: readonly string[]): void {
   chosenModes.clear();
   titles.clear();
   trashed.clear();
+  contents.clear();
   erased.clear();
   kept.clear();
   retention = { revision: 0, days: 30 };
@@ -3504,6 +3716,7 @@ function start(offered: readonly string[]): void {
   sessions.clear();
   for (const id of ["n-first", "n-second", "n-third"]) sessions.set(id, []);
   called.clear();
+  trashRoots.clear();
   if (offers.has("calls"))
     for (const [id, state] of [["n-open", "open"], ["n-done", "finished"]] as const) {
       sessions.set(id, []);
