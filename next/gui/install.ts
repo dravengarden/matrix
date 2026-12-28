@@ -1,4 +1,5 @@
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
+import { sessionLogin } from "./sessionLogin.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
 import { side } from "./side.ts";
@@ -251,6 +252,11 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  if (path.startsWith("/api/provider-accounts") || path.startsWith("/api/providers/")) {
+    if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    const login = await sessionLogin(req,choice,descriptor,call,sessionStorage);
+    if (login) return login;
+  }
   return form(req, path);
 }
 
@@ -654,6 +660,7 @@ class Line extends EventTarget {
       const asked = opening?.then(() => state === "ready");
       const signed = kept ? Promise.resolve(true) : (asked ?? check(this.#end.signal));
       if (!open && !(await signed)) return this.#lost("new");
+      this.#matrix.loginOwner = () => descriptor?.["user_id"];
       const offers = network("/v1/projects", {
         cache: "no-store",
         redirect: "error",

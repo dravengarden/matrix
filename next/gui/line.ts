@@ -253,6 +253,7 @@ export class Matrix {
     }
   }
 
+  loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
     const { approvals, questions, context, start } = summary;
     const read = this.#sessions.get(summary.session)?.context;
@@ -307,6 +308,9 @@ export class Matrix {
       ...this.#actions.conversation(summary, commands["next_commands"]),
       id: summary.session,
       provider: summary.provider,
+      ...(summary.login_scope === undefined ? {} : {
+        provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
+      }),
       machine_id: this.#places.get(summary.project ?? "") ?? "local",
       cwd: summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,

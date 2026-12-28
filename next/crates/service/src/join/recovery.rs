@@ -243,6 +243,9 @@ impl Joined {
     }
 
     pub(super) fn private_issue(owner: &Principal, summary: &mut Summary) {
+        if !owner.signed_in() {
+            summary.login_scope = None;
+        }
         if let Principal::Agent(_) = owner
             && let Some(issue) = &mut summary.issue
         {

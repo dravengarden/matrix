@@ -15,6 +15,7 @@ type SessionOffers = Pick<
 type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "tree" | "changes" | "calls" | "code" | "workTabs" | "commands" | "compact" | "clear";
 /** Offered for every session alike, so the adapter names it once. */
 type SettingsOffer =
+  | "session_login"
   | "create_context"
   | "settings_about"
   | "settings_capacity"
@@ -76,7 +77,7 @@ export const SERVICE_RULES = {
     scope: "session",
     reason: "In the new Matrix a fork keeps the agent, project and settings of its source",
   },
-  "session.signIn": session,
+  "session.signIn": { scope: "session", offer: "session_login" },
   "session.providerUpdate": session,
   // The calls of the session: each one opens, none can be stopped or cleared.
   "session.subagents": { scope: "session", offer: "calls" },
@@ -153,6 +154,7 @@ export function newServiceOnly(): boolean {
 }
 
 function isPageOffer(key: Offer): key is PageOffer {
+  if (key === "session_login") return true;
   if (key === "create_context") return true;
   return key === "fork" || key === "folders" || key === "message_pins" || key === "reviews" || key === "activity" || key === "side_questions" || key === "queue_control" || key === "send_first" || key === "drafts" || key === "context" || key === "info" || key === "mute" || key === "hibernate" || key === "rename" || key === "trash" || key === "createOptions" || key.startsWith("settings_");
 }

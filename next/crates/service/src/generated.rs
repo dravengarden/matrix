@@ -7402,6 +7402,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub login_scope: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub parent: Option<Id>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub call: Option<CallView>,
@@ -7467,6 +7469,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            login_scope: Option<Id>,
+            #[serde(default, deserialize_with = "present")]
             parent: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             call: Option<CallView>,
@@ -7527,6 +7531,21 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.login_scope.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.login_scope: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.parent.as_slice() {
             if value.len() > 128
                 || !value.starts_with(|c: char| {
@@ -7722,6 +7741,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            login_scope: wire.login_scope,
             parent: wire.parent,
             call: wire.call,
             calls_open: wire.calls_open,

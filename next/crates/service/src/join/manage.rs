@@ -19,6 +19,7 @@ pub(crate) struct Offers {
     /// A new prompt before the waiting ones.
     pub send_first: bool,
     pub create_context: bool,
+    pub session_login: bool,
     /// Texts a person keeps with the session for every device.
     pub drafts: bool,
     /// The next worker starts a new conversation.

@@ -87,6 +87,9 @@ impl Joined {
     pub(super) fn describe(&self, row: &mut Summary, reg: &Registration) -> Result<()> {
         self.db.read_with(|tx| {
             calls::describe(tx, row)?;
+            if self.offers.session_login {
+                row.login_scope = Some(reg.account().unwrap_or(&self.original).to_owned());
+            }
             row.trashed_ms = manage::trashed(tx, &row.session)?;
             row.muted = manage::muted(tx, &row.session)?.then_some(true);
             row.paused = pausing::mark(tx, &row.session)?.map(|_| true);

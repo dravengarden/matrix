@@ -94,6 +94,8 @@ pub struct Config {
     #[serde(default)]
     pub(super) settings_login: bool,
     #[serde(default)]
+    pub(super) session_login: bool,
+    #[serde(default)]
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
     pub(super) settings_usage: bool,
@@ -183,6 +185,7 @@ impl Config {
             queue_control: self.queue_control,
             send_first: self.send_first,
             create_context: self.create_context,
+            session_login: self.session_login && self.settings_login && self.settings_providers,
             drafts: self.drafts,
             clear: self.clear_conversation,
             commands: self.slash_commands,

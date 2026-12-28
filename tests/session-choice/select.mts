@@ -108,6 +108,7 @@ function summary(id: string): Json {
   const prompts = sessions.get(id) ?? [];
   return {
     session: id,
+    ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
     project: "demo",
@@ -353,6 +354,16 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const name = path.slice("/v1/settings/".length);
     return json({ [name]: settings[name] });
   }
+  if (offers.has("session_login") && path === "/v1/settings/providers")
+    return json({providers:[{label:"fixture",provider:"codex",primary:true,signed_in:false,generation:0,holds:[],pending:false,can_login:true,can_logout:false,uncertain:false}]});
+  if (offers.has("session_login") && path === "/v1/account/fixture") {
+    const cmd:unknown = JSON.parse(body);
+    assert(record(cmd));
+    commands.push(cmd);
+    const id = cmd["operation"] ?? cmd["request_id"];
+    return json({owner:"new",login_confirmed:false,brake_unseen:false,holds:[],
+      ...(id ? { login:{request_id:id,state:"sent",generation:1,verification_url:"https://auth.openai.com/codex/device",user_code:"TEST-ONLY",expires_at_ms:Date.now()+60000}} : {})});
+  }
   if (path === "/v1/linked") return json({ sources: [], claimed: false });
   if (path === "/v1/projects")
     return json({
@@ -361,10 +372,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
           machine: "fixture",
           provider: "codex",
           scope: "fixture",
+          ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
           ...later(),
         },
       ],
+      ...(offers.has("session_login") ? { session_login:true } : {}),
       ...(offers.has("create_context") ? { create_context:true } : {}),
       projects: [{ machine: "fixture", name: "demo" }],
       ...(offers.has("settings") ? { settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -620,6 +633,18 @@ const cases: Readonly<
     await page.reload();
     await reading.waitFor();
     assert.equal(prompts().length, 1);
+  },
+  async sessionLogin(context, url, phone) {
+    const page = await opened(context,url,phone,["session_login"]);
+    await settings(page,phone);
+    const button = (name: RegExp) => page.getByRole("button",{name}).filter({visible:true}).last();
+    await button(/^Manage account sign-ins$/).click();
+    await button(/^Sign in…$/).click();
+    await page.getByRole("combobox",{name:"Machine"}).click();
+    await page.getByRole("option",{name:"fixture"}).click();
+    await button(/^Start sign-in$/).click();
+    await page.getByText("TEST-ONLY").waitFor();
+    assert.equal(commands.filter(c=>c["tag"]==="begin_login").length,1);
   },
   async linkedCreate(context, url, phone) {
     const page = await opened(context, url, phone, ["create_context"]);

@@ -341,6 +341,10 @@ fn choices(
         .filter_map(|r| {
             let a = r.account.as_ref()?;
             let mut row = json!({"scope":r.scope,"provider":a.provider,"machine":r.machine});
+            if cfg.offers().session_login {
+                row["version"] = json!(a.provider_version);
+                row["digest"] = json!(a.provider_generation_digest);
+            }
             if cfg.access_modes
                 && let Some(modes) = crate::join::modes::offer(&a.provider)
             {
@@ -366,6 +370,9 @@ fn choices(
     }
     if cfg.settings_machines {
         list["settings_machines"] = json!(true);
+    }
+    if cfg.offers().session_login {
+        list["session_login"] = json!(true);
     }
     if cfg.settings_providers {
         list["settings_providers"] = json!(true);
