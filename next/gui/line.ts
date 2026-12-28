@@ -726,7 +726,13 @@ export class Matrix {
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
     if (signal.aborted) return;
     this.#trash.learn(rows);
-    this.#send?.({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
+    this.#send?.({ type: "sessions", sessions: rows.map(row => {
+      // List omits Steer. Keep the open turn's binding until changed() reads
+      // its history below. The service still checks the exact worker and turn.
+      const steer = this.#opened.has(row.session) && row.activity === "busy"
+        ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
+      return this.#meta(steer && !row.steer ? { ...row, steer } : row);
+    }) });
     this.#contexts(rows, this.#send);
     for (const row of rows) {
       if (signal.aborted) return;
@@ -1611,6 +1617,7 @@ export class Matrix {
 
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
+  steerOnly?: (session: string, operation: string) => boolean;
   canSubmit?: (session: string, operation?: string) => boolean;
 
   // The page replays a durable outbox in a burst. Keep prompt order separate
@@ -1678,6 +1685,13 @@ export class Matrix {
     }
     if (!sent() && this.canSubmit?.(session, operation) === false)
       return reject(WRONG_TARGET);
+    // The original page can fall back to an ordinary prompt before even
+    // posting a Steer, e.g. when the desktop rechecks a changed target.
+    if (!sent() && this.steerOnly?.(session, operation)) {
+      const reason = "Not delivered to the selected turn. Choose Next turn to queue this message.";
+      reject(reason);
+      return this.#error(session, reason);
+    }
     if (!sent() && this.#actions.row(session)?.holds?.length)
       return reject("Account on hold. Check the account before retrying.");
     if (!sent() && front && !this.#actions.sendFirst)

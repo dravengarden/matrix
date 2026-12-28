@@ -169,7 +169,7 @@ function summary(id: string): Json {
     ...(offers.has("calls") ? { calls: true } : {}),
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
-    activity: id === running ? "busy" : "idle",
+    activity: id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
@@ -185,6 +185,9 @@ function summary(id: string): Json {
     ...(offers.has("mode") ? { mode: chosenModes.get(id) ?? "agent-full-access" } : {}),
     ...(id === asking ? { last: transcript(id)["last"], ...asks.counts } : {}),
     ...(offers.has("steer") && id === running ? { steer: { prompt: "p-running", ...later() } } : {}),
+    ...(offers.has("liveTurn") && id === running ? {
+      steer: { prompt: "p-running", target: { worker_epoch: "w", turn_id: titles.has(id) ? "second" : "first" } },
+    } : {}),
     ...later(),
   };
 }
@@ -569,6 +572,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("activity") ? { activity: true } : {}),
       ...(offers.has("message_pins") ? { message_pins: true } : {}),
       ...(offers.has("pending") ? { queue_control: true } : {}),
+      ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
       ...(offers.has("reviews") ? { reviews:true,review_explain:true,selection_review:["fixture"] } : {}),
       ...(offers.has("settings") ? { settings_security:true, settings_usage: true, settings_machines: true, settings_providers: true, settings_capacity: true, settings_about: true } : {}),
@@ -1817,6 +1821,43 @@ const cases: Readonly<
     await said(page, phone, draft);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
   },
+  async startupPress(context, url, phone) {
+    if (!phone) return;
+    const page = await opened(context, url, phone, ["preparing"]);
+    const id = await open(page);
+    const text = "first message";
+    await type(page, phone, text);
+    await page.getByRole("button", { name: "Enqueue message" }).hover();
+    await page.mouse.down();
+    offers.delete("preparing");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await page.getByRole("button", { name: /^send$/i }).waitFor();
+    await page.mouse.up();
+    await page.getByText(/Check the open conversation/i).first().waitFor({ timeout: 3000 });
+    assert.deepEqual(prompts(), []);
+    assert.equal(await read(page, phone), text);
+    await said(page, phone, text);
+    assert.deepEqual(prompts().map(row => row["session"]), [id]);
+  },
+  async staleSteer(context, url, phone) {
+    start(["liveTurn"]);
+    const id = "n-first";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    await type(page, phone, "only for\nthis turn");
+    await sendControl(page, phone).click();
+    const choice = page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]');
+    await choice.waitFor();
+    // Another turn has started since the menu captured its target.
+    titles.set(id, "Second turn");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await destination(page, phone, id, "Second turn");
+    await choice.click();
+    await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 4500 });
+    assert.deepEqual(commands.filter(row => row["tag"] === "steer" || row["tag"] === "prompt"), []);
+  },
   async removedTarget(context, url, phone) {
     const page = await opened(context, url, phone);
     const id = await open(page);
@@ -1826,6 +1867,14 @@ const cases: Readonly<
     for (const watcher of pages) watcher.write("{}\n");
     const button = sendControl(page, phone);
     await until("Send off after removal", () => button.isDisabled());
+    // A finger can still press a disabled control. Do not let Playwright skip it.
+    const box = await button.boundingBox();
+    assert(box);
+    const x = box.x + box.width / 2;
+    const y = box.y + box.height / 2;
+    if (phone) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+    await page.getByText(/Check the open conversation/i).first().waitFor({ timeout: 3000 });
     await send(page, phone, 500);
     await page.keyboard.press("Control+Enter");
     await pause(400);

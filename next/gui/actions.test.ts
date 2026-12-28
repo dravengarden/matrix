@@ -217,6 +217,37 @@ test("the chosen access mode is shown at once, and what the worker still reports
   });
 });
 
+test("a thin list between the picker and Steer does not erase the open turn", async () => {
+  const target = { worker_epoch: "w", turn_id: "first" };
+  const busy = { ...summary, activity: "busy" };
+  const writes: Json[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    const q = parse(init.body);
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [busy] });
+    if (q["tag"] === "history") return Response.json({
+      ...history, summary: { ...busy, steer: { prompt: "running", target } },
+    });
+    writes.push(q);
+    return Response.json({ tag: "accepted", session, operation: "guide" });
+  }));
+  let opened = false;
+  let result: Promise<Response> | undefined;
+  await line.connect(message => {
+    if (opened && message["type"] === "sessions") {
+      result = line.delivery(session, "prompt", undefined, new Request("https://example.invalid", {
+        method: "POST", body: JSON.stringify({ operation: "guide", text: "guide-one",
+          content: [], delivery: "current_turn", target }),
+      }));
+    }
+  });
+  await line.bootstrap(session);
+  opened = true;
+  await line.refresh(new AbortController().signal);
+  expect(await (await result)?.json()).toEqual({ status: "pending" });
+  expect(writes).toMatchObject([{ tag: "steer", session, prompt: "running", target }]);
+});
+
 test("delivery menu binds the worker and turn, then only observes the receipt", async () => {
   const target = { worker_epoch: "w", turn_id: "turn" };
   const writes: Json[] = [];
