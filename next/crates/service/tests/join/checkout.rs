@@ -370,3 +370,48 @@ async fn extensions_use_the_registered_root_and_signed_machine_adapter() -> Resu
     assert_eq!(serde_json::from_str::<Value>(&body)?, changed);
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn project_checks_need_a_person_and_live_worker() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = projects::config(root.path())?;
+    let mut data: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    data["project_checks"] = json!(["fixture"]);
+    fs::write(&cfg, data.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &projects::create("n-a")).await?;
+    let work = projects::request(&mut ws, "n-a").await?;
+    projects::reply(&mut ws, work, "/worktrees/n-a", true).await?;
+    read(&mut ws).await?;
+    let path = "/v1/checks/n-a";
+    let token = admin(&cfg, "issue", "session", "n-a").await?;
+    let agent = format!("Authorization: Bearer {token}\r\n");
+    let q = r#"{"operation":"a","check":"lint","epoch":"old"}"#;
+    for body in [None, Some(q)] {
+        assert_eq!(host.request(path, body, &agent).await?.0, 403);
+    }
+    assert_eq!(host.request(path, Some(q), &person()).await?.0, 403);
+    let altered = r#"{"operation":"a","check":"lint","epoch":"old","argv":["anything"]}"#;
+    assert_eq!(host.request(path, Some(altered), &person()).await?.0, 422);
+    let headers = person();
+    let (res, sent) = tokio::join!(host.request(path, None, &headers), async {
+        let id=asked_for(&mut ws,json!({"type":"checks","root":"/worktrees/n-a","session":"n-a","action":{"kind":"list"}})).await?;
+        answer(
+            &mut ws,
+            &id,
+            true,
+            json!({"epoch":"one","apiVersion":1,"runnable":true,"declared":[],"runs":[]}),
+        )
+        .await
+    });
+    sent?;
+    let (code, text) = res?;
+    assert_eq!(code, 200);
+    let page: Value = serde_json::from_str(&text)?;
+    assert_eq!(page["allowed"], false);
+    assert_eq!(page["runnable"], false);
+    Ok(())
+}
