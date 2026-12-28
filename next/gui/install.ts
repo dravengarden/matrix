@@ -1,3 +1,4 @@
+import { pageRequest } from "./pages.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
@@ -17,8 +18,7 @@ import { sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { pins } from "./pins.ts";
-import { side } from "./side.ts";
-import { activity } from "./activity.ts";
+import { tasks, taskMethod } from "./tasks.ts";
 import { reviews } from "./reviews.ts";
 // Installed before the GUI bundle. Keep the original signed line and request
 // bytes for the old service. The second login never authorizes that line.
@@ -473,6 +473,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "new": {
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
+      if (taskMethod(decodeURIComponent(url.pathname))) {
+        if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
+        const report = await tasks(req, call, matrix.children);
+        if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
+          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+        return report;
+      }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
       if (stopPath(decodeURIComponent(url.pathname))) return stopCall(call, decodeURIComponent(url.pathname), req.signal);
       const read = checkoutRead(decodeURIComponent(url.pathname));
@@ -507,6 +514,12 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
           : no(copied.reason, copied.state === "refused" ? 409 : 503);
       }
       try {
+        const page = pageRequest(parts.join("/"), url.searchParams);
+        if (page) {
+          if (!record(choice) || choice["conversation_pages"] !== true) return no("Pages unavailable", 409);
+          const answer = await matrix.pages(page, req.signal);
+          return answer ? Response.json(answer) : no("Question unavailable", 404);
+        }
         const body =
           parts[4] === "lineage"
             ? parts[5] === undefined
@@ -526,8 +539,6 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
 }
 Object.assign(globalThis, { fetch: intercepted });
 Object.assign(globalThis, { matrixReviews: reviews(call, () => active?.connected()?.reviewSessions() ?? []) });
-Object.assign(globalThis, { matrixActivity: activity(call) });
-Object.assign(globalThis, { matrixSide: side(call) });
 Object.assign(globalThis, { matrixPins: pins(call) });
 
 /** The page asks for the details of its session by itself. An older service is not asked. */

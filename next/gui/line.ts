@@ -1,3 +1,5 @@
+import { questionPages, type PageRequest } from "./pages.ts";
+import { ANSWER_LIMIT } from "./questions.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
@@ -80,8 +82,6 @@ export const questionKey = async (raw: unknown): Promise<string | undefined> => 
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(raw));
   return "acp-" + Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
 };
-/** The most characters the service takes as the content of a form. */
-const ANSWER_LIMIT = 8192;
 /** The one refusal of the service that asks for the same command again. */
 const BUSY = "not accepted: session busy, retry with the same operation ID";
 /** The GUI puts the content of a form behind its option, the service takes it apart. */
@@ -327,6 +327,7 @@ export class Matrix {
     if (summary.worker?.reason !== undefined) reasons.add(summary.worker.reason);
     return {
       ...this.#actions.show(summary),
+      ...this.#service.questions.metadata(summary.session),
       ...(this.#folders.detached(summary.session) ? { sidebar_detached: true } : {}),
       ...queueOffer(this.#sessions.get(summary.session)?.record),
       ...commands,
@@ -471,6 +472,7 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#service.configure(offered);
+    this.#service.questions.reset(record(offered) && offered["side_questions"] === true);
     this.#actions.reset(offered);
     this.#list.reset(offered);
     this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
@@ -511,7 +513,21 @@ export class Matrix {
     return this.#actions.told();
   }
 
+  readonly #taskTimers = new Map<string, ReturnType<typeof setTimeout>>();
+  // One invalidation per read. Only a mounted task reader requests another list.
+  expireTasks(session: string): void {
+    clearTimeout(this.#taskTimers.get(session));
+    this.#taskTimers.set(session, setTimeout(() => {
+      this.#taskTimers.delete(session);
+      this.#send?.({ type: "session_tasks_updated", session_id: session,
+        controller_boot_epoch: "refresh", controller_watermark_seq: ++this.#version });
+    }, 4000));
+  }
+
   close(): void {
+    this.#service.questions.reset(false);
+    for (const timer of this.#taskTimers.values()) clearTimeout(timer);
+    this.#taskTimers.clear();
     this.#generation++;
     this.#send = undefined;
   }
@@ -635,6 +651,13 @@ export class Matrix {
     return result;
   }
 
+  #probeSide(session: string): void {
+    void this.#service.questions.probe(session, () => {
+      const summary = this.#sessions.get(session)?.record?.summary;
+      if (summary) this.#send?.({ type: "session_updated", session: this.#meta(summary) });
+    });
+  }
+
   async bootstrap(session: string): Promise<Json | undefined> {
     return this.#serial(session, async () => {
       const history = await this.#history(session);
@@ -643,6 +666,7 @@ export class Matrix {
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
+      this.#probeSide(session);
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
         known.options = history.summary.options;
@@ -741,11 +765,28 @@ export class Matrix {
     );
   }
 
+  async pages(request: PageRequest, signal: AbortSignal): Promise<Json | undefined> {
+    const { session, source } = request;
+    if (!this.#actions.row(session)) return;
+    const edge = lineage((id) => this.#actions.row(id), session).find(
+      (hop) => hop["session_id"] === source && hop["history_state"] === "live",
+    );
+    const end = edge?.["before_seq"];
+    if (source !== session && typeof end !== "number") return;
+    return questionPages(request, typeof end === "number" ? end : undefined,
+      (before) => this.#projected(source, before), signal);
+  }
+
   async older(session: string, before: number): Promise<Json> {
+    const { rows, reached, from } = await this.#projected(session, before);
+    return { events: rows, next_before_seq: reached ? null : from, reached_start: reached };
+  }
+
+  async #projected(session: string, before?: number) {
     const { pages, from, reached, projection } = await this.#window(session, before);
     await this.#noticeHistory(session, pages);
     return {
-      events: pages.flatMap((page) =>
+      rows: pages.flatMap((page) =>
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
@@ -753,8 +794,7 @@ export class Matrix {
             : [];
         }),
       ),
-      next_before_seq: reached ? null : from,
-      reached_start: reached,
+      from, reached,
     };
   }
 
@@ -821,6 +861,7 @@ export class Matrix {
     return this.#serial(session, async () => {
       const known = this.#known(session);
       if (this.#opened.has(session)) {
+        this.#probeSide(session);
         let until: number | undefined;
         for (;;) {
           const page = await this.#service.transcript(session, { after: known.position });
@@ -866,6 +907,10 @@ export class Matrix {
   async #receive(session: string, message: Json): Promise<void> {
     if (queueFrame(message["type"])) return this.#pageQueue(session, message);
     switch (message["type"]) {
+      case "btw_discard":
+        return this.#service.questions.discard(session, message["conversation_id"]);
+      case "btw_ask":
+        return this.#service.questions.ask(session, message, (event) => this.#send?.(event));
       case "cancel_subagent":
         return this.children.stop(session, message["subagent_session_id"]);
       case "submit":
