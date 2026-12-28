@@ -67,3 +67,23 @@ test("a service has to offer each action separately", () => {
     });
   }
 });
+
+test("the page receives a document for the exact reply that was saved", async () => {
+  const doc = {
+    id: "n-pin-1",
+    session: "n-a",
+    first: 11,
+    last: 15,
+    title: "Title",
+    digest: "a".repeat(64),
+    created: 1,
+  };
+  const client = pins((path) =>
+    Promise.resolve(Response.json(path.endsWith("/list") ? { docs: [doc] } : { doc, text: "Reply" })),
+  );
+  const saved = await client.pin("n-a", 11, 15);
+  expect(saved.doc.message_id).toBe("reply-11-15");
+  expect(saved.doc.snapshot_sha).toBe(doc.digest);
+  expect(await client.documents("n-a")).toEqual([saved.doc]);
+  expect(await client.document(doc.id, false)).toEqual(saved);
+});
