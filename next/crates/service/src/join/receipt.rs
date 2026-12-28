@@ -11,6 +11,8 @@ pub(super) enum Control {
     EndWorker,
     WithdrawNotice,
     Steer,
+    /// Of a dead worker. The ordinary one keeps the caller alone.
+    Resume,
 }
 
 impl Control {

@@ -115,7 +115,7 @@ impl Joined {
     pub(super) fn resume_dead(&self, caller: &Principal, q: &Resume) -> Result<bool> {
         let s = &q.session;
         ensure!(caller.signed_in(), "person required");
-        let by = serde_json::to_vec(&("resume", caller))?;
+        let by = receipt::Control::Resume.encode(caller)?;
         let (known, view) = self.db.read_with(|tx| {
             let known = tx
                 .query_row(
