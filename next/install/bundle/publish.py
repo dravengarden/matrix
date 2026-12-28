@@ -1,7 +1,9 @@
 """Publish only immutable application files, then verify the public deployment."""
 import argparse
+import base64
 import hashlib
 import json
+import os
 import re
 import subprocess
 import tempfile
@@ -39,7 +41,20 @@ def files(page):
         yield file
 
 
+def release_hashes(page, remote):
+    html = (page / "index.html").read_text()
+    if f'<meta name="matrix-bundle" content="{remote}">' not in html:
+        raise ValueError("wrong release origin")
+    blocks = re.findall(r'<script type="application/json" id="bundle-hashes">([^<]+)</script>', html)
+    if len(blocks) != 1:
+        raise ValueError("missing release manifest")
+    return json.loads(blocks[0])
+
+
 def stage(root, pages, remote, site):
+    # The assembled service page already includes all retained generations.
+    # An extra input cannot authorize a new public path, even a hashed name.
+    allowed = release_hashes(pages[0], remote)
     config = json.loads((HERE / "wrangler.jsonc").read_text())
     config["routes"] = [{"pattern": remote.removeprefix("https://"), "custom_domain": True}]
     (root / "wrangler.jsonc").write_text(json.dumps(config))
@@ -55,11 +70,15 @@ def stage(root, pages, remote, site):
             digest = hashlib.sha256(data).hexdigest()
             if hashes.setdefault(path, digest) != digest:
                 raise ValueError(f"two contents for {path}")
+            if allowed.get("/" + path) != base64.b64encode(bytes.fromhex(digest)).decode():
+                raise ValueError(f"absent or mismatched release hash for {path}")
             if len(hashes) > COUNT:
                 raise ValueError("too many assets")
             (public / path).write_bytes(data)
     if not hashes:
         raise ValueError("empty release")
+    if len(hashes) != len(allowed):
+        raise ValueError("incomplete release")
     return hashes
 
 
@@ -102,8 +121,14 @@ def main():
         hashes = stage(root, args.pages, args.remote, args.site)
         Path("SHA256SUMS").write_text("".join(f"{v}  {k}\n" for k, v in sorted(hashes.items())))
         if not args.verify_only:
+            # The publishing profile is independent of service deployment.
+            # Do not forward host agents, runtime settings or service credentials.
+            env = {key: os.environ[key] for key in (
+                "PATH", "HOME", "XDG_CONFIG_HOME", "CLOUDFLARE_AUTH_PROFILE",
+                "WRANGLER_SEND_METRICS", "SSL_CERT_FILE", "LANG",
+            ) if key in os.environ}
             subprocess.run(["wrangler", "deploy", "--config", "wrangler.jsonc"],
-                           cwd=root, check=True, stdin=subprocess.DEVNULL)
+                           cwd=root, check=True, stdin=subprocess.DEVNULL, env=env)
         verify(args.remote, args.site, hashes)
         print(f"Verified {len(hashes)} public files")
 
