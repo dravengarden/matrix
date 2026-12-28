@@ -994,6 +994,31 @@ fn settings_logout_once_and_only_matching_cleanup_confirms() -> Result<()> {
     Ok(())
 }
 
+#[test]
+fn gateway_launch_pins_the_worker_cache_policy() -> Result<()> {
+    let request = machine_link::Request {
+        attempt: actor_contract::Attempt {
+            session: "n-test".into(),
+            epoch: 1,
+            attempt_id: "start".into(),
+            number: 1,
+        },
+        action: machine_link::Action::Start,
+    };
+    for (provider, expected) in [
+        ("codex-deepseek", Some(false)),
+        ("deepseek-harness", Some(false)),
+        ("grok", None),
+        ("codex", None),
+    ] {
+        let root = tempfile::tempdir()?;
+        let (route, _db) = provider_fixture(root.path(), provider)?;
+        let binding = route.account.unwrap().binding("scope", &request);
+        assert_eq!(binding.launch.cache_protection, expected, "{provider}");
+    }
+    Ok(())
+}
+
 // Observe the command after the Machine link has checked and encoded it.
 // A sender that only serializes the enum misses provider admission failures.
 fn login_delivery() -> impl Fn(Out) -> Value {

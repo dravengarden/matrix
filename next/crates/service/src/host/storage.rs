@@ -166,6 +166,13 @@ impl Account {
                 provider_generation_digest: self.provider_generation_digest.clone(),
                 generation: self.generation.clone(),
                 provider_auth_generation: self.generation(),
+                // Gateway workers report an explicit off policy even when
+                // omitted. Pin it at launch so snapshot equality stays exact.
+                cache_protection: matches!(
+                    self.provider.as_str(),
+                    "codex-deepseek" | "deepseek-harness"
+                )
+                .then_some(false),
                 cwd: self.cwd.clone(),
                 ..Default::default()
             },
