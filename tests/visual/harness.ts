@@ -39,11 +39,15 @@ export const test = base.extend<{ backend: Backend }>({
         if (url.pathname === "/healthz") return route.fulfill({ body: "ok" });
         return route.continue();
       });
-      // Playwright blocks registration in this suite. Expose the browser's
-      // unsupported case so the app cannot wait for a controller that will
-      // never arrive. The production replay exercises real service workers.
+      // This mock server blocks worker registration. Model an active
+      // registration on a forced reload so the browser keeps its push API
+      // and the page need not wait for a controller that cannot arrive.
+      // The production replay runs the real worker in a fresh context.
       await context.addInitScript(() => {
-        Reflect.deleteProperty(Navigator.prototype, "serviceWorker");
+        if (!navigator.serviceWorker) return;
+        Object.defineProperty(navigator.serviceWorker, "getRegistration", {
+          value: async () => ({ active: { state: "activated" }, getNotifications: async () => [] }),
+        });
       });
       await page.clock.setFixedTime(NOW);
       await use(backend);
