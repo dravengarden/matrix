@@ -142,7 +142,10 @@ impl Asset {
         let mut bytes = Vec::new();
         file.read_to_end(&mut bytes)?;
         if let Some(expected) = self.digest {
-            ensure!(<[u8; 32]>::from(Sha256::digest(&bytes)) == expected, "page digest mismatch");
+            ensure!(
+                <[u8; 32]>::from(Sha256::digest(&bytes)) == expected,
+                "page digest mismatch"
+            );
         }
         Ok(bytes)
     }
@@ -234,8 +237,12 @@ fn bind_digests(root: &Path, files: &mut Files) -> Result<()> {
             let expected = hashes
                 .remove(&format!("/{name}"))
                 .ok_or_else(|| anyhow::anyhow!("missing bundle digest for {name}"))?;
-            file.digest = Some(STANDARD.decode(expected)?.try_into()
-                .map_err(|_| anyhow::anyhow!("invalid bundle digest for {name}"))?);
+            file.digest = Some(
+                STANDARD
+                    .decode(expected)?
+                    .try_into()
+                    .map_err(|_| anyhow::anyhow!("invalid bundle digest for {name}"))?,
+            );
         }
     }
     ensure!(hashes.is_empty(), "unexpected bundle digest");
@@ -334,7 +341,9 @@ mod tests {
         let index = root.join("index.html");
         fs::write(&index, marker)?;
         assert!(validate(root).is_err());
-        let render = |json: &str| format!(r#"{marker}<script type="application/json" id="bundle-hashes">{json}</script>"#);
+        let render = |json: &str| {
+            format!(r#"{marker}<script type="application/json" id="bundle-hashes">{json}</script>"#)
+        };
         fs::write(&index, render("{}"))?;
         assert!(validate(root).is_err());
         let digest = STANDARD.encode(Sha256::digest(b"good"));
