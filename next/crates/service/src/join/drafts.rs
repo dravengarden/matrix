@@ -17,7 +17,8 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
 
 pub(super) fn keep(tx: &Transaction<'_>, session: &str, id: &str, body: &More) -> Result<()> {
     let count: u64 = tx.query_row(
-        "SELECT count(*) FROM service_drafts WHERE session=? AND body IS NOT NULL",
+        "SELECT count(*) + (SELECT count(*) FROM steer_reservations WHERE session=?1 AND body IS NOT NULL)
+         FROM service_drafts WHERE session=?1 AND body IS NOT NULL",
         [session],
         |r| r.get(0),
     )?;

@@ -124,6 +124,7 @@ struct Presence {
     away: Option<u64>,
 }
 struct Peer {
+    view_waiters: tokio::sync::Semaphore,
     policy: Option<super::config::FloorPolicy>,
     routes: Vec<Route>,
     link: Link<Adapter>,
@@ -155,6 +156,7 @@ impl Machines {
                 (
                     id.clone(),
                     Arc::new(Peer {
+                        view_waiters: tokio::sync::Semaphore::new(search::WAITERS),
                         policy: cfg.floors.get(id).cloned(),
                         link: Link::new(id.clone(), adapter, keys.clone()),
                         routes,

@@ -52,24 +52,6 @@ export async function deviceDataset(storage: Store, person: string): Promise<Jso
   };
 }
 
-/** Earlier releases kept the text typed for a session under a name of their
- *  own. The page of today does not look there. Such a text is the last one
- *  written by an earlier release, also after a return to it. */
-export function carryDrafts(storage: Store & Pick<Storage, "removeItem">): void {
-  const earlier = "matrix:joined-draft:";
-  const keys = Array.from({ length: storage.length }, (_, i) => storage.key(i));
-  for (const key of keys) {
-    const text = key?.startsWith(earlier) ? storage.getItem(key) : null;
-    if (key === null || text === null) continue;
-    try {
-      storage.setItem("matrix:composer-draft:" + key.slice(earlier.length), text);
-      storage.removeItem(key);
-    } catch {
-      // A full device keeps the text where it is until the next start.
-    }
-  }
-}
-
 // The old proof module is never installed in this build. Only the local
 // socket facade consumes this marker. No server receives it.
 export function localTransport(): void {

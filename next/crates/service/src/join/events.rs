@@ -14,6 +14,7 @@ pub(super) struct Position {
 
 impl Joined {
     pub fn install_events(db: &Journal) -> Result<()> {
+        content::install(db)?;
         db.write_with(|tx|{
             transcript::install(tx)?;
             usage::install(tx)?;

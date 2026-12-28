@@ -56,6 +56,8 @@ fn can_read(owner: &Principal, reg: &Registration) -> bool {
 
 impl Joined {
     pub(super) fn summary(&self, session: &str, reg: &Registration) -> Result<Summary> {
+        // Before all that is told of it. A later change makes this number old.
+        let seen = self.db.read_with(|tx| content::version(tx, session))?;
         let first = self
             .db
             .read(&key(session), Some(self.run_revision(session)?))?;
@@ -174,6 +176,7 @@ impl Joined {
             trash_kept_reason: None,
             trash_version: None,
             trash_waited_ms: None,
+            trash_content: seen,
             login_scope: None,
             update: None,
             agent: if self.agent_profiles {
@@ -384,15 +387,14 @@ impl Joined {
     fn page(&self, session: &str, reg: &Registration, after: u64) -> Result<RecordPage> {
         // A source can be withdrawn between reading the operation list and
         // attaching steer receipts. Never publish halves of different commits.
-        if !self.offers.steer_source {
-            return self.read_page(session, reg, after);
-        }
         let version = || {
             self.db.read_with(|tx| {
                 Ok(tx.query_row(
-                    "SELECT coalesce(max(rowid),0) FROM steer_sources WHERE session=?",
+                    "SELECT coalesce(max(rowid),0),
+                    (SELECT count(*) FROM steer_reservations WHERE session=?1)
+                    FROM steer_sources WHERE session=?1",
                     [session],
-                    |r| r.get::<_, i64>(0),
+                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
                 )?)
             })
         };
@@ -420,10 +422,13 @@ impl Joined {
         });
         operations.truncate(32);
         let actor = key(session);
-        let state = match self.db.read(&actor, None)? {
+        let mut state = match self.db.read(&actor, None)? {
             Some(t) => serde_json::from_str(&t.proposal.state).unwrap_or(Value::Null),
             None => json!({}),
         };
+        self.db
+            .read_with(|tx| steer_source::slots(tx, session))?
+            .hide(&mut state);
         let summary = self.summary(session, reg)?;
         let held = summary
             .issue

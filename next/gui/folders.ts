@@ -140,6 +140,11 @@ export class Folders {
     return this.#known === undefined ? [] : patches(this.#known, undefined, true);
   }
 
+  /** The exact moves last published to the page, including the opaque batch IDs. */
+  trashSnapshot(): T_Folders | undefined {
+    return this.#offered && this.#trash ? this.#known : undefined;
+  }
+
   detached(session: string): boolean {
     return this.#detach && this.#known?.detached?.some((id) => id === session) === true;
   }

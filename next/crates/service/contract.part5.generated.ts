@@ -241,11 +241,11 @@ export function decodeEraseTag(raw: unknown): T_EraseTag | Refusal {
   return raw === "erase" ? raw : refusal;
 }
 
-export type T_TrashItem = { readonly session: T_Id; readonly version: T_Count };
+export type T_TrashItem = { readonly session: T_Id; readonly version: T_Count; readonly content: T_Count };
 
 export function decodeTrashItem(raw: unknown): T_TrashItem | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "version"];
+  const keys: readonly string[] = ["session", "version", "content"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
@@ -253,7 +253,10 @@ export function decodeTrashItem(raw: unknown): T_TrashItem | Refusal {
   if (!Object.hasOwn(raw, "version")) return new Refusal("version", "required");
   const v_version = decodeCount(raw["version"]);
   if (v_version instanceof Refusal) return v_version.at("version");
-  return { session: v_session, version: v_version };
+  if (!Object.hasOwn(raw, "content")) return new Refusal("content", "required");
+  const v_content = decodeCount(raw["content"]);
+  if (v_content instanceof Refusal) return v_content.at("content");
+  return { session: v_session, version: v_version, content: v_content };
 }
 
 export type T_TrashItems = readonly T_TrashItem[];
@@ -302,11 +305,58 @@ export function decodeTrashDrafts(raw: unknown): T_TrashDrafts | Refusal {
   return values;
 }
 
-export type T_Erase = { readonly tag: T_EraseTag; readonly operation: T_Id; readonly sessions: T_TrashItems; readonly drafts?: T_TrashDrafts };
+export type T_TrashFolder = { readonly id: T_Id; readonly batch: T_Id; readonly trashed_ms: T_Count };
+
+export function decodeTrashFolder(raw: unknown): T_TrashFolder | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "batch", "trashed_ms"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "batch")) return new Refusal("batch", "required");
+  const v_batch = decodeId(raw["batch"]);
+  if (v_batch instanceof Refusal) return v_batch.at("batch");
+  if (!Object.hasOwn(raw, "trashed_ms")) return new Refusal("trashed_ms", "required");
+  const v_trashed_ms = decodeCount(raw["trashed_ms"]);
+  if (v_trashed_ms instanceof Refusal) return v_trashed_ms.at("trashed_ms");
+  return { id: v_id, batch: v_batch, trashed_ms: v_trashed_ms };
+}
+
+export type T_TrashFolders = readonly T_TrashFolder[];
+
+export function decodeTrashFolders(raw: unknown): T_TrashFolders | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 256) return new Refusal("", "length <= 256", raw.length);
+  const values = new Array<T_TrashFolder>();
+  for (const item of raw) {
+    const value = decodeTrashFolder(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_FolderPlan = { readonly revision: T_Count; readonly items: T_TrashFolders };
+
+export function decodeFolderPlan(raw: unknown): T_FolderPlan | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["revision", "items"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "items")) return new Refusal("items", "required");
+  const v_items = decodeTrashFolders(raw["items"]);
+  if (v_items instanceof Refusal) return v_items.at("items");
+  return { revision: v_revision, items: v_items };
+}
+
+export type T_Erase = { readonly tag: T_EraseTag; readonly operation: T_Id; readonly sessions: T_TrashItems; readonly drafts?: T_TrashDrafts; readonly folders?: T_FolderPlan };
 
 export function decodeErase(raw: unknown): T_Erase | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "sessions", "drafts"];
+  const keys: readonly string[] = ["tag", "operation", "sessions", "drafts", "folders"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeEraseTag(raw["tag"]);
@@ -319,7 +369,9 @@ export function decodeErase(raw: unknown): T_Erase | Refusal {
   if (v_sessions instanceof Refusal) return v_sessions.at("sessions");
   const v_drafts = Object.hasOwn(raw, "drafts") ? decodeTrashDrafts(raw["drafts"]) : undefined;
   if (v_drafts instanceof Refusal) return v_drafts.at("drafts");
-  return { tag: v_tag, operation: v_operation, sessions: v_sessions, ...(v_drafts === undefined ? {} : { drafts: v_drafts }) };
+  const v_folders = Object.hasOwn(raw, "folders") ? decodeFolderPlan(raw["folders"]) : undefined;
+  if (v_folders instanceof Refusal) return v_folders.at("folders");
+  return { tag: v_tag, operation: v_operation, sessions: v_sessions, ...(v_drafts === undefined ? {} : { drafts: v_drafts }), ...(v_folders === undefined ? {} : { folders: v_folders }) };
 }
 
 export type T_ErasedTag = "erased";
@@ -737,56 +789,4 @@ export function decodeFolder(raw: unknown): T_Folder | Refusal {
   const v_defaults = Object.hasOwn(raw, "defaults") ? decodeFolderSettings(raw["defaults"]) : undefined;
   if (v_defaults instanceof Refusal) return v_defaults.at("defaults");
   return { ...(v_trashed_ms === undefined ? {} : { trashed_ms: v_trashed_ms }), ...(v_trash_batch === undefined ? {} : { trash_batch: v_trash_batch }), id: v_id, name: v_name, ...(v_parent === undefined ? {} : { parent: v_parent }), ...(v_project === undefined ? {} : { project: v_project }), ...(v_defaults === undefined ? {} : { defaults: v_defaults }) };
-}
-
-export type T_FolderTrashTag = "folder_trash";
-
-export function decodeFolderTrashTag(raw: unknown): T_FolderTrashTag | Refusal {
-  return raw === "folder_trash" ? raw : refusal;
-}
-
-export type T_FolderTrash = { readonly tag: T_FolderTrashTag; readonly id: T_Id; readonly revision: T_Count; readonly only?: T_CallFlag };
-
-export function decodeFolderTrash(raw: unknown): T_FolderTrash | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "id", "revision", "only"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderTrashTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
-  const v_revision = decodeCount(raw["revision"]);
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  const v_only = Object.hasOwn(raw, "only") ? decodeCallFlag(raw["only"]) : undefined;
-  if (v_only instanceof Refusal) return v_only.at("only");
-  return { tag: v_tag, id: v_id, revision: v_revision, ...(v_only === undefined ? {} : { only: v_only }) };
-}
-
-export type T_FolderRestoreTag = "folder_restore";
-
-export function decodeFolderRestoreTag(raw: unknown): T_FolderRestoreTag | Refusal {
-  return raw === "folder_restore" ? raw : refusal;
-}
-
-export type T_FolderRestore = { readonly tag: T_FolderRestoreTag; readonly id: T_Id; readonly revision: T_Count; readonly receipt?: T_Id };
-
-export function decodeFolderRestore(raw: unknown): T_FolderRestore | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "id", "revision", "receipt"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
-  const v_tag = decodeFolderRestoreTag(raw["tag"]);
-  if (v_tag instanceof Refusal) return v_tag.at("tag");
-  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
-  const v_id = decodeId(raw["id"]);
-  if (v_id instanceof Refusal) return v_id.at("id");
-  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
-  const v_revision = decodeCount(raw["revision"]);
-  if (v_revision instanceof Refusal) return v_revision.at("revision");
-  const v_receipt = Object.hasOwn(raw, "receipt") ? decodeId(raw["receipt"]) : undefined;
-  if (v_receipt instanceof Refusal) return v_receipt.at("receipt");
-  return { tag: v_tag, id: v_id, revision: v_revision, ...(v_receipt === undefined ? {} : { receipt: v_receipt }) };
 }

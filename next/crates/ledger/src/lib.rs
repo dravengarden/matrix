@@ -10,6 +10,7 @@ mod pages;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 mod snapshots;
 mod turns;
+mod watch;
 
 use anyhow::{Result, ensure};
 use serde::{Serialize, de::DeserializeOwned};
@@ -18,6 +19,7 @@ use std::sync::{Arc, Mutex};
 pub use attempts::{Item, Status};
 use database::Database;
 pub use erase::{ERASED, Table};
+pub use watch::Watch;
 
 #[derive(Clone)]
 pub struct Journal(Arc<Mutex<Database>>, snapshots::Owners, u32);
