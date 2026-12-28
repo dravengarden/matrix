@@ -757,6 +757,7 @@ impl Joined {
                 // A timeout can finish More without another incoming frame.
                 link.flush_reports()
                     .map_err(|_| anyhow::anyhow!("account reports pending"))?;
+                self.expire_edits().await?;
                 self.wake_queues().await?;
                 if self.offers.schedule_draft {
                     self.fire_due().await?;

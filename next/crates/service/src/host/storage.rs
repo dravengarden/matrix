@@ -542,6 +542,12 @@ fn choices(
     if cfg.trash {
         list["trash"] = json!(true);
     }
+    if cfg.queue_lease {
+        list["queue_lease"] = json!(true);
+    }
+    if cfg.steer && cfg.delivery_steer && cfg.steer_source {
+        list["steer_source"] = json!(true);
+    }
     if cfg.queue_control {
         list["queue_control"] = json!(true);
     }

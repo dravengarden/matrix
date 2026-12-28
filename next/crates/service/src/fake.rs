@@ -469,6 +469,7 @@ impl Session {
         RecordPage {
             tag: RecordTag::Record,
             queue: Some(QueueView {
+                editing: None,
                 prompts: self.queue(),
             }),
             stopped_queue: None,

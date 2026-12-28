@@ -23,6 +23,8 @@ pub(crate) struct Offers {
     pub trash: bool,
     /// Send one queued prompt now, pause and clear the queue.
     pub queue_control: bool,
+    pub queue_lease: bool,
+    pub steer_source: bool,
     /// A new prompt before the waiting ones.
     pub send_first: bool,
     pub create_context: bool,

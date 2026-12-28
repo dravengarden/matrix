@@ -74,6 +74,7 @@ pub(super) async fn lab_with(idle: u64, child: bool, trash: bool) -> Result<Lab>
         settings["hibernate"] = json!(trash);
         settings["session_reload"] = json!(trash);
         settings["queue_control"] = json!(trash);
+        settings["queue_lease"] = json!(trash);
         settings["send_first"] = json!(trash);
         settings["drafts"] = json!(trash);
         settings["move_draft"] = json!(trash);

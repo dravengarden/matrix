@@ -112,6 +112,10 @@ pub struct Config {
     #[serde(default)]
     pub(super) queue_control: bool,
     #[serde(default)]
+    pub(super) queue_lease: bool,
+    #[serde(default)]
+    pub(super) steer_source: bool,
+    #[serde(default)]
     pub(super) send_first: bool,
     #[serde(default)]
     pub(super) create_context: bool,
@@ -292,6 +296,8 @@ impl Config {
             rename: self.rename,
             trash: self.trash,
             queue_control: self.queue_control,
+            queue_lease: self.queue_lease,
+            steer_source: self.steer && self.delivery_steer && self.steer_source,
             send_first: self.send_first,
             create_context: self.create_context,
             session_login: self.session_login && self.settings_login && self.settings_providers,
