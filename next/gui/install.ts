@@ -182,14 +182,22 @@ function offerRead(list: unknown): void {
   choice = list;
   chosenAt = list === undefined ? 0 : Date.now();
 }
-async function readChoice(signal: AbortSignal): Promise<boolean> {
-  // A form can be opened before the live list. It waits for the line, not for a retry.
-  if (active?.connected() === undefined)
+async function waitForList(signal: AbortSignal): Promise<void> {
+  if (!signal.aborted && active?.connected() === undefined)
     await new Promise<void>((resolve) => {
       const end = AbortSignal.any([signal, AbortSignal.timeout(ANSWER_MS)]);
       end.addEventListener("abort", () => resolve(), { once: true });
-      globalThis.addEventListener(CONNECTED, () => resolve(), { once: true, signal: end });
+      // A superseded line can finish its list while its replacement is opening.
+      const ready = (): void => {
+        if (!active?.connected()) return;
+        globalThis.removeEventListener(CONNECTED, ready);
+        resolve();
+      };
+      globalThis.addEventListener(CONNECTED, ready, { signal: end });
     });
+}
+async function readChoice(signal: AbortSignal): Promise<boolean> {
+  await waitForList(signal);
   // The line has just read them. A creation reads them again before it is sent.
   if (Date.now() < chosenAt + KEPT_MS) return true;
   const reply = await call("/v1/projects", { signal: AbortSignal.timeout(ANSWER_MS) });
@@ -461,6 +469,13 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
     case "create":
       return create(req).catch(() => no("Cannot confirm creation."));
     case "new": {
+      // Restoring a fork can mount its history before the list. A failed
+      // first read leaves only the source link until the next navigation.
+      if (req.method === "GET" && decodeURIComponent(url.pathname).split("/")[4] === "lineage") {
+        const generation = signOutGeneration;
+        await waitForList(req.signal);
+        if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+      }
       const matrix = active?.connected();
       if (matrix === undefined) return no(away("new"));
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
