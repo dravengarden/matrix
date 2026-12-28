@@ -1725,6 +1725,45 @@ const cases: Readonly<
   },
   // Started without a network, as after iOS ended the app: the conversation and
   // the typed text are there, and the line opens by itself.
+  async offlineRefusal(context, url, phone) {
+    const page = await opened(context, url, phone);
+    await page.goto(url + "?session=n-second");
+    const visible = (text: string) => page.getByText(text).filter({ visible: true }).first();
+    await visible(history("n-second")).waitFor();
+    await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await context.setOffline(true);
+    await page.waitForFunction(() => !navigator.onLine);
+    await pause(1500);
+    const texts = ["first offline", "second offline", "third offline"];
+    for (const text of texts) {
+      await type(page, phone, text);
+      if (phone) {
+        await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+        await pause(1100);
+        const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+        if (await next.isVisible()) await next.click();
+      } else await send(page, phone, 5000);
+      await until("composer cleared", async () => !(await read(page, phone))?.includes(text));
+      await visible(text).waitFor();
+    }
+    await context.setOffline(false);
+    await page.reload({ waitUntil: "commit" });
+    for (const text of texts) await visible(text).waitFor();
+    await context.setOffline(true);
+    commands = [];
+    commandFailure = "refused";
+    unreachable = false;
+    await context.setOffline(false);
+    await visible("command not sent").waitFor({ timeout: 60000 });
+    await visible("Waiting for an earlier message").waitFor();
+    assert.deepEqual(prompts().map(row => row["text"]), ["first offline"]);
+    commandFailure = undefined;
+    await visible("command not sent").locator("..").getByRole("button", { name: /^Retry send/i }).filter({ visible: true }).first().click();
+    await until("one explicit retry", () => prompts().length === 2);
+    assert.deepEqual(prompts()[1], prompts()[0]);
+  },
   async offline(context, url, phone) {
     const page = await opened(context, url, phone);
     await page.goto(url + "?session=n-second");

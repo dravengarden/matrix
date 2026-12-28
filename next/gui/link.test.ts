@@ -159,7 +159,7 @@ test("no logging of request data in link, transport or transfer code", async () 
   }
 });
 
-test("busy refusal under the scoped offer never resubmits the prompt", async () => {
+test("busy refusal under the scoped offer retries only the same ID with a bound", async () => {
   let posts = 0;
   const line = new Matrix(new Service(async (_, init) => {
     if (typeof init.body === "string" && init.body.includes('"tag":"list"')) return Response.json({tag:"listing",sessions:[]});
@@ -171,7 +171,7 @@ test("busy refusal under the scoped offer never resubmits the prompt", async () 
   }), undefined, 10000, 0);
   await line.connect(() => {}, { link_v2: table });
   await line.receive({type:"submit", session_id:"n-one", cmid:"once",text:"hello"});
-  expect(posts).toBe(1);
+  expect(posts).toBe(11);
 });
 
 const [file] = await prepare([{ type: "image", mimeType: "image/png", data: "AQID" }], "");
@@ -446,4 +446,91 @@ test("concurrent draft and detail reads transfer one picture and check access tw
   const images = await Promise.all([read(), read()]);
   expect(images[0]).toEqual(images[1]);
   expect(checks).toEqual([null, '"' + file.part.digest + '"']);
+});
+
+for (const link of [false, true]) {
+  for (const outcome of ["busy", "refused", "cut", "closed"]) {
+    test("offline outbox preserves session order with link " + link + " and " + outcome, async () => {
+      const marks = new Map<string, string>();
+      const receipts = {
+        getItem: (key: string) => marks.get(key) ?? null,
+        setItem: (key: string, value: string) => { marks.set(key, value); },
+      };
+      const started = Promise.withResolvers<void>();
+      const resume = Promise.withResolvers<void>();
+      const attempts: string[] = [];
+      const accepted: string[] = [];
+      const messages: unknown[] = [];
+      const service = new Service(async (_, init) => {
+        if (typeof init.body !== "string") throw new Error("Missing command");
+        const { tag, operation, session } = JSON.parse(init.body) as Record<string, string>;
+        if (tag === "list") return Response.json({ tag: "listing", sessions: [summary, { ...summary, session: "n-b" }] });
+        if (tag === "history") return Response.json({ tag: "record", summary: { ...summary, session }, items: [] });
+        if (tag !== "prompt" || !operation) throw new Error("Unexpected command");
+        attempts.push(operation);
+        if (operation === "first" && attempts.length === 1) {
+          started.resolve();
+          await resume.promise;
+          if (outcome === "cut") throw new Error("lost reply");
+          const rule = outcome === "refused" ? "not accepted: session held"
+            : "not accepted: session busy, retry with the same operation ID";
+          return Response.json({ tag: "error", field: "session", value: session, rule }, { status: 409 });
+        }
+        accepted.push(operation);
+        return Response.json({ tag: "accepted", session, operation });
+      });
+      const open = async () => {
+        const line = new Matrix(service, receipts, 10000, 0);
+        await line.connect((m) => messages.push(m), link ? { link_v2: table } : {});
+        return line;
+      };
+      const send = (line: Matrix, cmid: string, session = "n-a") =>
+        line.receive({ type: "submit", session_id: session, cmid, text: cmid });
+      const line = await open();
+      const pending = ["first", "second", "third", "first"].map((id) => send(line, id));
+      await started.promise;
+      await send(line, "other", "n-b");
+      const before = [...attempts];
+      if (outcome === "closed") line.close();
+      resume.resolve();
+      await Promise.all(pending);
+      line.close();
+      expect(before).toEqual(["first", "other"]);
+      if (outcome === "busy") {
+        expect(attempts).toEqual(["first", "other", "first", "second", "third"]);
+        expect(accepted).toEqual(["other", "first", "second", "third"]);
+      } else {
+        expect(accepted).toEqual(["other"]);
+        if (outcome === "closed") return;
+        for (const cmid of ["second", "third"]) {
+          expect(messages).toContainEqual(expect.objectContaining({
+            type: "command_result", session_id: "n-a", outcome: "rejected", cmid,
+            message: expect.stringMatching(/waiting.*earlier/i),
+          }));
+        }
+        if (outcome === "refused") {
+          const retry = await open();
+          await send(retry, "first");
+          retry.close();
+          expect(accepted).toEqual(["other", "first"]);
+        }
+      }
+    });
+  }
+}
+
+test("an accepted prompt lets the next write proceed even if the history refresh is cut", async () => {
+  const writes: string[] = [];
+  const line = new Matrix(new Service(async (_, init) => {
+    if (typeof init.body !== "string") throw new Error("Missing command");
+    const { tag, operation } = JSON.parse(init.body) as Record<string, string>;
+    if (tag === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (tag !== "prompt" || !operation) throw new Error("cut");
+    writes.push(operation);
+    return Response.json({ tag: "accepted", session: "n-a", operation });
+  }));
+  await line.connect(() => {});
+  await Promise.all(["first", "second"].map(cmid =>
+    line.receive({ type: "submit", session_id: "n-a", cmid, text: cmid })));
+  expect(writes).toEqual(["first", "second"]);
 });
