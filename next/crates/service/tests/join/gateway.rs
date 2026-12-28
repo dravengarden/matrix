@@ -337,3 +337,42 @@ async fn person_review_uses_one_gateway_receipt() -> Result<()> {
     );
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn literal_skill_read_is_bound_to_the_live_gateway_grant() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    v["agent_calls"] = json!({"mode":"tasks"});
+    v["settings_integration"] = json!(true);
+    fs::write(&cfg, v.to_string())?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let read = |code: &str| json!({"kind":"agent_read","language":"js","code":code});
+    let r = ask(
+        &mut ws,
+        &g,
+        read("return await matrix.skills.load(\"review\")"),
+    )
+    .await?;
+    assert_eq!(r["value"]["id"], "review", "{r}");
+    assert_eq!(r["value"]["config_revision"], 0);
+    assert_eq!(
+        ask(
+            &mut ws,
+            &g,
+            read("return await matrix.skills.load(\"review\",\"other\")")
+        )
+        .await?["state"],
+        "error"
+    );
+    host.stop().await
+}

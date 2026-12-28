@@ -17,6 +17,7 @@ type RowOffer = "options" | "mode" | "uploads" | "steer" | "queue" | "files" | "
 type SettingsOffer =
   | "settings_about"
   | "settings_agents"
+  | "settings_integration"
   | "settings_capacity"
   | "settings_machines"
   | "settings_providers"
@@ -124,7 +125,7 @@ export const SERVICE_RULES = {
   "settings.providers": { scope: "page", offer: "settings_providers" },
   "settings.machines": { scope: "page", offer: "settings_machines" },
   "settings.usage": { scope: "page", offer: "settings_usage" },
-  "settings.integration": page,
+  "settings.integration": { scope: "page", offer: "settings_integration" },
   "settings.automations": page,
   "settings.observability": page,
   "settings.upgrades": page,

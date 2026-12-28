@@ -21,6 +21,7 @@ impl Joined {
             project::install(tx)?;
             calls::install(tx)?;
             agent_defaults::install(tx)?;
+            skills::install(tx)?;
             steer::install(tx)?;
             obsolete::install(tx)?;
             tx.execute_batch("CREATE TABLE IF NOT EXISTS service_sessions(session TEXT PRIMARY KEY,registration BLOB NOT NULL) STRICT;

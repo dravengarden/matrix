@@ -82,6 +82,65 @@ export function decodeCallDefaults(raw: unknown): T_CallDefaults | Refusal {
   return { enabled: v_enabled, targets: v_targets, preferred: v_preferred, concurrent: v_concurrent, per_turn: v_per_turn };
 }
 
+export type T_Candidate = { readonly provider: T_Id; readonly family: T_Id; readonly effort: T_EffortName };
+
+export function decodeCandidate(raw: unknown): T_Candidate | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["provider", "family", "effort"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "provider")) return new Refusal("provider", "required");
+  const v_provider = decodeId(raw["provider"]);
+  if (v_provider instanceof Refusal) return v_provider.at("provider");
+  if (!Object.hasOwn(raw, "family")) return new Refusal("family", "required");
+  const v_family = decodeId(raw["family"]);
+  if (v_family instanceof Refusal) return v_family.at("family");
+  if (!Object.hasOwn(raw, "effort")) return new Refusal("effort", "required");
+  const v_effort = decodeEffortName(raw["effort"]);
+  if (v_effort instanceof Refusal) return v_effort.at("effort");
+  return { provider: v_provider, family: v_family, effort: v_effort };
+}
+
+export type T_Candidates = readonly T_Candidate[];
+
+export function decodeCandidates(raw: unknown): T_Candidates | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 6) return new Refusal("", "length <= 6", raw.length);
+  const values = new Array<T_Candidate>();
+  for (const item of raw) {
+    const value = decodeCandidate(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Configs = { readonly review: T_Review; readonly delegation: T_Delegation };
+
+export function decodeConfigs(raw: unknown): T_Configs | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["review", "delegation"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "review")) return new Refusal("review", "required");
+  const v_review = decodeReview(raw["review"]);
+  if (v_review instanceof Refusal) return v_review.at("review");
+  if (!Object.hasOwn(raw, "delegation")) return new Refusal("delegation", "required");
+  const v_delegation = decodeDelegation(raw["delegation"]);
+  if (v_delegation instanceof Refusal) return v_delegation.at("delegation");
+  return { review: v_review, delegation: v_delegation };
+}
+
+export type T_Conserve = { readonly routine: T_Candidates };
+
+export function decodeConserve(raw: unknown): T_Conserve | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["routine"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "routine")) return new Refusal("routine", "required");
+  const v_routine = decodeCandidates(raw["routine"]);
+  if (v_routine instanceof Refusal) return v_routine.at("routine");
+  return { routine: v_routine };
+}
+
 export type T_Contract = { readonly state: T_AgentCatalog; readonly command: T_AgentPolicy };
 
 export function decodeContract(raw: unknown): T_Contract | Refusal {
@@ -110,6 +169,107 @@ export function decodeCount(raw: unknown): T_Count | Refusal {
   return makeCount(raw);
 }
 
+export type T_Delegation = { readonly executors: T_Executors; readonly explicit_only: T_Candidates; readonly keep_in_planner: T_Slugs; readonly quota_min_remaining_percent: T_Percent; readonly default_max_parallel: T_Parallel; readonly availability_fallback: T_Id; readonly post_delivery_review: T_Id };
+
+export function decodeDelegation(raw: unknown): T_Delegation | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["executors", "explicit_only", "keep_in_planner", "quota_min_remaining_percent", "default_max_parallel", "availability_fallback", "post_delivery_review"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "executors")) return new Refusal("executors", "required");
+  const v_executors = decodeExecutors(raw["executors"]);
+  if (v_executors instanceof Refusal) return v_executors.at("executors");
+  if (!Object.hasOwn(raw, "explicit_only")) return new Refusal("explicit_only", "required");
+  const v_explicit_only = decodeCandidates(raw["explicit_only"]);
+  if (v_explicit_only instanceof Refusal) return v_explicit_only.at("explicit_only");
+  if (!Object.hasOwn(raw, "keep_in_planner")) return new Refusal("keep_in_planner", "required");
+  const v_keep_in_planner = decodeSlugs(raw["keep_in_planner"]);
+  if (v_keep_in_planner instanceof Refusal) return v_keep_in_planner.at("keep_in_planner");
+  if (!Object.hasOwn(raw, "quota_min_remaining_percent")) return new Refusal("quota_min_remaining_percent", "required");
+  const v_quota_min_remaining_percent = decodePercent(raw["quota_min_remaining_percent"]);
+  if (v_quota_min_remaining_percent instanceof Refusal) return v_quota_min_remaining_percent.at("quota_min_remaining_percent");
+  if (!Object.hasOwn(raw, "default_max_parallel")) return new Refusal("default_max_parallel", "required");
+  const v_default_max_parallel = decodeParallel(raw["default_max_parallel"]);
+  if (v_default_max_parallel instanceof Refusal) return v_default_max_parallel.at("default_max_parallel");
+  if (!Object.hasOwn(raw, "availability_fallback")) return new Refusal("availability_fallback", "required");
+  const v_availability_fallback = decodeId(raw["availability_fallback"]);
+  if (v_availability_fallback instanceof Refusal) return v_availability_fallback.at("availability_fallback");
+  if (!Object.hasOwn(raw, "post_delivery_review")) return new Refusal("post_delivery_review", "required");
+  const v_post_delivery_review = decodeId(raw["post_delivery_review"]);
+  if (v_post_delivery_review instanceof Refusal) return v_post_delivery_review.at("post_delivery_review");
+  return { executors: v_executors, explicit_only: v_explicit_only, keep_in_planner: v_keep_in_planner, quota_min_remaining_percent: v_quota_min_remaining_percent, default_max_parallel: v_default_max_parallel, availability_fallback: v_availability_fallback, post_delivery_review: v_post_delivery_review };
+}
+
+export type T_Description = string & { readonly [brand]: "Preferences.Description" };
+
+export function isDescription(raw: unknown): raw is T_Description {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 256;
+}
+export function makeDescription(raw: unknown): T_Description | Refusal {
+  return isDescription(raw) ? raw : new Refusal("", "Description", raw);
+}
+
+export function decodeDescription(raw: unknown): T_Description | Refusal {
+  return makeDescription(raw);
+}
+
+export type T_Digest = string & { readonly [brand]: "Preferences.Digest" };
+
+export function isDigest(raw: unknown): raw is T_Digest {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 80;
+}
+export function makeDigest(raw: unknown): T_Digest | Refusal {
+  return isDigest(raw) ? raw : new Refusal("", "Digest", raw);
+}
+
+export function decodeDigest(raw: unknown): T_Digest | Refusal {
+  return makeDigest(raw);
+}
+
+export type T_Directory = readonly T_Skill[];
+
+export function decodeDirectory(raw: unknown): T_Directory | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 8) return new Refusal("", "length <= 8", raw.length);
+  const values = new Array<T_Skill>();
+  for (const item of raw) {
+    const value = decodeSkill(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_EffortName = string & { readonly [brand]: "Preferences.EffortName" };
+
+export function isEffortName(raw: unknown): raw is T_EffortName {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 16;
+}
+export function makeEffortName(raw: unknown): T_EffortName | Refusal {
+  return isEffortName(raw) ? raw : new Refusal("", "EffortName", raw);
+}
+
+export function decodeEffortName(raw: unknown): T_EffortName | Refusal {
+  return makeEffortName(raw);
+}
+
+export type T_Executors = { readonly simple: T_Candidates; readonly standard: T_Candidates; readonly complex: T_Candidates };
+
+export function decodeExecutors(raw: unknown): T_Executors | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["simple", "standard", "complex"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "simple")) return new Refusal("simple", "required");
+  const v_simple = decodeCandidates(raw["simple"]);
+  if (v_simple instanceof Refusal) return v_simple.at("simple");
+  if (!Object.hasOwn(raw, "standard")) return new Refusal("standard", "required");
+  const v_standard = decodeCandidates(raw["standard"]);
+  if (v_standard instanceof Refusal) return v_standard.at("standard");
+  if (!Object.hasOwn(raw, "complex")) return new Refusal("complex", "required");
+  const v_complex = decodeCandidates(raw["complex"]);
+  if (v_complex instanceof Refusal) return v_complex.at("complex");
+  return { simple: v_simple, standard: v_standard, complex: v_complex };
+}
+
 export type T_Flag = boolean;
 
 export function decodeFlag(raw: unknown): T_Flag | Refusal {
@@ -127,6 +287,45 @@ export function makeId(raw: unknown): T_Id | Refusal {
 
 export function decodeId(raw: unknown): T_Id | Refusal {
   return makeId(raw);
+}
+
+export type T_Markdown = string & { readonly [brand]: "Preferences.Markdown" };
+
+export function isMarkdown(raw: unknown): raw is T_Markdown {
+  return typeof raw === "string" && raw.isWellFormed() && Array.from(raw).length <= 4096;
+}
+export function makeMarkdown(raw: unknown): T_Markdown | Refusal {
+  return isMarkdown(raw) ? raw : new Refusal("", "Markdown", raw);
+}
+
+export function decodeMarkdown(raw: unknown): T_Markdown | Refusal {
+  return makeMarkdown(raw);
+}
+
+export type T_Parallel = number & { readonly [brand]: "Preferences.Parallel" };
+
+export function isParallel(raw: unknown): raw is T_Parallel {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 12;
+}
+export function makeParallel(raw: unknown): T_Parallel | Refusal {
+  return isParallel(raw) ? raw : new Refusal("", "Parallel", raw);
+}
+
+export function decodeParallel(raw: unknown): T_Parallel | Refusal {
+  return makeParallel(raw);
+}
+
+export type T_Percent = number & { readonly [brand]: "Preferences.Percent" };
+
+export function isPercent(raw: unknown): raw is T_Percent {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 100;
+}
+export function makePercent(raw: unknown): T_Percent | Refusal {
+  return isPercent(raw) ? raw : new Refusal("", "Percent", raw);
+}
+
+export function decodePercent(raw: unknown): T_Percent | Refusal {
+  return makePercent(raw);
 }
 
 export type T_Policies = readonly T_AgentPolicy[];
@@ -155,4 +354,195 @@ export function decodeProviders(raw: unknown): T_Providers | Refusal {
     values.push(value);
   }
   return values;
+}
+
+export type T_Review = { readonly tiers: T_Tiers; readonly quota_conserve_threshold_percent: T_Percent; readonly quota_conserve_tiers: T_Conserve; readonly avoid_same_family: T_Flag; readonly explicit_only: T_Candidates; readonly availability_fallback_order: T_Providers; readonly rounds: T_Rounds; readonly default_skip_categories: T_Slugs; readonly default_high_risk_areas: T_Slugs };
+
+export function decodeReview(raw: unknown): T_Review | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tiers", "quota_conserve_threshold_percent", "quota_conserve_tiers", "avoid_same_family", "explicit_only", "availability_fallback_order", "rounds", "default_skip_categories", "default_high_risk_areas"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tiers")) return new Refusal("tiers", "required");
+  const v_tiers = decodeTiers(raw["tiers"]);
+  if (v_tiers instanceof Refusal) return v_tiers.at("tiers");
+  if (!Object.hasOwn(raw, "quota_conserve_threshold_percent")) return new Refusal("quota_conserve_threshold_percent", "required");
+  const v_quota_conserve_threshold_percent = decodePercent(raw["quota_conserve_threshold_percent"]);
+  if (v_quota_conserve_threshold_percent instanceof Refusal) return v_quota_conserve_threshold_percent.at("quota_conserve_threshold_percent");
+  if (!Object.hasOwn(raw, "quota_conserve_tiers")) return new Refusal("quota_conserve_tiers", "required");
+  const v_quota_conserve_tiers = decodeConserve(raw["quota_conserve_tiers"]);
+  if (v_quota_conserve_tiers instanceof Refusal) return v_quota_conserve_tiers.at("quota_conserve_tiers");
+  if (!Object.hasOwn(raw, "avoid_same_family")) return new Refusal("avoid_same_family", "required");
+  const v_avoid_same_family = decodeFlag(raw["avoid_same_family"]);
+  if (v_avoid_same_family instanceof Refusal) return v_avoid_same_family.at("avoid_same_family");
+  if (!Object.hasOwn(raw, "explicit_only")) return new Refusal("explicit_only", "required");
+  const v_explicit_only = decodeCandidates(raw["explicit_only"]);
+  if (v_explicit_only instanceof Refusal) return v_explicit_only.at("explicit_only");
+  if (!Object.hasOwn(raw, "availability_fallback_order")) return new Refusal("availability_fallback_order", "required");
+  const v_availability_fallback_order = decodeProviders(raw["availability_fallback_order"]);
+  if (v_availability_fallback_order instanceof Refusal) return v_availability_fallback_order.at("availability_fallback_order");
+  if (!Object.hasOwn(raw, "rounds")) return new Refusal("rounds", "required");
+  const v_rounds = decodeRounds(raw["rounds"]);
+  if (v_rounds instanceof Refusal) return v_rounds.at("rounds");
+  if (!Object.hasOwn(raw, "default_skip_categories")) return new Refusal("default_skip_categories", "required");
+  const v_default_skip_categories = decodeSlugs(raw["default_skip_categories"]);
+  if (v_default_skip_categories instanceof Refusal) return v_default_skip_categories.at("default_skip_categories");
+  if (!Object.hasOwn(raw, "default_high_risk_areas")) return new Refusal("default_high_risk_areas", "required");
+  const v_default_high_risk_areas = decodeSlugs(raw["default_high_risk_areas"]);
+  if (v_default_high_risk_areas instanceof Refusal) return v_default_high_risk_areas.at("default_high_risk_areas");
+  return { tiers: v_tiers, quota_conserve_threshold_percent: v_quota_conserve_threshold_percent, quota_conserve_tiers: v_quota_conserve_tiers, avoid_same_family: v_avoid_same_family, explicit_only: v_explicit_only, availability_fallback_order: v_availability_fallback_order, rounds: v_rounds, default_skip_categories: v_default_skip_categories, default_high_risk_areas: v_default_high_risk_areas };
+}
+
+export type T_RoundLimit = number & { readonly [brand]: "Preferences.RoundLimit" };
+
+export function isRoundLimit(raw: unknown): raw is T_RoundLimit {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 1 && raw <= 3;
+}
+export function makeRoundLimit(raw: unknown): T_RoundLimit | Refusal {
+  return isRoundLimit(raw) ? raw : new Refusal("", "RoundLimit", raw);
+}
+
+export function decodeRoundLimit(raw: unknown): T_RoundLimit | Refusal {
+  return makeRoundLimit(raw);
+}
+
+export type T_Rounds = { readonly high_max: T_RoundLimit };
+
+export function decodeRounds(raw: unknown): T_Rounds | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["high_max"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "high_max")) return new Refusal("high_max", "required");
+  const v_high_max = decodeRoundLimit(raw["high_max"]);
+  if (v_high_max instanceof Refusal) return v_high_max.at("high_max");
+  return { high_max: v_high_max };
+}
+
+export type T_Skill = { readonly id: T_Id; readonly description: T_Description; readonly config_group: T_Id; readonly digest: T_Digest; readonly skill_md: T_Markdown };
+
+export function decodeSkill(raw: unknown): T_Skill | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["id", "description", "config_group", "digest", "skill_md"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
+  const v_id = decodeId(raw["id"]);
+  if (v_id instanceof Refusal) return v_id.at("id");
+  if (!Object.hasOwn(raw, "description")) return new Refusal("description", "required");
+  const v_description = decodeDescription(raw["description"]);
+  if (v_description instanceof Refusal) return v_description.at("description");
+  if (!Object.hasOwn(raw, "config_group")) return new Refusal("config_group", "required");
+  const v_config_group = decodeId(raw["config_group"]);
+  if (v_config_group instanceof Refusal) return v_config_group.at("config_group");
+  if (!Object.hasOwn(raw, "digest")) return new Refusal("digest", "required");
+  const v_digest = decodeDigest(raw["digest"]);
+  if (v_digest instanceof Refusal) return v_digest.at("digest");
+  if (!Object.hasOwn(raw, "skill_md")) return new Refusal("skill_md", "required");
+  const v_skill_md = decodeMarkdown(raw["skill_md"]);
+  if (v_skill_md instanceof Refusal) return v_skill_md.at("skill_md");
+  return { id: v_id, description: v_description, config_group: v_config_group, digest: v_digest, skill_md: v_skill_md };
+}
+
+export type T_SkillPatch = { readonly review?: T_Review; readonly delegation?: T_Delegation };
+
+export function decodeSkillPatch(raw: unknown): T_SkillPatch | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["review", "delegation"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  const v_review = Object.hasOwn(raw, "review") ? decodeReview(raw["review"]) : undefined;
+  if (v_review instanceof Refusal) return v_review.at("review");
+  const v_delegation = Object.hasOwn(raw, "delegation") ? decodeDelegation(raw["delegation"]) : undefined;
+  if (v_delegation instanceof Refusal) return v_delegation.at("delegation");
+  return { ...(v_review === undefined ? {} : { review: v_review }), ...(v_delegation === undefined ? {} : { delegation: v_delegation }) };
+}
+
+export type T_SkillRead = { readonly dataset: T_Id; readonly revision: T_Count; readonly configs: T_Configs; readonly defaults: T_Configs; readonly skills: T_Directory };
+
+export function decodeSkillRead(raw: unknown): T_SkillRead | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["dataset", "revision", "configs", "defaults", "skills"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
+  const v_dataset = decodeId(raw["dataset"]);
+  if (v_dataset instanceof Refusal) return v_dataset.at("dataset");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "configs")) return new Refusal("configs", "required");
+  const v_configs = decodeConfigs(raw["configs"]);
+  if (v_configs instanceof Refusal) return v_configs.at("configs");
+  if (!Object.hasOwn(raw, "defaults")) return new Refusal("defaults", "required");
+  const v_defaults = decodeConfigs(raw["defaults"]);
+  if (v_defaults instanceof Refusal) return v_defaults.at("defaults");
+  if (!Object.hasOwn(raw, "skills")) return new Refusal("skills", "required");
+  const v_skills = decodeDirectory(raw["skills"]);
+  if (v_skills instanceof Refusal) return v_skills.at("skills");
+  return { dataset: v_dataset, revision: v_revision, configs: v_configs, defaults: v_defaults, skills: v_skills };
+}
+
+export type T_SkillWrite = { readonly dataset: T_Id; readonly operation: T_Id; readonly expected_revision: T_Count; readonly changes: T_SkillPatch };
+
+export function decodeSkillWrite(raw: unknown): T_SkillWrite | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["dataset", "operation", "expected_revision", "changes"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "dataset")) return new Refusal("dataset", "required");
+  const v_dataset = decodeId(raw["dataset"]);
+  if (v_dataset instanceof Refusal) return v_dataset.at("dataset");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "expected_revision")) return new Refusal("expected_revision", "required");
+  const v_expected_revision = decodeCount(raw["expected_revision"]);
+  if (v_expected_revision instanceof Refusal) return v_expected_revision.at("expected_revision");
+  if (!Object.hasOwn(raw, "changes")) return new Refusal("changes", "required");
+  const v_changes = decodeSkillPatch(raw["changes"]);
+  if (v_changes instanceof Refusal) return v_changes.at("changes");
+  return { dataset: v_dataset, operation: v_operation, expected_revision: v_expected_revision, changes: v_changes };
+}
+
+export type T_Slug = string & { readonly [brand]: "Preferences.Slug" };
+
+export function isSlug(raw: unknown): raw is T_Slug {
+  return typeof raw === "string" && raw.length > 0 && raw.length <= 36 && "abcdefghijklmnopqrstuvwxyz0123456789_-".includes(raw.charAt(0)) && Array.from(raw.slice(1)).every(c => "abcdefghijklmnopqrstuvwxyz0123456789_-".includes(c));
+}
+export function makeSlug(raw: unknown): T_Slug | Refusal {
+  return isSlug(raw) ? raw : new Refusal("", "Slug", raw);
+}
+
+export function decodeSlug(raw: unknown): T_Slug | Refusal {
+  return makeSlug(raw);
+}
+
+export type T_Slugs = readonly T_Slug[];
+
+export function decodeSlugs(raw: unknown): T_Slugs | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 12) return new Refusal("", "length <= 12", raw.length);
+  const values = new Array<T_Slug>();
+  for (const item of raw) {
+    const value = decodeSlug(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Tiers = { readonly routine: T_Candidates; readonly high: T_Candidates; readonly design: T_Candidates; readonly analysis: T_Candidates };
+
+export function decodeTiers(raw: unknown): T_Tiers | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["routine", "high", "design", "analysis"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "routine")) return new Refusal("routine", "required");
+  const v_routine = decodeCandidates(raw["routine"]);
+  if (v_routine instanceof Refusal) return v_routine.at("routine");
+  if (!Object.hasOwn(raw, "high")) return new Refusal("high", "required");
+  const v_high = decodeCandidates(raw["high"]);
+  if (v_high instanceof Refusal) return v_high.at("high");
+  if (!Object.hasOwn(raw, "design")) return new Refusal("design", "required");
+  const v_design = decodeCandidates(raw["design"]);
+  if (v_design instanceof Refusal) return v_design.at("design");
+  if (!Object.hasOwn(raw, "analysis")) return new Refusal("analysis", "required");
+  const v_analysis = decodeCandidates(raw["analysis"]);
+  if (v_analysis instanceof Refusal) return v_analysis.at("analysis");
+  return { routine: v_routine, high: v_high, design: v_design, analysis: v_analysis };
 }

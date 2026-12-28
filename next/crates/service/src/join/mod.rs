@@ -12,6 +12,7 @@ mod placement;
 pub(crate) mod project;
 pub mod return_check;
 mod side;
+pub(crate) mod skills;
 pub use account::{AccountRefusal, PrivatePlacement, account_policy, account_refusal};
 mod actor;
 mod again;
@@ -97,6 +98,7 @@ pub struct Joined {
     selected: Option<String>,
     directory_root: bool,
     pub(crate) settings_agents: bool,
+    pub(crate) settings_integration: bool,
     roots: Arc<std::sync::RwLock<Option<project::Roots>>>,
     projects: Option<Arc<BTreeMap<String, project::Project>>>,
     provider_kinds: Arc<BTreeMap<String, ProviderKind>>,
@@ -219,6 +221,7 @@ impl Joined {
             selected: None,
             directory_root: false,
             settings_agents: false,
+            settings_integration: false,
             roots: Default::default(),
             projects: None,
             provider_kinds: Arc::default(),

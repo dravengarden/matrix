@@ -1,3 +1,4 @@
+import { skillRequest } from "./skills.ts";
 import { agentRequest } from "./agentCatalog.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
 import { pins } from "./pins.ts";
@@ -252,6 +253,8 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
           platform: { hosts: [] },
         });
     }
+  const skill = await skillRequest(req, path, choice, call);
+  if (skill) return skill;
   const before = choice;
   const answer = await agentRequest(req, path, before, call, (next) => {
     if (choice === before && state === "ready") offerRead(next);

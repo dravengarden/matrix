@@ -8,6 +8,7 @@ mod files;
 mod folders;
 mod reviews;
 mod side;
+mod skills;
 pub use access::credential;
 pub use config::Config;
 mod machine;
