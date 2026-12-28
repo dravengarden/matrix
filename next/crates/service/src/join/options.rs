@@ -215,6 +215,13 @@ impl Joined {
                 item.insert("nextValue".into(), value.clone());
             }
         }
+        // A full legacy summary must not lose its picker just because
+        // annotating the choices would exceed the wire limit.
+        if !saved.is_empty() && serde_json::to_vec(items)?.len() > 8192 {
+            for item in items.iter_mut().filter_map(Value::as_object_mut) {
+                item.remove("nextValue");
+            }
+        }
         Ok(())
     }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {

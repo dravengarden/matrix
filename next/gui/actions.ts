@@ -131,7 +131,8 @@ export class Actions {
       if (!record(option)) return option;
       const { nextValue, ...reported } = option;
       if (option["id"] === MODE && mode !== undefined) return { ...reported, currentValue: mode };
-      if (this.#options && supported(option["id"]) && typeof nextValue === "string" && offered(option, nextValue))
+      if (this.#options && this.#rows.get(session)?.options === options &&
+          supported(option["id"]) && typeof nextValue === "string" && offered(option, nextValue))
         return { ...reported, currentValue: nextValue };
       return reported;
     });
