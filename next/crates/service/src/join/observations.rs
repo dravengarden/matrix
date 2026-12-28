@@ -32,7 +32,7 @@ const READ: &str =
     "SELECT f.position,f.changed,f.epoch,f.seq,json_extract(e.frame,'$.frame.event.update')
     FROM child_positions c JOIN service_frames f USING(session,position)
     JOIN transcript_events e USING(session,epoch,seq)
-    WHERE c.session=? AND c.child=? AND c.snapshot=?";
+    WHERE c.session=? AND c.child=? AND c.snapshot=? AND c.position>?";
 
 fn event(r: &rusqlite::Row<'_>) -> rusqlite::Result<ChildEvent> {
     Ok(ChildEvent {
@@ -52,11 +52,12 @@ impl Joined {
         );
         self.db.read_with(|tx| {
             let mut stmt = tx.prepare(&format!("{READ} ORDER BY c.position DESC LIMIT 1"))?;
+            let cleared = clearing::position(tx, &q.session)?;
             let mut events = Vec::new();
             let mut size = 0;
             for child in q.ids {
                 if let Some(row) = stmt
-                    .query_row((&q.session, child, true), event)
+                    .query_row((&q.session, child, true, cleared), event)
                     .optional()?
                 {
                     size += row.data.len();
@@ -79,13 +80,14 @@ impl Joined {
         self.db.read_with(|tx| {
             let order = if q.after.is_some() { "ASC" } else { "DESC" };
             let mut stmt = tx.prepare(&format!(
-                "{READ} AND c.position>? AND c.position<? ORDER BY c.position {order} LIMIT 101"
+                "{READ} AND c.position<? ORDER BY c.position {order} LIMIT 101"
             ))?;
+            let cleared = clearing::position(tx, &q.session)?;
             let mut rows = stmt.query((
                 q.session,
                 q.child,
                 false,
-                q.after.unwrap_or(0),
+                q.after.unwrap_or(0).max(cleared),
                 q.before.unwrap_or(9_007_199_254_740_991),
             ))?;
             let mut events = Vec::new();

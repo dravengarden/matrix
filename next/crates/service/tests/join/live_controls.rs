@@ -231,5 +231,30 @@ async fn observed_subagent_leaves_activity_when_finished() -> Result<()> {
         })
         .await?;
     }
+    event(&mut ws, 4, json!({"event":"update","update":{"sessionUpdate":"cowboy_subagent_event","childSessionId":"child","update":{"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"child only"}}}})).await?;
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let (code, page) = post(
+                &host,
+                "/v1/children/read",
+                json!({"session":"n-a","child":"child"}),
+            )
+            .await
+            .unwrap();
+            assert_eq!(code, 200);
+            if page.contains("child only") {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await?;
+    let (code, _) = post(
+        &host,
+        "/v1/children/read",
+        json!({"session":"n-foreign","child":"child"}),
+    )
+    .await?;
+    assert_eq!(code, 409);
     host.stop().await
 }

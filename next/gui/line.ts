@@ -153,6 +153,7 @@ export class Matrix {
   #wanted: object | undefined;
   readonly #actions: Actions;
   #branches = false;
+  #observeChildren = false;
   readonly checkout: Checkout;
   readonly #folders: Folders;
   readonly #commands: Commands;
@@ -439,6 +440,7 @@ export class Matrix {
     const [rows, offered] = await Promise.all([this.#listing(), offers]);
     if (generation !== this.#generation) return;
     this.#actions.reset(offered);
+    this.#observeChildren = record(offered) && offered["worker_subagents"] === true;
     this.#branches = record(offered) && offered["conversation_branches"] === true;
     this.#places = places(offered);
     const arranged = await this.#folders.open(offered);
@@ -597,6 +599,14 @@ export class Matrix {
       const row = this.#meta(history.summary);
       const options = this.#told(session);
       return {
+        // The window can omit children. Ask for any still active in the
+        // browser cache and leave stream reconciliation to the live line.
+        ...(this.#observeChildren ? {
+          subagent_state: {
+            session_id: session, epoch: history.summary.worker?.attempt_id ?? session,
+            incarnation: null, complete: false, watermark_seq: 0, items: [],
+          },
+        } : {}),
         messages: [
           { type: "snapshot", session_id: session, events, reached_start: reached },
           ...(options === undefined

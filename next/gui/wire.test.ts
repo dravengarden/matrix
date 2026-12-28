@@ -893,3 +893,16 @@ test("a prompt refused while the worker reports is asked again under its own ID,
     ]);
   }
 });
+
+test("a partial window asks the page to reconcile only with child observation offered", async () => {
+  for (const enabled of [false, true]) {
+    const line = client((body) =>
+      body["tag"] === "list" ? listing : body["tag"] === "history" ? history : page([], 0),
+    );
+    await line.connect(() => {}, { worker_subagents: enabled });
+    const bootstrap = await line.bootstrap(session);
+    expect(bootstrap?.["subagent_state"]).toEqual(enabled ? {
+      session_id: session, epoch: session, incarnation: null, complete: false, watermark_seq: 0, items: [],
+    } : undefined);
+  }
+});
