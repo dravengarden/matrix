@@ -872,6 +872,11 @@ pub(super) fn connect(
         if cfg.settings_automations && cfg.access_modes && provider == "codex" {
             service.automation_account = account
                 .as_ref()
+                .filter(|a| {
+                    a.native
+                        .as_ref()
+                        .is_some_and(|login| login.automation_subscription())
+                })
                 .map(|a| (cfg.signin.owner.clone(), a.uuid().to_owned()));
         }
         service.notices = notices.clone();

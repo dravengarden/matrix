@@ -120,6 +120,9 @@ impl Login {
     pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
         Records::store(db, logins.map(|l| &l.records))
     }
+    pub(super) fn automation_subscription(&self) -> bool {
+        self.binding.automation_subscription()
+    }
     pub fn installed(&self) -> bool {
         self.live.try_lock().is_ok_and(|live| live.installed)
     }

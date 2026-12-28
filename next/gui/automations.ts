@@ -1,3 +1,4 @@
+import { agents, agentId } from "./placements.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import {
   decodeAutomationCommand,
@@ -150,6 +151,10 @@ function card(row: T_AutomationInfo) {
     facts: {
       slug: row.id,
       revision: row.revision,
+      ...(row.state === "pending" ? {
+        approve: "/?automation=" + row.id + "&approval_intent=approve-" + rev,
+        reject: "/?automation=" + row.id + "&approval_intent=reject-" + rev,
+      } : {}),
       ...(row.due === undefined ? {} : { due: new Date(row.due).toISOString() }),
     },
     facets: { definition: { rev }, history: { rev } },
@@ -216,6 +221,7 @@ export async function automationRequest(
       body: JSON.stringify(q),
       signal: req.signal,
     });
+    if (response.status === 428) throw response;
     if (!response.ok) throw new Error("Refused");
     const data = decodeAutomationResult(await response.json());
     if (data instanceof Refusal) throw new Error("Invalid response");
@@ -334,7 +340,12 @@ export async function automationRequest(
     if (req.method === "POST" && !key) {
       if (method === "stage") {
         const current = (await send({ action: "list" })).rows.find((r) => r.id === id);
-        const plan = staged(id, body, current?.revision ?? 0);
+        const selected = agents(raw).find(a => a["id"] === body["agent_id"] &&
+          a["runtime"] === "codex" && a["backend"] === "codex.openai" &&
+          a["usable"] === true && !a["archived"]);
+        const scope = selected?.["account_label"];
+        if (typeof scope !== "string") return fail("Choose an available Codex subscription agent.");
+        const plan = staged(id, {...body, agent_id: agentId("codex", scope)}, current?.revision ?? 0);
         if (!plan)
           return fail(
             "Choose a manual or fixed interval read-only automation with one prompt and an isolated project.",
@@ -408,7 +419,9 @@ export async function automationRequest(
       revision: null,
       colocated_trusted_unattended: false,
     });
-  } catch {
+  } catch (reason) {
+    if (reason instanceof Response && reason.status === 428)
+      return Response.json({ error: { message: "Sign in again to confirm this change." } }, { status: 428 });
     return fail("Automation unavailable. Check the revision and recent sign-in before continuing.");
   }
 }

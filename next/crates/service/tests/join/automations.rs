@@ -48,7 +48,7 @@ async fn held_automation_never_creates_a_session() -> Result<()> {
         host.request(PATH, Some(&challenge.to_string()), &headers)
             .await?
             .0,
-        409
+        428
     );
     host.stop().await?;
 

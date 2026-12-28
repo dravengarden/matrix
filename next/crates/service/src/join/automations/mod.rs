@@ -56,13 +56,27 @@ impl Joined {
                         return Err(StatusCode::FORBIDDEN);
                     }
                     tokio::task::spawn_blocking(move || {
-                        let fresh = auth.recent_browser(&headers, &owner);
-                        service.automation(&owner, q, fresh)
+                        auth.browser_edit(&headers, &owner, |fresh| {
+                            if matches!(
+                                q.action,
+                                A::Challenge
+                                    | A::ChallengeReject
+                                    | A::Approve
+                                    | A::Reject
+                                    | A::Resume
+                                    | A::Run
+                            ) && !fresh()
+                            {
+                                return Err(StatusCode::PRECONDITION_REQUIRED);
+                            }
+                            service
+                                .automation(&owner, q, fresh)
+                                .map_err(|_| StatusCode::CONFLICT)
+                        })
                     })
                     .await
-                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+                    .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??
                     .map(Json)
-                    .map_err(|_| StatusCode::CONFLICT)
                 },
             ),
         )
@@ -72,15 +86,14 @@ impl Joined {
         &self,
         owner: &str,
         q: AutomationCommand,
-        fresh: bool,
+        fresh: &dyn Fn() -> bool,
     ) -> Result<AutomationResult> {
         ensure!(
             !self.db.needs_review() && self.offers.automations,
             "unavailable"
         );
-        let now = (self.now)();
         if matches!(q.action, A::List | A::Show) {
-            return self.db.read_with(|tx| read(tx, owner, &q, fresh));
+            return self.db.read_with(|tx| read(tx, owner, &q, fresh()));
         }
         let id = q.id.as_deref().context("missing id")?;
         ensure!(
@@ -99,6 +112,8 @@ impl Joined {
             None
         };
         let result = self.db.write_with(|tx| {
+            let now = (self.now)();
+            let fresh = fresh();
             if let Some((old, bytes)) = tx
                 .query_row(
                     "SELECT digest,result FROM automation_ops WHERE owner=? AND operation=?",

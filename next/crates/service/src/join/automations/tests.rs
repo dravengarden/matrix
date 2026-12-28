@@ -113,12 +113,12 @@ async fn removed_account_keeps_the_run_without_starting_or_repeating() -> Result
     })?;
     let mut service = Joined::new(db.clone(), Arc::default(), "one".into()).with_clock(|| 2);
     let run = command(json!({"action":"run","id":"report","expected":2,"operation":"again"}));
-    assert!(service.automation("owner", run.clone(), true).is_err());
+    assert!(service.automation("owner", run.clone(), &|| true).is_err());
     service.offers.automations = true;
     service.automation_tick().await?;
     service.automation_tick().await?;
     let show = command(json!({"action":"show","id":"report"}));
-    let result = service.automation("owner", show, false)?;
+    let result = service.automation("owner", show, &|| false)?;
     assert_eq!(result.runs.len(), 1);
     assert_eq!(result.runs[0].state, "blocked");
     assert!(
@@ -126,8 +126,8 @@ async fn removed_account_keeps_the_run_without_starting_or_repeating() -> Result
             .find_registration(&result.runs[0].session)?
             .is_none()
     );
-    assert!(service.automation("owner", run.clone(), false).is_err());
-    let sent = service.automation("owner", run.clone(), true)?;
-    assert_eq!(sent, service.automation("owner", run, true)?);
+    assert!(service.automation("owner", run.clone(), &|| false).is_err());
+    let sent = service.automation("owner", run.clone(), &|| true)?;
+    assert_eq!(sent, service.automation("owner", run, &|| true)?);
     Ok(())
 }
