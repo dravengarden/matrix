@@ -465,15 +465,19 @@ const cases: Readonly<
       }
       await context.addCookies([{ name: "probe", value: "private", url, secure: true }]);
       const page = context.pages()[0] ?? await context.newPage();
+      page.on("console", (line) => {
+        if (line.type() === "error") console.error(line.text().slice(0, 180));
+      });
       page.on("pageerror", (error) => console.error(error.message.slice(0, 180)));
       await page.goto(url + "?session=n-second", { waitUntil: "commit" });
-      await editorOf(page, phone).waitFor({ timeout: 90_000 });
+      await editorOf(page, phone).waitFor({ timeout: name === "live" ? 90_000 : 25_000 });
       await page.getByText(history("n-second")).first().waitFor({ timeout: 20_000 });
       console.log(name, await page.evaluate(() => ({
         paint: performance.getEntriesByType("paint").map((t) => [t.name, Math.round(t.startTime)]),
         usable: Math.round(performance.now()),
       })), "edge", edgeRequests.length, "local", requests.filter((p) => p.startsWith("/assets/")).length);
       if (name === "live") return;
+      assert.match(await page.locator('script[type="module"][src*="/assets/main-"]').last().getAttribute("integrity") ?? "", /^sha256-/);
       if (name !== "dns") assert(edgeRequests.some((p) => p.startsWith("/assets/adapter-")));
       if (name === "normal" || name === "fast") {
         assert(edgeRequests.some((p) => p.startsWith("/assets/main-")));
@@ -1493,6 +1497,7 @@ try {
             console.log("ok", label, round);
           } catch (error) {
             failed++;
+            if (bundle) console.error("edge", edgeRequests.slice(0, 3), "local", requests.slice(0, 6), "policy", broken.slice(0, 2));
             const sent = prompts().map((row) => row["session"]);
             console.log("FAILED", label, round, String(error).slice(0, 400), "prompts to:", sent);
             if (results !== undefined)

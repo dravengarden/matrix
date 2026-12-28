@@ -76,7 +76,7 @@ export function openMain(path: string | undefined): void {
   const entry = document.querySelector<HTMLTemplateElement>("#bundle-entry")?.content.querySelector(
     'script[type="module"]',
   );
-  if (entry instanceof HTMLScriptElement && entry.src === src.href && entry.integrity) {
+  if (entry instanceof HTMLScriptElement && entry.getAttribute("src") === src.pathname && entry.integrity) {
     script.integrity = entry.integrity;
     script.crossOrigin = "anonymous";
   }
