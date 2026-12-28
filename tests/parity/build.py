@@ -39,9 +39,8 @@ def build(base, output, gate):
         output.mkdir(parents=True)
         revision = subprocess.check_output(["git", "rev-parse", "HEAD"], text=True).strip()
         (output / "commits.txt").write_text(f"original {old}\ncandidate {revision}\n")
-        run("bash", "tests/parity/check.sh", root / "web/dist", page, output)
-        if gate:
-            run("node", "tests/parity/compare.mjs", output, "--gate")
+        flags = ["--gate"] if gate else []
+        run("bash", "tests/parity/check.sh", root / "web/dist", page, output, *flags)
 
 
 if __name__ == "__main__":
