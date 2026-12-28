@@ -10,6 +10,7 @@ let
   bun = import ../bun.nix { inherit pkgs; };
   runtime = pkgs.lib.makeBinPath [ pkgs.openssh pkgs.gh bun pkgs.python3 pkgs.iproute2 ];
   checkout = import ./checkout.nix { inherit pkgs; };
+  readerGit = import ./checkout.nix { inherit pkgs; reader = true; };
   machine = project.packages.x86_64-linux.cowboy-machine;
   select = "--locked --no-default-features --features machine-host -p matrix-machine --bin matrix-machine";
 in
@@ -25,6 +26,9 @@ machine.overrideAttrs (old: {
     # before the Rust wait expires. Two remote steps still fit in 240s.
     substituteInPlace components/store/src/session_workspace/git_transport.rs \
       --replace-fail 'GIT_TIMEOUT: Duration = Duration::from_secs(30)' 'GIT_TIMEOUT: Duration = Duration::from_secs(50)'
+    substituteInPlace components/machine/src/machine_cli/execution/risk_profile.rs \
+      components/store/src/managed_calls/snapshot.rs \
+      --replace-fail 'Command::new("git")' 'Command::new("${readerGit}")'
     ${pkgs.lib.optionalString (registeredWorker != null) ''
       test -x ${registeredWorker.package}/bin/matrix-acp-worker
       substituteInPlace components/machine/src/machine_broker.rs \

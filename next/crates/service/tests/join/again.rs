@@ -103,6 +103,7 @@ async fn goes_on(l: &mut Lab) -> Result<()> {
     quiet(&mut l.ws).await?;
     let page = history(&l.host, "n-a").await?;
     assert_eq!(page["items"].as_array().context("items")?.len(), 3);
+    assert_eq!(page["items"][2]["prompt"], "third", "{page}");
     assert!(page["summary"]["again"].is_null(), "{page}");
     for item in page["items"].as_array().context("items")? {
         let tag = &item["state"]["tag"];

@@ -143,3 +143,31 @@ async fn options_and_turn(steer: bool) -> Result<()> {
     }
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged session Pack"]
+async fn locked_agent_options_refuse_session_edits() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let host = Process::start(&cfg).await?;
+    api(&host, &creation()).await?;
+    host.stop().await?;
+    Journal::open(&root.path().join("ledger"),&root.path().join("witness"))?.write_with(|tx|{
+        let snapshot=json!({"id":"agent","revision":1,"slug":"agent","archived":false,"name":"Agent","runtime":"codex","backend":"codex","account_id":"fixture","model":"small","effort":"low","allow_session_override":false});
+        tx.execute("INSERT INTO service_agent_bindings VALUES(?,?)",("n-a",serde_json::to_vec(&snapshot)?))?;
+        Ok(())
+    })?;
+    let host = Process::start(&cfg).await?;
+    for (option, value) in [("model", "large"), ("effort", "high")] {
+        let ask = json!({"tag":"set_option","session":"n-a","option":option,"operation":option,"value":value});
+        let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+        let (code, reply) = host
+            .request(service::PATH, Some(&ask.to_string()), &headers)
+            .await?;
+        ensure!(
+            code == 409 && reply.contains("agent options are fixed"),
+            "{code} {reply}"
+        );
+    }
+    host.stop().await
+}

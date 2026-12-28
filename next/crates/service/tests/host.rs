@@ -152,7 +152,10 @@ impl Process {
         Self::start_with(config, Path::new(BIN)).await
     }
     async fn start_with(config: &Path, binary: &Path) -> Result<Self> {
-        let mut child = tokio::process::Command::new(binary)
+        Self::launch(config, tokio::process::Command::new(binary)).await
+    }
+    async fn launch(config: &Path, mut program: tokio::process::Command) -> Result<Self> {
+        let mut child = program
             .arg("--config")
             .arg(config)
             .kill_on_drop(true)
@@ -187,8 +190,18 @@ impl Process {
         body: Option<&str>,
         headers: &str,
     ) -> Result<(u16, String)> {
-        let mut stream = TcpStream::connect(self.addr).await?;
         let method = if body.is_some() { "POST" } else { "GET" };
+        self.request_method(method, host, path, body, headers).await
+    }
+    async fn request_method(
+        &self,
+        method: &str,
+        host: &str,
+        path: &str,
+        body: Option<&str>,
+        headers: &str,
+    ) -> Result<(u16, String)> {
+        let mut stream = TcpStream::connect(self.addr).await?;
         let body = body.unwrap_or_default();
         let request = format!(
             "{method} {path} HTTP/1.1\r\nHost: {host}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
@@ -812,6 +825,8 @@ async fn sign_in_requires_registration_counters_and_the_matching_export() -> Res
     service::host::initialize(&Config::read(&path)?).await
 }
 
+#[path = "join/extension_start.rs"]
+mod extension_start;
 #[path = "join/websocket.rs"]
 mod websocket;
 

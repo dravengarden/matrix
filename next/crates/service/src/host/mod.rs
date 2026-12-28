@@ -85,8 +85,9 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     // Restore the selected Pack before recovery can pin it for a turn.
     let selection = updates::prepare(cfg, catalog.clone()).await?;
+    let pins = extension::Catalog::prepare(cfg, &db);
     let (service, peers, account) =
-        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone())?;
+        storage::connect(push.clone(), cfg, db.clone(), catalog, stop.clone(), &pins)?;
     let notifications = if let Some(sender) = push {
         let routes = push::routes(sender.clone(), cfg.notification_choices, auth.clone());
         tokio::spawn(sender.run(stop.clone()));
@@ -109,7 +110,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
-    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone())?;
+    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();

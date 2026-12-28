@@ -39,6 +39,9 @@ pub struct Check {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title: Option<String>,
     pub argv: Vec<String>,
+    /// Allow writes only to the disposable Git metadata in this check.
+    #[serde(default)]
+    pub git_write: bool,
     pub format: Format,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_seconds: Option<u64>,

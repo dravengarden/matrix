@@ -1,0 +1,150 @@
+use super::*;
+
+fn hash(v: &Value) -> String {
+    let mut sorted = v.clone();
+    sorted.sort_all_objects();
+    format!("sha256:{:x}", Sha256::digest(sorted.to_string()))
+}
+
+// Sign a complete synthetic release. For the negative case even the
+// publisher signs the incorrect artifact digest and the operator pins it.
+fn package(root: &Path, wrong: bool) -> Result<Value> {
+    let key = root.join("publisher");
+    ensure!(
+        Command::new("ssh-keygen")
+            .args(["-q", "-t", "ed25519", "-N", "", "-f"])
+            .arg(&key)
+            .status()?
+            .success()
+    );
+    let public = fs::read_to_string(key.with_extension("pub"))?
+        .split_whitespace()
+        .take(2)
+        .collect::<Vec<_>>()
+        .join(" ");
+    let platform = json!({"os":"linux","architecture":"x86_64"});
+    let contract =
+        json!({"id":"demo","version":"1","schema_version":1,"supported_platforms":[platform]});
+    let manifest = json!({"kind":"workspace_extension","id":"demo","version":"1","schema_version":1,"component_release":"one","publisher":"test","components":[{"id":"cowboy.plugin-sdk","version":"1.0.0"}]});
+    let mut package = json!({"manifest":manifest,"component_release":"one","payload":{"kind":"workspace_extension","contract":contract}});
+    let fingerprint = hash(&package);
+    package["contract_fingerprint"] = json!(fingerprint);
+    package["package_schema"] = json!(1);
+    let bytes = serde_json::to_vec(&package)?;
+    let digest = format!("sha256:{:x}", Sha256::digest(&bytes));
+    let mut release = json!({"release_schema":3,"plugin_id":"demo","plugin_version":"1","plugin_kind":"workspace_extension","package_digest":digest,"publisher":"test","contract_fingerprint":fingerprint,"component_release":"one","supported_platforms":[platform],"runtime_artifacts":[{"os":"linux","architecture":"x86_64","components":[]}]});
+    let artifact = if wrong {
+        format!("sha256:{}", "0".repeat(64))
+    } else {
+        hash(&release)
+    };
+    let ns = "cowboy-plugin-release-v1";
+    let mut proof = format!("{ns}\n");
+    for field in ["demo", "1", &digest, &artifact, "test", &fingerprint, "one"] {
+        proof.push_str(&format!("{}:{field}\n", field.len()));
+    }
+    let path = root.join("proof");
+    fs::write(&path, proof)?;
+    ensure!(
+        Command::new("ssh-keygen")
+            .args(["-Y", "sign", "-n", ns, "-f"])
+            .arg(key)
+            .arg(path)
+            .status()?
+            .success()
+    );
+    release["artifact_digest"] = json!(artifact);
+    release["artifact_url"] = json!("https://example.invalid/package");
+    release["signature"] = json!(fs::read_to_string(root.join("proof.sig"))?);
+    let file = root.join("pin");
+    fs::write(&file,json!({"release":release,"publisher_public_key":public,"package_base64":STANDARD.encode(bytes)}).to_string())?;
+    Ok(
+        json!({"file":file,"publisher_public_key":public,"artifact_digest":artifact,"plugin_id":"demo"}),
+    )
+}
+
+async fn check(case: &str) -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let path = setup(root)?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    config["extension_catalog"] = json!([package(root, case == "digest")?]);
+    fs::write(&path, config.to_string())?;
+    service::host::initialize(&Config::read(&path)?).await?;
+    let expires = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)?
+        .as_secs()
+        + 300;
+    fs::write(
+        root.join("auth/persons")
+            .join(format!("{:x}", Sha256::digest("synthetic"))),
+        json!({"issuer":config["signin"]["issuer"],"subject":"person","expires":expires})
+            .to_string(),
+    )?;
+    let mut program = tokio::process::Command::new(BIN);
+    match case {
+        "missing" => fs::remove_file(root.join("pin"))?,
+        "changed" => fs::write(root.join("pin"), b"{}")?,
+        "verifier" => {
+            for tool in ["workerd", "bash", "setpriv"] {
+                let path = std::env::split_paths(&std::env::var_os("PATH").context("PATH")?)
+                    .map(|p| p.join(tool))
+                    .find(|p| p.is_file())
+                    .context("missing test tool")?;
+                std::os::unix::fs::symlink(path, root.join(tool))?;
+            }
+            program.env("PATH", root);
+        }
+        _ => {}
+    }
+    let host = Process::launch(&path, program).await?;
+    host.health().await?;
+    if case == "verifier" {
+        // The synthetic Machine still signs on the test side. The service
+        // process has only the Pack tools and must check the proof itself.
+        let (key, encryption) = websocket::enroll(&host, root).await?;
+        let socket = online(&host, &key, &encryption).await?;
+        drop(socket);
+    }
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host.request("/v1/projects", None, &headers).await?;
+    assert_eq!(status, 200);
+    let offers: Value = serde_json::from_str(&body)?;
+    let code = host
+        .request("/v1/extension-management", None, &headers)
+        .await?
+        .0;
+    if case == "valid" {
+        assert_eq!(offers["settings_extension_management"], true);
+        assert_eq!(code, 200);
+    } else {
+        assert!(offers["settings_extension_management"].is_null());
+        assert!(
+            offers["extension_management_reason"]
+                .as_str()
+                .is_some_and(|s| s.contains("extension"))
+        );
+        assert_ne!(code, 200);
+    }
+    host.stop().await
+}
+#[tokio::test]
+async fn valid_pin_is_offered() -> Result<()> {
+    check("valid").await
+}
+#[tokio::test]
+async fn missing_pin_closes_only_extensions() -> Result<()> {
+    check("missing").await
+}
+#[tokio::test]
+async fn changed_pin_closes_only_extensions() -> Result<()> {
+    check("changed").await
+}
+#[tokio::test]
+async fn missing_verifier_closes_only_extensions() -> Result<()> {
+    check("verifier").await
+}
+#[tokio::test]
+async fn signed_but_wrong_release_digest_is_refused() -> Result<()> {
+    check("digest").await
+}

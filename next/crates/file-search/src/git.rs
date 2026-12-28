@@ -216,6 +216,15 @@ impl Repository {
 }
 
 fn plain() -> Command {
+    // The unit installs the same filtered Git as the workspace preparer.
+    // A missing sibling disables reads instead of falling back to PATH.
+    #[cfg(not(test))]
+    let mut command = Command::new(
+        std::env::current_exe()
+            .map(|path| path.with_file_name("matrix-checkout-git"))
+            .unwrap_or_default(),
+    );
+    #[cfg(test)]
     let mut command = Command::new("git");
     command.env_clear();
     if let Some(path) = std::env::var_os("PATH") {
