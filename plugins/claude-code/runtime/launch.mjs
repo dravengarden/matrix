@@ -1,6 +1,7 @@
 import { agentCallsPrompt } from "./agent-calls.mjs";
 import { installSteeringPriority } from "./steering.mjs";
 import { installNativeCycles } from "./native-cycle.mjs";
+import { BACKGROUND_TOOLS, backgroundOff } from "./one-turn.mjs";
 import { configurationEquivalence, installConfigurationEquivalence } from "./configuration.mjs";
 import { disableIdleCompaction } from "./idle-compaction.mjs";
 import { spawn } from "node:child_process";
@@ -876,6 +877,7 @@ export function nativeArguments(
   hookSettings,
   skillPlugin,
   memoryTools = [],
+  only = backgroundOff(),
 ) {
   const values = new Set([
     "--model",
@@ -932,6 +934,7 @@ export function nativeArguments(
   ]);
   const forwarded = [];
   const disallowed = new Set(FORBIDDEN_TOOLS);
+  if (only) for (const tool of BACKGROUND_TOOLS) disallowed.add(tool);
   // The pinned SDK uses both --name value and --name=value, including an
   // intentionally empty --setting-sources= value.
   args = args.flatMap((argument) => {
@@ -987,7 +990,7 @@ export function nativeArguments(
     "stream-json",
     "--verbose",
     "--tools",
-    [...ADVERTISED_TOOLS, ...NATIVE_PASSTHROUGH].join(","),
+    [...ADVERTISED_TOOLS, ...NATIVE_PASSTHROUGH].filter((tool) => !disallowed.has(tool)).join(","),
     "--disallowedTools",
     [...disallowed].join(","),
     "--setting-sources",
@@ -1854,7 +1857,8 @@ async function native(args) {
     }
     // Native background tasks that stand for target commands left running
     // run this waiter, so native delivers their completion notifications.
-    context.taskWait = await taskWaitCommand(stage);
+    if (backgroundOff()) context.backgroundOff = true;
+    else context.taskWait = await taskWaitCommand(stage);
     const contextPath = join(stage, "context.json");
     await writeFile(contextPath, JSON.stringify(context), {
       mode: 0o600,

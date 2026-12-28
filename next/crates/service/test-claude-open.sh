@@ -12,6 +12,7 @@ if [ "${1-}" = --breaks ]; then
   python3 crates/service/test-claude-open-breaks.py "$stage/copy"
   exit
 fi
+python3 plugins/claude-code/source_test.py
 run() { cargo test --locked -p service --features claude-open "$@"; }
 run --lib
 run --test host

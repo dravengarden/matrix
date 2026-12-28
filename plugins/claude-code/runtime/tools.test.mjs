@@ -975,6 +975,39 @@ test("interrupt includes foreground starts whose acknowledgement is still pendin
   assert.equal(tools.foreground.size, 0);
 });
 
+test("with background work off, a command ends with its call", async (t) => {
+  for (const off of [false, true]) {
+    const { tools, connection } = await fixture(t);
+    tools.shell = "/bin/bash";
+    tools.backgroundOff = off;
+    const methods = [];
+    let stopped = false;
+    connection.call = async (method, params) => {
+      methods.push(method);
+      if (method === "process/start") return { processId: params.processId };
+      if (/terminate|cancel|kill|signal/i.test(method)) stopped = true;
+      if (method === "process/read") {
+        return { chunks: [], exited: stopped, closed: stopped, exitCode: stopped ? 143 : null };
+      }
+      return {};
+    };
+    const moved = await tools.call("bash", { command: "sleep 9", timeout: 5 });
+    if (!off) {
+      assert.ok(moved.task?.id, "natively it goes on in the background");
+      continue;
+    }
+    assert.equal(moved.isError, true);
+    assert.equal(moved.task, undefined);
+    assert.match(moved.content[0].text, /Command reached its 1s timeout/);
+    assert.equal(stopped, true, methods.join());
+    methods.length = 0;
+    const refused = await tools.call("bash", { command: "true", run_in_background: true });
+    assert.equal(refused.isError, true);
+    assert.match(refused.content[0].text, /Background work is turned off/);
+    assert.ok(!methods.includes("process/start"));
+  }
+});
+
 test("a Bash timeout above the maximum is clamped as native does", async (t) => {
   const { tools, connection } = await fixture(t);
   tools.shell = "/bin/bash";

@@ -54,6 +54,21 @@ test("current-turn advertisement preserves native initialize and refuses unsuppo
   assert.equal((await new Agent().initialize(false))._meta.steering.idleBehavior, undefined);
 });
 
+test("with background work off, no tool can start a turn of its own", () => {
+  const listed = (args, name) => args[args.indexOf(name) + 1].split(",");
+  const call = (only) =>
+    nativeArguments(["--model", "opus"], "/owned", undefined, undefined, undefined, [], only);
+  for (const tool of ["Agent", "SendMessage"]) {
+    assert.ok(listed(call(false), "--tools").includes(tool));
+    assert.ok(!listed(call(true), "--tools").includes(tool));
+    assert.ok(listed(call(true), "--disallowedTools").includes(tool));
+  }
+  for (const tool of ["Monitor", "CronCreate"]) {
+    assert.ok(listed(call(true), "--disallowedTools").includes(tool));
+  }
+  assert.ok(listed(call(true), "--tools").includes("Bash"));
+});
+
 test("bound launch preserves model and resume while replacing local execution surfaces", () => {
   const args = nativeArguments(
     [

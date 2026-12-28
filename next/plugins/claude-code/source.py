@@ -1,6 +1,7 @@
 """Write the Provider source for this service into an unused directory.
 
 Two settings of the shared package repeat a request without a person. Its
+background work ends with a turn that nobody asked for. Its
 usage collector asks the provider beside the official program. The service
 cannot switch these off, because each launch must equal the signed package.
 So this service needs a package of its own. Everything else, including the
@@ -17,6 +18,9 @@ shared = here.parents[2] / "plugins/claude-code"
 def strict(provider):
     """Remove both repeats. Refuse a source which no longer has them."""
     environment = provider["runtime"]["environment"]
+    # The documented switch. The runtime keeps to it for its own tools as well.
+    if environment.setdefault("CLAUDE_CODE_DISABLE_BACKGROUND_TASKS", "1") != "1":
+        raise SystemExit("review changed background setting")
     if environment.pop("CLAUDE_CODE_RETRY_WATCHDOG", None) != "1":
         raise SystemExit("review changed retry setting")
     repeats = [rule for rule in provider["runtime"]["behavior"]["error_rules"]

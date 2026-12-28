@@ -291,6 +291,7 @@
         "plugins/claude-code/runtime/launch.mjs",
         "plugins/claude-code/runtime/steering.mjs",
         "plugins/claude-code/runtime/native-cycle.mjs",
+        "plugins/claude-code/runtime/one-turn.mjs",
         "plugins/claude-code/runtime/configuration.mjs",
         "plugins/claude-code/runtime/idle-compaction.mjs",
         "plugins/claude-code/runtime/context-mod.js",
