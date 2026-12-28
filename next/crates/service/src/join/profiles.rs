@@ -346,7 +346,9 @@ pub(super) fn bind(
             json!(e),
         );
     }
-    if provider == "antigravity" && initial.contains_key("model") {
+    // A model chosen with Auto effort has no thought_level. Only a locked
+    // profile must match the fallback model and effort as a pair.
+    if provider == "antigravity" && !d.allow_session_override && initial.contains_key("model") {
         models::complete(&mut expected);
     }
     let model = initial.get("model").and_then(Value::as_str);
@@ -379,6 +381,49 @@ pub(super) fn bind(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_override_with_auto_effort_keeps_profile_limits() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        install(&tx)?;
+        let accounts = Accounts::from([("antigravity".into(), "one".into())]);
+        seed(&tx, "owner", &accounts)?;
+        let profile = list(&tx, "owner")?.remove(0);
+        let key = AgentRef {
+            id: profile.id.clone(),
+            revision: profile.revision,
+        };
+        let owner = Principal::Person("owner".into());
+        let launch = |session, key, mut options| {
+            models::complete(&mut options);
+            bind(&tx, session, &owner, "one", "antigravity", &options, key)
+        };
+        let neon = serde_json::from_value::<serde_json::Map<String, Value>>(
+            json!({"model":"gemini-4-neon"}),
+        )?;
+        launch("selected", &key, neon.clone())?;
+        let mut draft = profile.draft;
+        draft.allow_session_override = false;
+        let change = Mutation {
+            operation: "lock".into(),
+            edit: Change::Edit {
+                id: key.id.clone(),
+                expected_revision: key.revision,
+                draft,
+            },
+        };
+        let key = AgentRef {
+            id: profile.id.clone(),
+            revision: edit(&tx, "owner", change, &accounts, true, true)?
+                .unwrap()
+                .revision,
+        };
+        assert!(launch("different", &key, neon).is_err());
+        assert!(binding(&tx, "different")?.is_none());
+        launch("default", &key, Default::default())?;
+        Ok(())
+    }
+
     #[test]
     fn revision_and_account_are_pinned_before_launch() -> Result<()> {
         let mut db = rusqlite::Connection::open_in_memory()?;

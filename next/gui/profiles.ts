@@ -3,6 +3,12 @@
 import { array, record, decodeAgentRef, Refusal } from "../crates/service/contract.generated.ts";
 import type { Json } from "./wire.ts";
 
+// The old page compares this ID with the provider account on the session
+// to choose a native fork. Keep service scopes in the catalog and on the wire.
+export function accountId(raw: unknown, scope: string): string {
+  return record(raw) && raw["session_login"] === true ? "bound-" + scope : scope;
+}
+
 export function profiles(raw: unknown): Json[] | undefined {
   if (!record(raw) || raw["settings_agents"] !== true || !array(raw["agent_profiles"]))
     return undefined;
@@ -31,13 +37,17 @@ export function selectProfile(rows: Json[], asked: Json): Json | undefined {
       !a["archived"],
   );
   if (!agent) return undefined;
+  // agents() obtains this scope from the matching placement. Never infer it
+  // by stripping a prefix from a caller-supplied account ID.
+  const scope = agent["account_label"];
+  if (typeof scope !== "string") return undefined;
   const overrides = record(asked["overrides"]) ? asked["overrides"] : {};
   if (!agent["allow_session_override"] && Object.keys(overrides).length) return undefined;
   const model = overrides["model"] ?? agent["model"];
   const effort = overrides["effort"] ?? agent["effort"];
   return {
     ...asked,
-    agent_id: "service:" + String(agent["runtime"]) + ":" + String(agent["account_id"]),
+    agent_id: "service:" + String(agent["runtime"]) + ":" + scope,
     agent_revision: 1,
     overrides: { model: model ?? undefined, effort: effort ?? undefined },
   };
@@ -67,7 +77,8 @@ export async function profileRequest(
     return error("Unsupported agent change", 405);
   const input: unknown = await req.json().catch(() => null);
   if (!record(input)) return error("Invalid agent", 422);
-  const { expected_revision, step_up: _, ...draft } = input;
+  const { expected_revision, step_up: _, ...fields } = input;
+  const draft = { ...fields };
   if (verb === "slug" && input["slug"] === undefined) {
     if (expected_revision !== source?.["revision"]) return error("Agent changed. Reload the list.");
     const slug = String(source?.["name"])
@@ -75,6 +86,15 @@ export async function profileRequest(
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
     return Response.json({ slug: slug || source?.["slug"] });
+  }
+  if ((!match || !verb) && raw["session_login"] === true) {
+    const accounts = raw["accounts"];
+    if (!array(accounts)) return error("Account unavailable.");
+    const found = accounts.filter(record).filter(a =>
+      a["provider"] === draft["runtime"] && typeof a["scope"] === "string" &&
+      accountId(raw, a["scope"]) === draft["account_id"]);
+    if (found.length !== 1) return error("Account unavailable.");
+    draft["account_id"] = found[0]?.["scope"];
   }
   const edit = !match
     ? { action: "create", draft }
@@ -106,6 +126,7 @@ export async function profileRequest(
   return Response.json({
     ...saved,
     usable: !saved["archived"],
+    account_id: accountId(raw, String(saved["account_id"])),
     account_label: saved["account_id"],
   });
 }
