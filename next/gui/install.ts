@@ -1,3 +1,4 @@
+import { transcriptLink } from "./fileLinks.ts";
 import { ReviewState } from "./reviewState.ts";
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
@@ -857,6 +858,8 @@ if (!migrating) {
       cameBack = Date.now();
       setTimeout(() => active?.returned(), 0);
     };
+    document.addEventListener("click", event => transcriptLink(event,
+      (session,href) => active?.connected()?.followFile(session,href) ?? false), true);
     globalThis.addEventListener("online", back);
     globalThis.addEventListener("pageshow", back);
     document.addEventListener("visibilitychange", () => {

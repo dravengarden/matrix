@@ -1,3 +1,4 @@
+import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
@@ -495,6 +496,19 @@ export class Matrix {
     this.#revision += 1;
     this.#send?.(inventory(offers, this.#revision));
   }
+  followFile(session: string, href: string): boolean {
+    const row = this.#actions.row(session);
+    const link = fileLink(session, row?.folder ?? "", href, row?.worktree);
+    if (!link) return false;
+    if (!row?.tree) this.#error(session, "Files are unavailable for this session.");
+    else if (link === "outside") this.#error(session, "This file is not in the checkout of this session.");
+    else {
+      const patch = this.review.reveal(session,link.path,link.line);
+      if (patch) this.#send?.(patch);
+    }
+    return true;
+  }
+
   reviewOffer(session: string, name: string): boolean {
     const row = this.#actions.row(session);
     if (!row?.repository) return false;

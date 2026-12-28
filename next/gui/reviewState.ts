@@ -129,6 +129,15 @@ export class ReviewState {
     this.#rows.set(state,row);
     return {type:"sync_patch",state,version:row.version,value:row.value,confirmed:[],resync:true};
   }
+  reveal(session: string, path: string, line?: number): Json | undefined {
+    const state = "mobile-review:" + session;
+    const row = this.#rows.get(state);
+    if (!row) return;
+    const next = {...row.value,tabs:[...row.value.tabs],directory:null};
+    if (!mutate(next,"open",{path,line,reveal:true})) return;
+    row.value = next;
+    return {type:"sync_patch",state,version:++row.version,value:next,confirmed:[]};
+  }
   apply(message: Json): Json | undefined {
     const {state,id,name,args} = message;
     if (message["type"] !== "sync" || typeof state !== "string" || typeof id !== "string" || !id || !record(args)) return;
