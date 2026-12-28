@@ -6,6 +6,7 @@ mod calls;
 mod checkout;
 mod checks;
 mod config;
+pub(crate) mod extension;
 mod files;
 mod folders;
 mod link;
@@ -120,6 +121,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let activity = activity::routes(cfg, service.clone(), peers.clone());
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
+    let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone())?;
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -143,6 +145,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     };
     let api = http::router(service.clone())
         .merge(browsers)
+        .merge(extensions)
         .merge(service.upload_routes())
         .merge(service.explain_routes(cfg.review_explain && cfg.fork))
         .merge(reviews::routes(cfg, service.clone()))
