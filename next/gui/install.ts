@@ -740,7 +740,11 @@ class Line extends EventTarget {
   constructor(url: string, protocols: readonly string[]) {
     super();
     activate(this);
-    if (targetScreen) this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
+    if (!migrating) this.#matrix.navigation = () => leaving;
+    if (targetScreen) {
+      this.#matrix.waitForSelection = id => targetScreen.waitForSelection(id);
+      this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
+    }
     this.url = url;
     this.protocol = protocols[0] ?? "";
     if (migrating && !protocols.includes("cowboy-device.offline")) this.#oldSide(protocols);

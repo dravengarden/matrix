@@ -74,6 +74,28 @@ export class PromptTarget {
     return this.#opening === undefined && id !== undefined && id === this.#current && this.#listed.has(id) ? id : undefined;
   }
 
+  // IndexedDB can restore a pending submit before the first paint of its tab.
+  // Wait only for that initial selection. The caller still checks the actual
+  // screen and live list after the wait, including on timeout or a new pick.
+  waitForSelection(id: string): Promise<void> | undefined {
+    const waiting = () => (this.#opening ?? this.#current) === id && this.#listed.has(id) && this.#ready() !== id;
+    if (!waiting()) return;
+    return new Promise(resolve => {
+      let frame: number;
+      const finish = () => {
+        cancelAnimationFrame(frame);
+        clearTimeout(limit);
+        resolve();
+      };
+      const check = () => {
+        if (!waiting()) return finish();
+        frame = requestAnimationFrame(check);
+      };
+      const limit = setTimeout(finish, 2000);
+      frame = requestAnimationFrame(check);
+    });
+  }
+
   permits(id: string, operation?: string): boolean {
     if (!this.#received || !this.#listed.has(id)) return false;
     if (this.#ready() === id) return true;

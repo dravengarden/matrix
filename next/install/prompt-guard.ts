@@ -27,6 +27,43 @@ export function screen(): string | undefined {
   return tab?.getClientRects().length ? id : undefined;
 }
 
+// The phone composer dismisses the keyboard again on the next paint after
+// Send. A new tap in the cleared editor owns focus over that late dismissal.
+function watchNextTap(): void {
+  let sending: HTMLTextAreaElement | undefined;
+  let dismissed: HTMLTextAreaElement | undefined;
+  let tapped: HTMLTextAreaElement | undefined;
+  const reset = () => { sending = dismissed = tapped = undefined; };
+  window.addEventListener("pagehide", reset);
+  window.addEventListener("pointerdown", event => {
+    const target = event.target;
+    if (dismissed && target === dismissed) {
+      tapped = dismissed;
+      return;
+    }
+    reset();
+    if (target instanceof Element && target.closest(send + ",[data-delivery-command]")) {
+      const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]");
+      if (editor instanceof HTMLTextAreaElement && editor.value) sending = editor;
+    }
+  }, true);
+  window.addEventListener("focusout", event => {
+    const editor = event.target;
+    if (editor === sending && sending && !sending.value) {
+      dismissed = sending;
+      sending = undefined;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (dismissed === editor) reset();
+      }));
+    } else if (editor === tapped && tapped && event.relatedTarget === null) {
+      queueMicrotask(() => {
+        if (tapped === editor && tapped && document.activeElement === document.body &&
+            document.hasFocus() && tapped.isConnected) tapped.focus({ preventScroll: true });
+      });
+    }
+  }, true);
+}
+
 // Only the installed shell sees elements. The adapter supplies a live
 // permission check and receives the identity of the reader on each switch.
 export function watchPrompt(
@@ -35,6 +72,7 @@ export function watchPrompt(
   select: () => void,
   author: (session: string, text: string) => void,
 ): void {
+  watchNextTap();
   const relevant = [reader, mobile, desktop, send, "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
   const touches = (node: Node) => node instanceof Element &&
     (node.matches(relevant) || node.querySelector(relevant) !== null);

@@ -455,6 +455,20 @@ test("a fresh page checks the same operation and confirms only a matching receip
     await line.connect((m) => messages.push(m));
     return line;
   };
+  const previous = await make();
+  const navigation = Promise.withResolvers<void>();
+  const waiting = Promise.withResolvers<void>();
+  previous.navigation = () => {
+    waiting.resolve();
+    return navigation.promise;
+  };
+  const outgoing = previous.receive(message);
+  await Promise.race([waiting.promise, outgoing]);
+  previous.close();
+  navigation.resolve();
+  await outgoing;
+  expect(sent).toEqual([]);
+  expect(saved.size).toBe(0);
   await (await make()).receive(message);
   await (await make()).receive({ ...message, text: "other" });
   await (await make()).receive(message);
@@ -680,8 +694,18 @@ test("only the displayed conversation accepts a new submission, a receipt stays 
   await line.receive(input);
   expect(calls).toEqual([]);
   expect(sent.at(-1)?.["outcome"]).toBe("rejected");
+  const paint = Promise.withResolvers<void>();
+  const restoring = Promise.withResolvers<void>();
+  line.waitForSelection = () => {
+    restoring.resolve();
+    return paint.promise;
+  };
+  const pending = line.receive({ ...input, cmid: "second" });
+  await Promise.race([restoring.promise, pending]);
+  expect(calls).toEqual([]);
   displayed = session;
-  await line.receive({ ...input, cmid: "second" });
+  paint.resolve();
+  await pending;
   displayed = "n-other";
   await line.receive({ ...input, cmid: "second" });
   expect(calls).toEqual([["prompt", session], ["lookup", session]]);
