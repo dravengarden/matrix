@@ -553,7 +553,8 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       assert(offers.has("folder_trash"));
       assert.equal(change["revision"], arranged.revision);
       for (const [session, folder] of arranged.places) if (folder === change["id"]) {
-        if (change["tag"] === "folder_trash") trashed.set(session, Date.now());
+        if (change["tag"] === "folder_trash" && change["only"] === true) arranged.places.set(session, undefined);
+        else if (change["tag"] === "folder_trash") trashed.set(session, Date.now());
         else trashed.delete(session);
       }
     }
@@ -901,7 +902,8 @@ const cases: Readonly<
       await page.getByRole("button", { name: "Open sessions", exact: true }).click();
       await page.getByText("Title n-second", { exact: true }).filter({ visible: true }).first().click();
     } else {
-      await page.keyboard.press("Control+Shift+p");
+      const mac = await page.evaluate(() => /mac/i.test(navigator.platform) || /Macintosh/i.test(navigator.userAgent));
+      await page.keyboard.press(mac ? "Meta+Shift+p" : "Control+Shift+p");
       const search = page.locator('input[aria-label="Search"]:visible');
       await search.fill("Title n-second");
       await search.press("Enter");
@@ -914,8 +916,27 @@ const cases: Readonly<
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
     await page.getByText(history("n-first")).filter({ visible: true }).first().waitFor();
-    const menu = await rowMenu(page, phone, "n-second");
-    await menu.getByRole("menuitem", { name: /^Info/ }).click();
+    if (phone) {
+      const menu = await rowMenu(page, phone, "n-second");
+      await menu.getByRole("menuitem", { name: /^Info/ }).click();
+    } else {
+      // Desktop has a details peek rather than the phone's Info menu.
+      await rowOf(page, "n-second").focus();
+      await page.keyboard.press("g");
+      await page.keyboard.press("h");
+      const peek = page.locator("[data-sidebar-peek-card]:visible");
+      await peek.waitFor();
+      const details = await peek.innerText();
+      assert.match(details, /fixture/i);
+      assert.match(details, /demo/);
+      const info = await page.evaluate(async () => {
+        const reply = await fetch("/api/sessions/n-second/info");
+        if (!reply.ok) throw Error(String(reply.status));
+        return reply.text();
+      });
+      for (const text of ["/tree/n-second", "/src/demo", "fixture"]) assert(info.includes(text));
+      return;
+    }
     for (const text of ["/tree/n-second", "/src/demo", "fixture"])
       await page.getByText(text, { exact: true }).filter({ visible: true }).first().waitFor();
   },
@@ -938,10 +959,7 @@ const cases: Readonly<
       await menu.getByRole("menuitem", { name: /^Move to folder/ }).click();
       await page.locator(`[data-folder-pick="${id}"]`).click();
     } else {
-      await rowOf(page, "n-second").focus();
-      await page.keyboard.press("m");
-      const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
-      await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
+      await fileInFirstFolder(page);
     }
     await until("filed", () => arranged.places.get("n-second") === id);
     arranged.change("other", { tag: "rename", id, name: "Renamed folder" });
@@ -1872,10 +1890,8 @@ const cases: Readonly<
   },
   // Folders are made, filled and removed on one device and show on the others.
   async folders(context, url, phone) {
-    let page = await opened(context, url, phone);
+    const page = await opened(context, url, phone, ["folders", "trash", "folder_trash"]);
     const item = async (name: RegExp) => (await rowMenu(page, phone, "n-second")).getByRole("menuitem", { name });
-    assert.equal(await (await item(/^Move to folder/)).getAttribute("aria-disabled"), "true");
-    page = await opened(context, url, phone, ["folders"]);
     const folder = (name: string) =>
       page.locator("[data-desktop-item^='folder:']").filter({ hasText: name }).filter({ visible: true }).first();
     const drawer = async (): Promise<void> => {
@@ -1888,6 +1904,7 @@ const cases: Readonly<
       await form.getByRole("textbox", { name: "Folder name" }).fill(name);
       await form.getByRole("button", { name: /^Create folder/ }).click();
       await until("folder " + name, () => arranged.folders.some((it) => it.name === name));
+      await form.waitFor({ state: "hidden" });
     };
     // The answer is lost once: the page asks again and makes no second folder.
     arranged.lose = true;
@@ -1901,9 +1918,7 @@ const cases: Readonly<
       await (await item(/^Move to folder/)).click();
       await page.locator(`[data-folder-pick="${String(work)}"]`).click();
     } else {
-      await (await item(/^Move to folder/)).click();
-      const label = folder("Work").locator("[data-move-pick-label]");
-      await page.keyboard.press(String(await label.getAttribute("data-move-pick-label")));
+      await fileInFirstFolder(page);
     }
     await until("filed", () => arranged.places.get("n-second") === work);
     await page.reload();
@@ -1935,20 +1950,30 @@ const cases: Readonly<
     assert.equal(arranged.places.get(made), work);
     await page.getByText(history(made)).filter({ visible: true }).first().waitFor();
     if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).waitFor();
-    // Refused: the page takes its own display back.
-    await menu("Renamed");
+    // Move only the folder in one request. Refusal leaves the sheet open.
+    const move = async () => {
+      await drawer();
+      if (phone) {
+        await menu("Renamed");
+        await page.getByRole("menuitem", { name: "Move to Trash" }).click();
+      } else {
+        await folder("Renamed").focus();
+        await page.keyboard.press("x");
+      }
+      const sheet = page.getByRole("dialog").filter({ has: page.locator("[data-delete-folder-item]") });
+      return sheet.getByRole("button", { name: /^Move folder only to Trash/ });
+    };
+    const confirm = await move();
     arranged.refuse = true;
-    await page.getByText("Delete folder", { exact: true }).click();
-    await page.getByRole("button", { name: /^Delete folder/ }).click();
-    await page.getByText("this folder no longer exists").first().waitFor();
-    await drawer();
-    await folder("Renamed").waitFor();
-    await menu("Renamed");
-    await page.getByText("Delete folder", { exact: true }).click();
-    await page.getByRole("button", { name: /^Delete folder/ }).click();
-    await until("removed", () => arranged.folders.length === 0);
-    await folder("Renamed").waitFor({ state: "detached" });
+    await confirm.click();
+    await until("refusal", () => !arranged.refuse);
+    await until("ready for explicit retry", () => confirm.isEnabled());
+    assert.equal(arranged.folders[0]?.trashed_ms, undefined);
+    assert.deepEqual([...arranged.places.values()], [work, work]);
+    await confirm.click();
+    await until("folder in Trash", () => arranged.folders[0]?.trashed_ms !== undefined);
     assert.deepEqual([...arranged.places.values()], [undefined, undefined]);
+    assert.equal(trashed.size, 0);
     await drawer();
     await page.getByText("Title n-second").filter({ visible: true }).first().waitFor();
   },
@@ -2876,6 +2901,13 @@ async function openTrash(page: Page, phone: boolean): Promise<void> {
 }
 const rowOf = (page: Page, id: string) =>
   page.locator(`[data-desktop-item="${id}"]`).filter({ visible: true }).first();
+async function fileInFirstFolder(page: Page): Promise<void> {
+  // Let Create restore sidebar focus on the next frame before choosing the source.
+  await page.evaluate(() => new Promise<void>((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))));
+  await rowOf(page, "n-second").press("m");
+  const pick = page.locator("[data-desktop-folder-row] [data-move-pick-label]").first();
+  await page.keyboard.press(String(await pick.getAttribute("data-move-pick-label")));
+}
 async function rowMenu(page: Page, phone: boolean, id: string) {
   if (phone) {
     const drawer = page.getByRole("button", { name: /^Open sessions$/ });
