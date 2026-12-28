@@ -1,7 +1,6 @@
 import { confirmEdit, type StepUpChallenge } from "../auth/cardeaStepUp";
 import { apiFetch, apiFetchJson } from "./httpClient";
 import { responseFailure } from "./responseFailure";
-import { withBundledChoices } from "../service/serviceProviderChoices";
 import { productSessionSignal } from "../productSessionEnd";
 
 export interface AgentBinding {
@@ -49,8 +48,6 @@ export interface Agent extends AgentDraft {
   agent_initiated?: boolean;
   automation_model_note?: string;
   staged_automation_revisions?: string[];
-  /** What a new session may do without asking, on a server with that choice. */
-  access_modes?: { value: string; name: string; default?: boolean }[];
 }
 export interface AgentOptions {
   runtimes: string[];
@@ -61,7 +58,7 @@ export interface AgentOptions {
     models: { model: string; efforts: string[] }[];
   }[];
 }
-export interface OptionResponse {
+interface OptionResponse {
   runtimes: {
     id: string;
     backends: {
@@ -131,7 +128,7 @@ export const agentsApi = {
   },
   session: (id: string) => request<AgentBinding>(`/api/sessions/${encodeURIComponent(id)}/info`),
   get: (id: string) => request<Agent>(path(id)),
-  options: () => request<OptionResponse>("/api/agents/options").then(withBundledChoices).then(agentOptions),
+  options: () => request<OptionResponse>("/api/agents/options").then(agentOptions),
   report: () => request<MigrationReport>("/api/agents/migration-report"),
   create: (draft: AgentDraft) => request<Agent>("/api/agents", "POST", draft),
   edit: (agent: Agent, draft: AgentDraft) =>

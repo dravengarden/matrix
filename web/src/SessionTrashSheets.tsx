@@ -2,7 +2,6 @@ import { DeleteForeverOutlined, History, RestoreFromTrashOutlined } from "@mui/i
 import { Button, MenuItem, Stack, TextField, Typography } from "@mui/material";
 import { useEffect, useState } from "react";
 import { documentNotice } from "./documents/DocumentNotifications";
-import { heldReason, serviceMark } from "./service/serviceFunctions";
 import { restoreSessionDraftFromTrash } from "./documents/sessionDraftTrash";
 import { Kbd, useConfirmEnter } from "./Kbd";
 import { ENTER_LABEL, MOD_LABEL } from "./platform";
@@ -17,7 +16,6 @@ import {
   type TrashRow,
   type TrashTree,
   emptiableTrash,
-  staysInTrash,
   trashDeadline,
 } from "./trashModel";
 import { openUndoHistory } from "./UndoHistorySheet";
@@ -320,7 +318,7 @@ export function TrashMenuSheet({
   // named so one outside any folder goes too.
   const trashFolders = useTrashFolders();
   const tree = emptiableTrash(all, trashFolders);
-  const kept = all.sessions.filter(staysInTrash).length;
+  const kept = all.sessions.filter((session) => session.trash_kept).length;
   const rootFolders = tree.folders
     .filter((folder) => !tree.folders.some((other) => other.id === folder.parent))
     .map((folder) => folder.id);
@@ -389,8 +387,7 @@ export function TrashMenuSheet({
               select
               label="Keep deleted items for"
               value={days}
-              {...serviceMark("page.emptyTrash")}
-              disabled={retention.saving || heldReason("page.emptyTrash") !== undefined}
+              disabled={retention.saving}
               onChange={(event): void => saveDays(Number(event.target.value))}
               helperText="Applies to everything in Trash, including items already there. Every device and Matrix agents share this setting."
               size="small"
@@ -407,7 +404,6 @@ export function TrashMenuSheet({
             <Button
               color="inherit"
               startIcon={<History />}
-              {...serviceMark("page.undo")}
               onClick={(): void => {
                 onClose();
                 openUndoHistory();
@@ -419,8 +415,7 @@ export function TrashMenuSheet({
             <Button
               color="error"
               startIcon={<DeleteForeverOutlined />}
-              {...serviceMark("page.emptyTrash")}
-              disabled={(tree.entries === 0 && !heldReason("page.emptyTrash")) || busy}
+              disabled={tree.entries === 0 || busy}
               onClick={(): void => setConfirming(true)}
               sx={{ alignSelf: "flex-start" }}
             >

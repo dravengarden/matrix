@@ -1,4 +1,3 @@
-import { joinedSession } from "../../joinedSession";
 import { usePinnedDocSwitcher } from "../../pinnedDocs/usePinnedDocSwitcher";
 import { pinnedArtifactEntries, type BrowserEntry } from "./specArtifactModel";
 import { useStageFilePin } from "../tiling/useStageSurfaces";
@@ -134,7 +133,7 @@ export function useArtifactPaneController(sessionId: string, root: string, focus
     preview,
     markdown,
     otherNotes,
-    pinFile: desktopStage && markdown && file && !joinedSession(sessionId) ? () => pin({
+    pinFile: desktopStage && markdown && file ? () => pin({
       source_kind: /^specs\/changes\/[^/]+\/spec\.md$/.test(file.path) ? "vasco_spec" : "workspace_file", path: file.path,
     }) : undefined,
     onKeyDown,

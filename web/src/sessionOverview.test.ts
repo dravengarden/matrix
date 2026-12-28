@@ -34,19 +34,6 @@ function rowMap(
   );
 }
 
-test("the place the new Matrix names wins over its live row", () => {
-  const next_info = {
-    account: "main",
-    machine_id: "one",
-    cwd: "/tree/n-1",
-    workspace_source_path: "/src/demo",
-  };
-  const rows = rowMap(mergeSessionOverview(info({ next_info }), info({ machine_id: "local" })));
-  assertEquals(rows.Machine, "one");
-  assertEquals(rows.Checkout, "/src/demo");
-  assertEquals(rows.Worktree, "/tree/n-1");
-});
-
 test("remote overview separates AI runtime from target and uses the target worktree", () => {
   const payload = info({
     machine_id: "ovh",

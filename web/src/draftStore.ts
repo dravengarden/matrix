@@ -1,4 +1,3 @@
-import { joinedSession } from "./joinedSession";
 import { deliveryDiagnostic, draftLocal } from "./deliveryUiTelemetry";
 // Per-session composer drafts (the IN-PROGRESS prompt — text + staged
 // attachments — before it's sent, queued, or parked as a Draft message).
@@ -54,12 +53,6 @@ const EMPTY: Draft = { text: "", attachments: [] };
 
 const KEY_PREFIX = "matrix:composer-draft:";
 const LEGACY_KEY_PREFIX = "cowboy:composer-draft:";
-// The previous page prunes all missing composer-draft keys on boot.
-// Keep one authoritative mirror outside that namespace across a rollback.
-const JOINED_PREFIX = "matrix:joined-draft:";
-function draftKey(id: string): string {
-  return (joinedSession(id) ? JOINED_PREFIX : KEY_PREFIX) + id;
-}
 const drafts = new Map<string, Draft>();
 
 /** The slice of the product database the draft store borrows. */
@@ -104,11 +97,7 @@ function draftCache(sessionId: string): ProductCache<StoredDraft> | undefined {
 function hydrate(): void {
   const ls = globalThis.localStorage;
   if (!ls) return;
-  const entries = readDualPrefixedEntries(KEY_PREFIX, LEGACY_KEY_PREFIX, ls);
-  for (const [id, raw] of readDualPrefixedEntries(JOINED_PREFIX, JOINED_PREFIX, ls)) {
-    if (joinedSession(id)) entries.set(id, raw);
-  }
-  for (const [sessionId, raw] of entries) {
+  for (const [sessionId, raw] of readDualPrefixedEntries(KEY_PREFIX, LEGACY_KEY_PREFIX, ls)) {
     try {
       const d: unknown = raw ? JSON.parse(raw) : null;
       if (d && typeof d === "object" && typeof (d as Draft).text === "string") {
@@ -191,7 +180,7 @@ function persist(sessionId: string, draft: Draft | null): boolean {
   if (isSessionRemoved(sessionId)) return false;
   const ls = globalThis.localStorage;
   if (!ls) return true;
-  const key = draftKey(sessionId);
+  const key = KEY_PREFIX + sessionId;
   if (!draft) {
     draftLocal(sessionId, "clear", null, "ls");
     try {
@@ -255,23 +244,22 @@ function persist(sessionId: string, draft: Draft | null): boolean {
         databaseDrafts.delete(sessionId);
         // Only if nothing newer replaced this draft while the write failed.
         if (!isSessionRemoved(sessionId) && drafts.get(sessionId) === draft) {
-          persistLegacy(ls, sessionId, draft);
+          persistLegacy(ls, key, draft);
         }
       });
       return mirrored;
     }
   }
-  return persistLegacy(ls, sessionId, draft);
+  return persistLegacy(ls, key, draft);
 }
 
-function persistLegacy(ls: Storage, sessionId: string, draft: Draft): boolean {
-  const key = draftKey(sessionId);
+function persistLegacy(ls: Storage, key: string, draft: Draft): boolean {
   try {
     ls.setItem(key, JSON.stringify(draft));
-    draftLocal(sessionId, "persist", draft, "ls");
+    draftLocal(key.slice(KEY_PREFIX.length), "persist", draft, "ls");
     return true;
   } catch {
-    deliveryDiagnostic("draft", sessionId, "anomaly.storage_quota_fallback", { attachment_count: draft.attachments.length }, "anomaly");
+    deliveryDiagnostic("draft", key.slice(KEY_PREFIX.length), "anomaly.storage_quota_fallback", { attachment_count: draft.attachments.length }, "anomaly");
     // Quota (likely large attachment data) — keep at least the text so a reload
     // doesn't lose what was typed; attachments can be re-added. STRIP the inline
     // image tokens too: their bytes are being dropped, so a kept `![](cowboy-att:id)`
@@ -515,7 +503,7 @@ function persistStrictMirror(sessionId: string, draft: Draft): { ok: boolean; qu
   if (isSessionRemoved(sessionId)) return { ok: false, queueDb: false };
   const ls = globalThis.localStorage;
   if (!ls) return { ok: true, queueDb: false };
-  const key = draftKey(sessionId);
+  const key = KEY_PREFIX + sessionId;
   const attachments = storableAttachments(draft.attachments);
   if (awaitingDatabase.has(sessionId) || (attachments.length > 0 && draftCache(sessionId) !== undefined)) {
     const mirror: DraftMirror = { text: draft.text, attachments: [], attachmentsInDatabase: true };
@@ -717,7 +705,7 @@ export function discardDraft(sessionId: string): void {
   // per-session write chain without creating permanent tombstone keys.
   discardDatabaseDraft(sessionId, true);
   try {
-    globalThis.localStorage?.removeItem(draftKey(sessionId));
+    globalThis.localStorage?.removeItem(KEY_PREFIX + sessionId);
   } catch {
     /* tolerant — leave stale entry rather than throw */
   }
@@ -730,11 +718,8 @@ export function discardDraft(sessionId: string): void {
 export function pruneDrafts(liveSessionIds: Set<string>, scanStorage = true): void {
   // Deleting the current key during Map iteration is safe (spec-guaranteed), so
   // no snapshot copy is needed.
-  // Text typed for a new session goes only with that session's removal: the
-  // conversation stays on the screen when a list lacks it.
-  const gone = (id: string): boolean => !liveSessionIds.has(id) && !joinedSession(id);
   for (const id of drafts.keys()) {
-    if (gone(id)) {
+    if (!liveSessionIds.has(id)) {
       drafts.delete(id);
       dirty.delete(id);
       awaitingDatabase.delete(id);
@@ -742,7 +727,7 @@ export function pruneDrafts(liveSessionIds: Set<string>, scanStorage = true): vo
   }
   // Deleting the current entry during Set iteration is spec-safe.
   for (const id of databaseDrafts) {
-    if (gone(id)) discardDatabaseDraft(id);
+    if (!liveSessionIds.has(id)) discardDatabaseDraft(id);
   }
   if (!scanStorage) return;
   const ls = globalThis.localStorage;
@@ -771,7 +756,7 @@ onSessionRemoved((removed) => {
     dirty.delete(id);
     awaitingDatabase.delete(id);
     try {
-      globalThis.localStorage?.removeItem(draftKey(id));
+      globalThis.localStorage?.removeItem(KEY_PREFIX + id);
     } catch {
       /* tolerant */
     }

@@ -22,7 +22,6 @@ import {
   type TaskSummary,
 } from "../backgroundTasks";
 import { CallCleanup } from "../CallCleanup";
-import { ServiceGate } from "../service/ServiceGate";
 import { desktopItemFocusBoxShadow } from "../desktop/desktopFocusPrimitives";
 import type { ManagedCallSummary } from "../managedCalls";
 import { usePresentationClock } from "./presentationClock";
@@ -190,7 +189,7 @@ export function TaskRoster({
           {hasEnded && (
             <Chip size="small" clickable data-task-hide-ended variant={hideEnded ? "filled" : "outlined"} color={hideEnded ? "primary" : "default"} label={hideEnded ? "Showing active" : "Hide ended"} onClick={onToggleHideEnded} sx={{ height: desktop ? 24 : 28, fontSize: "0.75rem" }} />
           )}
-          {hasEndedCalls && <Box sx={{ ml: "auto" }}><ServiceGate fn="call.clear" session={sessionId}><CallCleanup parent={sessionId} calls={calls} onChange={onRefreshCalls} /></ServiceGate></Box>}
+          {hasEndedCalls && <Box sx={{ ml: "auto" }}><CallCleanup parent={sessionId} calls={calls} onChange={onRefreshCalls} /></Box>}
         </Stack>
       )}
       {groupedRows.length === 0

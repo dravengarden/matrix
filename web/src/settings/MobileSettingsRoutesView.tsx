@@ -1,5 +1,3 @@
-import { HeldAccountPanels } from "../service/HeldAccountPanels";
-import { heldReason, heldSettings } from "../service/serviceFunctions";
 import {CardAccess,resources} from "./ResourceCards";
 import {useContext as useAccessContext} from "react";
 import { FleetHandoff, UsageQuotas } from "./v4/OperationalSections";
@@ -349,7 +347,7 @@ function MobileSettingsSecondaryRoutes({
 }): React.JSX.Element {
   const evalsHidden = evalsEntryHidden(useEvalsAvailability());
   // One health read per page decides whether the Evals route is offered.
-  useEffect(() => { if (!heldSettings("evals")) probeEvalsAvailability(); }, []);
+  useEffect(() => probeEvalsAvailability(), []);
   return (
     <>
       <MobileSettingsRoute id="integration" title="Matrix Integration" description="Matrix MCP skills and default policies" activeSection={mobileSettingsSection} onChange={changeMobileSettingsSection}>
@@ -463,11 +461,9 @@ function MobileSettingsSecondaryRoutes({
         onChange={changeMobileSettingsSection}
       >
         <Stack data-mobile-account-sections spacing={2}>
-          {heldReason("settings.security") ? <HeldAccountPanels /> : <>
-            <ProductSessionCapacityPanel />
-            <ProductAccountSecurity />
-            <ProductDevicesPanel hideWhenEmpty />
-          </>}
+          <ProductSessionCapacityPanel />
+          <ProductAccountSecurity />
+          <ProductDevicesPanel hideWhenEmpty />
           <ProductAccountMenu />
         </Stack>
       </MobileSettingsRoute>

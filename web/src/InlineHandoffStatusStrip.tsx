@@ -1,11 +1,12 @@
 import { cssTint, tokenVar, shadeVar } from "./ui/themes/variables";
+import { useState } from "react";
 import { Alert, Box, Button, CircularProgress, Stack, Typography } from "@mui/material";
 import type { Theme } from "@mui/material/styles";
 
 import CallSplitOutlined from "@mui/icons-material/CallSplitOutlined";
 import ErrorOutline from "@mui/icons-material/ErrorOutline";
 import { prettifyCrashDetail } from "./crashDetail";
-import { useStartRetry } from "./service/startRetry";
+import { reloadSession } from "./sessionReload";
 import { SessionHandoffCancel } from "./SessionHandoffCancel";
 import { useHandoffStatusSlice } from "./useTranscriptAuxStore";
 import { glyphSize } from "./surface/desktopSize";
@@ -92,7 +93,17 @@ function BlockedStripContent({
   location: string;
   detail: string | null;
 }): React.JSX.Element {
-  const { held, retrying, error, retry } = useStartRetry(sessionId);
+  const [retrying, setRetrying] = useState(false);
+  const [error, setError] = useState("");
+  const retry = (): void => {
+    setRetrying(true);
+    setError("");
+    void reloadSession(sessionId)
+      .catch((failure: unknown) =>
+        setError(failure instanceof Error ? failure.message : "Retry did not start"),
+      )
+      .finally(() => setRetrying(false));
+  };
   return (
     <Stack role="alert" spacing={1} sx={{ flex: 1, minWidth: 0 }}>
       <Stack direction="row" spacing={1.1} alignItems="center" justifyContent="space-between" flexWrap="wrap" useFlexGap>
@@ -112,21 +123,18 @@ function BlockedStripContent({
             </Typography>
           </Box>
         </Stack>
-        {held === undefined && (
-          <Button
-            data-session-start-retry
-            variant="contained"
-            size="small"
-            disableElevation
-            disabled={retrying}
-            onClick={retry}
-            sx={{ borderRadius: 999, textTransform: "none", px: 1.5, minHeight: 32 }}
-          >
-            {retrying ? "Retrying…" : "Retry"}
-          </Button>
-        )}
+        <Button
+          data-session-start-retry
+          variant="contained"
+          size="small"
+          disableElevation
+          disabled={retrying}
+          onClick={retry}
+          sx={{ borderRadius: 999, textTransform: "none", px: 1.5, minHeight: 32 }}
+        >
+          {retrying ? "Retrying…" : "Retry"}
+        </Button>
       </Stack>
-      {held && <Typography variant="caption" color="text.secondary">{held}</Typography>}
       {error && <Alert severity="error" sx={{ py: 0.25 }}>{error}</Alert>}
     </Stack>
   );

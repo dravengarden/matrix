@@ -1,6 +1,3 @@
-import { ServiceCapacity } from "../ServiceCapacity";
-import { ServiceGate } from "../../service/ServiceGate";
-import { heldReason } from "../../service/serviceFunctions";
 import {
   DevicesOutlined,
   LogoutRounded,
@@ -25,7 +22,6 @@ import { createPortal } from "react-dom";
 import type { ProductLogoutScope } from "../../auth/authApi";
 import { corePasskeysEnabled } from "../../auth/coreSecurity";
 import { ProductAccountSecurity } from "../../auth/ProductAccountSecurity";
-import { personName } from "../../auth/authTypes";
 import { useProductAuth } from "../../auth/ProductAuthGate";
 import { ProductDevicesPanel } from "../../auth/ProductDevicesPanel";
 import { ProductSessionCapacityPanel } from "../../auth/ProductSessionCapacityPanel";
@@ -178,13 +174,11 @@ function AccountIdentityCardBody(): React.JSX.Element {
       : me.primary_auth_method && me.primary_auth_method !== "password"
         ? me.primary_auth_method
         : "Password";
-  const name = personName(me);
   const protectionRows = currentSessionProtectionItems(me, passkeys, session, serverNowMs);
   const passkeysEnabled = corePasskeysEnabled(passkeys);
-  const held = heldReason("settings.security");
 
   const handleVerifyNow = (): void => {
-    if (verifying || held) return;
+    if (verifying) return;
     setVerifying(true);
     setVerifyError(null);
     void reauthenticate({ resumeLabel: "Verify this browser" })
@@ -201,7 +195,6 @@ function AccountIdentityCardBody(): React.JSX.Element {
     <Stack spacing={1.5} data-section-8-identity>
       <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1.25}>
         <Box sx={{ minWidth: 0 }}>
-          {name !== undefined && <>
           <Box
             sx={{
               fontSize: UI_TYPE.md,
@@ -209,7 +202,7 @@ function AccountIdentityCardBody(): React.JSX.Element {
               color: tokens.text.primary,
             }}
           >
-            {name}
+            {me.account}
           </Box>
           <Box sx={{ fontSize: UI_TYPE.xs, color: tokens.text.secondary }}>
             Primary sign-in · {methodLabel}
@@ -217,11 +210,9 @@ function AccountIdentityCardBody(): React.JSX.Element {
               ? ` · ${me.passkey_count} ${me.passkey_count === 1 ? "Passkey" : "Passkeys"}`
               : ""}
           </Box>
-          </>}
         </Box>
         <Stack direction="row" alignItems="center" spacing={0.75}>
           <StatusBadge tone="success" label="Signed in" />
-          <ServiceGate fn="settings.security">
           <Action
             variant="secondary"
             icon={<VerifiedUserOutlined fontSize="inherit" />}
@@ -231,7 +222,6 @@ function AccountIdentityCardBody(): React.JSX.Element {
           >
             Verify session
           </Action>
-          </ServiceGate>
         </Stack>
       </Stack>
       <Box
@@ -351,7 +341,6 @@ function SignOutCardBody(): React.JSX.Element {
             Sign out of Matrix and {providerLabel} ›
           </Action>
         )}
-        <ServiceGate fn="account.signOutAll">
         <Action
           variant="danger"
           icon={<LogoutRounded fontSize="inherit" />}
@@ -368,7 +357,6 @@ function SignOutCardBody(): React.JSX.Element {
         >
           Sign out all Matrix sessions ›
         </Action>
-        </ServiceGate>
       </Stack>
       {logout?.backchannel_logout && providerLabel && (
         <Typography variant="caption" color="text.secondary">
@@ -410,7 +398,6 @@ export function Section8Account(): React.JSX.Element {
     );
   }
   const passkeysEnabled = corePasskeysEnabled(passkeys);
-  const held = heldReason("settings.security");
   return (
     <Stack spacing={0} data-section-8-account>
       <SettingsGroup title="Account & security" shortcuts="ipsdo">
@@ -426,7 +413,6 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="Passkeys & periodic verification"
           shortcut="P"
-          held={held}
           description="Passkeys and session protection policy"
           icon={<KeyOutlined />}
         >
@@ -441,16 +427,14 @@ export function Section8Account(): React.JSX.Element {
         <SettingsCard
           title="Session capacity"
           shortcut="S"
-          held={heldReason("settings.capacity")}
-          description={held && !heldReason("settings.capacity") ? "Places in use by session" : "Manage signed-in browsers and limits"}
+          description="Manage signed-in browsers and limits"
           icon={<LockClockOutlined />}
         >
-          {held ? <ServiceCapacity /> : <ProductSessionCapacityPanel />}
+          <ProductSessionCapacityPanel />
         </SettingsCard>
         <SettingsCard
           title="CLI & ACP devices"
           shortcut="D"
-          held={held}
           description="Client credentials and connected devices"
           icon={<DevicesOutlined />}
         >
