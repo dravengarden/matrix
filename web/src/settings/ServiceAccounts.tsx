@@ -16,11 +16,26 @@ interface Login {
 }
 type Command = (row: ProviderRow, command: object) => Promise<Login | undefined>;
 
-/** Exactly the holds that the person saw. */
-async function releaseShown(row: ProviderRow): Promise<void> {
+interface AccountCommand {
+  tag: string;
+  operation?: string;
+  request_id?: string | undefined;
+  generation?: number;
+  code?: string;
+}
+
+async function send(row: ProviderRow, command: object): Promise<Login | undefined> {
   const run = (globalThis as { matrixAccountAction?: Command }).matrixAccountAction;
   if (!run) throw new Error();
-  for (const { id, reason } of row.release ?? []) await run(row, { tag: "release", id, reason });
+  return run(row, command);
+}
+
+function outcome(tag: string, state: string | undefined): string {
+  if (tag === "logout") return "Sign-out requested. Check account state.";
+  if (state === "completed") return "Sign-in complete";
+  if (state === "failed") return "Sign-in failed";
+  if (state === "cancelled") return "Sign-in cancelled";
+  return "Check sign-in to see the next step.";
 }
 
 function ReleaseHold(props: { row: ProviderRow; busy: boolean; release: () => Promise<void> }) {
@@ -56,58 +71,36 @@ function ProviderAccount({ row }: { row: ProviderRow }) {
   const [login, setLogin] = useState<Login>();
   const [code, setCode] = useState("");
   const [message, setMessage] = useState("");
-  async function act(command: {
-    tag: string;
-    operation?: string;
-    request_id?: string | undefined;
-    generation?: number;
-    code?: string;
-  }) {
+  // One gesture at a time. What is lost on the way is unknown, never repeated.
+  async function once(work: () => Promise<string>) {
     if (running.current) return;
     running.current = true;
     setBusy(true);
-    setConfirm(false);
-    setCode("");
-    setLogin(undefined);
     try {
-      const run = (globalThis as { matrixAccountAction?: Command }).matrixAccountAction;
-      if (!run) throw new Error();
-      const result = await run(row, command);
+      setMessage(await work());
+    } catch {
+      setMessage("Outcome unknown. Check account state before trying again.");
+    } finally {
+      running.current = false;
+      setBusy(false);
+      window.dispatchEvent(new Event("matrix-settings-change"));
+    }
+  }
+  const act = (command: AccountCommand) =>
+    once(async () => {
+      setConfirm(false);
+      setCode("");
+      setLogin(undefined);
+      const result = await send(row, command);
       if (result && ["sending", "sent"].includes(result.state)) setLogin(result);
-      setMessage(
-        command.tag === "logout"
-          ? "Sign-out requested. Check account state."
-          : result?.state === "completed"
-            ? "Sign-in complete"
-            : result?.state === "failed"
-              ? "Sign-in failed"
-              : result?.state === "cancelled"
-                ? "Sign-in cancelled"
-                : "Check sign-in to see the next step.",
-      );
-    } catch {
-      setMessage("Outcome unknown. Check account state before trying again.");
-    } finally {
-      running.current = false;
-      setBusy(false);
-      window.dispatchEvent(new Event("matrix-settings-change"));
-    }
-  }
-  async function release() {
-    if (running.current) return;
-    running.current = true;
-    setBusy(true);
-    try {
-      await releaseShown(row);
-      setMessage("Released. A session that stopped waits for its Resume.");
-    } catch {
-      setMessage("Outcome unknown. Check account state before trying again.");
-    } finally {
-      running.current = false;
-      setBusy(false);
-      window.dispatchEvent(new Event("matrix-settings-change"));
-    }
-  }
+      return outcome(command.tag, result?.state);
+    });
+  const release = () =>
+    once(async () => {
+      // Exactly the holds that the person saw.
+      for (const { id, reason } of row.release ?? []) await send(row, { tag: "release", id, reason });
+      return "Released. A session that stopped waits for its Resume.";
+    });
   const pending = row.pending || !!login;
   return (
     <Stack spacing={1}>
