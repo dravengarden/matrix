@@ -213,6 +213,8 @@ pub(super) struct Target {
 /// Also part of a deletion of sessions, in the same commit. With `filed` also a
 /// draft that is in Trash only because its folder is, named by the time of that
 /// move. Any edit, a restored folder and another move refuse it.
+pub(super) const PURGE_LIMIT: usize = 500;
+
 pub(super) fn purge(
     tx: &Transaction<'_>,
     owner: &str,
@@ -220,7 +222,7 @@ pub(super) fn purge(
     filed: bool,
 ) -> Result<(Code, Value)> {
     ensure!(
-        !p.targets.is_empty() && p.targets.len() <= 500,
+        !p.targets.is_empty() && p.targets.len() <= PURGE_LIMIT,
         "invalid batch"
     );
     let mut rows = vec![];

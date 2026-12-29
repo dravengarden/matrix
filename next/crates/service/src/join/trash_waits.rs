@@ -287,7 +287,7 @@ pub(super) fn sweep(
             |r| Ok(json!({"id":r.get::<_, String>(0)?,"batch":r.get::<_, String>(1)?,"trashed_ms":r.get::<_, u64>(2)?})),
         )?);
         let mut query = tx.prepare(&format!(
-            "SELECT owner,id,revision,since FROM ({DRAFTS}) WHERE parent=?"
+            "SELECT owner,id,revision,since FROM ({DRAFTS}) WHERE parent=? ORDER BY owner,id"
         ))?;
         for row in query.query_map([f], |r| {
             Ok((

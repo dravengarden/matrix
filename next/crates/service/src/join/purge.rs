@@ -1426,25 +1426,35 @@ impl Joined {
             {
                 continue;
             }
-            let (unit, swept) = self.db.read_with(|tx| {
+            let Ok((unit, swept)) = self.db.read_with(|tx| {
                 let unit =
                     trash_waits::unit(tx, session.map(String::as_str), folder.map(String::as_str))?;
                 let swept = trash_waits::sweep(tx, &unit.folders, &beside)?;
                 Ok((unit, swept))
-            })?;
+            }) else {
+                eprintln!("Could not inspect a Trash group. Retrying next sweep.");
+                continue;
+            };
             let plan: Option<Plan> = (unit.sessions.iter())
                 .map(|s| both.get(s).map(|seen| (s.clone(), *seen)))
                 .collect();
             seen.extend(unit.sessions);
             opened.extend(unit.folders);
             if let (Some(plan), Some(swept)) = (plan, swept) {
-                done.extend(self.expired(&plan, &swept)?);
+                done.extend(self.sweep_group(&plan, &swept));
             }
         }
         for swept in self.db.read_with(|tx| trash_waits::loose(tx, &beside))? {
-            self.expired(&Plan::new(), &swept)?;
+            self.sweep_group(&Plan::new(), &swept);
         }
         Ok(done.into_iter().collect())
+    }
+
+    fn sweep_group(&self, plan: &Plan, swept: &Swept) -> Vec<String> {
+        self.expired(plan, swept).unwrap_or_else(|_| {
+            eprintln!("Could not erase a Trash group. Checking it next sweep.");
+            Vec::new()
+        })
     }
 
     /// A refusal is asked again at the next look, as it is then.
@@ -1624,6 +1634,16 @@ fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
 
 /// Checks all of them before the first one goes.
 fn take_drafts(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Result<Vec<DraftGone>> {
+    // Keep the library request bound. The enclosing erase transaction rolls
+    // back earlier batches and the rest of the tree if even the last row fails.
+    let mut gone = Vec::with_capacity(drafts.len());
+    for batch in drafts.chunks(library::PURGE_LIMIT) {
+        gone.extend(take_batch(tx, owner, batch)?);
+    }
+    Ok(gone)
+}
+
+fn take_batch(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Result<Vec<DraftGone>> {
     let targets = drafts.iter().map(|d| {
         Ok(library::Target {
             id: d.id.to_string(),
@@ -1632,9 +1652,6 @@ fn take_drafts(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Resu
         })
     });
     let targets = targets.collect::<Result<Vec<_>>>()?;
-    if targets.is_empty() {
-        return Ok(vec![]);
-    }
     let (code, said) = library::purge(tx, owner, library::Purge { targets }, true)?;
     ensure!(
         code.is_success(),
@@ -2014,6 +2031,10 @@ pub(crate) mod tests {
     /// Folder `f` with `inner` inside. Session `a` is in the first one, `b` in the
     /// second, and both hold a draft. All of it went to Trash as one folder.
     fn filed() -> Result<Shelf> {
+        filed_with(0)
+    }
+
+    fn filed_with(extra: usize) -> Result<Shelf> {
         let mut shelf = Shelf::new()?;
         shelf.joined.offers = manage::Offers {
             folders: true,
@@ -2031,6 +2052,9 @@ pub(crate) mod tests {
                 "INSERT INTO service_places VALUES('{s}','{folder}')"
             ))?;
             shelf.draft(&format!("d-{s}"), Some(folder), "text")?;
+        }
+        for i in 0..extra {
+            shelf.draft(&format!("extra-{i}"), Some("inner"), "more")?;
         }
         shelf.away("f", "one")?;
         Ok(shelf)
@@ -2286,6 +2310,34 @@ pub(crate) mod tests {
         assert_eq!(back.places.len(), 1);
         assert_eq!(shelf.count("service_trash")?, 0);
         assert_eq!(shelf.left()?, ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn sweep_large_folder_keeps_one_transaction_across_batches() -> Result<()> {
+        let shelf = filed_with(499)?;
+        shelf.looks(2)?;
+        shelf.all_waited(31)?;
+        assert_eq!(shelf.looks(2)?, ["a","b"]);
+        assert_eq!(shelf.there()?, (0,0,0));
+        assert_eq!(shelf.count("library_purged")?, 501);
+        Ok(())
+    }
+
+    #[test]
+    fn sweep_large_folder_failure_does_not_block_other_entries() -> Result<()> {
+        let shelf = filed_with(499)?;
+        shelf.draft("loose",None,"alone")?;
+        shelf.mutate("loose",1,json!({"type":"trash"}))?;
+        // Make the last insert fail, after all of the first batch.
+        shelf.run("INSERT INTO library_purged VALUES('owner','extra-99',2)")?;
+        shelf.looks(2)?;
+        shelf.all_waited(31)?;
+        shelf.looks(2)?;
+        assert_eq!(shelf.there()?,(2,2,501));
+        assert_eq!(shelf.texts("SELECT id FROM library_purged ORDER BY id")?,["extra-99","loose"]);
+        shelf.run("DELETE FROM library_purged WHERE id='extra-99'")?;
+        assert_eq!(shelf.looks(2)?,["a","b"]);
         Ok(())
     }
 
