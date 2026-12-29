@@ -140,6 +140,9 @@ impl Journal {
             )?;
             ensure!(is_blocked(&source)?, "restore requires a blocked copy");
             generation(&source)?;
+            // Before anything is written. No opening looks at every page.
+            let found: String = source.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+            ensure!(found == "ok", "damaged copy");
         }
         let witness = Witness::outside(path, witness, create || restore)?;
         let mut flags = OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NOFOLLOW;
@@ -201,6 +204,17 @@ impl Journal {
     /// Only after authenticated human review. Supply a verified upper bound
     /// for numbers issued on all copies. Never re-enable old pending effects.
     pub fn release(&self, reviewer: &str, floor: u64) -> Result<()> {
+        self.release_with(reviewer, floor, |_| Ok(()))
+    }
+
+    /// As above. In the same commit the callback closes what the attached
+    /// tables hold. Its refusal leaves the ledger blocked and unchanged.
+    pub fn release_with(
+        &self,
+        reviewer: &str,
+        floor: u64,
+        close: impl FnOnce(&Transaction<'_>) -> Result<()>,
+    ) -> Result<()> {
         crate::id(reviewer)?;
         ensure!(floor <= crate::MAX, "invalid floor");
         let mut inner = self.lock()?;
@@ -211,14 +225,15 @@ impl Journal {
                     .query_row("SELECT blocked FROM home", [], |r| r.get::<_, bool>(0))?,
             "reopen before review"
         );
-        let Database { db, witness, .. } = &mut *inner;
+        let Database {
+            db,
+            witness,
+            access,
+            ..
+        } = &mut *inner;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure!(
-            tx.query_row("SELECT coalesce(max(number),0) FROM attempts", [], |r| r
-                .get::<_, u64>(0))?
-                <= floor,
-            "low floor"
-        );
+        ensure!(highest(&tx)?.0 <= floor, "low floor");
+        access.extension(|| close(&tx))?;
         tx.execute(
             "INSERT INTO reviews VALUES(randomblob(32),?1,?2)",
             rusqlite::params![reviewer, floor],
@@ -231,6 +246,13 @@ impl Journal {
         witness.publish(&stamp)?;
         inner.blocked = false;
         Ok(())
+    }
+
+    /// The highest number that this copy knows of, whoever issued it. A lost
+    /// service can have issued higher ones after the copy was made.
+    pub fn highest(&self) -> Result<u64> {
+        let (last, hold) = highest(&self.lock()?.db)?;
+        Ok(last.max(hold))
     }
 
     pub(crate) fn lock(&self) -> Result<MutexGuard<'_, Database>> {
@@ -253,6 +275,19 @@ fn is_blocked(db: &Connection) -> Result<bool> {
     })?;
     ensure!(matches!(marker, 0 | 1), "invalid review marker");
     Ok(marker == 1)
+}
+
+/// An earlier review skipped numbers that no attempt shows, and an account
+/// keeps those of its handovers, holds and sign-ins.
+fn highest(db: &Connection) -> Result<(u64, u64)> {
+    let rows: u64 = db.query_row(
+        "SELECT max((SELECT coalesce(max(number),0) FROM attempts),
+         (SELECT coalesce(max(floor),0) FROM reviews))",
+        [],
+        |r| r.get(0),
+    )?;
+    let (last, hold) = crate::snapshots::highest(db)?;
+    Ok((rows.max(last), hold))
 }
 
 fn generation(db: &Connection) -> Result<Vec<u8>> {

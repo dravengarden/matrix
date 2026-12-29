@@ -407,3 +407,112 @@ fn troubled_finds_what_a_walk_through_all_inputs_finds() {
     assert_eq!(db.troubled("a").unwrap().len(), 2);
     assert!(!db.holds("b").unwrap());
 }
+
+/// The backup of this ledger in an empty directory, with no witness beside it.
+fn copied(dir: &TempDir, db: &Journal, name: &str) -> std::path::PathBuf {
+    let path = dir.path().join(name).join("journal");
+    fs::create_dir_all(&path).unwrap();
+    let copies = dir.path().join(format!("{name}-copies"));
+    fs::create_dir(&copies).unwrap();
+    fs::copy(db.backup(&copies).unwrap(), path.join("ledger.sqlite")).unwrap();
+    path
+}
+
+#[test]
+fn a_release_is_above_every_number_of_the_copy() {
+    let (dir, _, db) = fixture();
+    let owner = db.take("s").unwrap().owner;
+    let state = State {
+        handover: 30,
+        floor: 30,
+        lost: 20,
+        next_hold: 45,
+        logins: [(
+            "m".to_owned(),
+            account_authority::SignedIn {
+                generation: 41,
+                usable: false,
+            },
+        )]
+        .into(),
+        ..State::default()
+    };
+    db.save("s", owner, &state.write().unwrap()).unwrap();
+    let path = copied(&dir, &db, "second");
+    let db = Journal::restore(&path, &witness(&path)).unwrap();
+    assert_eq!(db.highest().unwrap(), 44);
+    assert!(db.release("reviewer", 40).is_err());
+    db.release("reviewer", 1000).unwrap();
+    // The lost numbers up to this review are the only trace in the next copy.
+    let path = copied(&dir, &db, "third");
+    let db = Journal::restore(&path, &witness(&path)).unwrap();
+    assert_eq!(db.highest().unwrap(), 1000);
+    assert!(db.release("reviewer", 999).is_err());
+    db.release("reviewer", 2000).unwrap();
+}
+
+#[test]
+fn a_refused_closing_leaves_the_copy_blocked() {
+    let (dir, _, db) = fixture();
+    db.write_with(|tx| {
+        Ok(tx.execute_batch("CREATE TABLE mine(n INTEGER); INSERT INTO mine VALUES(1)")?)
+    })
+    .unwrap();
+    let path = copied(&dir, &db, "second");
+    let db = Journal::restore(&path, &witness(&path)).unwrap();
+    let left = |db: &Journal| {
+        db.read_with(
+            |tx| Ok(tx.query_row("SELECT count(*) FROM mine", [], |r| r.get::<_, u64>(0))?),
+        )
+        .unwrap()
+    };
+    let refused = db.release_with("reviewer", 10, |tx| {
+        tx.execute("DELETE FROM mine", [])?;
+        anyhow::bail!("unknown")
+    });
+    assert!(refused.is_err() && db.needs_review());
+    assert_eq!(left(&db), 1);
+    // Rows of the journal are not the callback's.
+    assert!(
+        db.release_with("reviewer", 10, |tx| Ok(
+            tx.execute_batch("UPDATE effects SET held=0")?
+        ))
+        .is_err()
+    );
+    assert!(db.needs_review());
+    db.release_with("reviewer", 10, |tx| {
+        Ok(tx.execute_batch("DELETE FROM mine")?)
+    })
+    .unwrap();
+    assert_eq!(left(&db), 0);
+    assert!(!db.needs_review());
+}
+
+#[test]
+fn a_damaged_page_is_refused_before_anything_is_written() {
+    let (dir, _, db) = fixture();
+    db.write_with(|tx| {
+        Ok(tx.execute_batch(
+            "CREATE TABLE old(n INTEGER PRIMARY KEY,body BLOB);
+             WITH RECURSIVE c(n) AS (SELECT 1 UNION ALL SELECT n+1 FROM c WHERE n<400)
+             INSERT INTO old SELECT n,zeroblob(900) FROM c",
+        )?)
+    })
+    .unwrap();
+    let path = copied(&dir, &db, "second");
+    let file = path.join("ledger.sqlite");
+    let good = fs::read(&file).unwrap();
+    // The header of a page of history that no opening reads.
+    let mut bad = good.clone();
+    let at = bad.len() - 2 * 4096;
+    bad[at..at + 64].fill(0xff);
+    fs::write(&file, bad).unwrap();
+    assert!(Journal::restore(&path, &witness(&path)).is_err());
+    assert!(!witness(&path).with_extension("lock").exists());
+    fs::write(&file, good).unwrap();
+    assert!(
+        Journal::restore(&path, &witness(&path))
+            .unwrap()
+            .needs_review()
+    );
+}

@@ -43,6 +43,23 @@ fn offline(tx: &Transaction<'_>, scope: Option<&str>) -> Result<()> {
     Ok(())
 }
 
+/// In a copy of a lost service. An addition that nobody sent goes back to the
+/// draft or the place in the queue it came from.
+pub(super) fn withdraw(tx: &Transaction<'_>) -> Result<()> {
+    let waiting = tx
+        .prepare("SELECT effect FROM service_steers WHERE state='waiting'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for id in waiting {
+        tx.execute(
+            "UPDATE service_steers SET state='not_delivered' WHERE effect=?",
+            [&id],
+        )?;
+        steer_source::settle(tx, &id)?;
+    }
+    Ok(())
+}
+
 pub(super) fn observe(tx: &Transaction<'_>, v: &View) -> Result<()> {
     wrap::observe(tx, v)?;
     let s = &v.binding.launch.session_id;
