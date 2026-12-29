@@ -44,7 +44,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { acknowledged, CallChildren, listPage, newSession, Service, TRASHED, type Call, type Found } from "./service.ts";
+import { acknowledged, CallChildren, listPage, newSession, Service, TRASHED, type Answer, type Call, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -663,7 +663,7 @@ export class Matrix {
     const rows = new Map<string, T_Summary>();
     // The pages mostly begin where they began before. Asked for together they
     // take one wait. The cursors that come back still decide what counts.
-    const guessed = this.pages.read();
+    const guessed = this.listPages.read();
     const asked = new Map<number, Promise<Answer>>();
     const ask = (position: number): Promise<Answer> => {
       const known = asked.get(position);
@@ -689,7 +689,7 @@ export class Matrix {
       }
       const next = result.response.next;
       if (next === undefined) {
-        if (JSON.stringify(begins.slice(1)) !== JSON.stringify(guessed)) this.pages.write(begins.slice(1));
+        if (JSON.stringify(begins.slice(1)) !== JSON.stringify(guessed)) this.listPages.write(begins.slice(1));
         return [...rows.values()];
       }
       if (next.position <= position) throw new Error("Invalid list cursor.");
@@ -698,13 +698,13 @@ export class Matrix {
   }
 
   /** Where the pages of the list began last time. */
-  pages: Pages = new Pages();
+  listPages: Pages = new Pages();
 
   /** Asks for the list and the folders before the line that needs them is up. */
   early(call: Call, before?: Service): void {
     this.#early = true;
     if (before) this.#service.adopt(before);
-    for (const position of [0, ...this.pages.read()].slice(0, AT_ONCE))
+    for (const position of [0, ...this.listPages.read()].slice(0, AT_ONCE))
       this.#service.earlyList(position, call);
     this.#service.earlyFolders(call);
   }
@@ -1412,8 +1412,6 @@ export class Matrix {
       this.#known(session).projection = projection;
       const events = pages.flatMap((page) => this.#take(session, page, false));
       this.#opened.add(session);
-      // The page keeps what it had read back to over a new line.
-      const first = events[0]?.["seq"];
       this.#probeSide(session);
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)

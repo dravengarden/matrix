@@ -129,6 +129,18 @@ async function begin(far: Far, line: Matrix): Promise<number> {
 }
 const kinds = (far: Far) => far.asked.map(({ path, body }) => path.slice(4) + (body["tag"] === undefined ? "" : " " + String(body["tag"])));
 
+test("list cursors leave the question page directory callable", async () => {
+  const far = new Far();
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  const directory = line.pages({
+    session, source: session, root: undefined, previous: false, before: Infinity, after: 0, limit: 64,
+  }, new AbortController().signal);
+  await far.trips(directory);
+  expect(await directory).toEqual({ total: 0, exact: true, pages: [], next_before_seq: null });
+  line.close();
+});
+
 test("a list of 1000 sessions takes one way once its pages are known", async () => {
   const far = new Far();
   far.sessions = 1000;
@@ -136,7 +148,7 @@ test("a list of 1000 sessions takes one way once its pages are known", async () 
   const pages = () => new Pages({ load: () => kept.at(-1) ?? null, save: (text) => void kept.push(text) });
   const open = async (early: boolean) => {
     const line = new Matrix(new Service(far.call));
-    line.pages = pages();
+    line.listPages = pages();
     if (early) line.early(far.call);
     const messages: Json[] = [];
     const trips = await far.trips(line.connect((message) => messages.push(message)));

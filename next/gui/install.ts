@@ -1290,7 +1290,7 @@ class Line extends EventTarget {
   /** Where the pages of the list began is kept on the device, like the list. */
   #remember(): void {
     const store = saved();
-    this.#matrix.pages = new Pages({
+    this.#matrix.listPages = new Pages({
       load: () => store.load("list-pages"),
       save: (text) => store.save("list-pages", text),
     });
