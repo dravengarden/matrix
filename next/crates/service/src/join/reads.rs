@@ -200,7 +200,13 @@ impl Joined {
                 let Some(Extension(Caller::Person { subject })) = identity else {
                     anyhow::bail!("person required")
                 };
-                self.transfer(&subject, &q.session)?;
+                // A copy that this person may read still shows the beginning
+                // of its deleted source. Without one nobody asks for it.
+                let named = self.db.read_with(|tx| purge::shown_by(tx, &q.session))?;
+                ensure!(
+                    named.iter().any(|s| self.transfer(&subject, s).is_ok()),
+                    "session unavailable"
+                );
             }
             self.db
                 .read_with(|tx| {

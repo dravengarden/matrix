@@ -6,6 +6,7 @@
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 use std::collections::{BTreeMap, BTreeSet};
+use trash_waits::{Held, Swept};
 
 const DAY_MS: u64 = 86_400_000;
 /// What a person sees before they choose something else.
@@ -266,6 +267,8 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_trash_count", Not),
     ("service_trash_plans", Not),
     ("service_trash_policy", Not),
+    // How long folders and drafts waited. Neither belongs to a session.
+    ("service_trash_waits", Not),
     ("service_tree_names", Not),
     ("service_workspace_upgrade", Not),
     ("settings_logout", Not),
@@ -300,6 +303,7 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
          DELETE FROM service_trash_moves WHERE NOT EXISTS(SELECT 1 FROM service_trash t
          WHERE t.session=service_trash_moves.session AND t.since=service_trash_moves.since);",
     )?;
+    trash_waits::install(tx)?;
     // An older release can have moved some without a number.
     let bare = tx
         .prepare(
@@ -381,6 +385,25 @@ pub(super) fn archive(tx: &Transaction<'_>, session: &str) -> Result<Option<u64>
             |r| r.get(0),
         )
         .optional()?)
+}
+
+/// The session itself, or once it is deleted what still shows its beginning:
+/// every copy of it, also through copies that are deleted too.
+pub(super) fn shown_by(tx: &Transaction<'_>, session: &str) -> Result<Vec<String>> {
+    if Joined::registration_in(tx, session)?.is_some() {
+        return Ok(vec![session.to_owned()]);
+    }
+    archive(tx, session)?.context("unknown session")?;
+    Ok(tx
+        .prepare(
+            "WITH RECURSIVE past(id) AS (SELECT ?1 UNION SELECT d.session FROM past
+               JOIN service_deletions d ON d.source=past.id WHERE d.archive>0)
+             SELECT f.session FROM past JOIN service_forks f ON f.source=past.id
+             JOIN service_sessions USING(session)
+             WHERE NOT EXISTS(SELECT 1 FROM service_cleared c WHERE c.session=f.session AND c.position>0)",
+        )?
+        .query_map([session], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 /// Why a session cannot go. `lasting` waits for a person, not for the Machine.
@@ -651,9 +674,9 @@ type Seen = (String, u64, Value);
 #[derive(Default)]
 pub(super) struct Looks {
     /// Both clocks, and all that was in the Trash before they were read.
-    last: Option<(u64, u64, Plan)>,
+    last: Option<(u64, u64, Plan, Held)>,
     /// What was due at the last look.
-    due: Plan,
+    due: (Plan, Held),
 }
 pub(super) type Observed = Arc<std::sync::Mutex<Looks>>;
 
@@ -693,7 +716,7 @@ fn add(tx: &Transaction<'_>, sql: &str, of: &str, found: &mut Vec<String>) -> Re
 
 /// Everything in Trash that is tied to it by calls, up and down. Their time is
 /// over together, when the last one of them waited long enough.
-fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
+pub(super) fn circle(tx: &Transaction<'_>, s: &str) -> Result<Vec<String>> {
     let mut found = vec![s.to_owned()];
     let mut next = 0;
     while let Some(one) = found.get(next).cloned() {
@@ -769,14 +792,6 @@ impl Joined {
             )?
         {
             return stop(true, "an outcome is unknown, review it first");
-        }
-        // The folder and what is in it come back together.
-        if exists(
-            tx,
-            "SELECT 1 FROM service_folder_trash_items WHERE session=? AND lifted=0",
-            s,
-        )? {
-            return stop(true, "it is in Trash with its folder, restore it first");
         }
         if crate::execution::reserved_in(tx, s)? {
             return stop(
@@ -867,14 +882,39 @@ impl Joined {
         Ok(None)
     }
 
+    /// The same checks once more in the commit of the sweep. All of it waited
+    /// long enough as it is now, and nothing goes without what it is tied to.
+    fn waited_out(&self, tx: &Transaction<'_>, plan: &Plan, swept: &Swept) -> Result<()> {
+        let due = trash_waits::due(tx, &self.offers, retention(tx)?.days * DAY_MS)?;
+        ensure!(
+            swept
+                .held
+                .iter()
+                .all(|(key, mark)| due.get(key) == Some(mark)),
+            "not accepted: its waiting time is not over"
+        );
+        for s in plan.keys() {
+            let unit = trash_waits::unit(tx, Some(s), None)?;
+            ensure!(
+                unit.folders
+                    .iter()
+                    .all(|f| swept.held.contains_key(&trash_waits::folder(f))),
+                "not accepted: it is in Trash with its folder"
+            );
+        }
+        Ok(())
+    }
+
     /// Everything in the plan or nothing. `who` is a person with the operation
-    /// that names this plan, or nobody for the end of the waiting time.
+    /// that names this plan, or nobody for the end of the waiting time, which
+    /// `swept` is then the rest of.
     fn erase_all(
         &self,
         who: Option<(&Principal, &str)>,
         plan: &Plan,
         drafts: &[TrashDraft],
         folders: Option<&FolderPlan>,
+        swept: &Swept,
     ) -> Result<Result<Outcome, Vec<KeptItem>>> {
         ensure!(!self.db.needs_review(), "review required");
         // Keep old receipts readable across an upgrade.
@@ -918,6 +958,9 @@ impl Joined {
             }
             // The complete list first. Nothing below is written before.
             let wait = who.is_none().then(|| retention(tx)).transpose()?;
+            if wait.is_some() {
+                self.waited_out(tx, plan, swept)?;
+            }
             for (s, revision, cursor) in &seen {
                 let (move_, saw) = *plan.get(s).context("plan")?;
                 if version(tx, s)? != Some(move_) {
@@ -960,33 +1003,17 @@ impl Joined {
                 }
             }
             ensure!(kept.is_empty(), STAYS);
-            let targets = drafts.iter().map(|d| {
-                Ok(library::Target {
-                    id: d.id.to_string(),
-                    expected_revision: d.revision.try_into()?,
-                    expected_trashed_at_ms: d.trashed_ms.try_into()?,
-                })
-            });
-            let targets = targets.collect::<Result<Vec<_>>>()?;
-            // Checks all of them before the first one goes.
-            let drafts =
-                if let (Some((Principal::Person(owner), _)), false) = (who, targets.is_empty()) {
-                    let (code, said) = library::purge(tx, owner, library::Purge { targets })?;
-                    ensure!(
-                        code.is_success(),
-                        "not accepted: a draft changed since Trash was opened. Nothing was deleted"
-                    );
-                    serde_json::from_value(
-                        said["entries"]
-                            .as_array()
-                            .into_iter()
-                            .flatten()
-                            .map(|d| json!({"id":d["id"],"revision":d["revision"]}))
-                            .collect(),
-                    )?
-                } else {
-                    Vec::new()
-                };
+            let drafts = match who {
+                Some((Principal::Person(owner), _)) => take_drafts(tx, owner, drafts)?,
+                Some(_) => Vec::new(),
+                None => {
+                    let mut gone = Vec::new();
+                    for (owner, drafts) in &swept.drafts {
+                        gone.extend(take_drafts(tx, owner, drafts)?);
+                    }
+                    gone
+                }
+            };
             Self::forget_texts(tx, tables, plan, who.map(|(who, _)| who))?;
             let mut uploads = BTreeSet::new();
             for s in plan.keys() {
@@ -994,9 +1021,13 @@ impl Joined {
                 self.mark(tx, tables, s)?;
                 remove(tx, tables, s)?;
             }
-            if let Some(items) = folders {
-                let (_, operation) = who.context("not accepted: person required")?;
-                folder_erase::erase(tx, &self.offers, operation, items)?;
+            if let Some(items) = folders.or(swept.folders.as_ref()) {
+                let operation = match who {
+                    Some((_, operation)) => operation.to_owned(),
+                    // The next change has another number.
+                    None => format!("time/{}", items.revision),
+                };
+                folder_erase::erase(tx, &self.offers, &operation, items)?;
             }
             settle(tx)?;
             self.drop_uploads(tx, tables, uploads, &all)?;
@@ -1025,6 +1056,9 @@ impl Joined {
         }
         if !done.drafts.is_empty() {
             self.changed("library");
+        }
+        if folders.is_some() || swept.folders.is_some() {
+            self.changed("");
         }
         Ok(Ok(done))
     }
@@ -1230,6 +1264,7 @@ impl Joined {
                     &plan,
                     drafts,
                     q.folders.as_ref(),
+                    &Swept::default(),
                 )? {
                     Ok(done) => self.told(done),
                     Err(kept) => Ok(TrashState {
@@ -1317,16 +1352,18 @@ impl Joined {
             return Ok(vec![]);
         }
         // Before the clocks are read: what comes later waited for nothing yet.
-        let held = self.db.read_with(|tx| lying(tx, 0))?;
+        let (held, beside) = self
+            .db
+            .read_with(|tx| Ok((lying(tx, 0)?, trash_waits::held(tx, &self.offers)?)))?;
         let steady = steady();
         let day = (self.now)();
         let before = {
             let mut looks = self.observed.lock().expect("looks at the Trash");
-            let last = looks.last.replace((steady, day, held));
+            let last = looks.last.replace((steady, day, held, beside));
             let due = std::mem::take(&mut looks.due);
             last.map(|last| (last, due))
         };
-        let Some(((steady_before, day_before, there), before)) = before else {
+        let Some(((steady_before, day_before, there, beside), before)) = before else {
             return Ok(vec![]);
         };
         let passed = steady.saturating_sub(steady_before);
@@ -1344,33 +1381,58 @@ impl Joined {
                     )?;
                 }
             }
-            lying(tx, retention(tx)?.days * DAY_MS)
+            trash_waits::count(tx, &self.offers, &beside, passed.min(STEP_MS))?;
+            let wait = retention(tx)?.days * DAY_MS;
+            Ok((lying(tx, wait)?, trash_waits::due(tx, &self.offers, wait)?))
         })?;
         self.observed.lock().expect("looks at the Trash").due = due.clone();
-        let mut both = due;
-        both.retain(|s, seen| before.get(s) == Some(seen));
+        let (mut both, mut beside) = due;
+        both.retain(|s, seen| before.0.get(s) == Some(seen));
+        beside.retain(|key, mark| before.1.get(key) == Some(mark));
         let mut done: BTreeSet<String> = BTreeSet::new();
         let mut seen: BTreeSet<String> = BTreeSet::new();
-        for s in both.keys() {
-            if seen.contains(s) {
+        let mut opened: BTreeSet<String> = BTreeSet::new();
+        // All that are tied together, or none of them.
+        let folders = beside
+            .keys()
+            .filter(|key| key.0 == "folder")
+            .map(|key| &key.2);
+        let starts = (both.keys().map(|s| (Some(s), None))).chain(folders.map(|f| (None, Some(f))));
+        for (session, folder) in starts {
+            if session.is_some_and(|s| seen.contains(s))
+                || folder.is_some_and(|f| opened.contains(f))
+            {
                 continue;
             }
-            // All that are tied together, or none of them.
-            let circle = self.db.read_with(|tx| circle(tx, s))?;
-            seen.extend(circle.iter().cloned());
-            let plan: Option<Plan> = circle
-                .into_iter()
-                .map(|s| both.get(&s).map(|seen| (s, *seen)))
+            let (unit, swept) = self.db.read_with(|tx| {
+                let unit =
+                    trash_waits::unit(tx, session.map(String::as_str), folder.map(String::as_str))?;
+                let swept = trash_waits::sweep(tx, &unit.folders, &beside)?;
+                Ok((unit, swept))
+            })?;
+            let plan: Option<Plan> = (unit.sessions.iter())
+                .map(|s| both.get(s).map(|seen| (s.clone(), *seen)))
                 .collect();
-            let Some(plan) = plan else { continue };
-            match self.erase_all(None, &plan, &[], None) {
-                Ok(Ok(outcome)) => done.extend(outcome.gone),
-                Ok(Err(_)) => {}
-                Err(error) if error.to_string().starts_with("not accepted: ") => {}
-                Err(error) => return Err(error),
+            seen.extend(unit.sessions);
+            opened.extend(unit.folders);
+            if let (Some(plan), Some(swept)) = (plan, swept) {
+                done.extend(self.expired(&plan, &swept)?);
             }
         }
+        for swept in self.db.read_with(|tx| trash_waits::loose(tx, &beside))? {
+            self.expired(&Plan::new(), &swept)?;
+        }
         Ok(done.into_iter().collect())
+    }
+
+    /// A refusal is asked again at the next look, as it is then.
+    fn expired(&self, plan: &Plan, swept: &Swept) -> Result<Vec<String>> {
+        match self.erase_all(None, plan, &[], None, swept) {
+            Ok(Ok(outcome)) => Ok(outcome.gone),
+            Ok(Err(_)) => Ok(vec![]),
+            Err(error) if error.to_string().starts_with("not accepted: ") => Ok(vec![]),
+            Err(error) => Err(error),
+        }
     }
 
     pub(crate) fn is_deleted(db: &Journal, session: &str) -> Result<bool> {
@@ -1462,11 +1524,15 @@ impl Joined {
             .obstacle(tx, s, cursor, &BTreeSet::new())?
             .filter(|o| o.lasting)
             .map(|o| o.reason);
-        let mut least = None;
-        for one in circle(tx, s)? {
-            if let Some(ms) = waited(tx, &one)? {
+        // Its folder goes with all that is in it, so the last of them counts.
+        let unit = trash_waits::unit(tx, Some(s), None)?;
+        let mut least = trash_waits::least(tx, &unit.folders)?;
+        for one in &unit.sessions {
+            if let Some(ms) = waited(tx, one)? {
                 least = Some(least.map_or(ms, |l: u64| l.min(ms)));
             }
+        }
+        for one in circle(tx, s)? {
             if kept.is_none()
                 && exists(
                     tx,
@@ -1518,6 +1584,31 @@ fn keep(kept: &mut Vec<KeptItem>, s: &str, reason: &str) -> Result<()> {
         reason: reason.chars().take(256).collect(),
     });
     Ok(())
+}
+
+/// Checks all of them before the first one goes.
+fn take_drafts(tx: &Transaction<'_>, owner: &str, drafts: &[TrashDraft]) -> Result<Vec<DraftGone>> {
+    let targets = drafts.iter().map(|d| {
+        Ok(library::Target {
+            id: d.id.to_string(),
+            expected_revision: d.revision.try_into()?,
+            expected_trashed_at_ms: d.trashed_ms.try_into()?,
+        })
+    });
+    let targets = targets.collect::<Result<Vec<_>>>()?;
+    if targets.is_empty() {
+        return Ok(vec![]);
+    }
+    let (code, said) = library::purge(tx, owner, library::Purge { targets }, true)?;
+    ensure!(
+        code.is_success(),
+        "not accepted: a draft changed since Trash was opened. Nothing was deleted"
+    );
+    let gone = said["entries"].as_array().into_iter().flatten();
+    Ok(serde_json::from_value(
+        gone.map(|d| json!({"id":d["id"],"revision":d["revision"]}))
+            .collect(),
+    )?)
 }
 
 const STAYS: &str = "not accepted: something in the plan stays in Trash";
@@ -1884,22 +1975,431 @@ pub(crate) mod tests {
         Ok(())
     }
 
-    #[test]
-    fn folder_members_survive_a_direct_plan_and_expiry() -> Result<()> {
-        let shelf = Shelf::new()?;
-        for s in ["filed", "loose"] {
+    /// Folder `f` with `inner` inside. Session `a` is in the first one, `b` in the
+    /// second, and both hold a draft. All of it went to Trash as one folder.
+    fn filed() -> Result<Shelf> {
+        let mut shelf = Shelf::new()?;
+        shelf.joined.offers = manage::Offers {
+            folders: true,
+            folder_trash: true,
+            draft_library: true,
+            ..shelf.joined.offers.clone()
+        };
+        shelf.run(
+            "INSERT INTO service_folders VALUES('f','First',NULL,0,NULL),('inner','Inner','f',0,NULL);",
+        )?;
+        for (s, folder) in [("a", "f"), ("b", "inner")] {
             shelf.add(s, &json!([]), &json!([]))?;
-            shelf.waited(s, 31)?;
+            shelf.lift(s)?;
+            shelf.run(&format!(
+                "INSERT INTO service_places VALUES('{s}','{folder}')"
+            ))?;
+            shelf.draft(&format!("d-{s}"), Some(folder), "text")?;
         }
-        shelf.run("INSERT INTO service_folder_trash_items VALUES('filed','batch','f',0,0)")?;
-        assert!(shelf.refusal("filed")?.contains("with its folder"));
-        let mut expired = Vec::new();
-        for _ in 0..4 {
-            expired.extend(shelf.look()?);
+        shelf.away("f", "one")?;
+        Ok(shelf)
+    }
+    impl Shelf {
+        fn mutate(&self, id: &str, expected: i64, change: Value) -> Result<Value> {
+            static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let m =
+                serde_json::from_value(json!({"operation_id":format!("m-{n}"),"document_id":id,
+                "expected_revision":expected,"change":change}))?;
+            let now = i64::try_from((self.joined.now)())?;
+            let (code, said) =
+                (self.joined.db).write_with(|tx| library::mutate(tx, "owner", m, now))?;
+            ensure!(code.is_success(), "{said}");
+            Ok(said)
         }
-        assert_eq!(expired, ["loose"]);
-        assert_eq!(shelf.left()?, ["filed"]);
-        assert_eq!(shelf.count("service_folder_trash_items")?, 1);
+        fn draft(&self, id: &str, folder: Option<&str>, body: &str) -> Result<Value> {
+            self.mutate(
+                id,
+                0,
+                json!({"type":"create","kind":"document","title":id,"parent_id":folder,"body":body}),
+            )
+        }
+        fn folder_change(&self, operation: &str, mut change: Value) -> Result<Folders> {
+            let who = Caller::Person {
+                subject: "owner".into(),
+            };
+            change["revision"] = json!(self.joined.folders(&who)?.revision);
+            let ask = json!({"operation":operation,"change":change});
+            self.joined.arrange(&who, &serde_json::from_value(ask)?)
+        }
+        fn away(&self, folder: &str, operation: &str) -> Result<Folders> {
+            self.folder_change(operation, json!({"tag":"folder_trash","id":folder}))
+        }
+        /// All that the page shows of Trash, as it names it.
+        fn all(&self, operation: &str) -> Result<Value> {
+            let who = Caller::Person {
+                subject: "owner".into(),
+            };
+            let now = self.joined.folders(&who)?;
+            let folders: Vec<Value> = (now.folders.iter())
+                .filter(|f| f.trashed_ms.is_some())
+                .map(|f| json!({"id":f.id,"batch":f.trash_batch,"trashed_ms":f.trashed_ms}))
+                .collect();
+            let drafts = self.texts(
+                "SELECT json_object('id',id,'revision',json_extract(CAST(metadata AS TEXT),'$.revision'),'trashed_ms',
+                 coalesce(json_extract(CAST(metadata AS TEXT),'$.trashed_at_ms'),since)) FROM library_documents
+                 LEFT JOIN service_folder_trash ON folder=json_extract(CAST(metadata AS TEXT),'$.parent_id')
+                 WHERE since IS NOT NULL OR json_extract(CAST(metadata AS TEXT),'$.deleted') ORDER BY id",
+            )?;
+            let drafts = drafts
+                .iter()
+                .map(|d| Ok(serde_json::from_str(d)?))
+                .collect::<Result<Vec<Value>>>()?;
+            let sessions = self.texts("SELECT session FROM service_trash ORDER BY session")?;
+            let sessions: Vec<&str> = sessions.iter().map(String::as_str).collect();
+            let mut plan =
+                json!({"tag":"erase","operation":operation,"sessions":self.plan(&sessions)?});
+            if !drafts.is_empty() {
+                plan["drafts"] = json!(drafts);
+            }
+            if !folders.is_empty() {
+                plan["folders"] = json!({"revision":now.revision,"items":folders});
+            }
+            Ok(plan)
+        }
+        /// Sessions, folders and drafts that are still there.
+        fn there(&self) -> Result<(u64, u64, u64)> {
+            Ok((
+                self.count("service_sessions")?,
+                self.count("service_folders")?,
+                self.count("library_documents")?,
+            ))
+        }
+        /// So long as if nothing had happened for these days.
+        fn all_waited(&self, days: u64) -> Result<()> {
+            let ms = days * DAY_MS;
+            self.run(&format!(
+                "UPDATE service_trash_moves SET waited={ms};
+                 UPDATE service_trash_waits SET waited={ms} WHERE kind<>'last'"
+            ))
+        }
+        fn looks(&self, times: u64) -> Result<Vec<String>> {
+            let mut gone = Vec::new();
+            for _ in 0..times {
+                gone.extend(self.look()?);
+            }
+            Ok(gone)
+        }
+    }
+
+    #[test]
+    fn a_folder_goes_with_all_that_is_in_it_or_not_at_all() -> Result<()> {
+        let shelf = filed()?;
+        // With either of the two offers, as for a session.
+        for offers in [(true, false), (false, true)] {
+            let mut shelf = filed()?;
+            (
+                shelf.joined.offers.delete_permanently,
+                shelf.joined.offers.empty_trash,
+            ) = offers;
+            let done = shelf.ask(&shelf.all("one-folder")?)?;
+            assert_eq!(
+                (done.done, done.drafts.map(|d| d.len())),
+                (Some(true), Some(2))
+            );
+            assert_eq!(shelf.there()?, (0, 0, 0));
+            assert_eq!(shelf.count("service_folder_trash_items")?, 0);
+            assert_eq!(shelf.count("library_history")?, 0);
+        }
+        // Whatever the plan does not name keeps all of it.
+        let plan = shelf.all("part")?;
+        for list in ["sessions", "drafts"] {
+            for n in 0..2 {
+                let mut part = plan.clone();
+                part[list].as_array_mut().context(list)?.remove(n);
+                assert!(shelf.ask(&part).is_err(), "{part}");
+                assert_eq!(shelf.there()?, (2, 2, 2));
+            }
+        }
+        // Another person's draft is nobody's to delete.
+        shelf.run(
+            "INSERT INTO library_documents SELECT 'other','theirs',metadata,document FROM library_documents WHERE id='d-a'",
+        )?;
+        assert!(shelf.ask(&shelf.all("theirs")?).is_err());
+        assert_eq!(shelf.there()?, (2, 2, 3));
+        Ok(())
+    }
+
+    #[test]
+    fn a_plan_for_a_folder_is_only_good_for_what_was_shown() -> Result<()> {
+        type News = fn(&Shelf) -> Result<()>;
+        let news: [(&str, News, (u64, u64, u64)); 7] = [
+            (
+                "an edited draft",
+                |it| {
+                    it.mutate("d-b", 1, json!({"type":"write","body":"more"}))
+                        .map(drop)
+                },
+                (2, 2, 2),
+            ),
+            (
+                "a draft that was moved out",
+                |it| {
+                    it.mutate("d-a", 1, json!({"type":"move","parent_id":null}))
+                        .map(drop)
+                },
+                (2, 2, 2),
+            ),
+            (
+                "a restored session",
+                |it| {
+                    let q = json!({"tag":"restore_shown","session":"b","operation":"back"});
+                    let who = Principal::Person("owner".into());
+                    it.joined
+                        .restore_shown(&who, &serde_json::from_value(q)?)
+                        .map(drop)
+                },
+                (2, 2, 2),
+            ),
+            (
+                "a restored folder",
+                |it| {
+                    it.folder_change("back", json!({"tag":"folder_restore","id":"f"}))
+                        .map(drop)
+                },
+                (2, 2, 2),
+            ),
+            // At the very same time by the clock.
+            (
+                "a folder that was moved again",
+                |it| {
+                    it.folder_change("back", json!({"tag":"folder_restore","id":"f"}))?;
+                    it.away("f", "two").map(drop)
+                },
+                (2, 2, 2),
+            ),
+            (
+                "a session that got something",
+                |it| it.run("INSERT INTO service_drafts VALUES('a','late',1,x'01')"),
+                (2, 2, 2),
+            ),
+            (
+                "a new draft",
+                |it| {
+                    it.run("INSERT INTO library_documents SELECT owner,'late',CAST(replace(CAST(metadata AS TEXT),'d-a','late') AS BLOB),
+                        CAST(replace(CAST(document AS TEXT),'d-a','late') AS BLOB) FROM library_documents WHERE id='d-a'")
+                },
+                (2, 2, 3),
+            ),
+        ];
+        for (name, change, left) in news {
+            let shelf = filed()?;
+            let plan = shelf.all("stale")?;
+            change(&shelf).context(name)?;
+            assert_ne!(
+                shelf.ask(&plan).ok().and_then(|s| s.done),
+                Some(true),
+                "{name}"
+            );
+            assert_eq!(shelf.there()?, left, "{name}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn a_draft_in_a_trashed_folder_can_go_alone() -> Result<()> {
+        let mut shelf = filed()?;
+        let plan = shelf.all("whole")?;
+        let target = |revision: u64, at: &Value| -> Result<library::Purge> {
+            Ok(serde_json::from_value(json!({"targets":[
+                {"id":"d-a","expected_revision":revision,"expected_trashed_at_ms":at}]}))?)
+        };
+        let at = plan["folders"]["items"][0]["trashed_ms"].clone();
+        let purge = |it: &Shelf, p: library::Purge| {
+            let on = it.joined.erases();
+            (it.joined.db)
+                .write_with(|tx| library::purge(tx, "owner", p, on))
+                .map(|(code, _)| code.as_u16())
+        };
+        // Not another text, another move or, without its offer, a live draft at all.
+        assert_eq!(purge(&shelf, target(2, &at)?)?, 409);
+        assert_eq!(purge(&shelf, target(1, &json!(5))?)?, 409);
+        let offers = shelf.joined.offers.clone();
+        shelf.joined.offers = manage::Offers::default();
+        assert_eq!(purge(&shelf, target(1, &at)?)?, 409);
+        shelf.joined.offers = offers;
+        // The same millisecond is another move.
+        shelf.folder_change("back", json!({"tag":"folder_restore","id":"f"}))?;
+        assert_eq!(purge(&shelf, target(1, &at)?)?, 409);
+        shelf.away("f", "again")?;
+        assert_eq!(purge(&shelf, target(1, &at)?)?, 409);
+        let at = shelf.all("now")?["folders"]["items"][0]["trashed_ms"].clone();
+        assert_eq!(purge(&shelf, target(1, &at)?)?, 200);
+        assert_eq!(shelf.there()?, (2, 2, 1));
+        // What is left comes back with its folder.
+        shelf.folder_change("home", json!({"tag":"folder_restore","id":"f"}))?;
+        assert_eq!(shelf.count("service_trash")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_session_in_a_trashed_folder_can_go_alone() -> Result<()> {
+        let shelf = filed()?;
+        let cursor = json!({"phase":"idle","queue":[],"current":null});
+        let (kept, ..) =
+            (shelf.joined.db).read_with(|tx| shelf.joined.describe_trash(tx, "a", &cursor))?;
+        assert_eq!(kept, None, "the page would offer no deletion");
+        assert_eq!(shelf.erase(&["a"])?, ["a"]);
+        assert_eq!(shelf.there()?, (1, 2, 2));
+        let back = shelf.folder_change("home", json!({"tag":"folder_restore","id":"f"}))?;
+        assert_eq!(back.places.len(), 1);
+        assert_eq!(shelf.count("service_trash")?, 0);
+        assert_eq!(shelf.left()?, ["b"]);
+        Ok(())
+    }
+
+    #[test]
+    fn the_sweep_takes_a_whole_folder_and_each_deleted_draft() -> Result<()> {
+        let shelf = filed()?;
+        shelf.draft("loose", None, "alone")?;
+        shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        shelf.draft("live", None, "never")?;
+        assert!(shelf.looks(3)?.is_empty());
+        assert_eq!(shelf.shown("a")?, Some(0));
+        // One day before the end, and one that began later, keep the folder.
+        shelf.all_waited(29)?;
+        assert!(shelf.looks(3)?.is_empty());
+        for late in [
+            "UPDATE service_trash_waits SET waited=0 WHERE id='d-b'",
+            "UPDATE service_trash_waits SET waited=0 WHERE id='inner'",
+            "UPDATE service_trash_moves SET waited=0 WHERE session='b'",
+        ] {
+            shelf.all_waited(31)?;
+            shelf.run(late)?;
+            shelf.run("UPDATE service_trash_waits SET waited=0 WHERE id='loose'")?;
+            assert_eq!(shelf.shown("a")?, Some(0), "{late}");
+            assert!(shelf.looks(3)?.is_empty());
+            assert_eq!(shelf.there()?, (2, 2, 4), "{late}");
+        }
+        // A session that must stay keeps its folder and all that is in it.
+        shelf.run("INSERT INTO service_idle_queue VALUES('b',1)")?;
+        shelf.all_waited(31)?;
+        assert!(shelf.looks(3)?.is_empty());
+        assert_eq!(shelf.there()?, (2, 2, 3), "only the loose draft went");
+        shelf.run("DELETE FROM service_idle_queue")?;
+        shelf.all_waited(31)?;
+        assert!(shelf.look()?.is_empty(), "due at one look only");
+        assert_eq!(shelf.look()?, ["a", "b"]);
+        assert_eq!(shelf.there()?, (0, 0, 1));
+        assert_eq!(shelf.texts("SELECT id FROM library_documents")?, ["live"]);
+        shelf.look()?;
+        assert_eq!(shelf.count("service_trash_waits WHERE kind<>'last'")?, 0);
+        Ok(())
+    }
+
+    #[test]
+    fn a_change_begins_the_time_of_a_draft_and_a_folder_again() -> Result<()> {
+        type News = fn(&Shelf) -> Result<()>;
+        let news: [News; 4] = [
+            |it| {
+                it.mutate("d-a", 1, json!({"type":"write","body":"new"}))
+                    .map(drop)
+            },
+            |it| {
+                it.folder_change("back", json!({"tag":"folder_restore","id":"f"}))?;
+                it.away("f", "two").map(drop)
+            },
+            |it| {
+                it.mutate("loose", 2, json!({"type":"restore"}))?;
+                it.mutate("loose", 3, json!({"type":"trash"}))?;
+                it.mutate("d-a", 1, json!({"type":"rename","title":"other"}))
+                    .map(drop)
+            },
+            // The page is off, so nobody could take it back.
+            |_| Ok(()),
+        ];
+        for (n, change) in news.into_iter().enumerate() {
+            // Before the last look, and between the last look and the deletion.
+            for looks in [1, 2] {
+                let mut shelf = filed()?;
+                shelf.draft("loose", None, "alone")?;
+                shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+                shelf.looks(2)?;
+                shelf.all_waited(31)?;
+                if n < 3 {
+                    shelf.looks(looks - 1)?;
+                    change(&shelf)?;
+                    let seen = (shelf.joined.db)
+                        .read_with(|tx| trash_waits::due(tx, &shelf.joined.offers, 30 * DAY_MS))?;
+                    let is = |id: &str| seen.keys().any(|key| key.2 == id);
+                    assert!(!is(if n == 1 { "f" } else { "d-a" }), "{n}");
+                    assert_eq!(is("loose"), n != 2);
+                } else {
+                    shelf.joined.offers.draft_library = false;
+                    shelf.joined.offers.folder_trash = false;
+                }
+                assert!(shelf.looks(4)?.is_empty(), "{n}");
+                assert_eq!((shelf.there()?.0, shelf.there()?.1), (2, 2), "{n}");
+                assert!(shelf.there()?.2 >= 2, "{n}");
+            }
+        }
+        // The clocks count as they do for a session.
+        let shelf = filed()?;
+        shelf.looks(2)?;
+        shelf.all_waited(29)?;
+        let years = i64::try_from(4000 * DAY_MS)?;
+        for jump in [years, -years] {
+            assert!(shelf.jump(jump, 60_000)?.is_empty());
+        }
+        assert!(shelf.looks(3)?.is_empty());
+        assert_eq!(shelf.there()?, (2, 2, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn the_sweep_checks_the_state_again_in_its_own_commit() -> Result<()> {
+        let shelf = filed()?;
+        shelf.looks(2)?;
+        shelf.all_waited(31)?;
+        let (plan, swept) = shelf.joined.db.read_with(|tx| {
+            let due = trash_waits::due(tx, &shelf.joined.offers, 30 * DAY_MS)?;
+            let unit = trash_waits::unit(tx, Some("a"), None)?;
+            assert_eq!((unit.sessions.len(), unit.folders.len()), (2, 2));
+            let swept = trash_waits::sweep(tx, &unit.folders, &due)?.context("due")?;
+            Ok((lying(tx, 30 * DAY_MS)?, swept))
+        })?;
+        // A session never goes without its folder by time.
+        assert!(shelf.joined.expired(&plan, &Swept::default())?.is_empty());
+        shelf.mutate("d-a", 1, json!({"type":"write","body":"new"}))?;
+        assert!(shelf.joined.expired(&plan, &swept)?.is_empty());
+        assert_eq!(shelf.there()?, (2, 2, 2));
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_copy_names_the_beginning_of_a_deleted_session() -> Result<()> {
+        let shelf = Shelf::new()?;
+        for s in ["source", "middle", "copy", "other"] {
+            shelf.add(s, &json!([]), &json!([]))?;
+        }
+        for (s, source) in [("middle", "source"), ("copy", "middle")] {
+            shelf.run(&format!(
+                "INSERT INTO service_forks VALUES('{s}','{source}',x'00','thread',NULL,'tree',3);
+                 INSERT INTO service_frames(session,position,changed,epoch,seq) SELECT '{source}',value,1,'w',value FROM json_each('[1,2,3,4]')"
+            ))?;
+        }
+        let by = |s: &str| shelf.joined.db.read_with(|tx| shown_by(tx, s));
+        assert_eq!(by("source")?, ["source"]);
+        shelf.run("INSERT INTO service_runs(session,revision,epoch,worker,exited) VALUES('copy',1,1,'w',1)")?;
+        for s in ["middle", "source"] {
+            shelf.run(&format!(
+                "DELETE FROM service_sessions WHERE session='{s}';
+                 DELETE FROM service_forks WHERE session='{s}';
+                 INSERT INTO service_deletions VALUES('{s}',NULL,NULL,{},3,3,1)",
+                if s == "middle" { "'source'" } else { "NULL" }
+            ))?;
+        }
+        assert_eq!(by("source")?, ["copy"]);
+        assert_eq!(by("middle")?, ["copy"]);
+        shelf
+            .run("DELETE FROM service_forks; DELETE FROM service_sessions WHERE session='copy'")?;
+        assert!(by("source")?.is_empty(), "nobody shows it any more");
+        assert!(by("unknown").is_err());
         Ok(())
     }
 
@@ -2134,7 +2634,12 @@ pub(crate) mod tests {
                 Ok(part)
             })?;
             assert_eq!(part.len(), 2);
-            assert!(shelf.joined.erase_all(None, &part, &[], None)?.is_err());
+            assert!(
+                shelf
+                    .joined
+                    .erase_all(None, &part, &[], None, &Swept::default())?
+                    .is_err()
+            );
             shelf.waited(young, 30)?;
             assert!(shelf.look()?.is_empty());
             assert_eq!(shelf.look()?, ["child", "grandchild", "parent"]);
@@ -2223,7 +2728,12 @@ pub(crate) mod tests {
         // A longer time chosen meanwhile counts, also for what was due.
         let shown = shelf.joined.db.read_with(|tx| lying(tx, 0))?;
         shelf.ask(&json!({"tag":"keep_for","operation":"k","revision":0,"days":31}))?;
-        assert!(shelf.joined.erase_all(None, &shown, &[], None)?.is_err());
+        assert!(
+            shelf
+                .joined
+                .erase_all(None, &shown, &[], None, &Swept::default())?
+                .is_err()
+        );
         assert!(shelf.look()?.is_empty());
         shelf.waited("a", 31)?;
         assert!(shelf.look()?.is_empty());
@@ -2307,7 +2817,12 @@ pub(crate) mod tests {
                 );
                 // Also when it came between the look and the deletion.
                 let plan: Plan = due.into_iter().filter(|(s, _)| s == "a").collect();
-                assert!(shelf.joined.erase_all(None, &plan, &[], None)?.is_err());
+                assert!(
+                    shelf
+                        .joined
+                        .erase_all(None, &plan, &[], None, &Swept::default())?
+                        .is_err()
+                );
                 let mut gone = Vec::new();
                 for _ in 0..3 {
                     gone.extend(shelf.look()?);
@@ -2323,7 +2838,12 @@ pub(crate) mod tests {
                         .into_iter()
                         .map(|(s, (v, c))| (s, (v, c - 1)))
                         .collect();
-                    assert!(shelf.joined.erase_all(None, &old, &[], None)?.is_err());
+                    assert!(
+                        shelf
+                            .joined
+                            .erase_all(None, &old, &[], None, &Swept::default())?
+                            .is_err()
+                    );
                 }
                 if n != 2 {
                     shelf.look()?;
@@ -2646,9 +3166,6 @@ pub(crate) mod tests {
         assert!(shelf.ask(&plan).is_err());
         shelf.joined.offers.folders = true;
         shelf.joined.offers.folder_trash = true;
-        shelf.joined.offers.empty_trash = false;
-        assert!(shelf.ask(&plan).is_err());
-        shelf.joined.offers.empty_trash = true;
         for items in [json!([first]), json!([first, child, child]), json!([])] {
             let mut bad = plan.clone();
             bad["folders"]["items"] = items;
@@ -2728,20 +3245,11 @@ pub(crate) mod tests {
         for s in ["a", "child", "lifted"] {
             shelf.waited(s, 365)?;
         }
-        let error = shelf.erase(&["a", "child"]).unwrap_err().to_string();
-        assert!(error.contains("with its folder"), "{error}");
-        let mut gone = Vec::new();
-        for _ in 0..4 {
-            gone.extend(shelf.look()?);
-        }
-        assert_eq!(gone, ["lifted"]);
+        // By time neither it nor what is tied to it goes without the folder.
+        assert_eq!(shelf.looks(4)?, ["lifted"]);
         assert_eq!(shelf.count("service_folder_trash_items")?, 1);
-        let cursor = json!({"phase":"idle","queue":[],"current":null});
-        let (kept, ..) = shelf
-            .joined
-            .db
-            .read_with(|tx| shelf.joined.describe_trash(tx, "child", &cursor))?;
-        assert!(kept.context("a reason")?.contains("with its folder"));
+        assert_eq!(shelf.shown("a")?, Some(0));
+        assert_eq!(shelf.erase(&["a", "child"])?, ["a", "child"]);
         Ok(())
     }
 

@@ -12,7 +12,10 @@ pub(super) fn erase(
     operation: &str,
     plan: &FolderPlan,
 ) -> Result<()> {
-    ensure!(offers.empty_trash, "not accepted: Empty Trash unavailable");
+    ensure!(
+        offers.empty_trash || offers.delete_permanently,
+        "not accepted: folders cannot be deleted permanently here"
+    );
     folder_trash::check(tx, offers, plan.revision)?;
     let ids: BTreeSet<_> = plan.items.iter().map(|f| f.id.as_str()).collect();
     ensure!(!ids.is_empty() && ids.len() == plan.items.len(), CHANGED);
