@@ -149,8 +149,7 @@ export default defineConfig({
       enforce: "pre",
       resolveId(source, importer) {
         if ((source === "../queueWire" && importer === resolve(webRoot, "src/store/queueRecovery.ts")) ||
-            (source === "../wrapUpDelivery" && importer === resolve(webRoot, "src/pending/PendingRowReadView.tsx")) ||
-            (source === "../../wrapUpDelivery" && importer === resolve(webRoot, "src/desktop/prompt/usePendingListController.ts")))
+            (source === "../wrapUpDelivery" && importer === resolve(webRoot, "src/pending/PendingRowReadView.tsx")))
           return resolve(webRoot, "steerDraft.ts");
         if (importer === queueActions && source === "./queueRecovery") return resolve(webRoot, "checkedPrompt.ts");
         if (importer === turnSend && (source === "./queueActions" || source === "./queueRecovery"))

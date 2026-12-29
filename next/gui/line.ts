@@ -671,7 +671,7 @@ export class Matrix {
     // Recovery IDs preserve the original operation. Service evidence takes
     // precedence over local refusals and works after reload on any device.
     const steers = drafts.some(d => String(d["id"]).startsWith("recovery-"))
-      ? new Map(record.items.flatMap(item => item.steers ?? []).map(s => [s.operation, s])) : undefined;
+      ? new Map(record.items.flatMap(item => item.steers ?? []).map(s => [String(s.operation), s])) : undefined;
     const explained = drafts.map(draft => {
       const id = draft["id"];
       if (typeof id !== "string" || !id.startsWith("recovery-")) return draft;

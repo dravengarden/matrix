@@ -3418,12 +3418,15 @@ const cases: Readonly<
     await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').click();
     await until("first Steer",()=>commands.some(q=>q["tag"]==="steer"));
     await pause(900);
+    const notice = page.getByText(/Sending Steer. Wait for it/).filter({visible:true}).first();
+    await notice.waitFor({timeout:1200});
     await fresh(page,phone,"banana");
     const box=await sendControl(page,phone).boundingBox();
     assert(box);
     if(phone) await page.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
     else await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
-    await page.getByText(/Sending Steer. Wait for it/).filter({visible:true}).first().waitFor({timeout:1200});
+    // Phone can already open the picker. Desktop serializes editor commits.
+    await notice.or(page.locator('[data-delivery-picker] [data-delivery-command=steer]')).first().waitFor({timeout:1200});
     assert.equal(await originalText(page,phone),"banana");
     assert.deepEqual(commands.filter(q=>q["tag"]==="steer" || q["tag"]==="prompt").map(q=>q["text"]),["apple"]);
   },
@@ -3451,8 +3454,20 @@ const cases: Readonly<
     await destination(page,phone,"n-first");
     const openDrafts=page.getByRole("button",{name:phone ? /^Expand drafts/ : "Drafts · saved prompts"}).first();
     if (!phone || await openDrafts.isVisible()) await openDrafts.click({timeout:5000});
-    await page.getByText(/original Steer was not delivered/i).filter({visible:true}).first().waitFor({timeout:5000});
-    assert.equal(await page.getByText(/This may already be running/i).filter({visible:true}).count(),1);
+    if (phone) {
+      await page.getByText(/original Steer was not delivered/i).filter({visible:true}).first().waitFor({timeout:5000});
+      assert.equal(await page.getByText(/This may already be running/i).filter({visible:true}).count(),1);
+    } else {
+      // The original desktop only draws badges on queued rows or held widgets.
+      for (const key of ["no","maybe"])
+        await page.locator('[data-desktop-item="recovery-'+key+'"]').waitFor({timeout:5000});
+      assert.doesNotMatch(await page.locator("body").innerText(), /This may already be running/i);
+      const drafts = await page.evaluate(async()=>{
+        const {messages}=await (await fetch("/api/sessions/n-first/bootstrap")).json();
+        return messages.find((m:Json)=>m["type"]==="sync_patch").value.drafts;
+      });
+      assert.deepEqual(drafts.map((d:Json)=>d["refusedSteer"]), ["no",undefined]);
+    }
     assert.deepEqual(commands.filter(q=>q["tag"]==="prompt" || q["tag"]==="steer"),[]);
   },
   async attachmentSteer(context, url, phone) {
