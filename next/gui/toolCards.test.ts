@@ -196,3 +196,19 @@ test("a call that cannot be summed up is shown as it came", () => {
     for (const line of wanted) expect(title).toContain(line);
   }
 });
+
+test("phone and desktop see the entire command, even when only the matching tool update carries it", () => {
+  for (const rawInput of [
+    {command: "echo first\n" + "x".repeat(320) + "\nEND\u200b", cwd: "/tmp"},
+    {CommandLine: "echo first\nEND\u200b", Cwd: "/tmp"},
+    {cmd: ["sh", "-c", "echo END\u200b"], cwd: "/tmp"},
+  ]) {
+    const tool = {toolCallId:"t", kind:"execute",title:"Run command?"};
+    const request = (fields: unknown) => frame(2, {event:"permission_request",request_id:"r",options,tool_call:{...tool,rawInput:fields}});
+    const prior = frame(1, {event:"update",update:{sessionUpdate:"tool_call", status:"in_progress", ...tool,rawInput}});
+    for (const {subject} of [card(request(rawInput)),card(prior,request(undefined))]) {
+      expect(subject).toContain("END⟦U+200B⟧");
+      expect(subject).toContain("/tmp");
+    }
+  }
+});

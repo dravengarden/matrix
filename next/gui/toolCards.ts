@@ -18,6 +18,7 @@ const NAME = /^[\w.-]{1,64}$/u;
 const MATRIX = new Set(["matrix", "cowboy"]);
 const SERVER = ["server", "ServerName", "serverName", "server_name"];
 const TOOL = ["tool", "ToolName", "toolName", "tool_name"];
+const COMMAND = ["command", "cmd", "CommandLine", "commandLine", "command_line"];
 const ARGUMENTS = ["arguments", "Arguments"];
 
 const has = (input: Record<string, unknown>, keys: readonly string[]) =>
@@ -143,6 +144,15 @@ export function describe(tool: unknown, known?: unknown): unknown {
   const input = missing ? known : own;
   const declared = risks(tool);
   if (!mcpLike(input)) {
+    if (record(input) && has(input, COMMAND).length > 0) {
+      const { command, cmd, ...rest } = input;
+      if (typeof command === "string" && tool["title"] === command &&
+          command.length <= WIDTH && readable(command) === command && Object.keys(input).length === 1) return tool;
+      // The phone uses the title. The desktop prefers command/cmd, even
+      // when this would omit the working directory or the rest of argv.
+      const title = [readable(String(tool["title"] ?? "Run command?")), ...fields(input, "")].join("\n");
+      return { ...tool, title, ...(missing ? {} : { rawInput: rest }) };
+    }
     // Without its arguments nobody can tell this call from another one.
     return missing && typeof tool["title"] === "string" && /\bMCP tool\b/iu.test(tool["title"])
       ? { ...tool, title: `${tool["title"]}\n⟦The arguments of call ${readable(JSON.stringify(tool["toolCallId"] ?? ""))} are not known here.⟧` }
@@ -163,4 +173,4 @@ export function describe(tool: unknown, known?: unknown): unknown {
 }
 
 /** Whether an update announces a call that `describe` can explain. */
-export const explains = (input: unknown): boolean => mcpLike(input);
+export const explains = (input: unknown): boolean => mcpLike(input) || (record(input) && has(input, COMMAND).length > 0);
