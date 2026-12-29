@@ -134,6 +134,12 @@ impl TurnHost for Host {
             && db.read_with(|tx| calls_notice::refused_start(tx, &self.session))?
         {
             let mut current: Value = serde_json::from_str(&state)?;
+            ensure!(
+                id.split('/').nth(2).and_then(|r| r.parse::<u64>().ok())
+                    == self.revision.checked_sub(1),
+                CHANGED
+            );
+            self.service.notice_head(&self.session, &mut current)?;
             current["normal_idle"] = json!(true);
             state = serde_json::to_string(&current)?;
         }

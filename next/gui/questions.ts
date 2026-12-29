@@ -57,25 +57,40 @@ type Snapshots = Map<string, ReadonlySet<string>>;
 // that could confirm a person's answer.
 export class QuestionReceipts {
   readonly #open = new Map<string, Waiting>();
-  // The input of the last tool calls, for a request that names only the call.
+  // Only a tool_call opens a slot. A late update cannot reopen it.
   readonly #inputs = new Map<string, unknown>();
 
   project(row: Envelope, stored: Frame, backwards?: Snapshots): Envelope {
     if (backwards) return this.#receipts(row, stored, backwards);
-    const update = row.kind === "update" ? row.update : undefined;
-    const call = row.kind === "permission_request" ? row.tool_call : update;
+    if (row.kind === "turn_end" || (row.kind === "lifecycle" &&
+        ["starting", "exited", "crashed"].includes(row.status))) this.#inputs.clear();
+    const call = row.kind === "permission_request" ? row.tool_call : row.kind === "update" ? row.update : undefined;
     if (!record(call)) return this.#receipts(row, stored);
-    if (update !== undefined &&
-        (typeof call["toolCallId"] !== "string" || !record(call["rawInput"]))) return this.#receipts(row, stored);
+    const event = call["sessionUpdate"];
+    if (row.kind !== "permission_request" && event !== "tool_call" && event !== "tool_call_update")
+      return this.#receipts(row, stored);
     const raw: unknown = JSON.parse(stored.frame);
     const worker = record(raw) && record(raw["frame"]) ? raw["frame"]["worker_epoch"] : undefined;
-    const key = JSON.stringify([worker, call["toolCallId"]]);
-    if (row.kind === "permission_request")
-      return this.#receipts({ ...row, tool_call: describe(call, this.#inputs.get(key)) }, stored);
-    // A later input counts, also when it is no longer one that can be told.
-    this.#inputs.delete(key);
-    if (!explains(call["rawInput"])) return this.#receipts(row, stored);
-    this.#inputs.set(key, call["rawInput"]);
+    const id = call["toolCallId"];
+    const meta = call["_cowboy"];
+    const sub = record(meta) ? meta["subagent"] : undefined;
+    const child = record(sub) ? sub["sessionId"] : undefined;
+    const bound = typeof worker === "string" && !!worker && typeof id === "string" && !!id &&
+      (sub === undefined || (typeof child === "string" && !!child));
+    const key = JSON.stringify([row.session_id, worker, child, id]);
+    const terminal = call["status"] !== undefined && !["pending","in_progress"].includes(String(call["status"]));
+    if (terminal || Object.hasOwn(call, "rawInput") && !record(call["rawInput"])) this.#inputs.delete(key);
+    if (row.kind === "permission_request") {
+      const known = bound && !terminal ? this.#inputs.get(key) : undefined;
+      // A request carrying new evidence supersedes any announcement.
+      if (Object.hasOwn(call, "rawInput")) this.#inputs.delete(key);
+      return this.#receipts({ ...row, tool_call: describe(call, known) }, stored);
+    }
+    if (event === "tool_call") this.#inputs.delete(key);
+    if (!bound || terminal || (event === "tool_call_update" && !this.#inputs.has(key)))
+      return this.#receipts(row, stored);
+    if (event === "tool_call" || Object.hasOwn(call, "rawInput"))
+      this.#inputs.set(key, explains(call["rawInput"]) ? call["rawInput"] : undefined);
     if (this.#inputs.size > 64) for (const oldest of this.#inputs.keys()) {
       this.#inputs.delete(oldest);
       break;
@@ -102,6 +117,8 @@ export class QuestionReceipts {
         const id = item["id"];
         if (typeof id !== "string" || seen.has(id)) continue;
         seen.add(id);
+        if (!backwards && ["completed","failed","cancelled"].includes(String(item["status"])))
+          this.#inputs.delete(JSON.stringify([row.session_id, worker, child, id]));
         if (item["status"] === "completed") completed.add(id);
       }
       if (backwards) backwards.set(key, completed);

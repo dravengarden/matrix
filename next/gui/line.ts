@@ -87,6 +87,7 @@ interface Known {
   hold: number;
   resumed?: { mark:string; hold:number };
   savedEdits: Set<string>;
+  refusedSteers: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
   missedDrafts?: string;
@@ -271,6 +272,7 @@ export class Matrix {
   #machineRows: unknown;
   #machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
+  readonly #titles = new Map<string,string>();
   readonly #locations = new Map<string, Json>();
   #places: ReadonlyMap<string, string> = new Map();
   #homes: ReadonlyMap<string, string> = new Map();
@@ -336,6 +338,7 @@ export class Matrix {
       control: Promise.resolve(),
       hold: 0,
       savedEdits: new Set(),
+      refusedSteers: new Set(),
       notices: new Map(),
       record: undefined,
       awaiting: new Map(),
@@ -392,6 +395,12 @@ export class Matrix {
     }
   }
 
+  #wait(reason: string): string {
+    const prefix = "Waiting for a free start place. Occupied by ";
+    if (!reason.startsWith(prefix)) return reason;
+    return prefix + reason.slice(prefix.length).split(", ").map(id => this.#titles.get(id) || id).join(", ");
+  }
+
   async #history(session: string): Promise<T_RecordPage> {
     let after: T_PageCursor | undefined;
     const items: T_Entry[] = [];
@@ -441,6 +450,7 @@ export class Matrix {
       }
     }
     if (this.#send) this.#review(summary, this.#send);
+    this.#titles.set(summary.session, summary.title);
     const { approvals, questions, context, start } = summary;
     const read = this.#sessions.get(summary.session)?.context;
     const usage = read?.usage ?? context;
@@ -480,7 +490,12 @@ export class Matrix {
       if (call.notice === "dropped") reasons.add("Call notice was not sent.");
     }
     for (const item of this.#sessions.get(summary.session)?.record?.items ?? [])
-      for (const steer of item.steers ?? [])
+      for (const steer of item.steers ?? []) {
+        if (steer.state === "taken") continue;
+        if (steer.state === "waiting" || steer.state === "sending") {
+          reasons.add("Wait for this Steer to finish before steering again.");
+          continue;
+        }
         reasons.add(
           "Steer · " +
             (steer.state === "unclear" ? "unknown" : steer.state.replaceAll("_", " ")) +
@@ -488,6 +503,7 @@ export class Matrix {
             " · " +
             steer.text,
         );
+      }
     if (summary.issue !== undefined) {
       const last = this.#sessions
         .get(summary.session)
@@ -552,7 +568,7 @@ export class Matrix {
           : { attention: { approvals, questions } }),
       ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
         : (reload || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
-      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...new Set([...reasons].map(reason => this.#wait(reason)))].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
         : {
@@ -665,7 +681,19 @@ export class Matrix {
       drafts = await this.#drafts(record.summary, opening);
     }
     this.paid?.update(record.summary.session, record.items.filter(paidReturn));
-    const saved = this.#known(record.summary.session).savedEdits;
+    const { savedEdits: saved, refusedSteers } = this.#known(record.summary.session);
+    // Recovery IDs preserve the original operation. Service evidence takes
+    // precedence over local refusals and works after reload on any device.
+    const steers = drafts.some(d => String(d["id"]).startsWith("recovery-"))
+      ? new Map(record.items.flatMap(item => item.steers ?? []).map(s => [String(s.operation), s])) : undefined;
+    const explained = drafts.map(draft => {
+      const id = draft["id"];
+      if (typeof id !== "string" || !id.startsWith("recovery-")) return draft;
+      const operation = id.slice("recovery-".length);
+      const steer = steers?.get(operation);
+      const refused = steer ? steer.state === "not_delivered" && steer.text === draft["text"] : refusedSteers.has(operation);
+      return refused ? { ...draft, refusedSteer: operation } : draft;
+    });
     this.#version += 1;
     const patch = {
       type: "sync_patch",
@@ -679,7 +707,7 @@ export class Matrix {
         ),
         drafts: [
           ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.#service, record.summary.session)))),
-          ...drafts,
+          ...explained,
         ],
       },
       confirmed: saved.size ? [...confirmed, ...saved] : confirmed,
@@ -724,6 +752,8 @@ export class Matrix {
     if (generation !== this.#generation) return;
     // First, so that the list does not count them as a failed read.
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
+    this.#titles.clear();
+    for (const row of rows) this.#titles.set(row.session,row.title);
     this.#trash.learn(rows);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
     this.#contexts(rows, send);
@@ -750,6 +780,7 @@ export class Matrix {
   #removed(items: readonly T_GoneItem[]): void {
     if (items.length) this.refreshMachines?.();
     for (const item of items) {
+      this.#titles.delete(item.session);
       this.#activity.delete(item.session);
       clearTimeout(this.#taskTimers.get(item.session));
       this.#taskTimers.delete(item.session);
@@ -949,6 +980,8 @@ export class Matrix {
     if (signal.aborted) return;
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
     if (signal.aborted) return;
+    this.#titles.clear();
+    for (const row of rows) this.#titles.set(row.session,row.title);
     this.#trash.learn(rows);
     this.#send?.({ type: "sessions", sessions: rows.map(row => {
       // List omits Steer. Keep the open turn's binding until changed() reads
@@ -1691,9 +1724,27 @@ export class Matrix {
   /** Reads the session again whatever the answer was: it shows what is true. */
   async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
     const known = this.#known(session);
+    // A watch update can still be reading the transcript. The first history
+    // page already knows the exact target. Never retarget a captured choice,
+    // publish a stale reply over a newer row, or touch the queue cursor here.
+    const shown = this.#actions.row(session);
+    if (path === "delivery-options" && shown?.activity === "busy" &&
+        (shown.provider === "codex" || shown.provider === "antigravity") &&
+        !shown.steer?.target && this.#opened.has(session) &&
+        !shown.holds?.length && !shown.issue && !req.signal.aborted) {
+      const generation = this.#generation;
+      const answer = await this.#service.command({tag:"history",session}).catch(() => undefined);
+      const latest = answer?.tag === "ok" && answer.response.tag === "record" ? answer.response.summary : undefined;
+      if (latest?.session === session && latest.activity === "busy" && latest.steer?.target &&
+          latest.provider === shown.provider && !latest.holds?.length && !latest.issue && latest.last >= shown.last &&
+          (!shown.wrap || (shown.wrap.worker_epoch === latest.steer.target.worker_epoch &&
+            shown.wrap.turn_id === latest.steer.target.turn_id)) &&
+          !req.signal.aborted && generation === this.#generation && this.#actions.row(session) === shown)
+        this.#send?.({type:"session_updated",session:this.#meta({...shown,steer:latest.steer})});
+    }
     return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
       this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
-      known.record?.queue?.editing, this.#actions.deliveryPolicy, this.canSubmit);
+      known.record?.queue?.editing, this.#actions.deliveryPolicy, this.canSubmit, known.refusedSteers);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
@@ -2260,7 +2311,7 @@ export class Matrix {
     }
     if (!already && answer.tag === "refused") {
       release();
-      if (answer.reason.endsWith("Machine or worker unavailable. Paid prompt not sent. Send when ready.")) reject(answer.reason);
+      if (answer.takenBack || answer.reason.endsWith("Machine or worker unavailable. Paid prompt not sent. Send when ready.")) reject(answer.reason);
       else refuse(answer.reason);
       // A closed request leaves no delivery gap for the next prompt.
       if (this.ledger?.()) return async () => undefined;

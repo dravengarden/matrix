@@ -148,6 +148,9 @@ export default defineConfig({
       name: "matrix-steer-queue",
       enforce: "pre",
       resolveId(source, importer) {
+        if ((source === "../queueWire" && importer === resolve(webRoot, "src/store/queueRecovery.ts")) ||
+            (source === "../wrapUpDelivery" && importer === resolve(webRoot, "src/pending/PendingRowReadView.tsx")))
+          return resolve(webRoot, "steerDraft.ts");
         if (importer === queueActions && source === "./queueRecovery") return resolve(webRoot, "checkedPrompt.ts");
         if (importer === turnSend && (source === "./queueActions" || source === "./queueRecovery"))
           return steerQueue;
@@ -160,6 +163,11 @@ export default defineConfig({
         const bypass = imports.some((id) => /\/store\/queue(Actions|Recovery)\.ts$/.test(id));
         if (bypass || !imports.includes(steerQueue))
           this.error("Current-turn fallback bypasses the Steer queue guard");
+        for (const file of ["src/store/queueRecovery.ts", "src/pending/PendingRowReadView.tsx"]) {
+          const deps = this.getModuleInfo(resolve(webRoot, file))?.importedIds;
+          if (!deps?.includes(resolve(webRoot, "steerDraft.ts")))
+            this.error(`Steer draft explanation bypassed in ${file}`);
+        }
       },
     },
     {

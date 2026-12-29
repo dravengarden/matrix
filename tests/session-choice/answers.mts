@@ -232,7 +232,17 @@ const start = (at: number, last: string): Step => ({
   },
 });
 /** Two starts of a child session whose long instructions differ in the last line only. */
-export const starts: readonly Step[] = [start(0, "Then report."), start(1, "Then delete it all.")];
+function command(at: number, key: string): Step {
+  const step = start(at, "echo END-" + key);
+  return { ...step, request: { ...step.request, tool_call: {
+    toolCallId: "shell-" + String(at), kind: "execute", title: "Run command?",
+    rawInput: { [key]: [...instruction, step.name].join("\n"), cwd: "/work" },
+  } } };
+}
+export const starts: readonly Step[] = [
+  start(0, "Then report."), start(1, "Then delete it all."),
+  command(2, "command"), command(3, "CommandLine"),
+];
 
 /** The last line of a long instruction can be brought into view before a person allows it. */
 export async function readWhole(page: Page, asks: Questions): Promise<void> {
@@ -277,5 +287,5 @@ export async function readWhole(page: Page, asks: Questions): Promise<void> {
     for (const end = Date.now() + 12_000; asks.taken.length <= at; await page.waitForTimeout(50))
       assert(Date.now() < end, "the answer arrives");
   }
-  assert.deepEqual(asks.taken.map((row) => row["option"]), ["allow", "allow"]);
+  assert.deepEqual(asks.taken.map((row) => row["option"]), starts.map(() => "allow"));
 }

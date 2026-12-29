@@ -143,16 +143,52 @@ fn unsent(tx: &Transaction<'_>, parent: &str, op: &str, attempt: &str, now: u64)
     Ok(())
 }
 
-/// Not before this pause is over. The try may be a little later than `now`, the
-/// time this sweep began. A clock that was set back adds at most one pause.
-fn resting(tx: &Transaction<'_>, parent: &str, call: &str, now: u64) -> Result<bool> {
-    let (tries, last): (u32, Option<u64>) = tx.query_row(
-        "SELECT count(*),max(since_ms) FROM service_retired JOIN agent_call_wait ON attempt=effect
-         WHERE session=? AND item='command:notice:'||?",
+/// Attempt numbers are durable within the caller's account. Wall time need
+/// not increase between attempts, including refusals from an older service.
+struct Refusal {
+    attempt: String,
+    tries: u32,
+    since: u64,
+}
+
+fn last_refusal(tx: &Transaction<'_>, parent: &str, call: &str) -> Result<Option<Refusal>> {
+    Ok(tx.query_row(
+        "SELECT attempt,count(*) OVER (),since_ms FROM service_retired
+         JOIN agent_call_wait ON attempt=effect JOIN attempts ON attempt_id=effect
+         WHERE session=? AND service_retired.item='command:notice:'||? ORDER BY number DESC LIMIT 1",
         (parent, call),
-        |r| Ok((r.get(0)?, r.get(1)?)),
-    )?;
-    Ok(last.is_some_and(|last| now.abs_diff(last) < pause(tries)))
+        |r| Ok(Refusal { attempt: r.get(0)?, tries: r.get(1)?, since: r.get(2)? }),
+    ).optional()?)
+}
+
+impl Refusal {
+    fn resting(&self, now: u64, reset: impl FnOnce() -> Result<()>) -> Result<bool> {
+        if now < self.since {
+            reset()?;
+            return Ok(true);
+        }
+        Ok(now - self.since < pause(self.tries))
+    }
+
+    fn reset(&self, tx: &Transaction<'_>, now: u64) -> Result<()> {
+        tx.execute(
+            "UPDATE agent_call_wait SET since_ms=? WHERE attempt=? AND since_ms=?",
+            (now, &self.attempt, self.since),
+        )?;
+        Ok(())
+    }
+}
+
+impl Joined {
+    fn notice_resting(&self, parent: &str, call: &str) -> Result<bool> {
+        let Some(last) = self.db.read_with(|tx| last_refusal(tx, parent, call))? else {
+            return Ok(false);
+        };
+        // Sample after the read, not at sweep start. Only a rollback needs
+        // a write. A racing sweep cannot reset a newer refusal.
+        let now = (self.now)();
+        last.resting(now, || self.db.write_with(|tx| last.reset(tx, now)))
+    }
 }
 
 /// The start of the present epoch surely did not reach the Machine.
@@ -299,7 +335,7 @@ impl Joined {
     }
 
     /// A caller whose start surely did not happen while its notice waits.
-    async fn wake_refused(&self, parent: &str, call: &str, now: u64) -> Result<()> {
+    async fn wake_refused(&self, parent: &str, call: &str) -> Result<()> {
         let mut reg = self.registration(parent)?;
         self.check_provider(&reg)?;
         if !reg.owner.signed_in()
@@ -315,7 +351,7 @@ impl Joined {
         {
             return Ok(());
         }
-        let (_, state) = self.latest(parent)?;
+        let (revision, mut state) = self.latest(parent)?;
         let c = &state["cursor"];
         let notice = json!(format!("notice:{call}"));
         if c["phase"] != "cold"
@@ -326,9 +362,22 @@ impl Joined {
         {
             return Ok(());
         }
-        // Who writes to the caller meanwhile waits for none of this.
-        if !self.person_waits(parent)? {
-            if self.db.read_with(|tx| resting(tx, parent, call, now))? {
+        // A person gets one wake for their own first turn. After another
+        // refusal the same queued text cannot sponsor more automatic starts.
+        let head = self.notice_head(parent, &mut state)?;
+        let person = self
+            .command_sender(parent, &command(&head), None)?
+            .signed_in()
+            && self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM log l JOIN service_runs r ON r.session=?
+                 WHERE l.actor=? AND l.input_id=? AND l.revision>r.revision)",
+                    (parent, key(parent), command(&head)),
+                    |r| r.get(0),
+                )?)
+            })?;
+        if !person {
+            if self.notice_resting(parent, call)? {
                 self.say_why(parent, UNSENT);
                 return Ok(());
             }
@@ -337,7 +386,17 @@ impl Joined {
                 return Ok(());
             }
         }
-        self.wake_again(parent, &mut reg).await
+        let epoch = state["cursor"]["epoch"].as_u64().context("missing epoch")?;
+        let Some(start) = self.next_start(parent, &mut reg)? else {
+            return Ok(());
+        };
+        if start["admission"]["held"] == true {
+            return Ok(());
+        }
+        let body = json!({"tag":"idle_wake","epoch":epoch,"head":head,"start":start});
+        let kind = if person { "/person" } else { "/notice" };
+        self.run_wake(parent, reg, &body, epoch, revision - 1, kind)
+            .await
     }
 
     fn say_why(&self, parent: &str, why: &'static str) {
@@ -369,7 +428,7 @@ impl Joined {
             (parent,call,child,status,source["text"].as_str().unwrap_or_default()),|r|r.get(0))?))?)
     }
 
-    async fn queue_notice(&self, parent: &str, n: Notice, now: u64) -> Result<()> {
+    async fn queue_notice(&self, parent: &str, n: Notice) -> Result<()> {
         let mut reg = self.registration(parent)?;
         self.check_provider(&reg)?;
         ensure!(
@@ -381,7 +440,7 @@ impl Joined {
                 && self.db.read_with(|tx| available(tx, parent))?,
             "caller held"
         );
-        if self.db.read_with(|tx| resting(tx, parent, &n.id, now))? {
+        if self.notice_resting(parent, &n.id)? {
             self.say_why(parent, UNSENT);
             bail!("caller held");
         }
@@ -628,7 +687,7 @@ impl Joined {
                 continue;
             }
             // A refusal leaves the queue as it is, for the next sweep.
-            let _ = self.wake_refused(&parent, &call, now).await;
+            let _ = self.wake_refused(&parent, &call).await;
             if self.runtime.lock().unwrap().notice_why.get(&parent) != before.get(&parent) {
                 self.changed(&child);
             }
@@ -660,7 +719,6 @@ impl Joined {
                             text,
                             fence,
                         },
-                        now,
                     )
                     .await
                     .is_ok()
@@ -754,4 +812,38 @@ impl Joined {
             start: None,
         })))
     }
+}
+
+#[cfg(test)]
+#[test]
+fn refusal_order_and_spacing_survive_clock_rollback() -> Result<()> {
+    let mut db = rusqlite::Connection::open_in_memory()?;
+    let tx = db.transaction()?;
+    tx.execute_batch("CREATE TABLE attempts(attempt_id TEXT PRIMARY KEY, number INTEGER);")?;
+    obsolete::install(&tx)?;
+    tx.execute_batch(include_str!("calls.sql"))?;
+    fn resting(tx: &Transaction<'_>, parent: &str, call: &str, now: u64) -> Result<bool> {
+        let last = last_refusal(tx, parent, call)?.context("missing refusal")?;
+        last.resting(now, || last.reset(tx, now))
+    }
+    tx.execute("INSERT INTO attempts VALUES('first',1)", [])?;
+    unsent(&tx, "p", "command:notice:c", "first", 1_000_000)?;
+    assert!(resting(&tx, "p", "c", 400_000)?);
+    tx.commit()?;
+    let tx = db.transaction()?;
+    assert!(resting(&tx, "p", "c", 404_999)?);
+    assert!(!resting(&tx, "p", "c", 405_000)?);
+    // Even if more refusals already accumulated under an older service,
+    // the first, future timestamp must no longer determine the deadline.
+    tx.execute("UPDATE agent_call_wait SET since_ms=1000000", [])?;
+    for number in 2..=9 {
+        let id = format!("try-{number}");
+        let now = 400_000 + u64::from(number) * 1000;
+        tx.execute("INSERT INTO attempts VALUES(?,?)", (&id, number))?;
+        unsent(&tx, "p", "command:notice:c", &id, now)?;
+        assert!(resting(&tx, "p", "c", now + 1000)?);
+        assert!(resting(&tx, "p", "c", now + pause(number) - 1)?);
+        assert!(!resting(&tx, "p", "c", now + pause(number))?);
+    }
+    Ok(())
 }

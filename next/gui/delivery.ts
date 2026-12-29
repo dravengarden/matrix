@@ -50,7 +50,7 @@ export async function delivery(
   id: string | undefined, req: Request, posted: Set<string>,
   receipts?: Pick<Storage, "getItem" | "setItem">,
   saved?: Saved, editing?: T_Editing,
-  shared = false, canSubmit?: (session: string) => boolean,
+  shared = false, canSubmit?: (session: string) => boolean, refused?: Set<string>,
 ): Promise<Response> {
   if (row === undefined) return new Response(null, { status: 404 });
   if (path === "delivery" && id !== undefined && id !== "") return receipt(service, row.session, id);
@@ -72,7 +72,11 @@ export async function delivery(
     });
   }
   const body: unknown = await req.json().catch(() => undefined);
-  const reject = () => Response.json({ status: "not_delivered" });
+  const reject = () => {
+    if (record(body) && typeof body["operation"] === "string" && body["operation"])
+      refused?.add(body["operation"]);
+    return Response.json({ status: "not_delivered" });
+  };
   if (!record(body) || typeof body["operation"] !== "string" || body["operation"] === "") return reject();
   const { text, operation, content } = body;
   const consume = sourceOf(saved, body["consume_source"], text);
@@ -92,6 +96,7 @@ export async function delivery(
         target.turn_id !== body["target"]["turn_id"]) return reject();
     if (body["delivery"] !== "current_turn" &&
         !(body["delivery"] === "next_checkpoint" && row.steer.checkpoint === true)) return reject();
+    refused?.delete(operation);
     storage?.setItem(key, "1");
     posted.add(key);
   } catch {
@@ -101,7 +106,7 @@ export async function delivery(
   const answer = await service.command({
     tag: "steer", ...(consume ? { consume_source: consume } : {}), ...(checkpoint ? { checkpoint } : {}), session: row.session, prompt: row.steer.prompt, target, operation, text,
   });
-  if (answer.tag === "refused") return Response.json({ status: "not_delivered" });
+  if (answer.tag === "refused") return reject();
   return answer.tag === "ok" && answer.response.tag === "accepted" &&
     answer.response.operation === operation && answer.response.session === row.session
     ? Response.json({ status: "pending" }) : unknown();

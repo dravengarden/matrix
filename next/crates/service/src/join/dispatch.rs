@@ -126,18 +126,6 @@ impl Joined {
         })
     }
 
-    pub(super) fn person_waits(&self, session: &str) -> Result<bool> {
-        let state = self.latest(session)?.1;
-        for id in state["cursor"]["queue"].as_array().into_iter().flatten() {
-            let id = command(id.as_str().context("invalid queue")?);
-            let sender = self.command_sender(session, &id, None);
-            if sender.is_ok_and(|it| it.by() == account_authority::By::Person) {
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
     fn prompt_by(
         &self,
         session: &str,
@@ -286,10 +274,11 @@ impl Joined {
                         );
                         sender.by()
                     };
-                    // Who writes to a sleeping caller does not wait behind its
-                    // notice: the start is his then, and both get their worker.
-                    by = if asked == account_authority::By::Unasked && self.person_waits(session)? {
-                        account_authority::By::Person
+                    // Never upgrade an unasked start because someone joined
+                    // the queue. A repeat of a refused person wake is also
+                    // automatic, even though their text still goes first.
+                    by = if input["tag"] == "idle_wake" && turn.input_id.ends_with("/notice") {
+                        account_authority::By::Unasked
                     } else {
                         asked
                     };
@@ -657,6 +646,25 @@ impl Joined {
         let first_byte = (self.only_person(&reg)
             && matches!(checked.action, Action::Start | Action::Prompt(_)))
         .then(|| self.first_byte(session, source));
+        // A withdrawal or reorder can win even after admission preview.
+        // Never spend a person's wake on a different queue head.
+        let first_byte = if checked.action == Action::Start
+            && turn.input_id.starts_with("command:idle-wake/")
+            && turn.input_id.ends_with("/person")
+        {
+            let service = self.clone();
+            let caller = session.to_owned();
+            let input = self.message(session, &turn.input_id)?;
+            let head = string(&input, "head")?.to_owned();
+            Some(crate::http::Browser(Arc::new(move || {
+                first_byte.as_ref().is_none_or(|gate| (gate.0)())
+                    && service
+                        .latest(&caller)
+                        .is_ok_and(|(_, state)| state["cursor"]["queue"][0] == head)
+            })))
+        } else {
+            first_byte
+        };
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
         let number=self.db.read_with(|tx| Ok(tx.query_row(

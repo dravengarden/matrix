@@ -3,7 +3,7 @@
 import { newServiceOnly } from "./src/auth/probeLater";
 import * as queue from "./src/store/queueActions";
 import { qAdd as save } from "./src/store/queueRecovery";
-import { isConnected, notify } from "./src/store/state";
+import { currentTurnRequests, isConnected, notify, notifySessionMachineWait } from "./src/store/state";
 
 export { contextSendError, continuedSends, continuedSendWaits, outgoingText } from "./src/store/queueActions";
 
@@ -21,7 +21,28 @@ if (typeof window !== "undefined") {
 export const qAdd: typeof save = (...args) => {
   if (newServiceOnly() && (!args[4]?.currentTurn || !navigator.onLine || !isConnected()))
     refuse();
-  return save(...args);
+  if (newServiceOnly() && args[3].length > 0) {
+    const reason = "Steer accepts text only. Choose Next turn to send pictures or files.";
+    notify(reason, "warning", args[1]);
+    throw new Error(reason);
+  }
+  const saved = save(...args);
+  const id = args[4]?.cmid;
+  if (newServiceOnly() && id) {
+    // A slow local write can outlast the notice delay. Dispatch registers the
+    // receipt promise only after that write. Observe it without delaying Send.
+    const session = args[1];
+    void saved.then(() => {
+      const pending = currentTurnRequests.get(id);
+      if (!pending) return;
+      setTimeout(() => {
+        if (currentTurnRequests.get(id) !== pending) return;
+        const clear = notifySessionMachineWait(session, "Sending Steer. Wait for it to finish before steering again.");
+        void pending.then(clear, clear);
+      }, 500);
+    }, () => undefined);
+  }
+  return saved;
 };
 
 function refuse(cmid?: string): never {
