@@ -46,6 +46,11 @@ pub(super) fn said(status: StatusCode, error: &anyhow::Error) -> Refused {
     let trash = error.to_string() == RESTORE;
     Refused(status, if trash { RESTORE } else { "" })
 }
+impl Refused {
+    pub(super) fn stating(status: StatusCode, reason: &'static str) -> Self {
+        Self(status, reason)
+    }
+}
 impl From<StatusCode> for Refused {
     fn from(status: StatusCode) -> Self {
         Self(status, "")

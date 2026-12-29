@@ -159,10 +159,10 @@ pub(super) fn validate(
                 "preset needs target"
             );
         }
-        ensure!(
-            preset == choice(before.rules.as_ref(), target)? || (on && recent),
-            "recent sign-in required"
-        );
+        if preset != choice(before.rules.as_ref(), target)? {
+            ensure!(on, "unsupported task preset");
+            ensure!(recent, session_tools::RECENT);
+        }
     }
     Ok(())
 }

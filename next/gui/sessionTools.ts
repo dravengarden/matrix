@@ -56,6 +56,30 @@ function view(row:T_SessionPolicy, raw:unknown):Response {
       enabled:rule.enabled,targets:rule.targets?.map(target),default:rule.preferred,
       self_calls:rule.self_calls,max_per_turn:rule.per_turn}}:{})}});
 }
+// The page prints only a status after "Tools were not saved". An error of the
+// request itself is shown as it reads, so a refused edit names its reason.
+const said:Record<string,string>={
+  "stale settings":"They were changed elsewhere. Open these settings again.",
+  "unsupported override":"The agent defaults do not allow this choice.",
+  "unsupported task preset":"This model is not offered for calls.",
+  "preset needs target":"Turn on this agent before choosing its model.",
+  "memory unavailable":"Memory is not available for this session.",
+  "session unavailable":"The session cannot be changed now.",
+};
+async function refused(reply:Response,signal:AbortSignal):Promise<never>{
+  if(reply.status===428){
+    const text="This choice needs a sign-in from the last five minutes.";
+    // Not awaited: the page would keep the tools locked behind the question.
+    void globalThis.matrixAsk?.({title:"Verify with Cardea",text:text+" Sign in again, then choose it again.",
+      confirm:"Continue to Cardea",cancel:"Cancel",signal}).then(yes=>{if(yes)window.location.assign("/auth/sign-in");});
+    throw new NotSaved(text+" Sign in again, then choose it again.");
+  }
+  const reason=await reply.text().catch(()=>"");
+  throw new NotSaved((Object.hasOwn(said,reason) && said[reason]) || "Open these settings again and check them.");
+}
+class NotSaved extends Error{
+  constructor(reason:string){super("Tools were not saved. "+reason);}
+}
 const conflict=()=>new Response("Check the current tools and worker capabilities.",{status:409});
 
 export class SessionTools {
@@ -71,7 +95,7 @@ export class SessionTools {
       const change=update && before ? {session,revision:before.revision,base:before.base,provider:before.provider,...fields}:undefined;
       const reply=await call("/v1/session-tools",{method:"POST",signal:req.signal,
         headers:{"content-type":"application/json"},body:JSON.stringify({session,change})});
-      if(!reply.ok) return reply;
+      if(!reply.ok) return update && (reply.status===409 || reply.status===428) ? await refused(reply,req.signal) : reply;
       const row=decodeSessionPolicy(await reply.json());
       if(row instanceof Refusal || row.session!==session || (before && row.revision<before.revision) ||
         (change && row.revision!==change.revision+1)) return conflict();
@@ -82,7 +106,8 @@ export class SessionTools {
       const result=view(row,raw);
       if(result.ok && row.revision >= (this.#saved.get(session)?.revision??0)) this.#saved.set(session,row);
       return result;
-    }catch{
+    }catch(error){
+      if(error instanceof NotSaved) throw error;
       return new Response("Tools unconfirmed. Check this session.",{status:503});
     }
   }
