@@ -981,6 +981,8 @@ pub struct MachineRow {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub version: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub generation: Option<Id>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub maximum: Option<Count>,
     pub used: Count,
 }
@@ -994,6 +996,8 @@ impl<'de> serde::Deserialize<'de> for MachineRow {
             since_ms: Count,
             #[serde(default, deserialize_with = "present")]
             version: Option<Detail>,
+            #[serde(default, deserialize_with = "present")]
+            generation: Option<Id>,
             #[serde(default, deserialize_with = "present")]
             maximum: Option<Count>,
             used: Count,
@@ -1027,6 +1031,21 @@ impl<'de> serde::Deserialize<'de> for MachineRow {
                 )));
             }
         }
+        for value in wire.generation.as_slice() {
+            if value.len() > 128
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:-".contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "MachineRow.generation: expected Id token up to 128, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.maximum.as_slice() {
             if !(0..=9007199254740991).contains(value) {
                 return Err(serde::de::Error::custom(format!(
@@ -1046,6 +1065,7 @@ impl<'de> serde::Deserialize<'de> for MachineRow {
             connected: wire.connected,
             since_ms: wire.since_ms,
             version: wire.version,
+            generation: wire.generation,
             maximum: wire.maximum,
             used: wire.used,
         })

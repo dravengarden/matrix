@@ -509,11 +509,11 @@ export function decodeLogoutTag(raw: unknown): T_LogoutTag | Refusal {
   return raw === "logout" ? raw : refusal;
 }
 
-export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly maximum?: T_Count; readonly used: T_Count };
+export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly generation?: T_Id; readonly maximum?: T_Count; readonly used: T_Count };
 
 export function decodeMachineRow(raw: unknown): T_MachineRow | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["machine", "connected", "since_ms", "version", "maximum", "used"];
+  const keys: readonly string[] = ["machine", "connected", "since_ms", "version", "generation", "maximum", "used"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
   const v_machine = decodeId(raw["machine"]);
@@ -526,12 +526,14 @@ export function decodeMachineRow(raw: unknown): T_MachineRow | Refusal {
   if (v_since_ms instanceof Refusal) return v_since_ms.at("since_ms");
   const v_version = Object.hasOwn(raw, "version") ? decodeDetail(raw["version"]) : undefined;
   if (v_version instanceof Refusal) return v_version.at("version");
+  const v_generation = Object.hasOwn(raw, "generation") ? decodeId(raw["generation"]) : undefined;
+  if (v_generation instanceof Refusal) return v_generation.at("generation");
   const v_maximum = Object.hasOwn(raw, "maximum") ? decodeCount(raw["maximum"]) : undefined;
   if (v_maximum instanceof Refusal) return v_maximum.at("maximum");
   if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
   const v_used = decodeCount(raw["used"]);
   if (v_used instanceof Refusal) return v_used.at("used");
-  return { machine: v_machine, connected: v_connected, since_ms: v_since_ms, ...(v_version === undefined ? {} : { version: v_version }), ...(v_maximum === undefined ? {} : { maximum: v_maximum }), used: v_used };
+  return { machine: v_machine, connected: v_connected, since_ms: v_since_ms, ...(v_version === undefined ? {} : { version: v_version }), ...(v_generation === undefined ? {} : { generation: v_generation }), ...(v_maximum === undefined ? {} : { maximum: v_maximum }), used: v_used };
 }
 
 export type T_MachineRows = readonly T_MachineRow[];

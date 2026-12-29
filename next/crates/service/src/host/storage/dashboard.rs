@@ -17,20 +17,29 @@ fn read<T: serde::Serialize + Send + 'static>(
     path: &str,
     snapshot: impl Fn() -> Result<T> + Send + Sync + 'static,
 ) -> Router {
+    read_with(path, move |_| snapshot())
+}
+
+fn read_with<T: serde::Serialize + Send + 'static>(
+    path: &str,
+    snapshot: impl Fn(axum::http::HeaderMap) -> Result<T> + Send + Sync + 'static,
+) -> Router {
     let snapshot = Arc::new(snapshot);
     Router::new().route(
         path,
-        get(move |Extension(caller): Extension<Caller>| async move {
-            if !matches!(caller, Caller::Person { .. }) {
-                return Err(StatusCode::FORBIDDEN);
-            }
-            let data = tokio::task::spawn_blocking(move || snapshot())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
-        }),
+        get(
+            move |Extension(caller): Extension<Caller>, headers: axum::http::HeaderMap| async move {
+                if !matches!(caller, Caller::Person { .. }) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let data = tokio::task::spawn_blocking(move || snapshot(headers))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
+            },
+        ),
     )
 }
 
@@ -99,7 +108,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
     if cfg.settings_machines {
         let accounts = all.clone();
         api = api.merge(read("/v1/settings/machines", move || {
-            let mut rows = machines.inventory();
+            let mut rows = machines.inventory(false);
             for account in accounts.values().filter(|r| r.account.is_some()) {
                 if let Some(row) = rows.iter_mut().find(|m| m.machine == account.machine) {
                     row.used += holders(account)?.len() as u64;

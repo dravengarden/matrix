@@ -52,6 +52,7 @@ async function readReport(request: Request, call: Call, list?: () => Promise<rea
   }
   const read = async (name: string) => {
     const response = await call("/v1/settings/" + name, {
+      ...(name === "upgrades" ? { headers: { "matrix-reads": "acp_generation" } } : {}),
       signal: request.signal, redirect: "error", cache: "no-store",
     });
     if (!response.ok) throw new Error("Unavailable");

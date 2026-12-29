@@ -41,7 +41,7 @@ model SettingsSnapshot { about?: Detail; capacity?: CapacityRows; machines?: Mac
 alias Reasons = List<Detail, 1024>;
 model ProviderRow { label: Id; provider: Id; primary: Flag; signed_in: Flag; generation: Count; holds: Reasons; release?: Holds; pending: Flag; can_login: Flag; can_logout: Flag; uncertain: Flag; }
 alias ProviderRows = List<ProviderRow, 1024>;
-model MachineRow { machine: Id; connected: Flag; since_ms: Count; version?: Detail; maximum?: Count; used: Count; }
+model MachineRow { machine: Id; connected: Flag; since_ms: Count; version?: Detail; generation?: Id; maximum?: Count; used: Count; }
 alias MachineRows = List<MachineRow, 1024>;
 alias Holders = List<Id, 65536>;
 model CapacityRow { label: Id; machine: Id; maximum: Count; holders: Holders; }
