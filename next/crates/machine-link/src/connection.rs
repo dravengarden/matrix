@@ -605,6 +605,11 @@ impl<L: Ledger> Inner<L> {
                 return self.ledger.keep("unknown frame");
             }
             Ok(MachineFrame::Event { event }) if event.private_reply() => return Ok(()),
+            // A reading of the Machine's load, every 20 seconds for as long as it
+            // runs. Nothing reads it later, so it never becomes a record.
+            Ok(MachineFrame::Event {
+                event: machine_wire::MachineEvent::HostResources { .. },
+            }) => return Ok(()),
             Err(_) => {
                 self.ledger.keep("invalid frame")?;
                 return Err(Error::UnknownFrame);

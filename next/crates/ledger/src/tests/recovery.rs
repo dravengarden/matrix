@@ -340,3 +340,70 @@ fn releasing_the_same_image_twice_changes_the_review_generation() {
     drop(db);
     assert_ne!(release(), release());
 }
+
+#[test]
+fn a_sweep_holds_only_effects_without_a_reservation() {
+    let (_dir, path, mut db) = fixture();
+    let open = |db: &Journal| {
+        db.read_with(|tx| {
+            Ok(
+                tx.query_row("SELECT count(*) FROM unclaimed_effects", [], |r| {
+                    r.get::<_, u32>(0)
+                })?,
+            )
+        })
+        .unwrap()
+    };
+    assert_eq!(open(&db), 0);
+    // A watcher replaces its own triggers when it begins.
+    db.watch(|_| String::new()).unwrap();
+    prepared(&mut db);
+    assert_eq!(open(&db), 1);
+    assert_eq!(db.unclaimed(0, 9).unwrap().len(), 1);
+    drop(db);
+    let db = Journal::open(&path, &witness(&path)).unwrap();
+    assert_eq!(open(&db), 1);
+    let a = claim(&db);
+    assert_eq!(open(&db), 0);
+    db.settle("s", &a, &written()).unwrap();
+    drop(db);
+    assert_eq!(open(&Journal::open(&path, &witness(&path)).unwrap()), 0);
+}
+
+#[test]
+fn troubled_finds_what_a_walk_through_all_inputs_finds() {
+    let (_dir, _, mut db) = fixture();
+    prepared(&mut db);
+    for (name, critical) in [("one", false), ("two", false), ("three", true)] {
+        let sent = if critical {
+            Input::WorkerEvent(WorkerEvent {
+                tag: WorkerEventTag::WorkerEvent,
+                payload: "{}".into(),
+            })
+        } else {
+            input()
+        };
+        db.accept("a", name, &sent).unwrap();
+        if name != "one" {
+            db.set_aside("a", name, 1, Cause::Failed, "review required", None)
+                .unwrap();
+        }
+        let walk: Vec<_> = db
+            .items("a", 0, 128)
+            .unwrap()
+            .into_iter()
+            .filter(|x| x.blocks || x.reason.is_some())
+            .map(|x| (x.cursor, x.input_id, x.blocks))
+            .collect();
+        let found: Vec<_> = db
+            .troubled("a")
+            .unwrap()
+            .into_iter()
+            .map(|x| (x.cursor, x.input_id, x.blocks))
+            .collect();
+        assert_eq!(found, walk);
+        assert_eq!(db.holds("a").unwrap(), critical);
+    }
+    assert_eq!(db.troubled("a").unwrap().len(), 2);
+    assert!(!db.holds("b").unwrap());
+}

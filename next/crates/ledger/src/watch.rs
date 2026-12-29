@@ -40,7 +40,9 @@ impl Watched {
             .map(|t| (t.name.clone(), t.columns.clone()))
             .collect();
         if self.shape != shape {
-            let mut old = tx.prepare("SELECT name FROM sqlite_temp_schema WHERE type='trigger'")?;
+            let mut old = tx.prepare(
+                "SELECT name FROM sqlite_temp_schema WHERE type='trigger' AND name NOT GLOB 'unclaimed_*'",
+            )?;
             let old = old
                 .query_map([], |r| r.get(0))?
                 .collect::<rusqlite::Result<Vec<String>>>()?;

@@ -9,30 +9,23 @@ fn tree_choice(id: &str) -> Option<(&str, &str)> {
 }
 impl Joined {
     pub(super) fn failure(&self, session: &str) -> Result<Option<ledger::Entry>> {
-        let mut cursor = 0;
         let mut first = None;
-        loop {
-            let page = self.db.items(&key(session), cursor, 16)?;
-            if page.is_empty() {
-                return Ok(first);
+        for row in self.db.troubled(&key(session))? {
+            if row.blocks {
+                return Ok(Some(row));
             }
-            for row in page {
-                cursor = row.cursor;
-                if row.blocks {
-                    return Ok(Some(row));
-                }
-                if row.reason.is_some()
-                    && matches!(row.item.status, Status::Waiting | Status::Held(_))
-                    && (first.is_none()
-                        || matches!(
-                            row.item.input,
-                            a::Input::WorkerEvent(_) | a::Input::EffectResult(_)
-                        ))
-                {
-                    first = Some(row)
-                }
+            if row.reason.is_some()
+                && matches!(row.item.status, Status::Waiting | Status::Held(_))
+                && (first.is_none()
+                    || matches!(
+                        row.item.input,
+                        a::Input::WorkerEvent(_) | a::Input::EffectResult(_)
+                    ))
+            {
+                first = Some(row)
             }
         }
+        Ok(first)
     }
 
     pub(super) fn issue(&self, session: &str, reg: &Registration) -> Result<Option<InputIssue>> {
@@ -288,7 +281,7 @@ impl Joined {
     }
 
     pub(super) fn held(&self, session: &str) -> Result<bool> {
-        Ok(self.failure(session)?.is_some_and(|r| r.blocks))
+        self.db.holds(&key(session))
     }
     pub(super) fn blocked(&self, session: &str) -> Result<bool> {
         if self.db.read_with(|tx| manage::resting(tx, session))? {
