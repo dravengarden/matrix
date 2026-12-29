@@ -3373,6 +3373,18 @@ const cases: Readonly<
     assert.equal(await read(page, phone), text);
     await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 3000 });
   },
+  async newlySteerable(context, url, phone) {
+    start([]);
+    running = "n-first";
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=n-first");
+    await destination(page, phone, "n-first");
+    await type(page, phone, "for this turn");
+    offers.add("liveTurn");
+    await sendControl(page, phone).click();
+    await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').waitFor({timeout:5000});
+    assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
+  },
   async steerWait(context, url, phone) {
     start(["steeringNow"]);
     running = "n-first";

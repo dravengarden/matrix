@@ -568,3 +568,27 @@ test("capacity wait uses titles from the same list even for later rows", async (
   ]);
   line.close();
 });
+
+test("an opened busy picker sees a newly available Steer before a slow watch", async () => {
+  const target = {worker_epoch:"w",turn_id:"live"};
+  const busy = {...summary,activity:"busy"};
+  let available = false;
+  const gate = Promise.withResolvers<void>();
+  const line = new Matrix(new Service(async (path,init)=>{
+    if (path==="/v1/transcript") return Response.json({events:[],first:0,last:0});
+    const q = parse(init.body);
+    if (q["tag"]==="list") return Response.json({tag:"listing",sessions:[busy]});
+    if (q["tag"]!=="history") throw Error("unexpected write");
+    if (available) await gate.promise;
+    return Response.json({...history,summary:available?{...busy,steer:{prompt:"p",target}}:busy});
+  }));
+  const events:Json[]=[];
+  await line.connect(m=>events.push(m));
+  await line.bootstrap(session);
+  available=true;
+  const read = line.delivery(session,"delivery-options",undefined,new Request("https://fixture.invalid"));
+  gate.resolve();
+  expect(await (await read).json()).toMatchObject({steer:true,target});
+  expect(events.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({supports_current_turn:true});
+  line.close();
+});

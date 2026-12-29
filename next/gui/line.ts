@@ -1696,6 +1696,21 @@ export class Matrix {
   /** Reads the session again whatever the answer was: it shows what is true. */
   async delivery(session: string, path: string, operation: string | undefined, req: Request): Promise<Response> {
     const known = this.#known(session);
+    // A watch update can still be reading the transcript. The first history
+    // page already knows the exact target. Never retarget a captured choice,
+    // publish a stale reply over a newer row, or touch the queue cursor here.
+    const shown = this.#actions.row(session);
+    if (path === "delivery-options" && shown?.activity === "busy" &&
+        !shown.steer?.target && !shown.wrap && this.#opened.has(session) &&
+        !shown.holds?.length && !shown.issue && !req.signal.aborted) {
+      const generation = this.#generation;
+      const answer = await this.#service.command({tag:"history",session}).catch(() => undefined);
+      const latest = answer?.tag === "ok" && answer.response.tag === "record" ? answer.response.summary : undefined;
+      if (latest?.session === session && latest.activity === "busy" && latest.steer?.target &&
+          !latest.holds?.length && !latest.issue && latest.last >= shown.last &&
+          !req.signal.aborted && generation === this.#generation && this.#actions.row(session) === shown)
+        this.#send?.({type:"session_updated",session:this.#meta({...shown,steer:latest.steer})});
+    }
     return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
       this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
       known.record?.queue?.editing, this.#actions.deliveryPolicy, this.canSubmit);
