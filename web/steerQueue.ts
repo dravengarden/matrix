@@ -3,7 +3,7 @@
 import { newServiceOnly } from "./src/auth/probeLater";
 import * as queue from "./src/store/queueActions";
 import { qAdd as save } from "./src/store/queueRecovery";
-import { isConnected, notify } from "./src/store/state";
+import { currentTurnRequests, isConnected, notify, notifySessionMachineWait } from "./src/store/state";
 
 export { contextSendError, continuedSends, continuedSendWaits, outgoingText } from "./src/store/queueActions";
 
@@ -26,7 +26,19 @@ export const qAdd: typeof save = (...args) => {
     notify(reason, "warning", args[1]);
     throw new Error(reason);
   }
-  return save(...args);
+  const saved = save(...args);
+  const id = args[4]?.cmid;
+  if (newServiceOnly() && id) {
+    // The composer can still be settling the first press before the service
+    // has published any receipt. Never queue or release another send here.
+    setTimeout(() => {
+      const pending = currentTurnRequests.get(id);
+      if (!pending) return;
+      const clear = notifySessionMachineWait(args[1], "Sending Steer. Wait for it to finish before steering again.");
+      void pending.then(clear, clear);
+    }, 600);
+  }
+  return saved;
 };
 
 function refuse(cmid?: string): never {

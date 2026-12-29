@@ -523,6 +523,9 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       unsent.delete(id);
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "steer":
+      if (offers.has("slowSteer")) await pause(3800);
+      return [409,{ tag:"error",field:"target",rule:"not accepted: turn ended",value:"" }];
     case "history":
       if (forkList && copies.has(id)) {
         if (forkRead.has(id)) await forkList.promise;
@@ -3403,6 +3406,26 @@ const cases: Readonly<
     await sendControl(page, phone).click();
     await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').waitFor({timeout:5000});
     assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
+  },
+  async slowSteerPress(context, url, phone) {
+    start(["liveTurn","slowSteer"]);
+    running="n-first";
+    const page=context.pages()[0] ?? await context.newPage();
+    await page.goto(url+"?session=n-first");
+    await destination(page,phone,"n-first");
+    await type(page,phone,"apple");
+    await sendControl(page,phone).click();
+    await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').click();
+    await until("first Steer",()=>commands.some(q=>q["tag"]==="steer"));
+    await pause(900);
+    await fresh(page,phone,"banana");
+    const box=await sendControl(page,phone).boundingBox();
+    assert(box);
+    if(phone) await page.touchscreen.tap(box.x+box.width/2,box.y+box.height/2);
+    else await page.mouse.click(box.x+box.width/2,box.y+box.height/2);
+    await page.getByText(/Sending Steer. Wait for it/).filter({visible:true}).first().waitFor({timeout:1200});
+    assert.equal(await originalText(page,phone),"banana");
+    assert.deepEqual(commands.filter(q=>q["tag"]==="steer" || q["tag"]==="prompt").map(q=>q["text"]),["apple"]);
   },
   async steerWait(context, url, phone) {
     start(["steeringNow","settings","quota","admitted"]);
