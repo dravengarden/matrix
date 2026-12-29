@@ -540,8 +540,10 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     const totals = { turns: 2, measured: 2, hits_known: 2, input: 200, output: 40, covered_input: 200, cached: 50 };
     const observed = { at, today: totals, day: totals, week: totals, month: totals };
     const changing = offers.has("changing");
-    const reads = requests.filter(p => p === "/v1/settings/machines").length;
-    if (changing && path.endsWith("/machines") && reads === 2) return json({}, 503);
+    if (path.endsWith("/machines") && offers.has("occupancyOutage")) {
+      offers.add("occupancyFailed");
+      return json({}, 503);
+    }
     const since_ms = reply.req.headers["matrix-coverage"] === "since" ? at - 120000 : undefined;
     const settings: Json = {
       providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
@@ -1849,6 +1851,9 @@ const cases: Readonly<
   async liveOccupancy(context, url, phone) {
     const page = await openWorkSession(context, url, ["settings", "changing", "activity"]);
     await until("first reading", () => requests.includes("/v1/settings/machines"));
+    // A browser may also request a snapshot on becoming visible. Fail the
+    // read on entry to Machines, independent of the boot request count.
+    offers.add("occupancyOutage");
     if (phone) {
       await page.getByRole("button", {name:"Open sessions",exact:true}).first().tap();
       await page.getByRole("button", {name:"Settings",exact:true}).last().click();
@@ -1858,6 +1863,8 @@ const cases: Readonly<
       await page.locator('[data-settings-section="6"]').click();
     }
     await page.getByText("—/— sessions", {exact:false}).filter({visible:true}).first().waitFor({timeout:3000});
+    assert(offers.has("occupancyFailed"));
+    offers.delete("occupancyOutage");
     const occupancy = (used: number) => page.getByText(used + "/5 sessions").filter({visible:true}).first();
     await occupancy(1).waitFor({timeout:9000});
     const change = (session: string, running: boolean) => {
@@ -1870,6 +1877,15 @@ const cases: Readonly<
     await occupancy(3).waitFor({timeout:4000});
     change("n-first", false);
     await occupancy(2).waitFor({timeout:4000});
+    if (!phone) {
+      // A worker outside the watched list changed while Machines was closed.
+      const usage = page.locator('[data-settings-section="7"]');
+      await usage.click();
+      await occupancy(2).waitFor({state:"hidden"});
+      asleep.add("n-third");
+      await usage.press("6");
+      await occupancy(1).waitFor({timeout:4000});
+    }
   },
   async liveActivity(context, url, phone) {
     activityTimes.length = 0;

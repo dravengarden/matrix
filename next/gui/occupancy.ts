@@ -28,22 +28,29 @@ export function followMachines(
       again = false;
     });
   };
-  // Desktop keyboard navigation selects a section without a click.
   if (signal.aborted || !enabled()) return refresh;
-  const selected = '[data-settings-section="6"][aria-current="page"]';
-  const navigation = new MutationObserver(changes => {
-    if (changes.some(change => change.target instanceof Element && change.target.matches(selected))) refresh();
-  });
-  navigation.observe(document, { subtree: true, attributes: true, attributeFilter: ["aria-current"] });
-  signal.addEventListener("abort", () => {
-    clearTimeout(timer);
-    navigation.disconnect();
-  }, { once: true });
+  signal.addEventListener("abort", () => clearTimeout(timer), { once: true });
+  const section = '[data-settings-section="6"]';
+  const selected = section + '[aria-current="page"]';
+  let navigation = 0;
+  // A restored selection or a keyboard shortcut can open Machines without
+  // clicking the section. A subsequent click supersedes that pending check.
+  const checkSelection = () => {
+    const turn = ++navigation;
+    requestAnimationFrame(() => {
+      if (turn === navigation && document.querySelector(selected)) refresh();
+    });
+  };
   document.addEventListener("click", event => {
     if (!(event.target instanceof Element)) return;
-    if (event.target.closest('[data-mobile-settings-route="machines"]')) refresh();
-    if (event.target.closest("[data-desktop-global-action=settings]"))
-      requestAnimationFrame(() => { if (document.querySelector(selected)) refresh(); });
+    if (event.target.closest('[data-mobile-settings-route="machines"],' + section)) {
+      navigation++;
+      refresh();
+    } else if (event.target.closest("[data-desktop-global-action=settings]")) checkSelection();
+  }, { signal, capture: true });
+  window.addEventListener("keydown", event => {
+    if (event.target instanceof Element && event.target.closest("[data-modal-pane]") &&
+        document.querySelector(section) && !document.querySelector(selected)) checkSelection();
   }, { signal, capture: true });
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) refresh();
