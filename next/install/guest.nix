@@ -72,7 +72,7 @@ pkgs.testers.runNixOSTest {
     # Keep panic on global exhaustion, allow a local cgroup OOM kill.
     guest.succeed("sysctl -w vm.panic_on_oom=1")
     show = "systemctl show matrix-next.service --value -p "
-    assert guest.succeed(show + "MemoryMax").strip() == "1610612736"
+    assert guest.succeed(show + "MemoryMax").strip() == "1073741824"
     assert guest.succeed(show + "MemorySwapMax").strip() == "268435456"
     assert guest.succeed(show + "MemoryHigh").strip() == "infinity"
     guest.succeed("printf '[Service]\\nExecStart=\\nExecStart=%s\\n' "

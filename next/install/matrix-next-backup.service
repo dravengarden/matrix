@@ -5,5 +5,8 @@ After=matrix-next.service
 
 [Service]
 Type=oneshot
+Slice=matrixnext.slice
+MemoryMax=64M
+TasksMax=16
 ExecCondition=@overdue@
 ExecStart=@systemd@/bin/systemctl kill --kill-whom=main --signal=USR1 matrix-next.service

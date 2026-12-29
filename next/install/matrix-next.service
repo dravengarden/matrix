@@ -21,13 +21,19 @@ NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectHome=yes
 ProtectSystem=strict
-MemoryMax=1536M
+Slice=matrixnext.slice
+MemoryMax=1G
 MemorySwapMax=256M
 TasksMax=512
 OOMScoreAdjust=500
 OOMPolicy=stop
-CPUWeight=50
-IOWeight=50
+CPUWeight=100
+IOWeight=100
+# The program serves at most 512 connections. The ledger needs descriptors too.
+LimitNOFILE=4096
+LimitCORE=0
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=1000
 
 [Install]
 WantedBy=multi-user.target

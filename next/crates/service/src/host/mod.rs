@@ -9,6 +9,7 @@ mod config;
 pub(crate) mod extension;
 mod files;
 mod folders;
+mod limits;
 mod link;
 mod reviews;
 mod side;
@@ -123,6 +124,8 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         );
     }
     let extensions = extension::routes(cfg, peers.clone(), auth.clone(), db.clone(), pins)?;
+    let room = limits::Room::new(&cfg.ledger);
+    let watched = room.clone();
     let health = move || async move {
         let blocked = db.needs_review();
         let backup = db.last_backup_ms();
@@ -131,11 +134,14 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         } else {
             StatusCode::OK
         };
-        let body = serde_json::json!({
+        let mut body = serde_json::json!({
             "blocked": blocked,
             "machine_away_since_ms": peers.away(),
             "last_backup_ms": backup.ok().flatten()
         });
+        if watched.low() {
+            body["storage_low"] = true.into();
+        }
         (status, Json(body))
     };
     // Put the fallback behind the same guard as commands, including unknown paths.
@@ -144,7 +150,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     } else {
         Router::new()
     };
-    let api = http::router(service.clone())
+    let api = http::router(limits::Roomy(service.clone(), room.clone()))
         .merge(browsers)
         .merge(extensions)
         .merge(service.upload_routes())
@@ -181,6 +187,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(browser_end)
         .merge(routes)
         .route("/healthz", get(health));
+    let router = room.guard(router);
     let app = requests(
         updates::mount(router, cfg, selection, stop)?,
         cfg_uploads,
@@ -252,7 +259,8 @@ pub async fn serve(cfg: Config) -> Result<()> {
     ensure!(cfg.witness.is_file(), "missing witness");
     let db = Journal::open(&cfg.ledger, &cfg.witness)?;
     let (shutdown, stop) = watch::channel(false);
-    let app = application(&cfg, db.clone(), stop.clone()).await?;
+    let places = limits::Places::new();
+    let app = places.guard(application(&cfg, db.clone(), stop.clone()).await?);
     let mut term = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())?;
     let mut listener = tokio::net::TcpListener::bind(cfg.listen).await?;
     let mut request =
@@ -260,6 +268,7 @@ pub async fn serve(cfg: Config) -> Result<()> {
     let mut stopping = stop;
     tokio::spawn(async move {
         let directory = cfg.backup;
+        let room = limits::Room::new(&cfg.ledger);
         let mut hourly = backup_schedule();
         loop {
             tokio::select! {
@@ -268,7 +277,9 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 _ = request.recv() => {},
                 _ = hourly.tick() => {},
             }
-            if !db.needs_review() {
+            if !room.copies() {
+                eprintln!("local ledger backup skipped, storage is almost full");
+            } else if !db.needs_review() {
                 let journal = db.clone();
                 let path = directory.clone();
                 if !matches!(
@@ -281,13 +292,28 @@ pub async fn serve(cfg: Config) -> Result<()> {
         }
     });
     println!("{}", listener.local_addr()?);
+    let away = Arc::new(tokio::sync::Semaphore::new(128));
     loop {
         let (tcp, _) = tokio::select! {
             biased;
             _=term.recv()=>break,
             accepted=axum::serve::Listener::accept(&mut listener)=>accepted,
         };
-        tokio::spawn(connection(tcp, app.clone(), shutdown.subscribe()));
+        let Some(place) = places.take() else {
+            // Beyond that a connection only gets closed.
+            if let Ok(place) = away.clone().try_acquire_owned() {
+                tokio::spawn(async move {
+                    limits::turn_away(tcp).await;
+                    drop(place);
+                });
+            }
+            continue;
+        };
+        let serving = connection(tcp, app.clone(), shutdown.subscribe());
+        tokio::spawn(async move {
+            serving.await;
+            drop(place);
+        });
     }
     drop(listener);
     drop(app);

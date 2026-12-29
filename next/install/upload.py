@@ -19,6 +19,8 @@ BACKUPS = Path("/var/lib/matrix-next/backups")
 FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+\.sqlite")
 TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
 KEEP = 48
+RECENT = 12
+SPACE = 2 << 30
 
 
 def inventory():
@@ -40,6 +42,24 @@ def inventory():
         raise RuntimeError("no completed ledger backup")
     copies.sort(key=lambda row: (row[0], row[2].st_mtime_ns, row[1]), reverse=True)
     return copies, partial
+
+
+def surplus(copies):
+    """Newest first: a dozen recent copies, before them the last one of each hour.
+
+    Restarts and updates ask for many copies in one hour. They must not push out
+    the days before. A large ledger keeps fewer copies, but never under three."""
+    kept, size, hours, rest = 0, 0, set(), []
+    for copy in copies:
+        hour = copy[0] // 3_600_000
+        wanted = kept < RECENT or hour not in hours
+        fits = kept < KEEP and size + copy[2].st_size <= SPACE
+        if kept < 3 or wanted and fits:
+            kept, size = kept + 1, size + copy[2].st_size
+            hours.add(hour)
+        else:
+            rest.append(copy)
+    return rest
 
 
 def settings():
@@ -230,7 +250,7 @@ def main():
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")
     cutoff = min(stamp * 1_000_000, time.time_ns() - 7200 * 1_000_000_000)
-    obsolete = [(p, s) for t, p, s in copies[KEEP:] if t < stamp]
+    obsolete = [(p, s) for t, p, s in surplus(copies) if t < stamp]
     obsolete.extend((p, s) for p, s in partial if s.st_mtime_ns < cutoff)
     for path, old in obsolete:
         try:
