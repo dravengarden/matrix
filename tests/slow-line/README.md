@@ -27,6 +27,9 @@ JSON row: milliseconds as a person sees them, the longest chain of requests one
 after the other, all requests, and the bytes on the line in both directions with
 their headers. `report.py` makes a table of two result files.
 
+The service syncs while an answer grows, so put `TMPDIR` on a disk with fast
+syncs or in memory. At 7 ms and more for a sync an answer lags for seconds.
+
 The numbers depend on the load of the machine. Compare two builds in one run,
 one after the other, and look at the round trips first: they do not depend on it.
 

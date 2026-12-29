@@ -35,6 +35,8 @@ unshare -Urnm --kill-child bash -c '
   for n in 1 2; do
     ip link add name s$n type veth peer name c$n
     ip link set dev c$n netns "$far"
+    # An IPv6 address that arrives later makes Chromium drop a load that runs.
+    ip link set dev s$n addrgenmode none; there ip link set dev c$n addrgenmode none
     ip addr add 10.9.$n.1/24 dev s$n; ip link set dev s$n mtu 1280 up
     there ip addr add 10.9.$n.2/24 dev c$n; there ip link set dev c$n mtu 1280 up
     # Segments of the size the line carries, or a loss would take 64 KB at once.
