@@ -1957,12 +1957,14 @@ const cases: Readonly<
   async liveActivity(context, url, phone) {
     activityTimes.length = 0;
     const page = await opened(context, url, phone, ["calls", "activity", "retryTasks"]);
+    const session = await open(page);
     if (phone) await page.locator("[data-mobile-session-activity]").filter({visible:true}).first().click();
     const panel = phone ? page.getByRole("dialog") : page.locator("[data-background-line]");
     await panel.getByText("Worker build").filter({visible:true}).first().waitFor({timeout:24000});
     const [a,b,c] = activityTimes;
     assert(a && b && c && b-a >= 3800 && c-b >= 7800, JSON.stringify(activityTimes));
-    const tasks = await page.evaluate(async () => (await fetch("/api/sessions/n-second/tasks")).json());
+    const tasks = await page.evaluate(async id => (await fetch("/api/sessions/" + id + "/tasks")).json(), session);
+    assert.equal(tasks.session_id, session);
     assert.equal(tasks.items[0].stop_capability, "supported");
     await panel.getByText("Worker build").filter({visible:true}).first().click();
     await page.locator("[data-task-detail-stop]").filter({visible:true}).first().waitFor({timeout:5000});
