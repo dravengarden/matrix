@@ -1167,7 +1167,9 @@ export class Matrix {
     const snapshots = new Map<string, ReadonlySet<string>>();
     let previous: Page | undefined;
     let before = from;
-    while (missing.size !== 0) {
+    // The start of a long turn can be far back: each step looks further ahead.
+    for (let count = 1; missing.size !== 0; count = Math.min(count * 2, 4)) {
+      this.#ahead(session, before, count);
       const page = await this.#service.transcript(session, { before });
       previous ??= page;
       for (const frame of page.events.toReversed()) {
@@ -1241,6 +1243,7 @@ export class Matrix {
               row.update["messageId"] === id))) {
             prefix = head;
             before = from;
+            this.#ahead(session, before, Math.min(2 ** (pages.length - 1), 4, 8 - pages.length));
             continue;
           }
         }

@@ -15,13 +15,13 @@ const row = (id: string, last: number) => ({
   title: id, created_ms: 1, changed_ms: 2, activity: "idle", approvals: 0, questions: 0,
   queued: 0, last, session: id, provider: "codex", start: { tag: "ready" },
 });
-const said = (position: number, text = "word ") => ({
+const said = (position: number, turn = 100, text = "word ") => ({
   position,
   frame: JSON.stringify({ type: "runtime", frame: {
     type: "worker_event", session_id: session, runtime_seq: position, worker_epoch: "one",
-    event: position % 100 === 0
+    event: position % turn === 0
       ? { event: "turn_ended", turn_id: "t", stop_reason: "EndTurn" }
-      : { event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: `m${String(Math.floor(position / 100))}`, content: { type: "text", text } } },
+      : { event: "update", update: { sessionUpdate: "agent_message_chunk", messageId: `m${String(Math.floor(position / turn))}`, content: { type: "text", text } } },
   } }),
 });
 
@@ -31,6 +31,7 @@ interface Ask { readonly path: string; readonly body: Json; readonly reads: stri
 class Far {
   length = 0;
   sessions = 3;
+  turn = 100;
   asked: Ask[] = [];
   items: Json[] = [];
   mark: string | undefined;
@@ -81,7 +82,7 @@ class Far {
   }
   page(from: number, to: number): Json {
     return {
-      events: Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => said(from + i)),
+      events: Array.from({ length: Math.max(0, to - from + 1) }, (_, i) => said(from + i, this.turn)),
       first: 1, last: this.length,
     };
   }
@@ -160,6 +161,23 @@ test("opening a session takes one way, and its history leaves the answers out", 
   const history = far.asked.filter(({ body }) => body["tag"] === "history");
   expect(history).toHaveLength(1);
   expect(history[0]?.reads.split(",")).toContain("brief");
+  line.close();
+});
+
+test("opening in the middle of a long answer does not walk back page by page", async () => {
+  const far = new Far();
+  far.length = 900;
+  far.turn = 5000;
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  await far.rest();
+  const opened = line.bootstrap(session);
+  expect(await far.trips(opened)).toBeLessThanOrEqual(5);
+  const messages = (await opened)?.["messages"];
+  if (!Array.isArray(messages)) throw new Error("no messages");
+  expect(messages[0]).toMatchObject({ events: Array.from({ length: 900 }, (_, i) => ({ seq: i + 1 })) });
+  const befores = far.asked.flatMap(({ body }) => typeof body["before"] === "number" ? [body["before"]] : []);
+  expect(new Set(befores).size).toBe(befores.length);
   line.close();
 });
 
