@@ -751,11 +751,9 @@ async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
         let id = start.request().attempt.attempt_id.clone();
         unknown(start.send(&link).await?);
         if refused {
-            db.write_with(|tx|{
-                let result = Outcome::NotWritten(a::NotWritten{tag:a::NotWrittenTag::NotWritten,proof:"not started".into()});
-                assert_eq!(tx.execute("UPDATE attempts SET outcome=? WHERE attempt_id=?",(serde_json::to_vec(&result)?, &id))?,1);
-                Ok(())
-            })?;
+            let result = Outcome::NotWritten(a::NotWritten{tag:a::NotWrittenTag::NotWritten,proof:"not started".into()});
+            let (scope,attempt,_) = db.attempt(&id)?.unwrap();
+            db.settle(&scope,&attempt,&result)?;
         }
         drop(link);
         let link = Link::new("node".into(),account::adapter(db.clone(), s.clone(),store.clone()),store.clone());
