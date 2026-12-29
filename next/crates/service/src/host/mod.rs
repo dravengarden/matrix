@@ -104,7 +104,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         .merge(account)
         .merge(notifications)
         .fallback(|| async { StatusCode::NOT_FOUND });
-    let router = access::protect(auth, api)
+    let router = access::protect(auth, api, move || service.person_left())
         .merge(routes)
         .route("/healthz", get(health));
     Ok(requests(

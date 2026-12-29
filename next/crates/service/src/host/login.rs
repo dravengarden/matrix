@@ -139,6 +139,13 @@ impl Login {
         }
         Ok(())
     }
+    fn returned(&self, state: &ac::State, generation: u64) -> bool {
+        protected::covers(&self.binding.provider)
+            && state.returned(&ac::Login {
+                machine: self.binding.machine.clone(),
+                generation,
+            })
+    }
     fn begin(
         &self,
         adopt: Option<u64>,
@@ -161,12 +168,18 @@ impl Login {
             .state(&route.scope)
             .map_err(|_| anyhow::anyhow!("account unavailable"))?;
         ensure!(state.owner == ac::Owner::New, "account not open");
-        let floor = state.lost.max(
+        let mut floor = state.lost.max(
             state
                 .logins
                 .get(&self.binding.machine)
                 .map_or(0, |l| l.generation),
         );
+        if adopt.is_some_and(|n| self.returned(&state, n)) {
+            // The Machine confirms the same sign-in anew. The receipt of the
+            // handover before does not count for this one.
+            floor -= 1;
+            self.records.forget_returned(id, floor + 1)?;
+        }
         let row = self.records.reserve(id, who, &self.binding, floor, adopt)?;
         *live = Live {
             installed: true,
@@ -230,6 +243,8 @@ impl Login {
                     q.account_id == self.binding.account_id.as_str() && q.generation > 0,
                     "wrong account"
                 );
+                // A receipt and a sign-in of an earlier handover are over.
+                let (mut again, mut present) = (false, self.current().is_some());
                 if protected::covers(&self.binding.provider) {
                     let state = route
                         .authority
@@ -242,8 +257,17 @@ impl Login {
                         }),
                         "not the imported login"
                     );
+                    again = self.returned(&state, q.generation);
+                    present &= state
+                        .logins
+                        .get(&self.binding.machine)
+                        .is_some_and(|l| l.usable);
                 }
-                if let Some(row) = self.records.read(Some(&q.request_id))? {
+                if let Some(row) = self
+                    .records
+                    .read(Some(&q.request_id))?
+                    .filter(|row| row.open() || !again)
+                {
                     ensure!(
                         row.binding.adopted && row.generation == q.generation && row.who == who,
                         "different adoption"
@@ -253,7 +277,7 @@ impl Login {
                     }
                 } else {
                     ensure!(online, "Machine offline");
-                    ensure!(self.current().is_none(), "login already present");
+                    ensure!(!present, "login already present");
                     self.begin(
                         Some(q.generation),
                         &q.request_id,

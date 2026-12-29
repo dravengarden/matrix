@@ -1012,6 +1012,8 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
             },
         )
     };
+    let number = std::cell::Cell::new(1);
+    let generation = std::cell::Cell::new(4);
     // As the import tool does while the service is stopped.
     let import = |machine: &str, version: &str| {
         use ac::Store;
@@ -1019,12 +1021,12 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         let mut state = ac::State::read(&taken.state.unwrap()).unwrap();
         state.imported = Some(ac::Import {
             evidence: "a".repeat(64),
-            number: 1,
+            number: number.get(),
             provider: "claude-code".into(),
             account: UUID.into(),
             machine: machine.into(),
-            generation: 4,
-            request: "old".into(),
+            generation: generation.get(),
+            request: if generation.get() == 4 { "old" } else { "later" }.into(),
             version: version.into(),
             package: "earlier".into(),
             identity: format!(
@@ -1046,7 +1048,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     let hand = |step: Value| {
         tell(
             "local",
-            json!({"tag":"handover","number":1,"step":step.to_string()}),
+            json!({"tag":"handover","number":number.get(),"step":step.to_string()}),
         )
         .map(|_| ())
     };
@@ -1206,5 +1208,67 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
     let view = tell("local", json!({"tag":"status"})).unwrap();
     assert!(view.owner == "old" && !view.login_confirmed);
     assert_eq!(frames.borrow().len(), 1, "one read, no login");
+
+    // Later handovers. The same sign-in counts again only when each step is
+    // complete, and only when the Machine confirms it anew.
+    let adopt = |request: &str| {
+        json!({"tag":"adopt","account_id":UUID,"generation":generation.get(),"request_id":request})
+    };
+    let hash = "a".repeat(64);
+    let confirmed = || {
+        tell("local", json!({"tag":"status"}))
+            .unwrap()
+            .login_confirmed
+    };
+    let answer = |request: &str, subject: &str| {
+        let asked = frames.borrow().last().unwrap()["request_id"].clone();
+        let seen = json!({"event":"native_profile_observed","request_id":asked,"profile":{
+            "provider_id":"claude-code","account_id":UUID,"generation":generation.get(),"request_id":request,
+            "provider_version":"0","generation_digest":"earlier","method":"claude-subscription",
+            "auth_contract_fingerprint":"native",
+            "identity":{"authority":"example","subject":subject,"tenant":null}}});
+        event(&route.borrow(), seen)
+    };
+    for (turn, wanted, request) in [(2, 4, "old"), (3, 4, "old"), (4, 5, "later")] {
+        let asked = frames.borrow().len();
+        assert_eq!(tell("local", adopt("old")).err(), Some(Code::CONFLICT));
+        number.set(turn);
+        generation.set(wanted);
+        for step in [
+            json!({"step":"disabled","proof":format!("cutover:{hash}")}),
+            json!({"step":"turns_ended","proof":"reviewed"}),
+            json!({"step":"uncertain","items":[]}),
+        ] {
+            hand(step).unwrap();
+            assert_eq!(tell("local", adopt(request)).err(), Some(Code::CONFLICT));
+        }
+        import(&settings::place().machine, "0");
+        hand(json!({"step":"recorded","carried":{}})).unwrap();
+        assert_eq!(tell("local", adopt(request)).err(), Some(Code::CONFLICT));
+        hand(json!({"step":"enabled"})).unwrap();
+        assert_eq!(frames.borrow().len(), asked, "nothing asked before");
+        assert!(!confirmed());
+        let view = tell("local", adopt(request)).unwrap();
+        assert_eq!(view.login.unwrap().state, "sending");
+        assert!(!confirmed(), "a receipt of before is no proof");
+        assert!(answer(request, "somebody").is_err());
+        assert!(!confirmed());
+        if turn == 2 {
+            // Taken back and asked again. It stays the same sign-in.
+            let cancel = json!({"tag":"cancel_login","request_id":request});
+            tell("local", cancel).unwrap();
+            assert!(!confirmed());
+            tell("local", adopt(request)).unwrap();
+        }
+        answer(request, "synthetic")?;
+        assert!(confirmed());
+        let view = tell("local", adopt(request)).unwrap();
+        assert_eq!(view.login.unwrap().state, "completed");
+        for query in &frames.borrow()[asked..] {
+            assert_eq!(query["command"], "query_native_profile", "no login");
+        }
+        hand(json!({"step":"given_back"})).unwrap();
+        assert!(!confirmed());
+    }
     Ok(())
 }

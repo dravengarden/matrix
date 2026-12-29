@@ -1828,6 +1828,15 @@ export function register(on) {
         deny: "WebFetch runs where this session runs, not on the target machine, so it cannot reach the target's localhost. Fetch the URL on the target with Bash (for example curl) instead.",
       };
     }
+    // Native tools too: their review was left out of native's settings.
+    const review = ["PreToolUse", "PostToolUse", "PostToolUseFailure"]
+      .flatMap((name) => (context?.hooks.tool[name] ?? []).map((group) => ({ ...group, name })))
+      .find((group) => group.dropped && hookMatches(group.matcher, event.tool));
+    if (review) {
+      return {
+        deny: `The project's ${review.name} ${review.unsupported} for ${event.tool} is turned off in this session, so the call did not run.`,
+      };
+    }
     if (RUNTIME_TOOLS.includes(event.tool)) return next(event);
     // The target's MCP servers: native owns the call; a stdio server's
     // process runs on the target behind its relay (mcp.mjs).

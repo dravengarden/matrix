@@ -7,7 +7,11 @@ use machine_link::{Error, Execution, View};
 use machine_wire::StartSession;
 use std::{
     collections::VecDeque,
-    sync::{Mutex, mpsc::SyncSender},
+    sync::{
+        Mutex,
+        atomic::{AtomicU64, Ordering},
+        mpsc::SyncSender,
+    },
 };
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -100,6 +104,8 @@ pub(crate) struct Network {
     target: Target,
     table: Mutex<Table>,
     original: String,
+    /// Counts every line that came or went. See `lines`.
+    changes: AtomicU64,
 }
 type Checked<T> = std::result::Result<T, Error>;
 
@@ -124,10 +130,21 @@ impl Network {
             target,
             table: Mutex::default(),
             original,
+            changes: AtomicU64::new(0),
         })
     }
     pub(crate) fn workspace(&self) -> &str {
         &self.target.workspace
+    }
+    /// A number that never stays the same across a lost line of either Machine,
+    /// and whether both are there now.
+    pub(crate) fn lines(&self) -> (u64, bool) {
+        let both = self.lock().is_ok_and(|t| {
+            [&self.target.worker, &self.target.code]
+                .iter()
+                .all(|m| t.lines.current(m).is_some())
+        });
+        (self.changes.load(Ordering::SeqCst), both)
     }
     pub(crate) fn participates(&self, machine: &str) -> bool {
         machine == self.target.worker || machine == self.target.code
@@ -489,6 +506,7 @@ impl Execution for Network {
         if t.lines.0.contains_key(&line.machine) {
             return Err(Error::Conflict);
         }
+        self.changes.fetch_add(1, Ordering::SeqCst);
         t.lines.0.insert(
             line.machine.clone(),
             Peer {
@@ -506,6 +524,7 @@ impl Execution for Network {
         if let Ok(mut t) = self.lock()
             && current(&t.lines, line)
         {
+            self.changes.fetch_add(1, Ordering::SeqCst);
             t.lines.0.remove(&line.machine);
             let _ = self.tick(&mut t);
             if line.machine == self.target.worker {

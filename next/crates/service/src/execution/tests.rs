@@ -566,6 +566,27 @@ fn placement_and_cut_at_writer() {
 }
 
 #[test]
+fn every_line_that_comes_or_goes_counts() {
+    let root = tempfile::tempdir().unwrap();
+    let n = network(database(&root));
+    let (wake, _woken) = std::sync::mpsc::sync_channel(1);
+    let mut before = n.lines();
+    assert!(!before.1);
+    let mut moved = |both: bool, change: &dyn Fn()| {
+        change();
+        let now = n.lines();
+        assert!(now.0 > before.0 && now.1 == both, "{before:?} {now:?}");
+        before = now;
+    };
+    moved(false, &|| n.online(line("worker"), wake.clone()).unwrap());
+    moved(true, &|| n.online(line("code"), wake.clone()).unwrap());
+    for machine in ["code", "worker"] {
+        moved(false, &|| n.offline(&line(machine)));
+        moved(true, &|| n.online(line(machine), wake.clone()).unwrap());
+    }
+}
+
+#[test]
 fn offline_route_cannot_fall_back_after_restart() {
     let root = tempfile::tempdir().unwrap();
     let db = database(&root);

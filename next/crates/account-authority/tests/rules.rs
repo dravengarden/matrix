@@ -854,6 +854,85 @@ fn an_account_goes_back_only_when_nothing_is_open() {
     assert!(world.hand(1, Step::Enabled).is_err());
 }
 
+/// The same sign-in after a way back. Each condition alone keeps it out.
+#[test]
+fn a_returned_sign_in_counts_again_only_after_a_whole_new_handover() {
+    use account_authority::{Import, State};
+    let world = World::new();
+    let rejected = Signal {
+        login: Some(login(1)),
+        ..signal("sign_in")
+    };
+    let does = |state: &State, op: Op| {
+        let mut state = state.clone();
+        let answer = apply(&mut state, &world.policy, &world.time.now(), &op);
+        (state, answer.map_err(|it| it.why))
+    };
+    let enter = |state: &State| {
+        let signed = login(1);
+        does(state, Op::LoggedIn { login: &signed })
+    };
+    let import = Import {
+        evidence: "digest".into(),
+        number: 2,
+        provider: "p".into(),
+        account: "a".into(),
+        machine: "machine".into(),
+        generation: 1,
+        request: "r".into(),
+        version: "1".into(),
+        package: "d".into(),
+        identity: "i".into(),
+    };
+    world.accounts.signal(ACCOUNT, rejected).unwrap();
+    world.hand(1, Step::GivenBack).unwrap();
+    // The second handover up to `count` steps, with or without an import.
+    let again = |count: usize, import: Option<Import>| {
+        let carried = Carried {
+            logins: Vec::new(),
+            ..carried()
+        };
+        let mut state = world.state();
+        for step in steps(carried).iter().take(count) {
+            let answer;
+            (state, answer) = does(&state, Op::Handover { number: 2, step });
+            assert_eq!(answer, Ok(Answer::Done));
+        }
+        state.imported = import;
+        state
+    };
+    let late = |state: State| assert_eq!(enter(&state).1, Ok(Answer::Late), "{state:?}");
+    late(world.state());
+    for count in 1..5 {
+        late(again(count, Some(import.clone())));
+    }
+    late(again(5, None));
+    for change in [
+        |it: &mut Import| it.generation = 2,
+        |it: &mut Import| it.machine = "elsewhere".into(),
+        |it: &mut Import| it.number = 1,
+    ] {
+        let mut other = import.clone();
+        change(&mut other);
+        late(again(5, Some(other)));
+    }
+    let whole = again(5, Some(import));
+    let (signed, answer) = enter(&whole);
+    assert_eq!(answer, Ok(Answer::Done));
+    assert_eq!(enter(&signed).1, Ok(Answer::Same));
+    // It lifts no refusal of that sign-in.
+    assert!(signed.holds.iter().any(|it| it.lift == Lift::Login));
+    // One that ended here, or that an older copy made unknown, stays out.
+    let machine = "machine";
+    late(does(&signed, Op::LoggedOut { machine }).0);
+    let mut unknown = whole.clone();
+    unknown.all_anew = true;
+    late(unknown);
+    let mut lost = whole;
+    lost.lost = 1;
+    late(lost);
+}
+
 #[test]
 fn an_account_goes_back_only_when_the_old_owners_items_are_settled() {
     let world = World::empty(policy());

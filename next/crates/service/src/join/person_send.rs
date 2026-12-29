@@ -1,7 +1,8 @@
 //! A person's own send opens the one start and the one prompt it asked for.
-//! It lives in memory only. After a restart, a lost Machine line, a closed
-//! gate or a long wait the command stays readable and unsent, and only the
-//! same kind of act by a person opens it again. No queue ever forms.
+//! It lives in memory only. After a restart, a lost line of either Machine, a
+//! sign-out, a closed gate or a long wait the command stays readable and
+//! unsent, and only the same kind of act by a person opens it again. No queue
+//! ever forms.
 use super::*;
 use machine_link::Action;
 use std::time::{Duration, Instant};
@@ -14,6 +15,8 @@ pub(super) struct Sent {
     at: Instant,
     /// `None` after Resume, which names no command of its own.
     source: Option<String>,
+    /// The lines of both Machines at that moment.
+    lines: u64,
 }
 
 /// The command behind a start or a prompt, whatever input let it go.
@@ -48,6 +51,10 @@ impl Joined {
         ensure!(
             self.floor_reason(reg).is_none(),
             "not accepted: Machine route not confirmed"
+        );
+        ensure!(
+            self.execution.as_ref().is_none_or(|r| r.lines().1),
+            "not accepted: Machine offline"
         );
         let now = Instant::now();
         let asked = self
@@ -172,12 +179,18 @@ impl Joined {
         }
     }
 
+    fn line_changes(&self) -> u64 {
+        self.execution.as_ref().map_or(0, |r| r.lines().0)
+    }
+
     fn mark(&self, session: &str, source: Option<String>) {
+        let lines = self.line_changes();
         self.runtime.lock().unwrap().person.insert(
             session.into(),
             Sent {
                 at: Instant::now(),
                 source,
+                lines,
             },
         );
     }
@@ -186,7 +199,18 @@ impl Joined {
         self.runtime.lock().unwrap().person.remove(session);
     }
 
+    /// The person signed out. What still waits here is not sent for them.
+    pub fn person_left(&self) {
+        for service in self.members.values().map(|(_, s)| s).chain([self]) {
+            let sent = std::mem::take(&mut service.runtime.lock().unwrap().person);
+            for session in sent.keys() {
+                service.changed(session);
+            }
+        }
+    }
+
     fn fresh(&self, session: &str, source: &str) -> bool {
+        let lines = self.line_changes();
         self.runtime
             .lock()
             .unwrap()
@@ -194,6 +218,7 @@ impl Joined {
             .get(session)
             .is_some_and(|sent| {
                 sent.at.elapsed() < self.person_window
+                    && sent.lines == lines
                     && sent.source.as_deref().is_none_or(|s| s == source)
             })
     }
@@ -214,7 +239,21 @@ impl Joined {
             self.forget_send(session);
             return false;
         }
-        self.fresh(session, source)
+        let fresh = self.fresh(session, source);
+        if !fresh && self.outdated(session) {
+            self.changed(session);
+        }
+        fresh
+    }
+
+    /// Drops a send that time or a line has ended, so the page hears of it once.
+    fn outdated(&self, session: &str) -> bool {
+        let lines = self.line_changes();
+        let person = &mut self.runtime.lock().unwrap().person;
+        let ended = person.get(session).is_some_and(|sent| {
+            sent.lines != lines || sent.at.elapsed() >= self.person_window
+        });
+        ended && person.remove(session).is_some()
     }
 
     /// One send is one use. What follows it needs another act of a person.
