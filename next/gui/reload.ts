@@ -11,11 +11,12 @@ export async function reload(
   confirm: boolean,
   current: string | undefined,
   history: () => Promise<T_RecordPage>,
+  seen?:string,
 ): Promise<Response> {
   const operation = "c-" + crypto.randomUUID();
   if (confirm) {
     if (!current) return conflict("Open the running conversation and check the turn before stopping.");
-    const stopped = await service.command({ tag: "stop", session, operation: "s-" + operation, prompt: current });
+    const stopped = await service.command({ tag: "stop", session, operation: "s-" + operation, prompt: current },seen);
     if (stopped.tag !== "ok" || stopped.response.tag !== "accepted")
       return conflict("Stop was not confirmed. Check the conversation before reloading.");
     let ended = false;
@@ -36,4 +37,37 @@ export async function reload(
       answer.response.session === session && answer.response.operation === operation)
     return new Response(null, { status: 202 });
   return new Response("Reload unconfirmed. Check the session before trying again.", { status: 503 });
+}
+
+const DELIVERY = "worker:delivery:";
+
+export function deliveryAttempt(row: T_RecordPage["summary"]): string | undefined {
+  const key = row.issue?.input_id;
+  return key?.startsWith(DELIVERY) || key?.startsWith("worker:end:") ? key : undefined;
+}
+
+// An explicit Reload can end only the attempt named by the visible warning.
+// Never fold the later Resume into this click, even if the worker exits now.
+export async function endDelivery(
+  service: Service,
+  session: string,
+  issue: string,
+  history: () => Promise<T_RecordPage>,
+): Promise<Response> {
+  const { summary } = await history();
+  const worker = summary.worker;
+  const end = /^worker:end:([^:]+):(0|[1-9][0-9]*)$/.exec(issue);
+  const attempt = worker?.attempt_id;
+  if (summary.session !== session || deliveryAttempt(summary) !== issue ||
+      summary.holds?.length || summary.trashed_ms !== undefined || !worker || !attempt ||
+      !(end ? end[1] === attempt && (worker.state === "unknown" || worker.state === "ending")
+            : issue === DELIVERY + attempt && worker.state === "available"))
+    return conflict("The worker changed. Check the conversation before reloading.");
+  const operation = "end-" + attempt + (end && end[2] !== "0" ? "-" + end[2] : "");
+  const result = await service.command({ tag: "end_worker", session, operation, attempt_id: attempt });
+  if (result.tag === "refused") return conflict(result.reason);
+  if (result.tag === "ok" && result.response.tag === "accepted" &&
+      result.response.session === session && result.response.operation === operation)
+    return new Response(null, { status: 202 });
+  return new Response("End unconfirmed. Check the worker before continuing.", { status: 503 });
 }

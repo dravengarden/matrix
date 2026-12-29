@@ -93,14 +93,16 @@ impl Scope {
         Ok(())
     }
 
-    pub(super) fn require(&self, tx: &Transaction<'_>, digest: &str) -> Result<()> {
-        let bound: bool = tx.query_row(
+    pub(super) fn bound(&self, tx: &Transaction<'_>, digest: &str) -> Result<bool> {
+        Ok(tx.query_row(
             "SELECT EXISTS(SELECT 1 FROM service_link_uploads
              WHERE person=? AND session=? AND digest=?)",
             (&self.person, &self.session, digest),
             |r| r.get(0),
-        )?;
-        if bound {
+        )?)
+    }
+    pub(super) fn require(&self, tx: &Transaction<'_>, digest: &str) -> Result<()> {
+        if self.bound(tx, digest)? {
             return Ok(());
         }
         // A pre-offer upload has no binding. Accept only references already

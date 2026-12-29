@@ -150,6 +150,7 @@ impl Joined {
         self.latest_target(s, &v)?;
         self.db.write_with(|tx| {
             shelved::open(tx, s)?;
+            pause_mark::check(tx, s, q.pause_mark.as_deref())?;
             ensure!(machine::view(tx, s)?.as_ref() == Some(&v), CHANGED);
             tx.execute(
                 "INSERT INTO service_reviews VALUES(?,?,'resume',?)",
@@ -205,10 +206,17 @@ impl Joined {
 
     /// Whether the wish still waits.
     async fn again(&self, s: &str, epoch: u64, op: &str, caller: Principal) -> Result<bool> {
-        let (view, ends, trashed) = self.db.read_with(|tx| {
+        let (view, ends, trashed, pause_mark) = self.db.read_with(|tx| {
+            let mark = Some(pause_mark::through(tx, s, Some(op))?);
+            pause_mark::check(tx, s, mark.as_deref())?;
             let view = machine::view(tx, s)?.filter(|v| v.binding.epoch == epoch);
             let ends = view.as_ref().map(|v| ending(tx, s, v)).transpose()?;
-            Ok((view, ends == Some(true), manage::trashed(tx, s)?.is_some()))
+            Ok((
+                view,
+                ends == Some(true),
+                manage::trashed(tx, s)?.is_some(),
+                mark,
+            ))
         })?;
         let Some(v) = view.filter(|_| !trashed) else {
             return Ok(false);
@@ -245,6 +253,7 @@ impl Joined {
         let request = Request::Resume(Resume {
             tag: ResumeTag::Resume,
             operation: format!("again/{op}"),
+            pause_mark,
             session: s.into(),
         });
         Box::pin(self.accept_with(caller, &request, None, None, None)).await?;

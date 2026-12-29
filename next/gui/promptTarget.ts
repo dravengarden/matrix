@@ -31,7 +31,8 @@ export class PromptTarget {
   kept: (() => { readonly dataset: string; readonly rows: readonly Json[] } | undefined) | undefined;
   #shelf: { readonly dataset: string; readonly rows: ReadonlySet<string> } | undefined;
   readonly #dataset: () => unknown;
-  constructor(dataset: () => unknown) { this.#dataset = dataset; }
+  readonly #ledger: () => string | undefined;
+  constructor(dataset: () => unknown, ledger: () => string | undefined = () => undefined) { this.#dataset = dataset; this.#ledger = ledger; }
 
   start(refused: () => void): void {
     const url = new URL(location.href);
@@ -58,14 +59,14 @@ export class PromptTarget {
       // A person choosing a row supersedes the initial navigation.
       this.#opening = undefined;
       this.#schedule();
-    }, (id, text, steer, ordinary) => {
+    }, (id, text, steer) => {
       // A canceled choice may never reach the delivery endpoint. Guard
       // only that message, never an unrelated Continue or session command.
       this.#steer = steer ? { id, text } : undefined;
       if (steer || text === undefined) return;
       const dataset = this.#owner();
-      if (typeof dataset === "string")
-        void capture(dataset, id, text, () => this.#owner() === dataset, ordinary, !this.#received || !navigator.onLine).catch(() => undefined);
+      if (typeof dataset === "string" && (!this.#received || !navigator.onLine))
+        void capture(dataset, id, text, () => this.#owner() === dataset, this.#ledger()).catch(() => undefined);
     }, () => this.#received && navigator.onLine);
     this.#schedule();
   }

@@ -262,6 +262,7 @@ impl Joined {
                     receipt::Control::Steer.encode(owner)?,
                 ),
             )?;
+            delivery::bind(tx, s, &q.operation, &delivery::digest(q)?, owner)?;
             tx.execute("INSERT INTO service_steers(session,operation,scope,person,prompt,epoch,worker,turn,effect,text,google,state)
                VALUES(?,?,?,?,?,?,?,?,?,?,?,'waiting')",rusqlite::params![s,q.operation,self.scope,person,prompt,epoch,worker,turn,effect,q.text,google])?;
             Ok(())

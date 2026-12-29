@@ -449,3 +449,71 @@ async fn folder_trash_refuses_an_idle_caller_while_its_child_runs() -> Result<()
     assert_eq!(call["value"]["state"], "open", "{call}");
     r.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
+    for lag in [0, 1000] {
+        let root = tempfile::tempdir()?;
+        let mut r = ready(root.path(), |_| {}).await?;
+        r.finish("n-a", "EndTurn").await?;
+        let a = r
+            .ask("n-a", "one", "calls.start", job("child work"))
+            .await?;
+        let child = a["value"]["child"].as_str().unwrap().to_owned();
+        r.pump(1500).await?;
+        // The first call ends. The person then sends two prompts to the child.
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        for op in ["person1", "person2"] {
+            r.person(json!({"tag":"prompt","session":child,"operation":op,"text":op}))
+                .await?;
+        }
+        r.pump(1500).await?;
+        r.finish("n-a", "EndTurn").await?;
+        r.pump(800).await?;
+        let b = r
+            .ask(
+                "n-a",
+                "two",
+                "calls.continue",
+                json!({"call":a["value"]["call"],"text":"more work"}),
+            )
+            .await?;
+        ensure!(b["state"] == "ok", "{b}");
+        r.lag = lag;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        r.lag = 0;
+        let state = r
+            .ask("n-a", "x", "calls.get", json!({"call":b["value"]["call"]}))
+            .await?["value"]
+            .clone();
+        assert_eq!(state["state"], "open");
+        // Everything then goes well.
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        r.finish(&child, "EndTurn").await?;
+        r.pump(1500).await?;
+        r.finish("n-a", "EndTurn").await?;
+        r.pump(1500).await?;
+        let state = r
+            .ask("n-a", "x", "calls.get", json!({"call":b["value"]["call"]}))
+            .await?["value"]
+            .clone();
+        assert_eq!(state["state"], "finished");
+        let expected = format!(
+            "Call {} ended: finished.",
+            b["value"]["call"].as_str().unwrap()
+        );
+        assert_eq!(
+            r.texts("n-a")
+                .iter()
+                .filter(|t| t.starts_with(&expected))
+                .count(),
+            1
+        );
+        r.host.stop().await?;
+    }
+    Ok(())
+}

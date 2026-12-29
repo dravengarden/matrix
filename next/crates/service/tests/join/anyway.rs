@@ -83,13 +83,19 @@ async fn end_anyway_requires_each_piece_of_evidence() -> Result<()> {
         .unwrap();
     time.store(150_020, Ordering::SeqCst);
     let h = history(s).await?;
+    // Even when a separate manual override is eligible, the page
+    // must never present it as the way to release a lost prompt.
+    assert_eq!(
+        h["summary"]["issue"]["input_id"],
+        format!("worker:missing:{target}")
+    );
     assert!(
         h["summary"]["issue"]["reason"]
             .as_str()
-            .unwrap_or("")
-            .contains("End anyway"),
-        "{h}"
+            .unwrap()
+            .contains("Exit is unconfirmed")
     );
+    assert_ne!(h["summary"]["again"], "offered");
     let refresh = async {
         tokio::time::sleep(Duration::from_millis(25)).await;
         assert_eq!(

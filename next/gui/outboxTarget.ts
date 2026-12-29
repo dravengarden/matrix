@@ -3,7 +3,6 @@
 // The page owns its outbox. Never create, upgrade, edit or replay it here.
 import { array, record } from "../crates/service/contract.generated.ts";
 
-import { clean, fingerprint, pressed, remember } from "./resubmit.ts";
 import { submitKey } from "./reviewSubmit.ts";
 const key = "matrix:offline-targets";
 function saved(): string[] {
@@ -17,10 +16,10 @@ export function authored(dataset: string, session: string, operation: string): b
 }
 
 export function forgetTargets(): void {
-  try { sessionStorage.removeItem(key); clean(true); } catch { /* No storage. */ }
+  try { sessionStorage.removeItem(key); } catch { /* No storage. */ }
 }
 
-function read(db: IDBDatabase, scope: string, rows?: Map<string, string>): Promise<Map<string, string>> {
+function read(db: IDBDatabase, scope: string): Promise<Map<string, string>> {
   return new Promise((resolve, reject) => {
     const request = db.transaction("clients").objectStore("clients").get(scope);
     request.onerror = () => reject(request.error);
@@ -36,8 +35,6 @@ function read(db: IDBDatabase, scope: string, rows?: Map<string, string>): Promi
           (item["name"] === "submitPrompt" || item["name"] === "addQueue" || item["name"] === "frontQueue"))
         {
           result.set(item["id"], row["text"]);
-          if (item["name"] !== "frontQueue" && !row["currentTurn"] && !row["wrapUp"])
-            rows?.set(item["id"], JSON.stringify(item));
         }
       }
       resolve(result);
@@ -91,33 +88,22 @@ export function matchesPrompt(text: string, stored: string): boolean {
   return stored === `Use Matrix MCP skill "${id}" (call matrix_read({code:'return await matrix.skills.load("${id}")'}) once and follow its instructions; my explicit requirements below always override defaults).${request ? `\n\n${request}` : ""}`;
 }
 
-export async function capture(dataset: string, session: string, text: string, current: () => boolean, ordinary = false, offline = true): Promise<void> {
-  const press = ordinary ? pressed(session) : undefined;
-  if (!press && !offline) return;
+export async function capture(dataset: string, session: string, text: string, current: () => boolean, ledger?: string): Promise<void> {
   const db = connection ?? await open();
   const scope = "cowboy:dataset:" + dataset + ":session:" + session + ":queue";
   const before = await read(db, scope);
   for (const ms of [40, 120, 320, 800, 1600]) {
     await new Promise(resolve => setTimeout(resolve, ms));
-    const rows = new Map<string,string>();
-    const added = [...await read(db, scope, rows)].filter(([id, value]) => !before.has(id) && matchesPrompt(text, value));
+    const added = [...await read(db, scope)].filter(([id, value]) => !before.has(id) && matchesPrompt(text, value));
     if (!current() || added.length > 1) return;
     if (added.length === 1) {
       const op = added[0]?.[0];
-      const raw = op && rows.get(op);
-      if (press && op && raw) await remember(submitKey(session,op), "press",
-        { ...press, dataset, row: await fingerprint(raw) });
-      if (!offline) return;
-      const id = JSON.stringify([dataset, session, added[0]?.[0]]);
+      if (!op) return;
+      const posted = submitKey(session, op);
+      if (ledger && !localStorage.getItem(posted)) localStorage.setItem(posted,"waiting:"+ledger);
+      const id = JSON.stringify([dataset, session, op]);
       sessionStorage.setItem(key, JSON.stringify([...new Set([...saved(), id])].slice(-4096)));
       return;
     }
   }
-}
-
-export async function unchanged(dataset: string, session: string, operation: string): Promise<string | undefined> {
-  const rows = new Map<string,string>();
-  await read(connection ?? await open(), "cowboy:dataset:" + dataset + ":session:" + session + ":queue", rows);
-  const raw = rows.get(operation);
-  return raw ? fingerprint(raw) : undefined;
 }

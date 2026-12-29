@@ -219,7 +219,7 @@ impl Joined {
                     run: s.clone(),
                     approver: owner,
                 },
-                request,
+                &request,
             ))
             .await
             .is_ok()

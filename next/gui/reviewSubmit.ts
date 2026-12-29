@@ -18,9 +18,6 @@ interface Page {
 
 export class ReviewSubmit {
   readonly #page: Page;
-  // A silent watch can be replaced between the two delayed lookups.
-  // Keep consecutive evidence for this operation across lines in this page.
-  readonly #checks = new Map<string, { never: number }>();
   #noticeAfter = 0;
   constructor(page: Page) { this.#page = page; }
 
@@ -35,29 +32,19 @@ export class ReviewSubmit {
         const { session, operation, text } = raw;
         if (typeof session !== "string" || typeof operation !== "string" || typeof text !== "string") return;
         const finish = () => {
-          this.#checks.delete(key);
           localStorage.removeItem(key);
           localStorage.removeItem(submitKey(session, operation));
         };
         const posted = () => localStorage.getItem(submitKey(session, operation)) === "1";
-        if (!posted() && current() && await submit?.()) {
-          finish();
-          return;
-        }
+        if (!posted() && current() && await submit?.()) return finish();
         const matrix = current();
         if (!matrix) return;
         // The marker is written before fetch. A replacement connection
         // must check the same operation, even if it never saw the POST.
         if (posted()) {
-          const checks = this.#checks.get(key) ?? { never: 0 };
-          this.#checks.set(key, checks);
-          const outcome = await matrix.reviewOutcome(session, operation, checks);
+          const outcome = await matrix.reviewOutcome(session, operation);
           if (outcome === "unknown") return;
-          this.#checks.delete(key);
-          if (outcome === "confirmed" || outcome === "deleted") {
-            finish();
-            return;
-          }
+          if (outcome === "confirmed" || outcome === "deleted") return finish();
           if (current() !== matrix) return;
         }
         if (await matrix.deletedFork(session)) return finish();

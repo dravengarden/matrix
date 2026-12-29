@@ -1,3 +1,4 @@
+import { follows } from "./holds.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
@@ -6,15 +7,13 @@ import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
-import { reload } from "./reload.ts";
-import { Actions, status, type Outcome } from "./actions.ts";
+import { deliveryAttempt, endDelivery, reload } from "./reload.ts";
+import { Actions, queuedEnd, status, type Outcome } from "./actions.ts";
 import { answerCalls } from "./called.ts";
 import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
-import { claim, fingerprint, locked, remember, type Prompt } from "./resubmit.ts";
-import { unchanged } from "./outboxTarget.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import { explain } from "./explain.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -39,7 +38,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service, TRASHED, type Answer, type Call, type Found } from "./service.ts";
+import { acknowledged, CallChildren, newSession, Service, TRASHED, type Call, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -82,6 +81,7 @@ interface Known {
   pending: Promise<void>;
   control: Promise<void>;
   hold: number;
+  resumed?: { mark:string; hold:number };
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
@@ -176,7 +176,7 @@ const row = async (item: T_Entry, service: Service, session: string): Promise<Js
     content,
     ...(detail === undefined ? {} : kept ? { kept_reason: detail } : { wait_reason: detail }),
     ...(item.origin === undefined
-      ? { cmid: item.prompt }
+      ? { cmid: item.prompt, origin: {kind:"owner"} }
       : { origin: { kind: "cowboy", source: "call" } }),
   };
 };
@@ -243,8 +243,6 @@ export class Matrix {
     operations: Set<string>;
   }>();
   readonly #posted = new Set<string>();
-  /** Prompts whose fate is asked a second time, see `#settle`. */
-  readonly #progress: Map<string, { never: number; due: number; fence?: string }>;
   readonly #settling = new Set<string>();
   // Joined sessions keep tabs on the page. Seed the old capability flag
   // once, never replay an empty workspace on reconnect or refresh.
@@ -265,19 +263,21 @@ export class Matrix {
   #version = Date.now();
   #send: Send | undefined;
   readonly settleMs: number;
+  readonly sendingMs: number;
   readonly busyMs: number;
   readonly review: ReviewState;
 
   constructor(
     service: Service,
     receipts?: Receipts,
-    settleMs = 10_000,
+    settleMs = 1000,
     busyMs = 300,
     review: ReviewState = new ReviewState(),
-    progress: Map<string, { never: number; due: number; fence?: string }> = new Map(),
+    sendingMs = 10_000,
   ) {
-    this.#progress = progress;
     this.settleMs = settleMs;
+    // A lookup tick is not a deadline for worker evidence.
+    this.sendingMs = sendingMs;
     this.busyMs = busyMs;
     this.review = review;
     this.#receipts = receipts;
@@ -372,7 +372,7 @@ export class Matrix {
         known.awaiting.delete(prompt);
         if (generation === this.#generation && this.#sessions.get(session) === known && known.record)
           this.#send?.({ type: "session_updated", session: this.#meta(this.#actions.row(session) ?? known.record.summary) });
-      }, this.settleMs);
+      }, this.sendingMs);
     }
   }
 
@@ -523,8 +523,9 @@ export class Matrix {
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
-      ...(summary.again === "offered" && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
-      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join("\n") }),
+      ...(queuedEnd(summary) || summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
+        : (summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
         : {
@@ -632,6 +633,7 @@ export class Matrix {
       state: `queue:${record.summary.session}`,
       version: this.#version,
       value: {
+        ...(this.#submissions.get(record.summary.session)?.operations.size ? {saving:true} : {}),
         ...(this.#leases ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
           inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service, record.summary.session)),
@@ -816,7 +818,8 @@ export class Matrix {
   hasWorker(session: string): boolean {
     const row = this.#actions.row(session);
     const poll = this.#activity.get(session);
-    return row?.project !== undefined && row.start.tag === "ready" && row.worker?.state === "available" &&
+    return row?.project !== undefined && row.start.tag === "ready" &&
+      (row.worker?.state === "available" || (row.worker?.state === "ending" && queuedEnd(row))) &&
       !(poll?.attempt === row.worker.attempt_id && poll.until === Infinity);
   }
   reviewSessions(): readonly T_Summary[] {
@@ -1348,6 +1351,13 @@ export class Matrix {
       if (this.#generation !== generation) return;
       const summary = history.summary;
       const row = this.#meta(summary);
+      // A hold on a disconnected device may arrive even after a successful
+      // Resume. Explain the changed queue when the service reports it.
+      if (known.resumed && history.pause_mark !== known.resumed.mark && (summary.paused || this.#stopHold(session))) {
+        if (known.resumed.hold===known.hold)
+          this.#error(session,"The queue was paused again after Resume. Check the queue before pressing Resume.");
+        delete known.resumed;
+      }
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
@@ -1428,10 +1438,14 @@ export class Matrix {
           const result = valid
             ? await this.#service.reorderDrafts({session, expected, order: order.slice(fixed.length)})
             : "changed";
-          if (result === "changed") this.#error(session, "Check the current draft order. Nothing was changed.");
+          const patch = await this.#queue(await this.#history(session), []);
+          const saved = this.#known(session).drafts.items;
+          if (result === "changed" && !(valid && saved.length === items.length &&
+              saved.every((d,i) => order[fixed.length+i] === d.id)))
+            this.#error(session, "Check the current draft order. Nothing was changed.");
           if (result === "trashed") this.#error(session, TRASHED);
           if (result === "unknown") this.#error(session, "Draft order unconfirmed. Check the list before moving again.");
-          this.#send?.(await this.#queue(await this.#history(session), []));
+          this.#send?.(patch);
         });
       }
       case "move_draft": {
@@ -1552,12 +1566,7 @@ export class Matrix {
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
     const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
-    const result = await (edit.kind === "pause" ? this.#control(known, run) : run());
-    // "Send & pause" waits ten seconds for this mark, then keeps the text.
-    // The answer proves the pause. A slow read of the session must not.
-    const row = this.#actions.row(session);
-    if (edit.kind === "pause" && result.state === "done" && row)
-      this.#send?.({ type: "session_updated", session: this.#meta({ ...row, paused: true }) });
+    const result = await (edit.kind === "pause" && !known.record?.pause_mark ? this.#control(known, run) : run());
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1572,10 +1581,24 @@ export class Matrix {
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     const row = this.#actions.row(session);
     if (!row) return new Response(LATER, { status: 409 });
+    if (method === "POST" && row.issue && (queuedEnd(row) || row.issue.input_id.startsWith("worker:check:")) && (!req || !new URL(req.url).search))
+      return new Response(row.issue.reason, { status: 409 });
     if (method === "POST" && !confirm && (!req || !new URL(req.url).search)) {
       if (row.trashed_ms !== undefined || row.holds?.length || row.again === "held" ||
           row.again === "going" || row.start.tag === "unknown")
         return new Response("Check the session and account before retrying.", { status: 409 });
+      const attempt = deliveryAttempt(row);
+      if (attempt) {
+        const answer = await endDelivery(this.#service, session, attempt, () => this.#history(session))
+          .catch(() => new Response("Cannot confirm worker state.", { status: 503 }));
+        // End may still be queued behind background work. Show the service's
+        // current reason even if the change notification was lost.
+        if (answer.ok) await this.changed(session).catch(() => undefined);
+        return answer;
+      }
+      if (row.issue?.input_id?.startsWith("worker:missing:") || row.worker?.state === "ending" ||
+          row.worker?.state === "unknown")
+        return new Response("Worker exit is unconfirmed. Check the conversation.", { status: 409 });
       if (row.start.tag === "refused" || row.again === "offered") {
         const result = await this.manage(session, { kind: "resume" });
         return result.state === "done" ? new Response(null, { status: 202 })
@@ -1595,10 +1618,10 @@ export class Matrix {
     if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
-    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session));
+    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session),known.record?.pause_mark);
     const known = this.#known(session);
     if (confirm) known.hold++;
-    return (confirm ? this.#control(known, run) : run())
+    return (confirm && !known.record?.pause_mark ? this.#control(known, run) : run())
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
   }
 
@@ -1612,7 +1635,7 @@ export class Matrix {
     return response;
   }
 
-  // Order a new hold after a Resume already on the wire. Never hold this
+  // On an older service order holds after a Resume on the wire. Never hold this
   // place during the retry delay or the read that decides whether to retry.
   #control<T>(known: Known, run: () => Promise<T>): Promise<T> {
     const result = known.control.then(run);
@@ -1630,24 +1653,33 @@ export class Matrix {
     // The list can show a hold before history identifies which command releases it.
     const original = known.record ?? await this.#history(session).catch(() => undefined);
     if (!original || generation !== this.#generation) return { state: "refused", reason: LATER };
-    const stopped = this.#stopHold(session);
+    const local = !this.ledger?.() && original.pause_mark ? await this.#service.held(session) : undefined;
+    const own = original.pause_mark && follows(local,original.pause_mark) ? local : undefined;
+    const stopped = this.#stopHold(session) || !!own?.stop;
+    const mark = own?.mark ?? original.pause_mark;
     const operation = "c-" + crypto.randomUUID();
     const resume = async () => {
-      const result = await this.#control<Changed>(known, async () => {
+      const run = async (): Promise<Changed> => {
         if (superseded()) return { state: "refused" };
         return stopped
-          ? change(this.#service, session, { kind: "resume" }, operation)
-          : editQueue(this.#service, session, known.record, { kind: "pause", paused: false }, known.drafts.items, operation);
-      });
+          ? change(this.#service, session, { kind: "resume", ...(mark ? {pause_mark: mark} : {}) }, operation)
+          : editQueue(this.#service, session, own ? {...original,pause_mark:own.mark} : original, { kind: "pause", paused: false }, known.drafts.items, operation);
+      };
+      const result = await (mark ? run() : this.#control(known, run));
+      if (!superseded() && result.state==="done" && mark) known.resumed={mark, hold};
       if (!superseded()) await this.changed(session).catch(() => undefined);
       return result;
     };
     let result = await resume();
-    for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+    for (let i = 0; !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
       if (superseded()) break;
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (superseded()) break;
       const current = await this.#history(session).catch(() => undefined);
+      if (current && !superseded() && current.pause_mark !== mark) {
+        await this.changed(session).catch(() => undefined);
+        return {state:"refused", reason:"The queue was paused again. Check the queue before pressing Resume."};
+      }
       if (!current || superseded() || this.#stopHold(session) !== stopped ||
           current.summary.paused !== original.summary.paused ||
           (!stopped && (!original.summary.paused || !current.summary.paused ||
@@ -1657,14 +1689,23 @@ export class Matrix {
           JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;
       result = await resume();
     }
-    return superseded() && result.reason === BUSY ? { state: "refused" } : result;
+    if (result.reason !== BUSY) return result;
+    return superseded() ? { state: "refused" } : { state: "refused", reason: "The session is busy. Press Resume again." };
   }
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
+    let move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
     if (typeof move === "string") return { state: "refused", reason: move };
     const known = wish.kind === "trash" ? this.#trash.before(session) : undefined;
+    if (move.kind === "resume") {
+      const page = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
+      if (!page) return {state:"refused", reason:LATER};
+      if (page.pause_mark) {
+        const local = this.ledger?.() ? undefined : await this.#service.held(session);
+        move = { ...move, pause_mark: local && follows(local,page.pause_mark) ? local.mark : page.pause_mark };
+      }
+    }
     const { trashed, ...result } = await change(this.#service, session, move, operation);
     if (known && result.state === "done") this.#trash.moved(session, trashed, known);
     if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
@@ -1761,10 +1802,7 @@ export class Matrix {
         this.#error(session, "This session is in Trash. Restore it to continue. The text stays on this device.");
       return { reason: answer.reason.replace(/^not accepted: /, "") };
     }
-    return answer.tag === "ok" &&
-      answer.response.tag === "stored" &&
-      answer.response.operation === operation &&
-      answer.response.session === session
+    return acknowledged(answer, "stored", session, operation)
       ? "stored"
       : "unclear";
   }
@@ -1896,6 +1934,8 @@ export class Matrix {
     });
   }
 
+  ledger?: () => string | undefined;
+  keepPrevious?: (mark:string,prompt:Record<string,unknown>,content:unknown)=>Promise<void>;
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   recover?: (session: string, operation: string, reason: string, valid: () => boolean) => void;
   navigation?: () => Promise<void> | undefined;
@@ -1908,12 +1948,17 @@ export class Matrix {
   async #enqueue(session: string, message: Json, confirmedReview?: () => void): Promise<void> {
     const operation = message["cmid"];
     if (typeof operation !== "string") return this.#error(session, "Missing message ID.");
-    const batch = this.#submissions.get(session) ?? {
-      tail: Promise.resolve(true), operations: new Set<string>(),
-    };
+    const batch = this.#submissions.get(session) ?? {tail: Promise.resolve(true), operations: new Set<string>()};
     if (batch.operations.has(operation)) return;
     batch.operations.add(operation);
     this.#submissions.set(session, batch);
+    // Let the original page keep its sending state while the shared outbox
+    // is busy. Use the last snapshot, never acknowledge on a timer.
+    const prior = this.#known(session).record;
+    if (prior && batch.operations.size === 1)
+      void this.#serial(session, async () => {
+        if (batch.operations.size) this.#send?.(await this.#queue(this.#known(session).record ?? prior, []));
+      }).catch(() => undefined);
     const generation = this.#generation;
     const current = () => generation === this.#generation;
     const reject = (reason: string): void => {
@@ -1934,6 +1979,7 @@ export class Matrix {
     batch.tail = tail;
     try {
       const refresh = await next;
+      batch.operations.delete(operation);
       if (current() && refresh) await refresh();
     } finally {
       if (batch.tail === tail && this.#submissions.get(session) === batch)
@@ -1953,10 +1999,8 @@ export class Matrix {
     const key = submitKey(session, operation);
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    // "2" survives reload and another tab's watch, even if the service
-    // refused our conditional POST. The original may still arrive later.
-    const retried = (): boolean => storage?.getItem(key) === "2";
-    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1" || retried();
+    // Earlier pages used either value for a possibly posted operation.
+    const sent = (): boolean => this.#posted.has(key) || ["1","2"].includes(storage?.getItem(key) ?? "");
     const reject = (reason: string): void => {
       const text = message["text"];
       if (!current() || !this.recover || confirmedReview || sent() || typeof text !== "string") return refuse(reason);
@@ -1968,6 +2012,16 @@ export class Matrix {
       return reject("Only submission for the next turn is supported.");
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.
+    const original = storage?.getItem(key);
+    if (original?.startsWith("waiting:") && original.slice(8) !== this.ledger?.()) {
+      if (!this.ledger?.()) return this.#error(session,"Check the connection before sending.");
+      if (this.keepPrevious) {
+        await this.keepPrevious(original.slice(8),{tag:"prompt",session,operation,text:message["text"],
+          ...(front?{front}:{}),...(wrap?{wrap}:{})},content??[]);
+        return async()=>undefined;
+      }
+      return this.#error(session,"The service was restored. Check first.");
+    }
     const posted = sent();
     if (!ready && !posted)
       return reject("Waiting for an earlier message. Check it first, then retry in order.");
@@ -1992,7 +2046,7 @@ export class Matrix {
     // Mark an attachment synchronously, before hashing yields to another
     // outbox replay. A replay missing any block must not post just the text.
     const pending = (): string | undefined =>
-      storage?.getItem(key) === "" ? undefined : (storage?.getItem(key) ?? this.#pending.get(key));
+      storage?.getItem(key) === "" || storage?.getItem(key)?.startsWith("waiting:") ? undefined : (storage?.getItem(key) ?? this.#pending.get(key));
     const markPending = (mark: string): void => {
       storage?.setItem(key, mark);
       this.#pending.set(key, mark);
@@ -2053,13 +2107,13 @@ export class Matrix {
       else storage?.setItem(key, "");
     };
     const markPosted = (): void => {
-      this.#progress.delete(key);
-      storage?.setItem(key, "1");
+      const mark = !confirmedReview && this.ledger?.();
+      storage?.setItem(key, mark ? "waiting:" + mark : "1");
       this.#posted.add(key);
       this.#pending.delete(key);
     };
     if (!already) markPosted();
-    const prompt: Prompt = {
+    const prompt = {
       tag: "prompt",
       operation,
       session,
@@ -2069,12 +2123,10 @@ export class Matrix {
       ...(wrap ? { wrap } : {}),
     };
     const request = already ? { tag: "lookup", operation, session } : prompt;
-    if (!already && !confirmedReview && typeof window !== "undefined")
-      void fingerprint(prompt).then(digest => remember(key, "post", { digest, at: Date.now() })).catch(() => undefined);
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; current() && !already && !retried() && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; !this.ledger?.() && current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       // A reload in this pause owns a definitely unposted operation.
       // Never clear a newer tab's marker when the old timer wakes.
       release();
@@ -2084,13 +2136,16 @@ export class Matrix {
       markPosted();
       answer = await this.#service.command(request);
     }
-    if (!already && !retried() && answer.tag === "signed_out") {
+    if (!already && answer.tag === "signed_out") {
       release();
       return refuse("Sign in again. Your prompt was not sent.");
     }
-    if (!already && !retried() && answer.tag === "refused") {
+    if (!already && answer.tag === "refused") {
       release();
-      return refuse(answer.reason);
+      refuse(answer.reason);
+      // A closed request leaves no delivery gap for the next prompt.
+      if (this.ledger?.()) return async () => undefined;
+      return;
     }
     if (!current()) return;
     const response = answer.tag === "ok" ? answer.response : undefined;
@@ -2100,23 +2155,20 @@ export class Matrix {
       const history = await this.#history(session);
       this.#send?.(await this.#queue(history, [operation]));
     });
-    const confirmed = already ? matches(response) :
-      response?.tag === "accepted" && response.operation === operation && response.session === session;
+    const confirmed = already ? matches(response) : acknowledged(answer, "accepted", session, operation);
     if (!confirmed) {
-      if (already && !(answer.tag === "refused" && answer.reason === "never accepted"))
-        this.#progress.delete(key);
+      // Unmarked legacy entries carry no restore proof. Inspect only.
+      if (answer.tag === "refused" && answer.reason === "operation closed")
+        return refuse("Taken back. It can never run.");
+      if (confirmedReview || this.#settling.has(key)) return;
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
-      // The fork outbox owns its lookup across connections under a browser lock.
-      if (confirmedReview) return;
-      const back = (reason: string): void => {
-        if (retried()) return;
-        release();
-        refuse(reason);
-      };
-      this.#settle(session, operation, key, back, matches, confirmPrompt, prompt, current).catch(() => undefined);
+      this.#settling.add(key);
+      void this.#lookupPrompt(session, operation, matches).then(outcome => {
+        if (current() && outcome === "confirmed") return confirmPrompt();
+        return;
+      }).catch(() => undefined).finally(() => this.#settling.delete(key));
       return;
     }
-    this.#progress.delete(key);
     if (!already) this.#known(session).awaiting.set(operation, "");
     confirmedReview?.();
     return confirmPrompt;
@@ -2138,116 +2190,38 @@ export class Matrix {
   }
 
   reviewOutcome(
-    session: string, operation: string, checks: { never: number },
+    session: string, operation: string,
   ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     // A queued question can be edited. Its identity remains the original
     // prompt operation in the same fork, even when the visible text changes.
     return this.#lookupPrompt(session, operation, receipt =>
       receipt.tag === "lookup_result" && receipt.operation === operation &&
       receipt.record.summary.session === session &&
-      receipt.record.items.some(item => item.prompt === operation), checks);
-  }
-
-  // Only an ordinary composer press can authorize a single conditional POST.
-  // A lost second answer goes back through lookup, never the busy retry loop.
-  async #retryPrompt(key: string, prompt: Prompt, fresh: string | undefined, current: () => boolean): Promise<Answer | undefined> {
-    const retry = this.retry;
-    if (!retry) return;
-    return retry.locked(key, async () => {
-      let answer: Answer | undefined;
-      for (let i = 0; ; i++) {
-        const row = this.#actions.row(prompt.session);
-        if (row?.holds?.length || row?.paused || row?.trashed_ms) return answer;
-        const fence = await claim(retry.storage, prompt, row?.provider, retry.unchanged, current, fresh, i > 0);
-        if (!fence) return answer;
-        answer = await this.#service.command(prompt, fence);
-        if (answer.tag !== "refused" || answer.reason !== BUSY || i >= 10) return answer;
-        await new Promise(resolve => setTimeout(resolve, this.busyMs));
-      }
-    });
-  }
-
-  retry: { storage: Pick<Storage, "getItem" | "setItem">; locked: typeof locked; unchanged: typeof unchanged } | undefined =
-    typeof window !== "undefined" && navigator.locks ? { storage: localStorage, locked, unchanged } : undefined;
-
-  async #settle(
-    session: string,
-    operation: string,
-    key: string,
-    reject: (reason: string) => void,
-    matches: (response: T_Response) => boolean,
-    confirmPrompt: () => Promise<void>,
-    prompt: Prompt, current: () => boolean,
-  ): Promise<void> {
-    if (this.#settling.has(key)) return;
-    this.#settling.add(key);
-    try {
-      // Retain both the deadline and the evidence across replacement
-      // watches in this document. A reload starts with no evidence.
-      const checks = this.#progress.get(key) ?? { never: 0, due: performance.now() + this.settleMs };
-      this.#progress.set(key, checks);
-      const outcome = await this.#lookupPrompt(session, operation, matches, undefined, checks);
-      if (outcome !== "unknown") this.#progress.delete(key);
-      if (outcome === "confirmed") await confirmPrompt();
-      if (outcome !== "never" || !current()) return;
-      const retry = await this.#retryPrompt(key, prompt, checks.fence, current);
-      if (!current()) return;
-      if (retry === undefined) return reject("Your message did not arrive. Nothing was sent.");
-      if (retry.tag === "ok" && retry.response.tag === "accepted" &&
-          retry.response.operation === operation && retry.response.session === session) return await confirmPrompt();
-      // Even a refusal can follow a commit, and the original POST can
-      // overtake a negative lookup. Never release this operation for resend.
-      const result = await this.#service.command({ tag: "lookup", operation, session });
-      if (!current()) return;
-      if (result.tag === "ok" && matches(result.response)) await confirmPrompt();
-      else this.#error(session, "Delivery unconfirmed. Check the conversation first.");
-    } finally {
-      this.#settling.delete(key);
-    }
+      receipt.record.items.some(item => item.prompt === operation), true);
   }
 
   async #lookupPrompt(
-    session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
-    progress?: { never: number; due: number; fence?: string },
+    session: string, operation: string, matches: (response: T_Response) => boolean, review = false,
   ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     const generation = this.#generation;
-    const checks = review ?? progress ?? { never: 0 };
-    while (checks.never < 2) {
-      const wait = progress ? Math.max(0, progress.due - performance.now()) : this.settleMs;
-      await new Promise((resolve) => setTimeout(resolve, wait));
+    do {
+      await new Promise(resolve => setTimeout(resolve,this.settleMs));
       if (generation !== this.#generation) return "unknown";
-      const previous = checks.never;
-      checks.never = 0; // A cut during lookup breaks consecutive evidence.
       const answer = await this.#service.command({ tag: "lookup", operation, session });
       if (generation !== this.#generation) return "unknown";
-      if (progress) progress.due = performance.now() + this.settleMs;
-      if (answer.tag === "ok") {
-        if (matches(answer.response)) return "confirmed";
-        if (!review) return "unknown";
-      }
+      if (answer.tag === "ok" && matches(answer.response)) return "confirmed";
       // A fork can disappear while this watch stays open.
       if (review && answer.tag !== "ok" && await this.deletedFork(session)) return "deleted";
       if (generation !== this.#generation) return "unknown";
-      if (answer.tag === "refused" && answer.reason === "never accepted") {
-        if (progress) {
-          if (answer.fence) progress.fence = answer.fence;
-          else delete progress.fence;
-        }
-        checks.never = previous + 1;
-      }
-    }
-    return "never";
+      if (answer.tag === "refused" && answer.reason === "operation closed") return "never";
+    } while (review);
+    return "unknown";
   }
 
   async #act(session: string, request: Json): Promise<void> {
     const answer = await this.#service.command(request);
     if (answer.tag === "refused") return this.#error(session, answer.reason);
-    if (
-      answer.tag !== "ok" ||
-      answer.response.tag !== "accepted" ||
-      answer.response.operation !== request["operation"] ||
-      answer.response.session !== session
-    )
+    if (!acknowledged(answer, "accepted", session, request["operation"]))
       return this.#error(session, "Unconfirmed. Check the conversation first.");
     await this.changed(session);
   }

@@ -80,7 +80,7 @@ async fn folders_are_kept_once() -> Result<()> {
         (
             "one",
             json!({"tag":"rename","id":"f1","name":"Other"}),
-            "another change",
+            "operation conflict",
         ),
         ("bad", one.clone(), "exists already"),
         (
@@ -265,6 +265,8 @@ async fn return_with_all_offers() -> Result<()> {
     let steer = json!({"tag":"steer","operation":"take","session":"n-a","prompt":"active",
         "text":"queued","target":target,"consume_source":{"kind":"queued","id":"queued"}});
     assert_eq!(api(&l.host, &steer).await?["tag"], "accepted");
+    let closed = json!({"tag":"close","session":"n-a","operation":"withdrawn"});
+    assert_eq!(api(&l.host, &closed).await?["tag"], "closed");
     // A nonempty logout list disables account admission in storage::prepare.
     // Exercise that configuration too, once the reservation is durable.
     cfg["settings_logout"] = json!(["fixture"]);

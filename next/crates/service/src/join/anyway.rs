@@ -30,6 +30,20 @@ pub(super) fn latest(tx: &Transaction<'_>, s: &str, v: &View) -> Result<Option<S
     Ok(None)
 }
 
+pub(super) fn delivery_reason(v: &View) -> &'static str {
+    match v.end_refusal.as_deref() {
+        Some("session has background work in progress") => {
+            "Prompt delivery unknown. Do not resend. Reload queues End without stopping background work. Let that work finish or stop it yourself. After the worker exits, Reload again to resume waiting messages."
+        }
+        Some("session has queued prompts" | "session is busy" | "session is starting") => {
+            "Prompt delivery unknown. Do not resend. Reload queues End until the worker is idle. If the worker stays stuck, ask the operator to check it. After exit, Reload again to resume waiting messages."
+        }
+        _ => {
+            "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Reload requests End when the worker is idle. After it exits, Reload again to resume waiting messages."
+        }
+    }
+}
+
 impl Joined {
     pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
         self.check_provider(reg)?;
@@ -47,6 +61,15 @@ impl Joined {
             "not accepted: provider not admitted"
         );
         Ok(())
+    }
+
+    // Independent of the temporary cutover locks. A missing worker is
+    // never proof that Claude has stopped using the login.
+    fn allows_forced_end(&self, reg: &Registration) -> bool {
+        matches!(
+            self.provider_kinds.get(&reg.digest),
+            Some(ProviderKind::Codex | ProviderKind::Antigravity | ProviderKind::PiOpenAi)
+        )
     }
 
     pub(super) fn missing(&self, workers: &[machine_wire::WorkerSnapshot]) -> Result<()> {
@@ -98,6 +121,96 @@ impl Joined {
         })
     }
 
+    // The page may ask the Machine to stop this same worker again. The
+    // operation is stable across tabs until that particular End is claimed.
+    // No signal here can authorize release of the worker or prompt replay.
+    fn recovery_end(
+        &self,
+        tx: &Transaction<'_>,
+        s: &str,
+        v: &View,
+        end: Option<&(String, String)>,
+    ) -> Result<Option<InputIssue>> {
+        if v.exited
+            || v.worker_fault
+            || v.turn.is_some()
+            || v.binding.worker.is_none()
+            || v.uncertain_effect
+            || (!v.unreachable && !v.permissions.is_empty())
+        {
+            return Ok(None);
+        }
+        let Some(id) = latest(tx, s, v)? else {
+            return Ok(None);
+        };
+        let Some(prompt) = machine::receipt(tx, &self.scope, &id)? else {
+            return Ok(None);
+        };
+        if (!v.unreachable
+            && (self.delivery_wait(s, &id)
+                || (v.end_refusal.is_some() && !self.defer_end(tx, v, &id)?)))
+            || !matches!(prompt.request.action, Action::Prompt(_))
+            || !matches!(prompt.outcome, a::Outcome::Unknown(_))
+            || prompt.worker != v.binding.worker
+        {
+            return Ok(None);
+        }
+        let rev = if let Some((target, effect)) = end {
+            if target != &id
+                || !effect.starts_with(&format!("end:{s}:"))
+                || self
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .ending
+                    .get(s)
+                    .is_some_and(|f| f.quiet(effect))
+                || !machine::receipt(tx, &self.scope, effect)?.is_some_and(|r| {
+                    r.request.action == Action::Hibernate
+                        && r.worker == v.binding.worker
+                        && !r.reviewed
+                        && r.request.attempt.epoch == v.binding.epoch
+                        && r.request.attempt.session == s
+                        && matches!(r.outcome, a::Outcome::Unknown(_) | a::Outcome::Written(_))
+                })
+            {
+                return Ok(None);
+            }
+            if v.unreachable && acknowledged(tx, &self.scope, s, effect, v)? {
+                return Ok(Some(InputIssue {
+                    input_id: format!("worker:missing:{id}"),
+                    state: IssueState::Held,
+                    reason: if Self::registration_in(tx, s)?
+                        .is_some_and(|reg| self.allows_forced_end(&reg))
+                    {
+                        format!(
+                            "Exit is unconfirmed. Do not resend. Ask the operator to reconnect the Machine and verify the old process has stopped. Only then can a signed-in person request End anyway through the API with end_id {effect}, after the missing-worker reply, 60 seconds and a fresh inventory."
+                        )
+                    } else {
+                        "Exit is unconfirmed. Do not resend. Ask the operator to reconnect the Machine and check the old process. If exit is never reported, keep the account held, save the logs and contact the owner for a reviewed recovery. Do not start a replacement.".into()
+                    },
+                }));
+            }
+            effect
+                .rsplit_once(':')
+                .context("End revision")?
+                .1
+                .parse::<u64>()?
+        } else {
+            0
+        };
+        let state = if v.unreachable {
+            "Worker is not reachable."
+        } else {
+            "Worker has not ended."
+        };
+        Ok(Some(InputIssue {
+            input_id: format!("worker:end:{id}:{rev}"),
+            state: IssueState::Held,
+            reason: format!("{state} {}", delivery_reason(v)),
+        }))
+    }
+
     pub(super) fn end_issue(&self, s: &str) -> Result<Option<InputIssue>> {
         self.db.read_with(|tx| {
             let held = |input_id, reason: &str| Some(InputIssue {
@@ -112,46 +225,53 @@ impl Joined {
                 let suspended=super::end::suspended(tx,&self.scope)?;
                 if !v.unreachable && let Some(n)=v.uncertain_sequence
                     && !v.drain_ack.as_ref().is_some_and(|(effect,seq)|effect==&id && *seq==n) {
-                    let option=if suspended {"Account suspension requires End."} else {"Dismiss to withdraw this End request."};
+                    let option=if suspended {"Account suspension requires End."} else {"Ask the operator for help if you cannot acknowledge this action."};
                     return Ok(held(id,&format!("Action {n} has an uncertain outcome. Check the workspace, then choose End to acknowledge it. {option}")));
                 }
                 return Ok(held(id,if suspended {
                     "Account suspended. Waiting for the worker to end."
                 }else{
-                    "End has not been sent. Dismiss it to withdraw the request and allow queued prompts."
+                    match v.end_refusal.as_deref() {
+                        Some("session has background work in progress") =>
+                            "End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.",
+                        Some("session is waiting for a permission decision") =>
+                            "End is queued. Check the open question before continuing. Do not resend the prompt.",
+                        _ => "End is queued until the worker is idle. Do not resend the prompt. If the worker stays stuck, ask the operator to check it. Waiting messages can resume only after confirmed exit.",
+                    }
                 }));
             }
-            if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited && (v.unreachable || v.binding.worker.is_none())) {
+            if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited) {
                 let end = tx.query_row(
-                    "SELECT effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
-                    (s,v.binding.epoch,v.end_epoch()), |r| r.get::<_,String>(0),
+                    "SELECT target,effect FROM service_ends WHERE session=? AND epoch=? AND worker=?",
+                    (s,v.binding.epoch,v.end_epoch()), |r| Ok((r.get::<_,String>(0)?,r.get::<_,String>(1)?)),
                 ).optional()?;
-                if let Some(id)=end {
-                    let reason=if acknowledged(tx,&self.scope,s,&id,&v)? {
-                        "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
-                    } else {
-                        "Worker is not reachable. Waiting for the Machine to acknowledge End."
-                    };
-                    return Ok(held(id,reason));
+                if (v.unreachable || end.is_some())
+                    && let Some(issue) = self.recovery_end(tx,s,&v,end.as_ref())? {
+                    return Ok(Some(issue));
                 }
-                if v.unreachable {
-                let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
-                return Ok(held(id,"Worker is not reachable. Choose End to ask the Machine to hibernate the worker."));}
-            }
-            if let Some(v) = machine::view(tx, s)?.filter(|v| !v.exited)
-                && let Some((target, cancel)) = tx.query_row(
-                    "SELECT target, effect GLOB 'cancel:*' FROM service_ends
-                     WHERE session=? AND epoch=? AND worker=?",
-                    (s, v.binding.epoch, v.end_epoch()),
-                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, bool>(1)?)),
-                ).optional()?
-            {
-                let reason = if cancel && v.turn.as_ref() == Some(&target) {
-                    "Turn cancellation is pending. Check the worker and any open questions. Hibernation waits for the turn to end."
-                } else {
-                    "Worker has not ended. Check the running turn, questions and background work before asking to end it again."
-                };
-                return Ok(held(target, reason));
+                if v.unreachable || v.binding.worker.is_none() {
+                    if let Some((_, id)) = end {
+                        let reason = if !acknowledged(tx,&self.scope,s,&id,&v)? {
+                            "Worker is not reachable. Waiting for the Machine to acknowledge End."
+                        } else if Self::registration_in(tx,s)?.is_some_and(|reg|self.allows_forced_end(&reg)) {
+                            "Worker is not reachable. After 60 seconds and a fresh Machine inventory, choose End anyway only if you accept that the worker may still be running. Unknown prompts stay unknown."
+                        } else {
+                            "Worker is not reachable. Waiting for confirmed exit. Check the worker with the operator."
+                        };
+                        return Ok(held(id,reason));
+                    }
+                    if v.unreachable {
+                        let id=latest(tx,s,&v)?.unwrap_or_else(|| format!("worker:{}",v.binding.epoch));
+                        return Ok(held(id,"Worker is not reachable. Waiting for the Machine to confirm worker exit."));
+                    }
+                } else if let Some((target,effect)) = end {
+                    let reason = if effect.starts_with("cancel:") && v.turn.as_ref() == Some(&target) {
+                        "Turn cancellation is pending. Check the worker and any open questions. Hibernation waits for the turn to end."
+                    } else {
+                        "Worker has not ended. Check the running turn, questions and background work before asking to end it again."
+                    };
+                    return Ok(held(target, reason));
+                }
             }
             if let Some((effect,first,last))=tx.query_row(
                 "SELECT effect,first,last FROM service_missing_output JOIN service_forced_ends USING(session,worker)
@@ -194,6 +314,10 @@ impl Joined {
             return Ok(response);
         }
         ensure!(!self.db.needs_review(), "review required");
+        ensure!(
+            self.allows_forced_end(&reg),
+            "not accepted: End anyway is unavailable for Claude"
+        );
         let check = self
             .absence
             .lock()

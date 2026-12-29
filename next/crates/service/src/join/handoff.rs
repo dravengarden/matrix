@@ -57,6 +57,22 @@ pub(super) fn guard(tx: &Transaction<'_>, s: &str) -> Result<()> {
     Ok(())
 }
 
+pub(super) fn accepted(tx: &Transaction<'_>, session: &str, op: &str) -> Result<bool> {
+    let prior = tx
+        .query_row(
+            "SELECT body FROM service_handoffs WHERE session=? AND digest IS NOT NULL",
+            [session],
+            |r| r.get::<_, Vec<u8>>(0),
+        )
+        .optional()?;
+    Ok(prior
+        .map(|body| serde_json::from_slice::<HandoffView>(&body))
+        .transpose()?
+        .and_then(|v| v.operation)
+        .as_deref()
+        == Some(op))
+}
+
 fn digest(q: &Handoff) -> Result<Vec<u8>> {
     Ok(Sha256::digest(serde_json::to_vec(&(
         &q.session,
@@ -274,18 +290,18 @@ impl Joined {
             HandoffAction::Send => {}
         }
         let operation = q.operation.clone().context("missing operation")?;
-        let text = q.text.as_deref().context("missing prompt")?.trim();
-        ensure!(
-            !text.is_empty()
-                && !text
-                    .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
-                    .starts_with('/'),
-            "use an ordinary prompt"
-        );
         let v = self.db.read_with(|tx| {
             if let Some(first) = receipt(tx, &q)? {
                 return Ok(first);
             }
+            let text = q.text.as_deref().context("missing prompt")?.trim();
+            ensure!(
+                !text.is_empty()
+                    && !text
+                        .trim_start_matches(|c: char| c.is_whitespace() || c == '\u{feff}')
+                        .starts_with('/'),
+                "use an ordinary prompt"
+            );
             let mut v = read(tx, &s)?;
             ensure!(q.revision == Some(v.revision), "stale revision");
             if v.destination.is_some() {

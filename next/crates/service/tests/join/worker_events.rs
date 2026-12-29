@@ -144,7 +144,12 @@ async fn killed(turn: &str) -> Result<()> {
         }
         _ => assert_eq!(h["items"][0]["state"]["tag"], "unknown"),
     }
-    assert_eq!(h["summary"]["issue"]["input_id"], id);
+    let input = if turn == "unknown" {
+        format!("worker:end:{id}:0")
+    } else {
+        id.clone()
+    };
+    assert_eq!(h["summary"]["issue"]["input_id"], input);
     call(
         &lab.service,
         json!({"tag":"end_worker","session":SESSION,"operation":"end","attempt_id":id}),
@@ -312,7 +317,14 @@ async fn unknown_commands_hold_only_their_session() -> Result<()> {
         let lab = lab.reopen();
         assert_eq!(history(&lab.service).await?["summary"]["issue"], *issue);
         call(&lab.service,json!({"tag":"dismiss","session":SESSION,"operation":"review","input_id":issue["input_id"]})).await?;
-        assert!(history(&lab.service).await?["summary"]["issue"].is_null());
+        // Dismissing the foreign event cannot settle our own prompt.
+        let after = history(&lab.service).await?;
+        assert_ne!(after["summary"]["issue"], *issue);
+        assert_eq!(
+            after["summary"]["issue"]["input_id"],
+            format!("worker:delivery:{id}")
+        );
+        assert_eq!(after["items"][0]["state"]["tag"], "unknown");
         assert_eq!(peer.commands().len(), 2);
     }
     Ok(())

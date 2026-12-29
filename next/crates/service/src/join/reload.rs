@@ -56,6 +56,7 @@ impl Joined {
                 {
                     let request = Request::Resume(Resume {
                         tag: ResumeTag::Resume,
+                        pause_mark: None,
                         session: s.clone(),
                         operation: format!("reload/{op}"),
                     });

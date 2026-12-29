@@ -222,3 +222,24 @@ async fn a_dead_worker_gives_its_place_after_the_release() -> Result<()> {
     quiet(&mut l.ws).await?;
     l.host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_survives_restart_during_dead_worker_resume() -> Result<()> {
+    let (mut l, holds) = crashed().await?;
+    release(&l.host, &holds).await?;
+    wait_again(&l.host, "offered").await?;
+    let mut resume = change("resume", "again");
+    resume["pause_mark"] = pausing::pause_mark(&l).await?;
+    let receipt = soon(&l.host, &resume).await?;
+    workers::next(&mut l.ws, "drain_crashed_worker").await?;
+    api(&l.host, &pausing::pause("later", true)).await?;
+    let gone = vec![slept(&l.start, 5)];
+    kill(&mut l, true, gone).await?;
+    assert_eq!(api(&l.host, &resume).await?, receipt);
+    quiet(&mut l.ws).await?;
+    let h = history(&l.host, "n-a").await?;
+    assert_eq!(h["summary"]["paused"], true);
+    assert_eq!(h["summary"]["queued"], 2);
+    l.host.stop().await
+}

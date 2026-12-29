@@ -261,3 +261,5 @@ mod purge;
 mod trash;
 pub(super) use idle_recovery::frames;
 pub(super) use trash::{refused, soon};
+#[path = "delivery_recovery.rs"]
+mod delivery_recovery;

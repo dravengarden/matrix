@@ -436,3 +436,50 @@ async fn bx_withdraw_unsent_hibernate_after_cancel() -> Result<()> {
     assert!(lab.service.reserve(SESSION)?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d5_pending_forever_offers_a_safe_end_after_five_minutes() -> Result<()> {
+    let (lab, link, peer, c, id) = first_prompt(true).await?;
+    let s = &lab.service;
+    s.recover(5).await?;
+    tokio::time::pause();
+    let mut w = worker(0);
+    w["last_runtime_seq"] = json!(1);
+    w["pending_prompt_count"] = json!(1);
+    let snapshot = frame(json!({"type":"snapshot","worker":w}));
+    for n in 1..=5 {
+        tokio::time::advance(std::time::Duration::from_secs(59)).await;
+        peer.deliver(&link, c, &snapshot, 5 + n).unwrap();
+        let h = history(s).await?;
+        assert!(h["summary"]["issue"].is_null(), "{h}");
+    }
+    tokio::time::advance(std::time::Duration::from_secs(6)).await;
+    peer.deliver(&link, c, &snapshot, 11).unwrap();
+    let h = history(s).await?;
+    assert_eq!(
+        h["summary"]["issue"]["input_id"],
+        format!("worker:delivery:{id}"),
+        "{h}"
+    );
+    assert_eq!(h["summary"]["worker"]["state"], "available");
+    let q = end(&id, "personal");
+    let first = call(s, q.clone()).await?;
+    assert_eq!(first, call(s, q).await?);
+    let h = history(s).await?;
+    let why = h["summary"]["issue"]["reason"].as_str().unwrap();
+    assert!(
+        why.contains("queued") && why.contains("operator") && !why.contains("Dismiss"),
+        "{why}"
+    );
+    assert_ne!(h["summary"]["again"], "offered");
+    let _ = s.reserve(SESSION)?.unwrap().send(&link).await;
+    assert_eq!(peer.commands().len(), 2);
+    peer.deliver(&link, c, &snap("w", 1, "running"), 12)
+        .unwrap();
+    unknown(s.reserve(SESSION)?.unwrap().send(&link).await?);
+    assert_eq!(peer.commands().len(), 3);
+    assert_eq!(peer.commands()[2]["command"], "hibernate_session");
+    unknown(lab.receipt(&id).unwrap());
+    Ok(())
+}

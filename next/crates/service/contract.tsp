@@ -18,6 +18,8 @@ alias CreateTag = "create";
 alias PromptTag = "prompt";
 alias StopTag = "stop";
 alias ApproveTag = "approve";
+alias CloseTag = "close";
+alias ClosedTag = "closed";
 alias LookupTag = "lookup";
 alias ListTag = "list";
 alias HistoryTag = "history";
@@ -47,7 +49,7 @@ model SendNow { tag: SendNowTag; operation: Id; session: Id; prompt: Id; }
 alias ClearTag = "clear";
 model Clear { tag: ClearTag; operation: Id; session: Id; expected: StoppedQueue; }
 alias PauseTag = "pause";
-model Pause { tag: PauseTag; operation: Id; session: Id; paused: CallFlag; }
+model Pause { tag: PauseTag; operation: Id; session: Id; paused: CallFlag; pause_mark?: UploadDigest; }
 alias ClearConversationTag = "clear_conversation";
 model ClearConversation { tag: ClearConversationTag; operation: Id; session: Id; }
 alias SaveDraftTag = "save_draft";
@@ -67,12 +69,15 @@ alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
 model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
+model Close { tag: CloseTag; session: Id; operation: Id; }
+model Closed { tag: ClosedTag; session: Id; operation: Id; }
+union CloseResult { Closed, Accepted, Problem }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; after?: PageCursor; }
 model History { tag: HistoryTag; session: Id; after?: PageCursor; }
 model Reasons { tag: ReasonsTag; session: Id; after?: PageCursor; }
 alias ResumeTag = "resume";
-model Resume { tag: ResumeTag; operation: Id; session: Id; }
+model Resume { tag: ResumeTag; operation: Id; session: Id; pause_mark?: UploadDigest; }
 alias ReplyTag = "reply";
 model ReadReply { tag: ReplyTag; session: Id; reference: Detail; offset: Count; }
 model ReplyPage { tag: ReplyTag; session: Id; reference: Detail; offset: Count; text: Body; next: Count; }
@@ -360,7 +365,7 @@ alias RecordTag = "record";
 alias ErrorTag = "error";
 model Accepted { tag: AcceptedTag; session: Id; operation: Id; start?: Start; }
 model Listing { tag: ListingTag; sessions: Sessions; next?: PageCursor; }
-model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; queue?: QueueView; }
+model RecordPage { tag: RecordTag; summary: Summary; items: Entries; next?: PageCursor; stopped_queue?: QueueView; queue?: QueueView; pause_mark?: UploadDigest; }
 model Problem { tag: ErrorTag; field: Detail; rule: Detail; value: Detail; }
 alias LookupResultTag = "lookup_result";
 model LookupResult { tag: LookupResultTag; operation: Id; record: RecordPage; not_written?: Detail; }
