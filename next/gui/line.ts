@@ -1715,13 +1715,16 @@ export class Matrix {
     // publish a stale reply over a newer row, or touch the queue cursor here.
     const shown = this.#actions.row(session);
     if (path === "delivery-options" && shown?.activity === "busy" &&
-        !shown.steer?.target && !shown.wrap && this.#opened.has(session) &&
+        (shown.provider === "codex" || shown.provider === "antigravity") &&
+        !shown.steer?.target && this.#opened.has(session) &&
         !shown.holds?.length && !shown.issue && !req.signal.aborted) {
       const generation = this.#generation;
       const answer = await this.#service.command({tag:"history",session}).catch(() => undefined);
       const latest = answer?.tag === "ok" && answer.response.tag === "record" ? answer.response.summary : undefined;
       if (latest?.session === session && latest.activity === "busy" && latest.steer?.target &&
-          !latest.holds?.length && !latest.issue && latest.last >= shown.last &&
+          latest.provider === shown.provider && !latest.holds?.length && !latest.issue && latest.last >= shown.last &&
+          (!shown.wrap || (shown.wrap.worker_epoch === latest.steer.target.worker_epoch &&
+            shown.wrap.turn_id === latest.steer.target.turn_id)) &&
           !req.signal.aborted && generation === this.#generation && this.#actions.row(session) === shown)
         this.#send?.({type:"session_updated",session:this.#meta({...shown,steer:latest.steer})});
     }

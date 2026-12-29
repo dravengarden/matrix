@@ -569,9 +569,9 @@ test("capacity wait uses titles from the same list even for later rows", async (
   line.close();
 });
 
-test("an opened busy picker sees a newly available Steer before a slow watch", async () => {
+for (const provider of ["codex","antigravity"]) test("an opened busy picker sees a newly available Steer before a slow watch on "+provider, async () => {
   const target = {worker_epoch:"w",turn_id:"live"};
-  const busy = {...summary,activity:"busy"};
+  const busy = {...summary,provider,activity:"busy",...(provider==="antigravity"?{wrap:target}:{})};
   let available = false;
   const gate = Promise.withResolvers<void>();
   const line = new Matrix(new Service(async (path,init)=>{
