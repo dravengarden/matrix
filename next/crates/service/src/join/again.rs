@@ -115,7 +115,7 @@ impl Joined {
     pub(super) fn resume_dead(&self, caller: &Principal, q: &Resume) -> Result<bool> {
         let s = &q.session;
         ensure!(caller.signed_in(), "person required");
-        let by = receipt::Control::resume(&q.pause_mark).encode(caller)?;
+        let by = receipt::Control::Resume.encode(caller)?;
         let (known, view) = self.db.read_with(|tx| {
             let known = tx
                 .query_row(
@@ -203,13 +203,7 @@ impl Joined {
     /// Whether the wish still waits.
     async fn again(&self, s: &str, epoch: u64, op: &str, caller: Principal) -> Result<bool> {
         let (view, ends, trashed, pause_mark) = self.db.read_with(|tx| {
-            let raw: Vec<u8> = tx.query_row(
-                "SELECT principal FROM service_reviews WHERE session=? AND operation=?",
-                (s, op),
-                |r| r.get(0),
-            )?;
-            let (control, _): (receipt::Control, Principal) = serde_json::from_slice(&raw)?;
-            let mark = control.expected()?;
+            let mark = Some(pause_mark::through(tx, s, Some(op))?);
             pause_mark::check(tx, s, mark.as_deref())?;
             let view = machine::view(tx, s)?.filter(|v| v.binding.epoch == epoch);
             let ends = view.as_ref().map(|v| ending(tx, s, v)).transpose()?;

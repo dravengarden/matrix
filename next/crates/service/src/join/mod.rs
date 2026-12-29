@@ -775,7 +775,7 @@ impl Joined {
             },
             fingerprint: Some(match &fork {
                 Some(order) => delivery::digest(&order.q)?,
-                None => delivery::digest(request)?,
+                None => delivery::fingerprint(request)?,
             }),
             creation_title: match request {
                 Request::Create(c) => {
@@ -960,6 +960,19 @@ impl Joined {
 }
 
 impl Backend for Joined {
+    fn hold_mark(&self, request: &Request) -> Option<String> {
+        let (session, op) = match request {
+            Request::Pause(q) if q.paused => (&q.session, q.operation.clone()),
+            Request::Stop(q) if q.turn_only != Some(true) => {
+                (&q.session, format!("request/{}", q.operation))
+            }
+            _ => return None,
+        };
+        self.db
+            .read_with(|tx| pause_mark::through(tx, session, Some(&op)))
+            .ok()
+    }
+
     fn ledger_mark(&self) -> Option<String> {
         self.restore_mark().ok()
     }

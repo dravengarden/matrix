@@ -62,6 +62,17 @@ fn received(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
     super::handoff::accepted(tx, s, op)
 }
 
+// The mark is a commit precondition, not part of the durable command.
+pub(super) fn fingerprint(request: &Request) -> Result<String> {
+    match request {
+        Request::Resume(q) => digest(&Resume {
+            pause_mark: None,
+            ..q.clone()
+        }),
+        _ => digest(request),
+    }
+}
+
 pub(super) fn digest(request: &impl Serialize) -> Result<String> {
     Ok(format!(
         "{:x}",
@@ -203,9 +214,28 @@ impl Joined {
             };
             Ok((read(op)?, read(&format!("request/{op}"))?))
         })?;
+        // A marked replay must name the hold at the original commit, even
+        // if another tab has paused since. No mark goes into the receipt.
+        let expected = match request {
+            Request::Pause(q) if !q.paused => q.pause_mark.as_deref(),
+            Request::Resume(q) => q.pause_mark.as_deref(),
+            _ => None,
+        };
+        if let Some(mark) = expected
+            && (hash.is_some() || review.is_some())
+        {
+            let bound = format!("request/{op}");
+            let receipt = if hash.is_some() { &bound } else { op };
+            ensure!(
+                self.db
+                    .read_with(|tx| pause_mark::through(tx, s, Some(receipt)))?
+                    == mark,
+                "operation conflict"
+            );
+        }
         if let Some((hash, by)) = hash {
             ensure!(
-                by == serde_json::to_vec(owner)? && hash == digest(request)?,
+                by == serde_json::to_vec(owner)? && hash == fingerprint(request)?,
                 "operation conflict"
             );
             if request.is_stored() {
@@ -220,20 +250,29 @@ impl Joined {
             use receipt::Control;
             if request.is_stored() {
                 ensure!(
-                    by == serde_json::to_vec(&(&id, owner, request))?
-                        || (id == "restore"
-                            && matches!(request, Request::Restore(_) | Request::RestoreShown(_))
-                            && by
-                                == serde_json::to_vec(&(
-                                    "restore",
-                                    owner,
-                                    Restore {
-                                        tag: RestoreTag::Restore,
-                                        session: s.into(),
-                                        operation: op.into(),
-                                        version: None
-                                    }
-                                ))?),
+                    by == match request {
+                        Request::Pause(q) => serde_json::to_vec(&(
+                            &id,
+                            owner,
+                            Pause {
+                                pause_mark: None,
+                                ..q.clone()
+                            }
+                        ))?,
+                        _ => serde_json::to_vec(&(&id, owner, request))?,
+                    } || (id == "restore"
+                        && matches!(request, Request::Restore(_) | Request::RestoreShown(_))
+                        && by
+                            == serde_json::to_vec(&(
+                                "restore",
+                                owner,
+                                Restore {
+                                    tag: RestoreTag::Restore,
+                                    session: s.into(),
+                                    operation: op.into(),
+                                    version: None
+                                }
+                            ))?),
                     "operation conflict"
                 );
                 return Ok(Some(Response::Stored(Stored {
@@ -259,7 +298,7 @@ impl Joined {
                 Request::Reevaluate(q) if id == q.input_id && by == serde_json::to_vec(owner)? => {
                     return Ok(None);
                 }
-                Request::Resume(q) => by == Control::resume(&q.pause_mark).encode(owner)?,
+                Request::Resume(_) => by == Control::Resume.encode(owner)?,
                 Request::Withdraw(q) => {
                     id == q.prompt && by == Control::WithdrawNotice.encode(owner)?
                 }

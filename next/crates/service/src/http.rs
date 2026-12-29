@@ -37,6 +37,9 @@ impl Caller {
 }
 
 pub trait Backend: Send + Sync + 'static {
+    fn hold_mark(&self, _request: &Request) -> Option<String> {
+        None
+    }
     fn ledger_mark(&self) -> Option<String> {
         None
     }
@@ -184,13 +187,29 @@ async fn command<B: Backend>(
         REASON.scope(std::cell::Cell::new("backend_error"), async move {
             let _slot = slot;
             let outcome = backend.execute(caller, input).await;
+            let mark = if outcome.is_ok()
+                && headers
+                    .get(READS)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.split(',').any(|f| f == "pause_mark"))
+            {
+                backend.hold_mark(&request)
+            } else {
+                None
+            };
             let reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
             } else {
                 "response_encoding"
             };
-            (reply.into_response(), reason)
+            let mut response = reply.into_response();
+            if response.status().is_success()
+                && let Some(mark) = mark.and_then(|m| m.parse().ok())
+            {
+                response.headers_mut().insert("matrix-pause-mark", mark);
+            }
+            (response, reason)
         }),
     );
     let (response, reason) = match task.await {

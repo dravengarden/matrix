@@ -686,6 +686,7 @@ async fn pause_mark_direct_and_actor_release_only_the_seen_pause() -> Result<()>
     let newer = pause_mark(&l).await?;
     assert_ne!(original, newer);
     assert_eq!(api(&l.host, &first).await?, receipt);
+    assert_reply_mark(&l, &first, &original).await?;
     assert_eq!(api(&l.host, &release).await?, released);
     assert_eq!(pause_mark(&l).await?, newer);
     refused(
@@ -716,7 +717,7 @@ async fn pause_mark_direct_and_actor_release_only_the_seen_pause() -> Result<()>
     assert_eq!(api(&l.host, &fresh).await?, receipt);
     refused(&l.host, &marked(fresh, &newer), "operation conflict").await?;
     quiet(&mut l.ws).await?;
-    l.host.stop().await
+    check_previous(l).await
 }
 
 #[tokio::test]
@@ -738,14 +739,14 @@ async fn pause_mark_full_stop_and_later_pause_both_fence_resume() -> Result<()> 
     api(&l.host, &pause("p2", true)).await?;
     let current = pause_mark(&l).await?;
     assert_ne!(stopped, current);
-    api(&l.host, &stop).await?;
+    assert_reply_mark(&l, &stop, &stopped).await?;
     assert_eq!(pause_mark(&l).await?, current);
     refused(&l.host, &marked(resume("stale"), &stopped), "paused again").await?;
     assert!(paused(&l).await?);
     quiet(&mut l.ws).await?;
     soon(&l.host, &marked(resume("now"), &current)).await?;
     sent(&mut l.ws, "second").await?;
-    l.host.stop().await
+    check_previous(l).await
 }
 
 #[tokio::test]
@@ -765,7 +766,7 @@ async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
     db.execute_batch(
         "CREATE TRIGGER test_new_hold AFTER INSERT ON service_ops
          WHEN new.id='command:unpause/late' BEGIN
-         UPDATE service_pause_marks SET operation='later' WHERE session=new.session;
+         INSERT INTO service_reviews SELECT session,'later',input_id,principal FROM service_reviews WHERE session=new.session AND operation='hold';
          END;",
     )?;
     refused(&l.host, &release, "paused again").await?;
@@ -775,5 +776,74 @@ async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
     quiet(&mut l.ws).await?;
     soon(&l.host, &release).await?;
     sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}
+
+// Exercise each installed predecessor against exactly the same stopped fixture.
+async fn check_previous(mut l: Lab) -> Result<()> {
+    let Some(path) = std::env::var_os("PAUSE_RETURN_BINARIES") else {
+        return l.host.stop().await;
+    };
+    l.host.child.kill().await?;
+    for (old, new) in [
+        ("witness", "generation"),
+        ("witness.lock", "generation.lock"),
+    ] {
+        fs::copy(l.root().join(old), l.root().join(new))?;
+    }
+    for binary in std::env::split_paths(&path) {
+        let check = Command::new(&binary)
+            .arg("--check-return")
+            .arg(l.root())
+            .output()?;
+        eprintln!(
+            "{binary:?} {:?} {}",
+            check.status,
+            String::from_utf8_lossy(&check.stderr)
+        );
+        ensure!(check.status.success(), "older reader refused pause ledger");
+    }
+    Ok(())
+}
+
+async fn assert_reply_mark(l: &Lab, command: &Value, expected: &Value) -> Result<()> {
+    let mut stream = TcpStream::connect(l.host.addr).await?;
+    let body = command.to_string();
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: pause_mark\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        service::PATH,
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut text = String::new();
+    timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
+    let (headers, _) = text.split_once("\r\n\r\n").context("HTTP")?;
+    assert!(
+        headers
+            .lines()
+            .any(|h| h == format!("matrix-pause-mark: {}", expected.as_str().unwrap())),
+        "{headers}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_second_tab_waits_for_the_cut_hold() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("p1", true)).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let page = tokio::process::Command::new("bun")
+        .arg("../../gui/fixture/hold-order.ts")
+        .arg(l.host.addr.to_string())
+        .kill_on_drop(true)
+        .status();
+    assert!(timeout(Duration::from_secs(15), page).await??.success());
+    sent(&mut l.ws, "second").await?;
+    assert!(!paused(&l).await?);
+    quiet(&mut l.ws).await?;
     l.host.stop().await
 }
