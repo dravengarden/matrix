@@ -37,7 +37,11 @@ enum LeaseAction { acquire, renew, release }
 model QueueLease { session: Id; editing: Editing; owner: Id; action: LeaseAction; }
 model QueueView { prompts: StoppedQueue; editing?: Editing; }
 model QueueChoice { action: QueueAction; prompts: StoppedQueue; }
-model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; }
+alias OwnHolds = List<Id, 8>;
+// What its author knew at the press, the same in every copy. `held`: Send &
+// pause, only for a paused queue. `pause_mark`: the last hold they had seen.
+// `own_holds`: the last ones they pressed themselves, answered or not.
+model Prompt { tag: PromptTag; operation: Id; session: Id; text: PromptText; content?: Attachments; after_stop?: QueueChoice; front?: CallFlag; wrap?: DeliveryTarget; draft?: DraftMark; held?: CallFlag; pause_mark?: UploadDigest; own_holds?: OwnHolds; }
 alias WithdrawTag = "withdraw";
 model Withdraw { tag: WithdrawTag; operation: Id; session: Id; prompt: Id; to_draft?: CallFlag; }
 alias ReplaceTag = "replace";

@@ -29,6 +29,73 @@ pub(super) fn mark(tx: &Transaction<'_>, session: &str) -> Result<Option<Mark>> 
         .optional()?)
 }
 
+/// The order of a text against every Pause and Stop. The page sends what its
+/// author knew at the press. Only this decides, in the write that takes it.
+#[derive(Clone, Default)]
+pub(super) struct Order {
+    /// Send & pause: this text goes into a paused queue and nowhere else.
+    held: bool,
+    /// The last hold when this was decided. Any other one asks again.
+    hold: Option<String>,
+    /// The author did not know the last Stop.
+    unseen: bool,
+    /// That Stop still stands. The text waits and starts nothing.
+    pub(super) late: bool,
+}
+
+const RESUMED: &str =
+    "not accepted: The queue was resumed. Nothing was sent. Check the queue before sending.";
+
+/// Idle hibernation also stops the cursor, but no person asked for that.
+fn stands(state: &Value) -> bool {
+    state["cursor"]["stopped"] == true && state["normal_idle"] != true
+}
+
+impl Order {
+    /// Without a mark it comes from a page that does not keep the order.
+    pub(super) fn of(tx: &Transaction<'_>, session: &str, q: &Prompt) -> Result<Self> {
+        let paused = mark(tx, session)?.is_some();
+        let held = q.held == Some(true);
+        ensure!(!held || paused, RESUMED);
+        let Some(seen) = &q.pause_mark else {
+            return Ok(Self {
+                held,
+                ..Self::default()
+            });
+        };
+        let own = q.own_holds.as_deref().unwrap_or_default();
+        let unseen = !pause_mark::known(tx, session, seen, own)?;
+        let state = Journal::read_in(tx, &key(session), None)?
+            .map_or(Ok(Value::Null), |t| serde_json::from_str(&t.proposal.state))?;
+        Ok(Self {
+            held,
+            hold: Some(pause_mark::read(tx, session)?),
+            unseen,
+            late: unseen && stands(&state),
+        })
+    }
+
+    /// The decision was made before this command took its turn. A Pause takes
+    /// no turn, so the same is asked once more inside the write.
+    pub(super) fn check(
+        &self,
+        tx: &Transaction<'_>,
+        session: &str,
+        paused: Option<&Mark>,
+        state: Option<&Value>,
+    ) -> Result<()> {
+        ensure!(!self.held || paused.is_some(), RESUMED);
+        if let Some(hold) = &self.hold {
+            ensure!(
+                state.is_none_or(|s| (self.unseen && stands(s)) == self.late)
+                    && pause_mark::read(tx, session)? == *hold,
+                BUSY
+            );
+        }
+        Ok(())
+    }
+}
+
 fn queue(state: &Value) -> &[Value] {
     state["cursor"]["queue"]
         .as_array()
@@ -119,6 +186,13 @@ impl Intake {
         held: bool,
         now: u64,
     ) -> Result<()> {
+        if self.order.late {
+            // The text waits like every other one, until a person resumes.
+            tx.execute(
+                "INSERT OR IGNORE INTO service_paused VALUES(?,?,NULL)",
+                (session, now),
+            )?;
+        }
         let body = self.body();
         let sent = match body["tag"].as_str() {
             Some("send_now") => body["prompt"].as_str(),

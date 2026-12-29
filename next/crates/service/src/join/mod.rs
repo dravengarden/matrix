@@ -251,6 +251,7 @@ fn command(id: &str) -> String {
 #[derive(Clone)]
 struct Intake {
     pause_mark: Option<String>,
+    order: pausing::Order,
     fingerprint: Option<String>,
     retry_fence: Option<String>,
     creation_title: Option<Title>,
@@ -640,6 +641,7 @@ impl Joined {
         let submit =
             |text: &str| json!({"id":op,"text":reference.as_deref().unwrap_or(text),"by":by});
         let mut restart = None;
+        let mut order = pausing::Order::default();
         let repeated = self.db.item(&key(session), &command(op))?.is_some();
         let message = match request {
             Request::Create(c) => {
@@ -693,6 +695,14 @@ impl Joined {
                     ensure!(by == "person", "person required");
                     body["after_stop"] = json!(choice);
                 }
+                ensure!(
+                    by == "person"
+                        || (c.held.is_none() && c.pause_mark.is_none() && c.own_holds.is_none()),
+                    "person required"
+                );
+                if !repeated {
+                    order = self.db.read_with(|tx| pausing::Order::of(tx, session, c))?;
+                }
                 let start =
                     if notice.is_none() && self.db.item(&key(session), &command(op))?.is_some() {
                         let old = self.message(session, &command(op))?;
@@ -707,10 +717,12 @@ impl Joined {
                                 || self.latest(session)?.1["cursor"]["stopped"] != true,
                             clearing::WAIT
                         );
-                        if self.db.read_with(|tx| {
-                            Ok(pausing::mark(tx, session)?.is_some()
-                                || queue_lease::current(tx, session, (self.now)())?.is_some())
-                        })? {
+                        if order.late
+                            || self.db.read_with(|tx| {
+                                Ok(pausing::mark(tx, session)?.is_some()
+                                    || queue_lease::current(tx, session, (self.now)())?.is_some())
+                            })?
+                        {
                             None
                         } else if caller.signed_in() && notice.is_none() && self.rested(session)? {
                             restart = self.resume_start(session, reg)?.map(|r| r.after(&body));
@@ -825,6 +837,7 @@ impl Joined {
                 Request::Resume(q) => q.pause_mark.clone(),
                 _ => None,
             },
+            order,
             fingerprint: Some(match &fork {
                 Some(order) => delivery::digest(&order.q)?,
                 None => delivery::fingerprint(request)?,

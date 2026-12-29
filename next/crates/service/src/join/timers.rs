@@ -178,6 +178,9 @@ impl Joined {
             let reg = self.registration(&session)?;
             let request = Request::Prompt(Prompt {
                 wrap: None,
+                held: None,
+                pause_mark: None,
+                own_holds: None,
                 tag: PromptTag::Prompt,
                 session: session.clone(),
                 operation,
