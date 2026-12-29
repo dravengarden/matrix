@@ -115,7 +115,7 @@ impl Joined {
     pub(super) fn resume_dead(&self, caller: &Principal, q: &Resume) -> Result<bool> {
         let s = &q.session;
         ensure!(caller.signed_in(), "person required");
-        let by = receipt::Control::Resume.encode(caller)?;
+        let by = receipt::Control::resume(&q.pause_mark).encode(caller)?;
         let (known, view) = self.db.read_with(|tx| {
             let known = tx
                 .query_row(
@@ -146,6 +146,7 @@ impl Joined {
         self.latest_target(s, &v)?;
         self.db.write_with(|tx| {
             shelved::open(tx, s)?;
+            pause_mark::check(tx, s, q.pause_mark.as_deref())?;
             ensure!(machine::view(tx, s)?.as_ref() == Some(&v), CHANGED);
             tx.execute(
                 "INSERT INTO service_reviews VALUES(?,?,'resume',?)",
@@ -201,10 +202,23 @@ impl Joined {
 
     /// Whether the wish still waits.
     async fn again(&self, s: &str, epoch: u64, op: &str, caller: Principal) -> Result<bool> {
-        let (view, ends, trashed) = self.db.read_with(|tx| {
+        let (view, ends, trashed, pause_mark) = self.db.read_with(|tx| {
+            let raw: Vec<u8> = tx.query_row(
+                "SELECT principal FROM service_reviews WHERE session=? AND operation=?",
+                (s, op),
+                |r| r.get(0),
+            )?;
+            let (control, _): (receipt::Control, Principal) = serde_json::from_slice(&raw)?;
+            let mark = control.expected()?;
+            pause_mark::check(tx, s, mark.as_deref())?;
             let view = machine::view(tx, s)?.filter(|v| v.binding.epoch == epoch);
             let ends = view.as_ref().map(|v| ending(tx, s, v)).transpose()?;
-            Ok((view, ends == Some(true), manage::trashed(tx, s)?.is_some()))
+            Ok((
+                view,
+                ends == Some(true),
+                manage::trashed(tx, s)?.is_some(),
+                mark,
+            ))
         })?;
         let Some(v) = view.filter(|_| !trashed) else {
             return Ok(false);
@@ -237,6 +251,7 @@ impl Joined {
         let request = Request::Resume(Resume {
             tag: ResumeTag::Resume,
             operation: format!("again/{op}"),
+            pause_mark,
             session: s.into(),
         });
         Box::pin(self.accept_with(caller, &request, None, None, None)).await?;

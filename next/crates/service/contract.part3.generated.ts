@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part2.generated.ts";
-import { Refusal, record, refusal, newer, type T_HibernateTag, decodeHibernateTag, type T_AutoPolicy, decodeAutoPolicy, type T_UpdateWish, decodeUpdateWish, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_Count, decodeCount, brand, array, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_AgentRef, decodeAgentRef, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments, type T_DraftMark, decodeDraftMark, type T_PageCursor, decodePageCursor } from "./contract.part2.generated.ts";
+import { Refusal, record, refusal, newer, type T_HibernateTag, decodeHibernateTag, type T_AutoPolicy, decodeAutoPolicy, type T_UpdateWish, decodeUpdateWish, type T_CallFlag, decodeCallFlag, type T_Id, decodeId, type T_Count, decodeCount, brand, array, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_UploadDigest, decodeUploadDigest, type T_AgentRef, decodeAgentRef, type T_PromptText, decodePromptText, type T_StoppedQueue, decodeStoppedQueue, type T_Attachments, decodeAttachments, type T_DraftMark, decodeDraftMark, type T_PageCursor, decodePageCursor } from "./contract.part2.generated.ts";
 
 
 export type T_Hibernate = { readonly tag: T_HibernateTag; readonly automatic?: T_AutoPolicy; readonly update?: T_UpdateWish; readonly reload?: T_CallFlag; readonly operation: T_Id; readonly session: T_Id };
@@ -435,11 +435,11 @@ export function decodeResumeTag(raw: unknown): T_ResumeTag | Refusal {
   return raw === "resume" ? raw : refusal;
 }
 
-export type T_Resume = { readonly tag: T_ResumeTag; readonly operation: T_Id; readonly session: T_Id };
+export type T_Resume = { readonly tag: T_ResumeTag; readonly operation: T_Id; readonly session: T_Id; readonly pause_mark?: T_UploadDigest };
 
 export function decodeResume(raw: unknown): T_Resume | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session"];
+  const keys: readonly string[] = ["tag", "operation", "session", "pause_mark"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeResumeTag(raw["tag"]);
@@ -450,7 +450,9 @@ export function decodeResume(raw: unknown): T_Resume | Refusal {
   if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
   const v_session = decodeId(raw["session"]);
   if (v_session instanceof Refusal) return v_session.at("session");
-  return { tag: v_tag, operation: v_operation, session: v_session };
+  const v_pause_mark = Object.hasOwn(raw, "pause_mark") ? decodeUploadDigest(raw["pause_mark"]) : undefined;
+  if (v_pause_mark instanceof Refusal) return v_pause_mark.at("pause_mark");
+  return { tag: v_tag, operation: v_operation, session: v_session, ...(v_pause_mark === undefined ? {} : { pause_mark: v_pause_mark }) };
 }
 
 export type T_CreateTag = "create";

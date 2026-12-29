@@ -137,7 +137,9 @@ export async function editQueue(
       return refused("Shorten the text to 8192 characters or fewer. Nothing was changed.");
   }
   beforeWrite?.();
-  const answer = await service.command({ operation, session, ...request(edit, drafts) });
+  const answer = await service.command({ operation, session, ...request(edit, drafts),
+    ...(edit.kind === "pause" && record?.pause_mark ? {pause_mark: record.pause_mark} : {}),
+  });
   if (answer.tag === "refused") return refused(plain(answer.reason));
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");

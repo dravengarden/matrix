@@ -169,6 +169,7 @@ impl Joined {
             Principal::Person(person),
             &Request::Resume(Resume {
                 tag: ResumeTag::Resume,
+                pause_mark: None,
                 session: s.to_owned(),
                 operation: op,
             }),

@@ -46,6 +46,9 @@ function group({ path, method, body, headers }: Write): string | undefined {
     if (tag === "close") return "close:" + session;
     const req = decodeRequest(q);
     if (req instanceof Refusal || !("operation" in req) || tag === "lookup") return;
+    // A marked Pause must be able to overtake an unanswered Resume,
+    // including one owned by another tab in this browser's journal.
+    if (req.tag === "pause" && req.paused && req.pause_mark) return "pause:" + session;
     return tag === "stop" ? "stop:" + session : session;
   }
   if (/^\/v1\/account(?:\/[\w-]+)?$/u.test(path))
@@ -213,7 +216,7 @@ export class Delivery {
 
   async #run(row: Entry): Promise<Response> {
     const tag = message(row.body)["tag"];
-    const limit = tag === "stop" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
+    const limit = tag === "stop" || tag === "pause" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
     for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {
       let result: Response | undefined;
       if (this.#sending < limit) {

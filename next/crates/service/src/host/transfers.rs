@@ -161,19 +161,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retry_has_the_same_body_budget_as_a_prompt() {
+    async fn numbered_retries_use_the_command_budget_even_without_uploads() {
         for uploads in [true, false] {
             let app =
                 super::super::requests(Router::new().fallback(|| async { "ok" }), uploads, |_| {
                     true
                 });
-            for path in [crate::PATH, "/v1/commands/retry"] {
-                for len in [70_000, crate::http::COMMAND_LIMIT + 1] {
+            let retired = format!("{}/retry", crate::PATH);
+            for path in [crate::PATH, "/v1/drafts/time", retired.as_str()] {
+                for len in [70_000, crate::http::COMMAND_LIMIT, crate::http::COMMAND_LIMIT + 1] {
                     let request = Request::post(path)
                         .body(Body::from("x".repeat(len)))
                         .unwrap();
                     let status = app.clone().oneshot(request).await.unwrap().status();
-                    let allowed = uploads && len <= crate::http::COMMAND_LIMIT;
+                    let allowed = path != retired && len <= crate::http::COMMAND_LIMIT;
                     assert_eq!(status, if allowed { 200 } else { 413 }, "{path} {len}");
                 }
             }

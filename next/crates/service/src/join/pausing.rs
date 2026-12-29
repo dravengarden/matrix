@@ -13,7 +13,8 @@ pub(super) struct Mark {
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     queue_lease::install(tx)?;
     tx.execute_batch(
-        "CREATE TABLE IF NOT EXISTS service_paused(session TEXT PRIMARY KEY,since INTEGER NOT NULL,next TEXT) STRICT;",
+        "CREATE TABLE IF NOT EXISTS service_paused(session TEXT PRIMARY KEY,since INTEGER NOT NULL,next TEXT) STRICT;
+        CREATE TABLE IF NOT EXISTS service_pause_marks(session TEXT PRIMARY KEY,kind TEXT NOT NULL,operation TEXT NOT NULL) STRICT;",
     )?;
     Ok(())
 }
@@ -120,12 +121,25 @@ impl Intake {
     ) -> Result<()> {
         let body = self.body();
         let sent = match body["tag"].as_str() {
+            Some("stop") if body["turn_only"] != true => {
+                pause_mark::set(
+                    tx,
+                    session,
+                    "stop",
+                    self.id.strip_prefix("command:").context("stop operation")?,
+                )?;
+                None
+            }
             Some("send_now") => body["prompt"].as_str(),
             Some("resume") => match body["now"].as_str() {
                 None => {
                     tx.execute("DELETE FROM service_paused WHERE session=?", [session])?;
                     if let Some(op) = self.id.strip_prefix("command:unpause/") {
-                        receipt(tx, &self.caller, &unpause(session, op))?;
+                        receipt(
+                            tx,
+                            &self.caller,
+                            &unpause(session, op, self.pause_mark.clone()),
+                        )?;
                     }
                     None
                 }
@@ -144,8 +158,9 @@ impl Intake {
     }
 }
 
-fn unpause(session: &str, operation: &str) -> Pause {
+fn unpause(session: &str, operation: &str, pause_mark: Option<String>) -> Pause {
     Pause {
+        pause_mark,
         tag: PauseTag::Pause,
         operation: operation.into(),
         session: session.into(),
@@ -198,6 +213,7 @@ impl Joined {
             // Its commit also ends the pause and stores this receipt.
             let resume = Request::Resume(Resume {
                 tag: ResumeTag::Resume,
+                pause_mark: q.pause_mark.clone(),
                 operation: format!("unpause/{}", q.operation),
                 session: q.session.clone(),
             });
@@ -206,12 +222,14 @@ impl Joined {
         let (revision, state) = self.latest(&q.session)?;
         self.store_once(caller, (KIND, &q.operation, &q.session), q, |tx| {
             if q.paused {
+                pause_mark::set(tx, &q.session, "pause", &q.operation)?;
                 tx.execute(
                     "INSERT OR IGNORE INTO service_paused VALUES(?,?,NULL)",
                     (&q.session, (self.now)()),
                 )?;
                 return Ok(());
             }
+            pause_mark::check(tx, &q.session, q.pause_mark.as_deref())?;
             if released(&state) {
                 ensure!(
                     queue_lease::current(tx, &q.session, (self.now)())?.is_some(),

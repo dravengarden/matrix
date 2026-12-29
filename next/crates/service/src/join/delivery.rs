@@ -259,7 +259,7 @@ impl Joined {
                 Request::Reevaluate(q) if id == q.input_id && by == serde_json::to_vec(owner)? => {
                     return Ok(None);
                 }
-                Request::Resume(_) => by == Control::Resume.encode(owner)?,
+                Request::Resume(q) => by == Control::resume(&q.pause_mark).encode(owner)?,
                 Request::Withdraw(q) => {
                     id == q.prompt && by == Control::WithdrawNotice.encode(owner)?
                 }

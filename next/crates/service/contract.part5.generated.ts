@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part4.generated.ts";
-import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_Entries, decodeEntries, type T_PageCursor, decodePageCursor, type T_LookupResultTag, decodeLookupResultTag, type T_Detail, decodeDetail, array, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Problem, decodeProblem, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
+import { Refusal, record, refusal, newer, type T_Id, decodeId, type T_StoppedQueue, decodeStoppedQueue, type T_RecordTag, decodeRecordTag, type T_Summary, decodeSummary, type T_Entries, decodeEntries, type T_PageCursor, decodePageCursor, type T_UploadDigest, decodeUploadDigest, type T_LookupResultTag, decodeLookupResultTag, type T_Detail, decodeDetail, array, type T_SessionInfo, decodeSessionInfo, type T_DraftPage, decodeDraftPage, type T_Stored, decodeStored, type T_ReplyPage, decodeReplyPage, type T_Accepted, decodeAccepted, type T_Problem, decodeProblem, type T_Request, decodeRequest, brand, type T_Count, decodeCount, type T_FileName, decodeFileName, type T_CallFlag, decodeCallFlag, type T_AnswerInput, decodeAnswerInput, type T_FrameText, decodeFrameText } from "./contract.part4.generated.ts";
 
 
 export type T_Editing = { readonly id: T_Id; readonly token: T_Id };
@@ -32,11 +32,11 @@ export function decodeQueueView(raw: unknown): T_QueueView | Refusal {
   return { prompts: v_prompts, ...(v_editing === undefined ? {} : { editing: v_editing }) };
 }
 
-export type T_RecordPage = { readonly tag: T_RecordTag; readonly summary: T_Summary; readonly items: T_Entries; readonly next?: T_PageCursor; readonly stopped_queue?: T_QueueView; readonly queue?: T_QueueView };
+export type T_RecordPage = { readonly tag: T_RecordTag; readonly summary: T_Summary; readonly items: T_Entries; readonly next?: T_PageCursor; readonly stopped_queue?: T_QueueView; readonly queue?: T_QueueView; readonly pause_mark?: T_UploadDigest };
 
 export function decodeRecordPage(raw: unknown): T_RecordPage | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "summary", "items", "next", "stopped_queue", "queue"];
+  const keys: readonly string[] = ["tag", "summary", "items", "next", "stopped_queue", "queue", "pause_mark"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeRecordTag(raw["tag"]);
@@ -53,7 +53,9 @@ export function decodeRecordPage(raw: unknown): T_RecordPage | Refusal {
   if (v_stopped_queue instanceof Refusal) return v_stopped_queue.at("stopped_queue");
   const v_queue = Object.hasOwn(raw, "queue") ? decodeQueueView(raw["queue"]) : undefined;
   if (v_queue instanceof Refusal) return v_queue.at("queue");
-  return { tag: v_tag, summary: v_summary, items: v_items, ...(v_next === undefined ? {} : { next: v_next }), ...(v_stopped_queue === undefined ? {} : { stopped_queue: v_stopped_queue }), ...(v_queue === undefined ? {} : { queue: v_queue }) };
+  const v_pause_mark = Object.hasOwn(raw, "pause_mark") ? decodeUploadDigest(raw["pause_mark"]) : undefined;
+  if (v_pause_mark instanceof Refusal) return v_pause_mark.at("pause_mark");
+  return { tag: v_tag, summary: v_summary, items: v_items, ...(v_next === undefined ? {} : { next: v_next }), ...(v_stopped_queue === undefined ? {} : { stopped_queue: v_stopped_queue }), ...(v_queue === undefined ? {} : { queue: v_queue }), ...(v_pause_mark === undefined ? {} : { pause_mark: v_pause_mark }) };
 }
 
 export type T_LookupResult = { readonly tag: T_LookupResultTag; readonly operation: T_Id; readonly record: T_RecordPage; readonly not_written?: T_Detail };

@@ -281,6 +281,13 @@ fn reply(
 fn readable(response: &mut Response, headers: &HeaderMap) {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    if !reads("pause_mark") {
+        match response {
+            Response::RecordPage(page) => page.pause_mark = None,
+            Response::LookupResult(found) => found.record.pause_mark = None,
+            _ => {}
+        }
+    }
     if !reads("queue_lease") {
         let page = match response {
             Response::RecordPage(page) => Some(page),

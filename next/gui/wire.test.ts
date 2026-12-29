@@ -1278,35 +1278,6 @@ test("activity requires a project even with an available worker and respects a r
   expect(line.hasWorker(session)).toBe(true);
 });
 
-test("a passing busy reply keeps the conditional prompt and its fence", async () => {
-  const { storage, key, retry, prompt } = await proof("op", "body");
-  const posts: unknown[] = [];
-  const line = new Matrix(new Service(async (path, init) => {
-    const body = parse(init.body);
-    if (body["tag"] === "list") return Response.json(listing);
-    if (body["tag"] === "history") return Response.json(history);
-    if (body["tag"] === "lookup") return Response.json(
-      { tag: "error", field: "operation", rule: "never accepted", value: "" },
-      { status: 409, headers: { "matrix-prompt-fence": "history" } });
-    if (path === "/v1/commands") throw new Error("cut");
-    posts.push([path, body, new Headers(init.headers).get("matrix-prompt-fence"), storage.getItem(key)]);
-    if (posts.length === 1) return Response.json({ tag: "error", field: "operation", value: "",
-      rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
-    return Response.json({ tag: "accepted", operation: "op", session });
-  }), storage, 1, 1);
-  line.retry = retry;
-  const confirmed = Promise.withResolvers<void>();
-  await line.connect(message => {
-    if (JSON.stringify(message["confirmed"]) === '["op"]') confirmed.resolve();
-  });
-  await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
-  await confirmed.promise;
-  line.close();
-  const expected = ["/v1/commands/retry", prompt, "history", "2"];
-  expect(posts).toEqual([expected, expected]);
-  expect(storage.getItem(key)).toBe("2");
-});
-
 for (const status of [403, 503, 200]) {
   test("a list without worker detail preserves activity pauses and idle Machines after " + status, async () => {
     const row = { ...summary, project: "demo" };

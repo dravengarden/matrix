@@ -638,7 +638,7 @@ async fn page_pause_supersedes_busy_resume() -> Result<()> {
     finish(&mut l).await?;
     quiet(&mut l.ws).await?;
     let page = tokio::process::Command::new("bun")
-        .arg("tests/join/pause-page.ts")
+        .arg("../../gui/fixture/pause-page.ts")
         .arg(l.host.addr.to_string())
         .kill_on_drop(true)
         .status()
@@ -647,6 +647,103 @@ async fn page_pause_supersedes_busy_resume() -> Result<()> {
     assert!(paused(&l).await?);
     quiet(&mut l.ws).await?;
     soon(&l.host, &pause("fresh", false)).await?;
+    sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}
+
+pub(super) async fn pause_mark(l: &Lab) -> Result<Value> {
+    let page = api_reading(
+        &l.host,
+        &json!({"tag":"history","session":"n-a"}),
+        "paused,pause_mark",
+    )
+    .await?;
+    let mark = page["pause_mark"].clone();
+    assert_eq!(mark.as_str().map(str::len), Some(64));
+    Ok(mark)
+}
+
+fn marked(mut command: Value, mark: &Value) -> Value {
+    command["pause_mark"] = mark.clone();
+    command
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_direct_and_actor_release_only_the_seen_pause() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    let before = pause_mark(&l).await?;
+    let first = pause("p1", true);
+    let receipt = api(&l.host, &first).await?;
+    let original = pause_mark(&l).await?;
+    assert_ne!(original, before);
+    assert!(history(&l.host, "n-a").await?.get("pause_mark").is_none());
+    let release = marked(pause("direct", false), &original);
+    let released = api(&l.host, &release).await?;
+    api(&l.host, &pause("p2", true)).await?;
+    let newer = pause_mark(&l).await?;
+    assert_ne!(original, newer);
+    assert_eq!(api(&l.host, &first).await?, receipt);
+    assert_eq!(api(&l.host, &release).await?, released);
+    assert_eq!(pause_mark(&l).await?, newer);
+    refused(
+        &l.host,
+        &marked(pause("late", false), &original),
+        "paused again",
+    )
+    .await?;
+    assert!(paused(&l).await?);
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    api(&l.host, &pause("p3", true)).await?;
+    let current = pause_mark(&l).await?;
+    assert_ne!(current, newer);
+    kill_host(&mut l, true, 4).await?;
+    assert_eq!(pause_mark(&l).await?, current);
+    refused(
+        &l.host,
+        &marked(pause("old", false), &newer),
+        "paused again",
+    )
+    .await?;
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    let fresh = marked(pause("fresh", false), &current);
+    let receipt = soon(&l.host, &fresh).await?;
+    sent(&mut l.ws, "second").await?;
+    assert_eq!(api(&l.host, &fresh).await?, receipt);
+    refused(&l.host, &marked(fresh, &newer), "operation conflict").await?;
+    quiet(&mut l.ws).await?;
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_full_stop_and_later_pause_both_fence_resume() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    let before = pause_mark(&l).await?;
+    let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
+    soon(&l.host, &stop).await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let stopped = pause_mark(&l).await?;
+    assert_ne!(stopped, before);
+    let resume = |op| json!({"tag":"resume","session":"n-a","operation":op});
+    refused(&l.host, &marked(resume("before"), &before), "paused again").await?;
+    api(&l.host, &pause("p2", true)).await?;
+    let current = pause_mark(&l).await?;
+    assert_ne!(stopped, current);
+    api(&l.host, &stop).await?;
+    assert_eq!(pause_mark(&l).await?, current);
+    refused(&l.host, &marked(resume("stale"), &stopped), "paused again").await?;
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    soon(&l.host, &marked(resume("now"), &current)).await?;
     sent(&mut l.ws, "second").await?;
     l.host.stop().await
 }

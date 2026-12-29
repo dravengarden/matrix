@@ -180,6 +180,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_options", SESSION),
     ("service_past_workers", SESSION),
     ("service_paused", SESSION),
+    ("service_pause_marks", SESSION),
     ("service_places", SESSION),
     ("service_projects", SESSION),
     ("service_prompt_more", SESSION),

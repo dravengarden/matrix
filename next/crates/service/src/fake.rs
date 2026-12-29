@@ -474,6 +474,7 @@ impl Session {
             });
         }
         RecordPage {
+            pause_mark: None,
             tag: RecordTag::Record,
             queue: Some(QueueView {
                 editing: None,

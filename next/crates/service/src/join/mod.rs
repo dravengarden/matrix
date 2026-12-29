@@ -75,6 +75,7 @@ mod draft_move;
 mod draft_order;
 mod drafts;
 pub(crate) mod memory;
+mod pause_mark;
 mod pausing;
 mod provider_update;
 mod queue;
@@ -222,6 +223,7 @@ fn command(id: &str) -> String {
 
 #[derive(Clone)]
 struct Intake {
+    pause_mark: Option<String>,
     fingerprint: Option<String>,
     creation_title: Option<Title>,
     sources: LinkedSources,
@@ -564,6 +566,12 @@ impl Joined {
             "not accepted: queue control is not available"
         );
         if let Request::Resume(q) = request
+            && q.pause_mark.is_some()
+        {
+            self.db
+                .read_with(|tx| pause_mark::check(tx, session, q.pause_mark.as_deref()))?;
+        }
+        if let Request::Resume(q) = request
             && caller.signed_in()
             && self.resume_dead(&caller, q)?
         {
@@ -761,6 +769,10 @@ impl Joined {
         let limited =
             notice.is_none() && matches!(request, Request::Create(_) | Request::Prompt(_));
         let intake = Intake {
+            pause_mark: match request {
+                Request::Resume(q) => q.pause_mark.clone(),
+                _ => None,
+            },
             fingerprint: Some(match &fork {
                 Some(order) => delivery::digest(&order.q)?,
                 None => delivery::digest(request)?,

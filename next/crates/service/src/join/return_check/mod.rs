@@ -248,6 +248,21 @@ pub fn actor_records(db: &Connection) -> Result<()> {
 
 pub(super) fn contents(db: &Connection) -> Result<()> {
     actor_records(db)?;
+    if db.table_exists(None, "service_pause_marks")? {
+        scan(
+            db,
+            "SELECT session,kind,operation FROM service_pause_marks",
+            |r| {
+                let kind = r.get_ref(1)?.as_str()?;
+                ensure!(matches!(kind, "pause" | "stop"), "unknown queue hold");
+                // Both names are public operation keys. Internal IDs cannot create a hold.
+                serde_json::from_value::<crate::generated::Lookup>(serde_json::json!({
+                    "tag":"lookup","session":r.get_ref(0)?.as_str()?,"operation":r.get_ref(2)?.as_str()?
+                }))?;
+                Ok(())
+            },
+        )?;
+    }
     // A stopped copy from before close has no such table. When present
     // every key must still decode as a public close, even before Create.
     if db.table_exists(None, "service_closed")? {
@@ -448,6 +463,30 @@ mod tests {
         end("trash-end/trash")?;
         for invalid in ["future/id", "again-end/", "trash-end/bad/id"] {
             assert!(end(invalid).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn pause_marks_and_delayed_resumes_have_known_shapes() -> Result<()> {
+        let (_tmp, db) = reference()?;
+        for kind in ["pause", "stop", "future"] {
+            db.execute(
+                "INSERT OR REPLACE INTO service_pause_marks VALUES('n-a',?,'op')",
+                [kind],
+            )?;
+            assert_eq!(contents(&db).is_ok(), kind != "future");
+        }
+        db.execute("DROP TABLE service_pause_marks", [])?;
+        contents(&db)?;
+        let owner = Principal::Person("person".into());
+        for mark in ["a".repeat(64), "invalid".into()] {
+            let by = super::super::receipt::Control::MarkedResume(mark.clone()).encode(&owner)?;
+            db.execute(
+                "INSERT OR REPLACE INTO service_reviews VALUES('n-a','op','resume',?)",
+                [by],
+            )?;
+            assert_eq!(contents(&db).is_ok(), mark.len() == 64);
         }
         Ok(())
     }

@@ -285,7 +285,9 @@ function page(id: string): Json {
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
     items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
-    return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] } };
+    const mark = offers.has("newPause") ? "b" : "a";
+    return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] },
+      ...(offers.has("pauseMark") ? {pause_mark: mark.repeat(64)} : {}) };
   }
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
@@ -355,6 +357,11 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       assert.equal(id, "n-second");
       assert.equal(asked["paused"], false);
       assert(offers.has("manualPause"));
+      if (offers.has("pauseMark") && !offers.has("newPause")) {
+        offers.add("newPause");
+        return [409, {tag:"error", field:"operation", value:"",
+          rule:"not accepted: The queue was paused again. Check the queue before pressing Resume."}];
+      }
       if (commands.filter(c => c["tag"] === "pause").length === 1)
         return [409, { tag: "error", field: "session", value: id,
           rule: "not accepted: session busy, retry with the same operation ID" }];
@@ -2725,6 +2732,28 @@ const cases: Readonly<
     commands = [];
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
+  },
+  async pauseMark(context, url, phone) {
+    const page = await openWorkSession(context, url, ["pending", "manualPause", "pauseMark"]);
+    const resume = page.getByRole("button", {name:/^Resume( drain)?$/}).filter({visible:true}).first();
+    if (!phone && !await resume.isVisible()) {
+      const queue = page.getByRole("button", {name:/^Queue · automatic drain paused/}).first();
+      await queue.waitFor({timeout:5000});
+      if (await queue.getAttribute("aria-expanded") !== "true") await queue.click();
+    }
+    await resume.click({timeout:5000});
+    await page.getByText(/queue was paused again/i).first().waitFor({timeout:5000});
+    const attempts = () => commands.filter(q => q["tag"] === "pause");
+    await until("new hold read", () => commands.slice(commands.indexOf(attempts()[0]!)+1)
+      .some(q => q["tag"] === "history"), 5000);
+    assert.equal(attempts().length,1);
+    assert.equal(attempts()[0]?.["pause_mark"],"a".repeat(64));
+    await resume.click({timeout:5000});
+    await resume.waitFor({state:"hidden", timeout:5000});
+    assert.equal(attempts().length,2);
+    assert.equal(attempts()[1]?.["pause_mark"],"b".repeat(64));
+    assert.notEqual(attempts()[0]?.["operation"],attempts()[1]?.["operation"]);
+    assert(!commands.some(q => q["tag"] === "prompt"));
   },
   async manualResume(context, url, phone) {
     const page = await openWorkSession(context, url, ["pending", "manualPause"]);
