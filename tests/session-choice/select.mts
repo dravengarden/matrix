@@ -1659,6 +1659,7 @@ async function decided(page: Page, phone: boolean, id: string, texts: readonly s
   assert.equal(await open(), undefined);
   assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [[id, sent]]);
   // The page shows the restored conversation now. The next text needs nobody.
+  if (offers.has("emptied:" + id) || offers.has("replaced:" + id)) assert.equal(await page.getByText(history(id)).count(), 0);
   await type(page, phone, "after the restore");
   await sendNext(page, phone);
   await until("sent", () => prompts().length === 2);
