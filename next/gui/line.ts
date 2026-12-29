@@ -1,5 +1,5 @@
 import { questionPages, type PageRequest } from "./pages.ts";
-import { ANSWER_LIMIT } from "./questions.ts";
+import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
@@ -118,7 +118,9 @@ const chosen = (
   given: unknown,
 ): { readonly option: string; readonly answer?: string } | undefined => {
   if (typeof given !== "string") return undefined;
-  if (options.includes(given)) return { option: given };
+  const matches = options.filter(option => option === given || decisionId(option) === given);
+  if (matches.length > 1) return undefined;
+  if (matches[0] !== undefined) return { option: matches[0] };
   return given.startsWith("accept:") && options.includes("accept")
     ? { option: "accept", answer: given.slice("accept:".length) }
     : undefined;
@@ -183,8 +185,12 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
   switch (evidence.tag) {
     case "unknown":
       return ["Delivery unconfirmed. Check before sending again. " + text];
-    case "held":
     case "kept":
+      // A completed withdrawal is history, not a resource wait. The retained
+      // text and its reason still belong in Drafts. Preserve all other holds.
+      return evidence.reason === "Removed from the queue by a person." ||
+        evidence.reason === "Moved to drafts by a person." ? [] : [evidence.reason];
+    case "held":
     case "unavailable":
       return [evidence.reason];
     case "queued":
@@ -773,6 +779,9 @@ export class Matrix {
 
   async #prior(session: string, from: number, missing: Set<string>) {
     const projection = new Projection();
+    // Walking backwards, keep only the newest activity per child until
+    // we find the matching request on the other side of the page edge.
+    const snapshots = new Map<string, ReadonlySet<string>>();
     let previous: Page | undefined;
     let before = from;
     while (missing.size !== 0) {
@@ -782,8 +791,12 @@ export class Matrix {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
         const key = edgeKey(result.envelope);
-        if (key !== undefined && missing.delete(key))
+        if (key !== undefined && missing.delete(key)) {
           projection.keep(result.envelope, result.notice);
+          projection.questions.project(result.envelope, frame, snapshots);
+        } else if (result.envelope.kind === "update" && missing.size > Number(missing.has("phase"))) {
+          projection.questions.project(result.envelope, frame, snapshots);
+        }
       }
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
@@ -1113,7 +1126,7 @@ export class Matrix {
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
-            ? [result.envelope]
+            ? [projection.questions.project(result.envelope, event)]
             : [];
         }),
       ),
@@ -1137,8 +1150,9 @@ export class Matrix {
               known.context = { ...known.context, compacted: Date.now() };
           }
           if (!known.projection.keep(result.envelope, result.notice)) break;
-          if (live) this.#send?.({ type: "event", envelope: result.envelope });
-          else events.push(result.envelope);
+          const envelope = known.projection.questions.project(result.envelope, event);
+          if (live) this.#send?.({ type: "event", envelope });
+          else events.push(envelope);
           break;
         case "options":
           known.options = result.options;
@@ -1528,7 +1542,15 @@ export class Matrix {
     const stored = await this.#putDraft(session, operation, text, message["content"] ?? [], source);
     if (stored === "unclear")
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
-    if (stored !== "stored") return reject(stored.reason);
+    if (stored !== "stored") {
+      reject(stored.reason);
+      // The held-delivery panel doesn't show the row's refusal. Repeat it
+      // in the session on each explicit save, including a recovery copy.
+      if (stored.reason !== TRASHED && array(message["content"]) &&
+          message["content"].some(part => record(part) && part["type"] !== "text"))
+        this.#error(session, stored.reason);
+      return;
+    }
     const patch = await this.#queue(await this.#history(session), [operation]);
     if (source) {
       const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
@@ -1542,11 +1564,24 @@ export class Matrix {
     session: string, operation: string, text: unknown, content: unknown, source?: T_Draft,
   ): Promise<"stored" | "unclear" | { readonly reason: string }> {
     const parts = await prepare(content, text).catch(() => undefined);
-    if (parts === undefined || (parts.length && !this.#actions.uploads))
-      return { reason: "Check attachments and the 256 KiB text limit. The draft was not saved." };
-    for (const part of parts)
-      if (!(await this.#service.upload(session, part)))
-        return { reason: this.#lies(session) ?? "Attachment upload not confirmed. The draft was not saved." };
+    if (parts === undefined) {
+      if (typeof text !== "string") return { reason: "Missing draft text. The draft was not saved." };
+      if (new TextEncoder().encode(text).length > 262144)
+        return { reason: "Draft text exceeds 256 KiB. Shorten it before saving." };
+      return { reason: "Could not read the draft attachments. Check the files before saving." };
+    }
+    if (parts.length && !this.#actions.uploads)
+      return { reason: "Attachment uploads are off. The draft and files stay on this device. Retry when uploads are available." };
+    for (const part of parts) {
+      let status: number | undefined;
+      if (!(await this.#service.upload(session, part, code => { status = code; }))) {
+        const why = status === 403 ? "Attachment upload denied." :
+          status === 413 ? "Attachment too large." :
+          status === 429 ? "Too many uploads. Try again later." :
+          status === undefined ? "Attachment upload not confirmed." : "Attachment upload refused (HTTP " + status + ").";
+        return { reason: this.#lies(session) ?? why + " Check Drafts before trying again." };
+      }
+    }
     const answer = await this.#service.command({
       tag: "save_draft",
       ...(source ? { draft: { id: source.id, revision: source.revision } } : {}),
@@ -1619,6 +1654,17 @@ export class Matrix {
     await this.#serial(session, async () => {
       const drafts = save ? known.drafts : shown;
       const posted = this.#posted.has(key) || storage?.getItem(key) === "1";
+      // Loading a retained prompt into the composer sends a copy. The
+      // page then tries to retire the source as if it were a saved draft.
+      // Only retire that rowless cleanup. Never settle a posted operation.
+      if (!posted && message["type"] === "remove_draft" && typeof id === "string" &&
+          !drafts.items.some(d => d.id === id) &&
+          record?.items.some(item => item.prompt === id && kept(item) &&
+            item.state.tag === "kept" && item.state.reason === "Removed from the queue by a person.")) {
+        this.#send?.({ type: "command_result", session_id: session, cmid, outcome: "stale",
+          message: "The original is a retained queue message. There is no saved draft to remove." });
+        return;
+      }
       if (!posted && save && (save.savedRevision === undefined ||
           !drafts.items.some((d) => d.id === id && d.revision === save.savedRevision)))
         return reject("Draft save not confirmed or draft changed. Check the draft before sending.");
