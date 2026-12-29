@@ -26,6 +26,8 @@ pub(crate) struct Offers {
     pub delete_permanently: bool,
     /// Also ends the waiting time of a session in Trash.
     pub empty_trash: bool,
+    /// Drafts of a person that belong to no session.
+    pub draft_library: bool,
     /// Send one queued prompt now, pause and clear the queue.
     pub queue_control: bool,
     pub queue_lease: bool,

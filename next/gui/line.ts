@@ -299,7 +299,11 @@ export class Matrix {
       (session, query) => this.files(session, query),
     );
     this.#folders = new Folders(service, (message) => this.#send?.(message));
-    this.#trash.folders = () => this.#folders.trashSnapshot();
+    this.#trash.folders = () => {
+      const shelf = this.#folders.trashSnapshot();
+      // A deleted session leaves its folder with no news of the folder itself.
+      return shelf && { ...shelf, places: shelf.places.filter((p) => !this.#deleted.has(p.session)) };
+    };
     this.#commands = new Commands(service, (session) => {
       const summary = this.#sessions.get(session)?.record?.summary;
       if (summary !== undefined)

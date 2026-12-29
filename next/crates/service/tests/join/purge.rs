@@ -664,6 +664,15 @@ async fn copy_of(host: &Process, ws: &mut Socket, s: &str) -> Result<Value> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn a_copy_keeps_its_beginning_and_a_checkout_its_work() -> Result<()> {
+    copy_keeps_its_beginning(false).await
+}
+/// The same where conversations can be handed to another service.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_copy_keeps_its_beginning_with_links_on() -> Result<()> {
+    copy_keeps_its_beginning(true).await
+}
+async fn copy_keeps_its_beginning(link: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let path = projects::config(root.path())?;
     let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
@@ -671,6 +680,9 @@ async fn a_copy_keeps_its_beginning_and_a_checkout_its_work() -> Result<()> {
     cfg["account"]["policy"]["first_start_ms"] = json!(1);
     for offer in ["fork", "trash", "delete_permanently"] {
         cfg[offer] = json!(true);
+    }
+    if link {
+        cfg["link"] = json!({});
     }
     fs::write(&path, cfg.to_string())?;
     let mut host = Process::start(&path).await?;
@@ -804,4 +816,165 @@ async fn a_copy_keeps_its_beginning_and_a_checkout_its_work() -> Result<()> {
     assert!(!mentions(root.path(), "shown in the copy")?);
     assert!(read_source(&host).await?.starts_with("HTTP/1.1 409"));
     host.stop().await
+}
+
+async fn library(host: &Process, path: &str, body: Option<Value>) -> Result<(u16, Value)> {
+    let binding = format!("{:x}", Sha256::digest("matrix.gui.off:person"));
+    let (status, text) = host
+        .request(
+            &format!("/v1/drafts/library{path}"),
+            body.map(|v| v.to_string()).as_deref(),
+            &format!("{}Matrix-Library: {binding}\r\n", person()),
+        )
+        .await?;
+    Ok((status, serde_json::from_str(&text)?))
+}
+async fn folders(host: &Process, change: Option<(&str, Value)>) -> Result<Value> {
+    let body = change.map(|(id, change)| json!({"operation":id,"change":change}).to_string());
+    let (status, text) = host
+        .request("/v1/folders", body.as_deref(), &person())
+        .await?;
+    ensure!(status == 200, "{status} {text}");
+    Ok(serde_json::from_str(&text)?)
+}
+/// One folder in Trash with a session and two drafts, and one draft beside it.
+async fn filed() -> Result<(Lab, Value)> {
+    let mut l = shelf().await?;
+    l.host.child.kill().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&l.cfg)?)?;
+    for offer in [
+        "folder_trash",
+        "draft_library",
+        "trash",
+        "delete_permanently",
+        "empty_trash",
+    ] {
+        cfg[offer] = json!(true);
+    }
+    fs::write(&l.cfg, cfg.to_string())?;
+    let alive = vec![worker(&l.start, 4)];
+    again(&mut l, alive).await?;
+    let make = json!({"tag":"create","id":"f1","name":"Work"});
+    folders(&l.host, Some(("make", make))).await?;
+    let put = json!({"tag":"file","sessions":["n-a"],"folder":"f1"});
+    let revision = folders(&l.host, Some(("put", put))).await?["revision"].clone();
+    for (id, parent) in [
+        ("one", json!("f1")),
+        ("two", json!("f1")),
+        ("else", Value::Null),
+    ] {
+        let change = json!({"type":"create","kind":"document","title":id,"body":format!("text of {id}"),"parent_id":parent,"attachments":[]});
+        let (status, said) = library(&l.host, "/mutations", Some(json!({"document_id":id,"operation_id":format!("c-{id}"),"expected_revision":0,"change":change}))).await?;
+        ensure!(status == 200, "{status} {said}");
+    }
+    let away = json!({"tag":"folder_trash","id":"f1","revision":revision});
+    let shown = folders(&l.host, Some(("away", away))).await?;
+    workers::next(&mut l.ws, "hibernate_session").await?;
+    send(
+        &mut l.ws,
+        json!({"type":"snapshot","worker":slept(&l.start,4)}),
+    )
+    .await?;
+    Ok((l, shown))
+}
+fn note(id: &str, revision: u64, at: &Value) -> Value {
+    json!({"targets":[{"id":id,"expected_revision":revision,"expected_trashed_at_ms":at}]})
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_draft_goes_out_of_its_folder_in_trash() -> Result<()> {
+    let (l, shown) = filed().await?;
+    let at = &shown["folders"][0]["trashed_ms"];
+    for wrong in [
+        note("one", 2, at),
+        note("one", 1, &json!(at.as_u64().context("time")? + 1)),
+        note("else", 1, at),
+    ] {
+        assert_eq!(library(&l.host, "/purge", Some(wrong)).await?.0, 409);
+    }
+    assert_eq!(
+        library(&l.host, "/purge", Some(note("one", 1, at)))
+            .await?
+            .0,
+        200
+    );
+    let left = library(&l.host, "", None).await?.1;
+    assert_eq!(left["entries"].as_array().map(Vec::len), Some(2), "{left}");
+    // Out of Trash again it is a live draft.
+    let back = json!({"tag":"folder_restore","id":"f1","revision":shown["revision"]});
+    folders(&l.host, Some(("back", back))).await?;
+    assert_eq!(
+        library(&l.host, "/purge", Some(note("two", 1, at)))
+            .await?
+            .0,
+        409
+    );
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_session_goes_out_of_its_folder_in_trash() -> Result<()> {
+    let (l, _) = filed().await?;
+    confirmed_sleep(l.root()).await?;
+    assert_eq!(erased(&l.host, "n-a").await?["gone"][0]["session"], "n-a");
+    let now = folders(&l.host, None).await?;
+    assert_eq!(now["places"], json!([]));
+    assert!(now["folders"][0]["trashed_ms"].is_number(), "{now}");
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn a_folder_goes_with_its_session_and_its_drafts() -> Result<()> {
+    let (mut l, shown) = filed().await?;
+    confirmed_sleep(l.root()).await?;
+    let row = &shown["folders"][0];
+    let at = &row["trashed_ms"];
+    let seen = version(&l.host, "n-a").await?;
+    let whole = |operation: &str, revision: &Value, drafts: &[&str]| {
+        let mut ask = plan(operation, "n-a", &seen);
+        ask["folders"] = json!({"revision":revision,"items":[{"id":"f1","batch":row["trash_batch"],"trashed_ms":at}]});
+        ask["drafts"] = drafts
+            .iter()
+            .map(|id| json!({"id":id,"revision":1,"trashed_ms":at}))
+            .collect();
+        ask
+    };
+    let now = folders(&l.host, None).await?["revision"].clone();
+    let good = whole("good", &now, &["one", "two"]);
+    let token = admin(&l.cfg, "issue", "session", "n-a").await?;
+    let (status, _) = l
+        .host
+        .request(
+            "/v1/trash",
+            Some(&good.to_string()),
+            &format!("Authorization: Bearer {token}\r\n"),
+        )
+        .await?;
+    assert_eq!(status, 403);
+    let before = rows(l.root())?;
+    for short in [
+        whole("short", &now, &["one"]),
+        whole("other", &now, &["one", "two", "else"]),
+        whole("stale", &json!(0), &["one", "two"]),
+    ] {
+        assert_eq!(trash_api(&l.host, &short).await?.0, 409);
+    }
+    assert_eq!(
+        rows(l.root())?["library_documents"],
+        before["library_documents"]
+    );
+    let (status, said) = trash_api(&l.host, &good).await?;
+    assert!(status == 200 && said["done"] == true, "{status} {said}");
+    assert_eq!(folders(&l.host, None).await?["folders"], json!([]));
+    let left = library(&l.host, "", None).await?.1;
+    assert_eq!(left["entries"][0]["id"], "else");
+    assert_eq!(left["entries"].as_array().map(Vec::len), Some(1));
+    // The receipt says the same after a restart, and nothing goes twice.
+    l.host.child.kill().await?;
+    again(&mut l, vec![]).await?;
+    assert_eq!(trash_api(&l.host, &good).await?.1, said);
+    l.host.stop().await
 }

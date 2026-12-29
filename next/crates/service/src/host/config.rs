@@ -318,6 +318,7 @@ impl Config {
             trash: self.trash,
             delete_permanently: self.trash && self.delete_permanently,
             empty_trash: self.trash && self.empty_trash,
+            draft_library: self.draft_library,
             queue_control: self.queue_control,
             queue_lease: self.queue_lease,
             steer_source: self.steer && self.delivery_steer && self.steer_source,
