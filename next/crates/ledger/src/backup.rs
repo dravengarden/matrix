@@ -5,6 +5,7 @@ use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
 };
+use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -48,7 +49,7 @@ impl Journal {
 
     /// Samples after each unfinished step. A copy that stops leaves no file.
     pub fn backup_while(&self, directory: &Path, go_on: impl FnMut() -> bool) -> Result<PathBuf> {
-        self.publish_copy(directory, go_on, false)
+        self.publish_copy(directory, go_on, false, None)
     }
 
     /// The service publishes only a packed, fully read-back copy.
@@ -57,7 +58,17 @@ impl Journal {
         directory: &Path,
         go_on: impl FnMut() -> bool,
     ) -> Result<PathBuf> {
-        self.publish_copy(directory, go_on, true)
+        self.publish_copy(directory, go_on, true, None)
+    }
+
+    /// Only the service can attest that the application knows every table.
+    pub fn backup_checked(
+        &self,
+        directory: &Path,
+        go_on: impl FnMut() -> bool,
+        check: fn(&Connection) -> Result<()>,
+    ) -> Result<PathBuf> {
+        self.publish_copy(directory, go_on, true, Some(check))
     }
 
     fn publish_copy(
@@ -65,6 +76,7 @@ impl Journal {
         directory: &Path,
         mut go_on: impl FnMut() -> bool,
         packed: bool,
+        check: Option<fn(&Connection) -> Result<()>>,
     ) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
         let (copying, path) = {
@@ -104,14 +116,10 @@ impl Journal {
         target.execute_batch("DROP TABLE IF EXISTS backup_history")?;
         target.close().map_err(|(_, e)| e)?;
         file.as_file().sync_all()?;
+        // Check the exact blocked image once. Packing verifies the entire
+        // expanded image against these bytes before publication.
+        Self::check_backup(file.path(), check.unwrap_or(|_| Ok(())))?;
         let (file, format) = if packed {
-            let raw = Connection::open_with_flags(file.path(), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-            let check: String = raw.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-            ensure!(
-                check == "ok" && crate::database::is_blocked(&raw)?,
-                "damaged or unblocked ledger copy"
-            );
-            drop(raw);
             let output = crate::packed::pack(file.path(), &directory, &mut go_on)?;
             if crate::growth::record(&directory, file.path(), now_ms()? / 86_400_000).is_err() {
                 eprintln!("Could not record daily ledger sizes");
@@ -121,9 +129,18 @@ impl Journal {
         } else {
             (file, "")
         };
+        // Atomic with publication. An older copy without this proof must
+        // first go through the same service check at import.
+        let proof = if check.is_some() {
+            let mut digest = Sha256::new();
+            std::io::copy(&mut File::open(file.path())?, &mut digest)?;
+            format!(".checked1-{:x}", digest.finalize())
+        } else {
+            String::new()
+        };
         let suffix = file.path().file_name().unwrap().to_string_lossy();
         let path = directory.join(format!(
-            "ledger-without-witness-{}-{suffix}{format}P{:020}.sqlite",
+            "ledger-without-witness-{}-{suffix}{proof}{format}P{:020}.sqlite",
             now_ms()?,
             next_publication(&directory)?
         ));

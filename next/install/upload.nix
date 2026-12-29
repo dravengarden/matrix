@@ -1,7 +1,7 @@
-{ runCommand, writeShellScript, lib, age, curl, python3, cacert }:
+{ runCommand, writeShellScript, lib, age, curl, python3, cacert, package }:
 let
   upload = writeShellScript "matrix-next-upload" ''
-    export PATH=${lib.makeBinPath [ age curl ]}
+    export PATH=${lib.makeBinPath [ age curl package ]}
     export CURL_CA_BUNDLE="''${CURL_CA_BUNDLE:-${cacert}/etc/ssl/certs/ca-bundle.crt}"
     exec ${python3}/bin/python3 -I ${./upload.py} "$@"
   '';

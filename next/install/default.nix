@@ -1,9 +1,9 @@
 # Assemble an already checked program, page and staged session Pack.
 # No registration export or operator configuration enters the store.
 # A package with the opened gate is refused unless `claudeOpen` names it.
-{ claudeOpen ? false, callPackage, runCommand, python3, writeShellScript, findutils, systemd, package, page, session }:
+{ claudeOpen ? false, callPackage, runCommand, python3, writeShellScript, systemd, package, page, session }:
 let
-  uploadUnits = callPackage ./upload.nix {};
+  uploadUnits = callPackage ./upload.nix { inherit package; };
   machineUnits = callPackage ./machine.nix { inherit package; };
   rollback = writeShellScript "matrix-next-rollback" ''
     set -eu
@@ -14,14 +14,11 @@ let
     fi
     exec ${python3}/bin/python3 -I ${./rollback.py} "$@"
   '';
-  overdue = writeShellScript "matrix-next-backup-due" ''
-    set -eu
-    recent=$(${findutils}/bin/find /var/lib/matrix-next/backups -maxdepth 1 \
-      -type f -name 'ledger-without-witness-*.sqlite' -mmin -65 -print -quit)
-    test -z "$recent"
+  request = writeShellScript "matrix-next-backup-request" ''
+    exec ${python3}/bin/python3 -I ${./backup-request.py} ${systemd}/bin/systemctl
   '';
 in runCommand "matrix-next-install" {
-  inherit package systemd overdue;
+  inherit package systemd request;
   claudeOpen = if claudeOpen then "yes" else "no";
 } ''
   opened=no

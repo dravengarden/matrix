@@ -3,11 +3,11 @@ Description=Request a local Matrix backup if the hourly copy is overdue
 Requisite=matrix-next.service
 After=matrix-next.service
 
-# The running service writes the copy itself, slowly. This only asks for it.
+# The running service writes the copy itself, slowly. Wait for its result.
 [Service]
 Type=oneshot
 Slice=matrixnext.slice
 MemoryMax=64M
 TasksMax=16
-ExecCondition=@overdue@
-ExecStart=@systemd@/bin/systemctl kill --kill-whom=main --signal=USR1 matrix-next.service
+TimeoutStartSec=26min
+ExecStart=@request@

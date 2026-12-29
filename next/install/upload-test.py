@@ -190,7 +190,7 @@ def exercise():
         assert expected == Path(sys.argv[2]).read_bytes()
     old.write_bytes(expected)
     with sqlite3.connect(old) as db:
-        db.execute("pragma user_version=42")
+        db.execute("UPDATE home SET generation=randomblob(32)")
     stale = backups / ".tmpAbCd12"
     fresh = backups / ".tmpRecent"
     for path in (stale, fresh):
@@ -283,7 +283,7 @@ def exercise():
     digest = hashlib.sha256(objects[name]).hexdigest()
     assert all(path.startswith("/fixture/hourly/") or path == daily for _, path in requests)
     assert name == f"/fixture/hourly/ledger-without-witness-{stamp}-{digest}.sqlite.age"
-    assert set(backups.iterdir()) - {backups / "growth.json"} == set((copies + actual)[-48:] + [fresh, unrelated, backups / "room"])
+    assert set(backups.iterdir()) - {backups / "growth.json", backups / "backup-result"} == set((copies + actual)[-48:] + [fresh, unrelated, backups / "room"])
     config.write_text(json.dumps({**valid, "prefix": "hourly/archive/"}))
     listing = run("systemd-run", "--pipe", "--wait", "--quiet", "--collect",
                   "-p", "User=matrix-next", "-p", f"Environment=CURL_CA_BUNDLE={scratch}/cert",

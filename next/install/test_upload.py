@@ -84,7 +84,13 @@ class OnlyProvenCopiesGo(unittest.TestCase):
                 raise RuntimeError("conditional upload failed")
             self.sent.append(url)
 
+        def check_ledger(path):
+            with contextlib.closing(sqlite3.connect(path)) as db:
+                if db.execute("PRAGMA integrity_check(1)").fetchone() != ("ok",):
+                    raise RuntimeError("damaged copy")
+
         for patch in (
+            mock.patch.object(upload, "check_ledger", check_ledger),
             mock.patch.object(upload, "BACKUPS", self.dirs["copies"]),
             mock.patch.object(upload, "settings", lambda: ([], "b", "hourly/", "daily/", "r", b"")),
             mock.patch.object(upload, "transfer", transfer),
@@ -109,6 +115,90 @@ class OnlyProvenCopiesGo(unittest.TestCase):
 
     def remote(self, path):
         return any(f"hourly/ledger-without-witness-{path.name.split('-')[3]}-" in url for url in self.sent)
+
+    def packed(self, number, raw):
+        from compression import zstd
+        import hashlib
+        stamp = time.time_ns() // 1_000_000 - 100000 + number
+        path = upload.BACKUPS / f"ledger-without-witness-{stamp}-.tmpCheck.zst1P{number:020}.sqlite"
+        with contextlib.closing(sqlite3.connect(path)) as db:
+            db.execute(f'CREATE TABLE "{upload.FORMAT}"(part INTEGER PRIMARY KEY, data BLOB NOT NULL) STRICT')
+            db.executemany(f'INSERT INTO "{upload.FORMAT}" VALUES(?,?)',
+                           [(0, hashlib.sha256(raw).digest()), (1, zstd.compress(raw))])
+            db.commit()
+        return path
+
+    def test_old_index_damage_never_counts_as_two_restorable_copies(self):
+        for row in self.rows[1:]:
+            row.unlink()
+        plain = self.rows[0]
+        # Give the two intact files the oldest numbers.
+        now = time.time_ns() // 1_000_000
+        plain = plain.rename(plain.with_name(f"ledger-without-witness-{now-200000}-.tmpOldP{1:020}.sqlite"))
+        with contextlib.closing(sqlite3.connect(plain)) as db:
+            db.executescript("CREATE TABLE deliveries(recipient);"
+                             "CREATE INDEX deliveries_recipient ON deliveries(recipient);"
+                             "INSERT INTO deliveries VALUES('reviewrecipient')")
+            start, = db.execute("SELECT (rootpage-1)*(SELECT page_size FROM pragma_page_size)"
+                                " FROM sqlite_schema WHERE name='deliveries_recipient'").fetchone()
+        packed = self.packed(2, plain.read_bytes())
+        bad = bytearray(plain.read_bytes())
+        bad[bad.index(b"reviewrecipient", start)] ^= 1
+        for copy in (self.packed(3, bad), self.packed(4, bad)):
+            with self.assertRaisesRegex(RuntimeError, "damaged copy"):
+                upload.valid(copy)
+        with mock.patch.object(upload, "SPACE", 0):
+            self.assertIn("cannot inspect", self.run_unit())
+        self.assertFalse(self.sent)
+        self.assertTrue(upload.valid(plain))
+        self.assertTrue(upload.valid(packed))
+        # The legacy plain image follows exactly the same index check.
+        broken = plain.with_name(plain.name.replace("Old", "Broken"))
+        broken.write_bytes(bad)
+        with self.assertRaisesRegex(RuntimeError, "damaged copy"):
+            upload.valid(broken)
+
+    def test_damaged_oldest_of_97_stays_apart_and_the_rest_transfer(self):
+        raw = self.rows[0].read_bytes()
+        for path in self.rows:
+            path.unlink()
+        old, *others = (self.packed(i, raw) for i in range(1, 98))
+        with contextlib.closing(sqlite3.connect(old)) as db:
+            db.execute(f'UPDATE "{upload.FORMAT}" SET data=zeroblob(32) WHERE part=0')
+            db.commit()
+        before = old.read_bytes()
+        pending = self.dirs["state"] / old.name
+        pending.touch()
+        for _ in range(2):
+            self.assertIn("Set apart " + old.name, self.run_unit())
+            self.assertEqual(old.read_bytes(), before)
+            self.assertTrue(pending.exists())
+            self.assertFalse(self.remote(old))
+            self.assertTrue(all(self.remote(path) for path in others))
+
+    def test_writer_failure_protects_older_files_under_both_retention_passes(self):
+        (upload.BACKUPS / "backup-result").write_text("could not publish a verified restorable copy")
+        (upload.BACKUPS / "room").write_text(str(1 << 50))
+        before = self.here()
+        self.assertIn("older copies protected", self.run_unit())
+        self.assertEqual(before, self.here())
+        self.assertTrue(all(self.remote(path) for path in self.rows))
+
+    def test_digest_binds_import_and_publication_checks(self):
+        path = self.rows[0]
+        packed = self.packed(101, path.read_bytes())
+        digest = upload.file_digest(packed)
+        named = packed.rename(packed.with_name(packed.name.replace(".zst1", f".checked1-{digest}.zst1")))
+        with mock.patch.object(upload, "check_ledger", wraps=upload.check_ledger) as check:
+            for _ in range(2):
+                self.assertTrue(upload.valid(named))
+                self.assertTrue(upload.valid(path))
+            self.assertEqual(check.call_count, 1)
+            for copy in (named, path):
+                with copy.open("ab") as out:
+                    out.write(b"changed")
+                with self.assertRaisesRegex(RuntimeError, "read-back mismatch"):
+                    upload.valid(copy)
 
     def test_zstd_last_block_must_match_before_upload_or_emergency_removal(self):
         from compression import zstd
@@ -264,6 +354,9 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         self.assertIn("no room for the next local copy", said)
         for path in self.rows:
             path.write_bytes(b"truncated")
+        self.assertIn("read-back mismatch", self.run_unit())
+        for path in self.rows:
+            upload.receipt(path).unlink(missing_ok=True)
         self.assertIn("no room for the next local copy", self.run_unit())
         self.assertEqual(self.here() - {"room"}, {p.name for p in self.rows})
 
@@ -450,7 +543,8 @@ class OnlyProvenCopiesGo(unittest.TestCase):
             return proc
 
         numbered = []
-        with mock.patch.object(upload.subprocess, "Popen", small):
+        with (mock.patch.object(upload.subprocess, "Popen", small),
+              mock.patch.object(upload, "file_digest", lambda p: str(p.stat().st_size))):
             for hour in range(1, 61):
                 # A stalled upgrade was filled under the previous room estimate.
                 old_room = upload.RESERVE + 2 * size + size // 50 + 32 * mib
@@ -548,7 +642,8 @@ u = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(u)
 u.BACKUPS = u.Path(sys.argv[2])
 u.KEEP = 7
-def hang():
+u.check_ledger = lambda path: None
+def hang(*args):
     print("waiting", file=sys.stderr, flush=True)
     signal.pause()
 u.send = hang

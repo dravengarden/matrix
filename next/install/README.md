@@ -51,7 +51,7 @@ the blocked snapshot and compresses it on one blocking thread in independent
 1 MiB zstd level 1 frames. It syncs and reopens the staged file, decodes every
 frame and compares the SHA-256 of the entire SQLite image before publishing.
 Only the completed compressed file gets a final name. The service limits apply
-throughout. `matrix-next-backup.service` only asks for a copy.
+throughout. `matrix-next-backup.service` requests a copy and waits for the result.
 
 `/healthz` then also holds `"storage_low": true` and still answers 200, because a
 restart does not help. The limits are constants, so no setting closes a way back.
@@ -194,8 +194,10 @@ disposable ledger with synthetic registrations.
 
 The service copies the ledger at startup and hourly. Every five minutes the
 timer checks for a completed copy less than 65 minutes old. If overdue it
-requests a backup via SIGUSR1 from the running service. It never starts an
-offline service. A blocked ledger skips copies. Confirm completion using
+requests a backup via SIGUSR1 from the running service. The oneshot waits
+up to 25 minutes for a new, atomically replaced `backups/backup-result`.
+A refused copy or timeout fails the unit. A previous failure prompts another
+attempt even if a recent copy exists. A blocked ledger skips copies. Confirm completion using
 `last_backup_ms`, including after a manual SIGUSR1 before an upgrade.
 
 Issue and revoke CLI credentials **as the service user** while the unit is
@@ -294,11 +296,25 @@ each compression block. The uploader samples before encryption and before writin
 each chunk. Concurrent writes or the last step can take free space below 1 GiB
 between checks. No disk space is reserved.
 
-New files have a `.zst1` before the publication number. The uploader uses
-Python 3.14's compression.zstd to check every frame against the full original
-digest before encryption or relying on a compressed copy for pruning. It checks
-old plain copies for SQLite integrity and the review marker, and uploads them
-unchanged under age. It compares all staged ciphertext with the age output
+Before publication the writer applies the same service table list, review
+block, generation and full SQLite integrity check (including indexes) as
+restore. Only after a complete expanded read-back does it publish the
+container SHA-256 as `.checked1-<digest>.zst1` before the publication number.
+The uploader hashes each file against that proof before counting it. Keep
+the original names and the backup directory private. A digest is not a signature.
+
+For old names the uploader runs the packaged `service --check-backup` once.
+Plain ledgers remain plain. A previous packed container expands temporarily
+beside the copies for that check. Leave room for one original ledger there.
+A cached digest under `/var/cache/matrix-next-upload/checked1-*` avoids repeating
+the check. Losing that cache causes another check. Never construct a proof by hand.
+
+A failed writer check keeps older copies out of pruning until success. A space
+skip on its own still allows emergency retention. An older packed file that
+fails inspection is listed as `Set apart` in the journal. Its file and any daily
+marker stay in place, excluded from transfer and pruning. Other transfers
+continue and the unit reports failure. Preserve that file for investigation.
+The uploader compares all staged ciphertext with the age output
 before sending. Only the recovery host can decrypt a remote object.
 It uploads the newest published copy first. Each hourly object name contains
 the original Unix millisecond timestamp and the ciphertext SHA-256. One PUT

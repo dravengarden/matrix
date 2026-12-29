@@ -763,6 +763,78 @@ async fn missing_registry_never_reopens_enrolment() -> Result<()> {
 }
 
 #[tokio::test]
+async fn failed_backup_protects_both_formats_and_reports_failure() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = setup(root.path())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let copies = root.path().join("backups");
+    let ledger = root.path().join("ledger");
+    let db = Journal::open(&ledger, &root.path().join("witness"))?;
+    let plain = db.backup(&copies)?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    let result = copies.join("backup-result");
+    timeout(Duration::from_secs(5), async {
+        while !result.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    host.stop().await?;
+    assert_eq!(fs::read_to_string(&result)?.trim(), "ok");
+    let packed = fs::read_dir(&copies)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().contains(".checked1-"))
+        .context("no checked backup")?;
+    let hash = format!("{:x}", Sha256::digest(fs::read(&packed)?));
+    assert!(packed.to_string_lossy().contains(&hash));
+
+    // The ledger opens, but the service would refuse an unknown table at restore.
+    fs::remove_file(&result)?;
+    rusqlite::Connection::open(ledger.join("ledger.sqlite"))?
+        .execute_batch("CREATE TABLE service_new_queue(id)")?;
+    let host = Process::start(&cfg).await?;
+    timeout(Duration::from_secs(5), async {
+        while !result.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    host.stop().await?;
+    assert!(fs::read_to_string(&result)?.contains("could not publish"));
+    assert_eq!(
+        fs::read_dir(&copies)?
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|v| v == "sqlite"))
+            .count(),
+        2
+    );
+    for copy in [plain, packed] {
+        let fresh = tempfile::tempdir()?;
+        let target = setup(fresh.path())?;
+        let dir = fresh.path().join("ledger");
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        fs::copy(copy, dir.join("ledger.sqlite"))?;
+        let out = Command::new(BIN).arg("--restore").arg(target).output()?;
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(Journal::open(&dir, &fresh.path().join("witness"))?.needs_review());
+    }
+    Ok(())
+}
+
+#[tokio::test]
 async fn local_backup_on_start_and_request() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;

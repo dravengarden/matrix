@@ -166,6 +166,20 @@ impl Journal {
         Self::connect(&path.canonicalize()?, witness, Opening::Restore(check))
     }
 
+    /// All prerequisites of restore that depend on the blocked image.
+    pub fn check_backup(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<()> {
+        let source = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        check(&source)?;
+        ensure!(is_blocked(&source)?, "restore requires a blocked copy");
+        generation(&source)?;
+        let found: String = source.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        ensure!(found == "ok", "damaged copy");
+        Ok(())
+    }
+
     fn connect(path: &Path, witness: &Path, mode: Opening) -> Result<Self> {
         let dir = File::open(path)?;
         let dir = Held::take(dir)?;
@@ -176,17 +190,10 @@ impl Journal {
             // normal startup to set it. Hold the directory lock throughout.
             let target = path.join("ledger.sqlite");
             let staged = crate::packed::unpack(path)?;
-            let source = Connection::open_with_flags(
+            Self::check_backup(
                 staged.as_ref().map_or(target.as_path(), |f| f.path()),
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+                check,
             )?;
-            check(&source)?;
-            ensure!(is_blocked(&source)?, "restore requires a blocked copy");
-            generation(&source)?;
-            // Before anything is written. No opening looks at every page.
-            let found: String = source.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
-            ensure!(found == "ok", "damaged copy");
-            drop(source);
             if let Some(file) = staged {
                 Witness::locations(path, witness, true)?;
                 for entry in fs::read_dir(path)? {
@@ -326,7 +333,7 @@ impl Journal {
     }
 }
 
-pub(super) fn is_blocked(db: &Connection) -> Result<bool> {
+fn is_blocked(db: &Connection) -> Result<bool> {
     let version: i64 = db.query_row("PRAGMA user_version", [], |r| r.get(0))?;
     ensure!(version == 3, "unrecognized format");
     let marker: i64 = db.query_row("SELECT blocked FROM home WHERE singleton=1", [], |r| {

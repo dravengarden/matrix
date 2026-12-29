@@ -57,6 +57,7 @@ async fn run() -> Result<()> {
         )
     };
     match mode.as_str() {
+        "--check-backup" => service::host::check_backup(Path::new(file)),
         "--check-config" => Config::check(Path::new(file)),
         "--check-return" => service::join::return_check::check(Path::new(file)),
         "--check-call-rollback" => check_call_rollback(Path::new(file)),

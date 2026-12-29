@@ -428,3 +428,52 @@ fn changed_ledger_digest_refuses_restore_before_witness_or_replacement() -> anyh
     assert_eq!(fs::read(&path)?, before);
     Ok(())
 }
+
+#[test]
+fn index_damage_cannot_displace_either_restorable_publication() -> anyhow::Result<()> {
+    let (dir, path, db) = fixture();
+    let out = tempdir()?;
+    db.accept("reviewrecipient", "message", &input())?;
+    let plain = db.backup(out.path())?;
+    let packed = db.backup_zstd_while(out.path(), || true)?;
+    let last = db.last_backup_ms()?;
+    drop(db);
+    let file = path.join("ledger.sqlite");
+    let con = rusqlite::Connection::open(&file)?;
+    let start: usize = con.query_row("SELECT (rootpage-1)*(SELECT page_size FROM pragma_page_size) FROM sqlite_schema WHERE name='deliveries_recipient'", [], |r|r.get(0))?;
+    drop(con);
+    let mut bytes = fs::read(&file)?;
+    let marker = b"reviewrecipient";
+    let idx = start
+        + bytes[start..]
+            .windows(marker.len())
+            .position(|x| x == marker)
+            .unwrap();
+    bytes[idx] ^= 1;
+    fs::write(&file, bytes)?;
+    let check = rusqlite::Connection::open(&file)?;
+    let quick: String = check.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    assert_eq!(quick, "ok");
+    drop(check);
+    let db = Journal::open(&path, &witness(&path))?;
+    for _ in 0..2 {
+        assert!(db.backup_zstd_while(out.path(), || true).is_err());
+        assert!(db.backup(out.path()).is_err());
+        assert_eq!(db.last_backup_ms()?, last);
+    }
+    assert_eq!(
+        fs::read_dir(out.path())?
+            .filter(|p| p.as_ref().unwrap().path().extension().unwrap() == "sqlite")
+            .count(),
+        2
+    );
+    for copy in [plain, packed] {
+        let fresh = tempdir()?;
+        fs::copy(copy, fresh.path().join("ledger.sqlite"))?;
+        let restored = Journal::restore(fresh.path(), &dir.path().join("verify"))?;
+        assert!(restored.needs_review());
+        drop(restored);
+        fs::remove_file(dir.path().join("verify.lock"))?;
+    }
+    Ok(())
+}

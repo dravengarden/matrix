@@ -68,6 +68,11 @@ pub async fn initialize(cfg: &Config) -> Result<()> {
 /// issued some after that copy was made, at most a few thousand in an hour.
 const LOST_NUMBERS: u64 = 1_000_000;
 
+/// One-time import of an older backup without a publication digest.
+pub fn check_backup(path: &Path) -> Result<()> {
+    Journal::check_backup(path, crate::join::restored::check)
+}
+
 /// The first opening of a backup on a host without any earlier state. The
 /// ledger file already lies in its directory. It stays blocked, so nothing
 /// is sent. Sign-in starts empty and every Machine has to enrol again.
@@ -370,31 +375,42 @@ pub async fn serve(cfg: Config) -> Result<()> {
                 _ = request.recv() => {},
                 _ = hourly.tick() => {},
             }
-            let Some(needed) = room.for_a_copy() else {
-                eprintln!("local ledger backup failed");
-                continue;
-            };
-            // The upload may not read the store. It gives up old copies for this.
-            let note = directory.join("room");
-            if std::fs::read_to_string(&note).ok() != Some(needed.to_string())
-                && std::fs::write(&note, needed.to_string()).is_err()
-            {
-                eprintln!("local ledger backup cannot say how much room it needs");
-            }
-            if !room.has(needed) {
-                eprintln!("local ledger backup skipped, storage is almost full");
-            } else if !db.needs_review() {
-                let journal = db.clone();
-                let path = directory.clone();
-                let during = room.clone();
-                let copy = move || journal.backup_zstd_while(&path, || during.copy_goes_on());
-                match tokio::task::spawn_blocking(copy).await {
-                    Ok(Ok(_)) => {}
-                    Ok(Err(e)) if e.to_string() == "backup stopped" => {
-                        eprintln!("local ledger backup stopped, storage is almost full");
-                    }
-                    _ => eprintln!("local ledger backup failed"),
+            let result = if let Some(needed) = room.for_a_copy() {
+                let note = directory.join("room");
+                if std::fs::read_to_string(&note).ok() != Some(needed.to_string())
+                    && std::fs::write(&note, needed.to_string()).is_err()
+                {
+                    eprintln!("local ledger backup cannot say how much room it needs");
                 }
+                if !room.has(needed) {
+                    "low space"
+                } else if db.needs_review() {
+                    "ledger awaiting review"
+                } else {
+                    let journal = db.clone();
+                    let path = directory.clone();
+                    let during = room.clone();
+                    let copy = move || {
+                        journal.backup_checked(
+                            &path,
+                            || during.copy_goes_on(),
+                            crate::join::restored::check,
+                        )
+                    };
+                    match tokio::task::spawn_blocking(copy).await {
+                        Ok(Ok(_)) => "ok",
+                        Ok(Err(e)) if e.to_string() == "backup stopped" => "low space",
+                        _ => "could not publish a verified restorable copy",
+                    }
+                }
+            } else {
+                "cannot measure ledger"
+            };
+            if result != "ok" {
+                eprintln!("local ledger backup failed: {result}");
+            }
+            if write_backup_result(&directory, result).is_err() {
+                eprintln!("local ledger backup cannot report completion");
             }
         }
     });
@@ -474,6 +490,23 @@ async fn a_stuck_receiver_cannot_extend_the_drain() {
         .unwrap();
     assert!(*receiver.borrow());
     assert_eq!(start.elapsed(), Duration::from_secs(10));
+}
+
+fn write_backup_result(dir: &Path, result: &str) -> Result<()> {
+    use std::io::Write;
+    // A subsequent space skip cannot clear a failed restore check.
+    let previous = std::fs::read_to_string(dir.join("backup-result")).unwrap_or_default();
+    let result = if result == "low space" && previous.starts_with("could not publish") {
+        previous.trim()
+    } else {
+        result
+    };
+    let mut file = tempfile::NamedTempFile::new_in(dir)?;
+    writeln!(file, "{result}")?;
+    file.as_file().sync_all()?;
+    file.persist(dir.join("backup-result"))?;
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
 
 fn backup_schedule() -> tokio::time::Interval {
