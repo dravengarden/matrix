@@ -533,7 +533,7 @@ async fn memory_relay_is_scoped_and_unavailability_does_not_block_work() -> Resu
         "{page}"
     );
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    for (rev, enabled, status) in [(0, false, 200), (1, true, 409)] {
+    for (rev, enabled, status) in [(0, false, 200), (1, true, 428)] {
         let change = json!({"session":"n-a","change":{"session":"n-a","provider":"codex","base":1,"revision":rev,"rules":{"memory_recall":enabled}}});
         let (code, text) = host
             .request("/v1/session-tools", Some(&change.to_string()), &headers)
