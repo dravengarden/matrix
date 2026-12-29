@@ -928,8 +928,14 @@ fn a_returned_sign_in_counts_again_only_after_a_whole_new_handover() {
     let mut unknown = whole.clone();
     unknown.all_anew = true;
     late(unknown);
+    // The page's own sign-in route asks the rule alone, so it must hold there.
+    assert!(whole.returned(&login(1)));
+    let mut open = whole.clone();
+    open.steps.pop();
+    assert!(!open.returned(&login(1)));
     let mut lost = whole;
     lost.lost = 1;
+    assert!(!lost.returned(&login(1)));
     late(lost);
 }
 
