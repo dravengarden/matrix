@@ -1,3 +1,4 @@
+import { confirmedTakeBack } from "./dispatch.ts";
 import { type Hold, type Observed, validMark, receipt } from "./holds.ts";
 
 import { SideQuestions } from "./side.ts";
@@ -47,7 +48,7 @@ export const listPage = (position: number): object =>
 export type Call = (path: string, init: RequestInit) => Promise<Response>;
 export type Answer =
   | { readonly tag: "ok"; readonly response: T_Response }
-  | { readonly tag: "refused"; readonly reason: string }
+  | { readonly tag: "refused"; readonly reason: string; readonly takenBack?: true }
   | { readonly tag: "signed_out" }
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
   | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
@@ -331,6 +332,8 @@ export class Service {
         },()=>previous));
       }
       const reply = await sending;
+      if (request.tag === "prompt" && confirmedTakeBack(reply, request.session, request.operation))
+        return { tag: "refused", reason: "Taken back. It can never run.", takenBack: true };
       if (reply.status === 401) return { tag: "signed_out" };
       const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
@@ -365,7 +368,7 @@ export class Service {
           return { tag: "refused", reason: "never accepted" };
         if (body.rule === "operation closed") return { tag:"refused", reason:body.rule };
       }
-      return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
+      return request.tag !== "lookup" && [409, 422, 507].includes(reply.status) &&
         (body.rule.startsWith("not accepted: ") || body.rule === "operation closed")
         ? { tag: "refused", reason: clear(body.rule) }
         : { tag: "unknown" };

@@ -1,4 +1,4 @@
-import type { Press } from "./pressed.ts";
+import { NEVER_READ, type Press } from "./pressed.ts";
 import { type Hold, type Observed, follows, receipt, validMark } from "./holds.ts";
 // A record is the request itself, never instructions to construct another.
 // Only the authenticated service supplies the ledger mark. No credentials,
@@ -183,8 +183,15 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<
       return problem("Session deleted or unavailable. Check earlier delivery before sending again.");
     return fence;
   }
-  if ((await fence.json()).tag === "closed")
-    return new Response(refused.text,{status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
+  if ((await fence.json()).tag === "closed") {
+    const result = new Response(refused.text,{status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
+    // send checked the ledger, session and operation on the close receipt.
+    // Only this response can return text. A refusal string alone cannot.
+    const q = message(row.body);
+    if (q["tag"] === "prompt" && refused.text === cancel)
+      closedPrompts.set(result, {session:q["session"], operation:q["operation"]});
+    return result;
+  }
   delete row.refusal;
   await journal.update(row);
   return;
@@ -193,6 +200,8 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<
 export interface Decision {
   id: string; session: string; operation: string; text: string; files: number;
   reason?: string;
+  /** Written to another ledger, not only to one that nobody noted. */
+  restored: boolean;
   decide(send: boolean): Promise<void>;
 }
 
@@ -207,6 +216,12 @@ export interface SlowMessage {
 }
 
 const takenBack = "not accepted: Taken back. It can never run.";
+const cancel = JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
+const closedPrompts = new WeakMap<Response, {session:unknown; operation:unknown}>();
+export function confirmedTakeBack(response: Response, session: string, operation: string): boolean {
+  const proof = closedPrompts.get(response);
+  return proof?.session === session && proof.operation === operation;
+}
 
 function delayReason(response: Response): string {
   if (response.status === 507) return "Storage is full. Sending will continue when there is room.";
@@ -254,6 +269,7 @@ export class Delivery {
       this.onDecision?.({
         id:row.id,session,operation,text,files:Array.isArray(content)?content.length:0,
         ...(row.check ? {reason:row.check}:{}),
+        restored: row.mark !== this.mark && row.mark !== NEVER_READ,
         decide: send => this.#decide(row,send),
       });
       return;
@@ -454,10 +470,17 @@ export class Delivery {
   async #run(row: Entry, pressed=false): Promise<Response> {
     const {tag,session,operation,text,content}=message(row.body);
     if (!command(row.path) || tag!=="prompt" || typeof session!=="string" ||
-        typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call,pressed);
+        typeof operation!=="string" || typeof text!=="string") {
+      let told=false;
+      return this.#repeat(row,async(path,init)=>{
+        const reply=await this.#call(path,init);
+        if (reply.status===507 && !told) { told=true; this.#tell(delayReason(reply)); }
+        return reply;
+      },pressed);
+    }
     let visible=false, finished=false;
     let reason="Waiting for a reply from the service.";
-    const cancel=JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
+
     let stopping=row.refusal?.text===cancel;
     const show=()=>{
       if (finished || this.#changed || !this.#active()) return;

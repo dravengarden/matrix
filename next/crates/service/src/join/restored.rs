@@ -179,6 +179,7 @@ const QUIET: &[(&str, &[&str])] = &[
     (
         "Receipts, so that no request counts twice",
         &[
+            "agent_call_models",
             "agent_call_wait",
             "automation_ops",
             "automation_revisions",

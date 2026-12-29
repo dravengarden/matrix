@@ -137,6 +137,23 @@ test("a read that shows nothing is not knowledge", async () => {
   page.close();
 });
 
+test("Resume without a known hold shows the present state first", async () => {
+  for (const way of ["queue", "session"]) {
+    const it = device(() => undefined);
+    const page = await it.open();
+    page.presses.forget();
+    it.hold(2);
+    const resume = () => way === "queue" ? page.line.edit(session, { kind: "pause", paused: false }) : page.line.manage(session, { kind: "resume" });
+    const sent = () => it.asked.filter(q => q.tag === "pause" || q.tag === "resume");
+    expect(await resume()).toMatchObject({ state: "refused", reason: expect.stringContaining("present state") });
+    expect(sent()).toEqual([]);
+    expect(page.presses.seen(session)).toBe(mark(2));
+    await resume();
+    expect(sent().map(q => q.pause_mark)).toEqual([mark(2)]);
+    page.close();
+  }
+});
+
 test("a text leaves by itself only for the ledger it was written to", async () => {
   const other = "b".repeat(24), press = { pause_mark: mark(1) };
   const cases = [

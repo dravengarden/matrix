@@ -22,11 +22,35 @@ handover is finished and the operator admits the account. Rehearse it with
 `next/tests/claude/whole/run.sh` first. The Claude package itself is made from
 `next/plugins/claude-code/source.py`, which removes the automatic repeats.
 
-The service has a 1,536 MiB hard memory limit and restarts automatically
-after a cgroup OOM kill. Leave MemoryHigh at infinity. Remove any old
+The service, the upload and the edge share `matrixnext.slice`. The
+service has a 1 GiB hard memory limit and restarts automatically after a cgroup
+OOM kill. Leave MemoryHigh at infinity. Remove any old
 throttling override and check the effective limits and restart count with
 `systemctl show matrix-next -p MemoryHigh -p MemoryMax -p NRestarts`.
 Investigate repeated restarts and check health after recovery.
+
+The program refuses work before a limit of the host ends it.
+
+| Reached | Answer | Goes on |
+| --- | --- | --- |
+| 416 connections with a request | 503 with `Retry-After` for callers that are not signed in | signed-in callers up to 480, Machines and `/healthz` up to 512 |
+| 1,024 newer connections while one has not sent a request | that silent one is closed | every connection that sends its request |
+| under 1 GiB free, or 2 GiB of ledger | "not accepted: storage is almost full" with 507 for prompts, new uploads and saved drafts, with 409 for new sessions, copies and steers | running turns, stop, approvals, reading, receipts of everything that arrived before |
+| insufficient sampled space for both copies, overhead and 1 GiB | skip the local copy and log it, or stop work when a later sample shows too little space | everything else |
+| under 64 MiB free, no descriptor left | every change fails before the witness changes | reading, and all of it again without a restart once there is room |
+
+The refusal comes after the receipt check: nothing of that operation is stored. While
+another copy of the same operation is under way the answer is "still in progress".
+After a 507 the page keeps text, files and operation number, says that storage is
+full, and sends the same operation again until there is room, also after a reload.
+A 409 is final: the page closes that operation and says why.
+
+The service itself writes the local copy, page by page beside its own work: 1 MiB,
+then a pause, at most 25 MiB a second and about 3 MiB of memory. It therefore counts
+as the service in every limit. `matrix-next-backup.service` only asks for a copy.
+
+`/healthz` then also holds `"storage_low": true` and still answers 200, because a
+restart does not help. The limits are constants, so no setting closes a way back.
 
 ## Before first start
 
@@ -246,10 +270,16 @@ The private age identities stay off the service machine.
 Start `matrix-next-upload.service` once and check its result. Enable and start
 `matrix-next-upload.timer` for hourly runs. The unit stages one encrypted
 copy in `/var/cache/matrix-next-upload`. Budget space there for one full
-ledger plus 1% and 16 MiB, preferably on separate storage. The uploader
-checks that the ledger copy is intact and marked for review. It uploads the newest
-published copy under a name containing the original Unix millisecond timestamp
-and the ciphertext SHA-256. One PUT must fit the bucket's single-object limit.
+ledger plus 1% and 16 MiB, preferably on separate storage. The service targets 1 GiB
+of free space for running turns. It samples before starting and after each
+unfinished SQLite step. The uploader samples before encryption and before writing
+each chunk. Concurrent writes or the last step can take free space below 1 GiB
+between checks. No disk space is reserved.
+
+The uploader checks that the ledger copy is intact and marked for review.
+It uploads the newest published copy first. Each hourly object name contains
+the original Unix millisecond timestamp and the ciphertext SHA-256. One PUT
+must fit the bucket's single-object limit.
 A fresh encryption can produce a different hourly name for the same source.
 
 The first successful run for each UTC backup date also stores the same
@@ -262,10 +292,20 @@ fails across UTC midnight, the next run also repairs that day from its
 own local copy before pruning. A corrupt object fails the
 unit and remains untouched. Investigate it before retrying.
 
-The newest copy must have a filename timestamp between three hours ago
-and now, inclusive. A future or stale timestamp fails the unit before upload
-and prevents cleanup. Check the clock and local backup schedule. A copy
-dated in the future keeps blocking uploads even after a service restart.
+When the store returns, the uploader sends the newest copy, repairs pending
+daily transfers and works through every other unverified hourly copy, newest
+first. This includes copies that will stay on disk. If the newest copy is over
+three hours old, the unit reports failure even after successful uploads and
+pruning. The next fresh publication and successful run clear the failure
+without a manual reset.
+
+The service adds a P and a 20-digit publication number to each random suffix.
+Gaps are fine. Among numbered copies, a future timestamp, equal timestamps,
+duplicate numbers or a clock reversal fail the unit before transfer or cleanup.
+Older releases wrote no numbers. Those legacy files follow numbered copies in
+the upload queue, ordered by timestamp as a best estimate. A future legacy
+name waits locally so it cannot mask newer work in remote listings. Check
+the clock and the backup schedule if a warning persists.
 
 To recover after a clock error, follow these steps in order.
 
@@ -273,16 +313,39 @@ To recover after a clock error, follow these steps in order.
 2. Move each `ledger-without-witness-<time>-*.sqlite` whose filename time
    is still later than now out of `/var/lib/matrix-next/backups` into a
    separate root-only directory for review.
-3. Verify that the backup directory contains a fresh, valid copy made
-   after the clock was corrected. Delete nothing.
+3. If times conflict, preserve the affected copies separately for review.
+   Do not rename them to guess an order. Verify that the backup directory
+   contains a fresh, valid copy made after the clock was corrected. Delete nothing.
 4. Run `systemctl start matrix-next-upload.service` and confirm that
    `systemctl show matrix-next-upload.service -p Result` reports `Result=success`.
 
-Both copies must pass full read-back verification before local cleanup. Keep the
-newest 48 completed copies. Remove older copies only after a newer copy is
-verified. The same rule applies to abandoned temporary files, which must
-also be over two hours old. A failed transfer
-or verification leaves them in place and fails the unit. Check the journal,
+Normal pruning requires full read-back of both remote copies. Keep the
+newest dozen completed copies and before them the last one of each hour, at most
+48 and at most 2 GiB, but never fewer than three. An older copy goes only after
+that very file passed its own read-back. If staging or upload fails, the copy
+stays, the journal names it and the unit fails. `/var/lib/matrix-next-upload/remote-*` holds
+the proofs.
+
+If the store does not answer for long, unsent copies pile up. The service writes how
+much free space its next copy and the encryption of it need into `backups/room`.
+Before sending, the unit tries to free that much space and stay within 96 copies
+and 4 GiB. It gives priority to copies with their own remote proof. This emergency
+pass protects the two newest intact **numbered** copies by publication number.
+Legacy copies never count towards those two and can only go with their own
+remote proof and no pending daily transfer. Their presence alone does not stop
+emergency pruning of numbered copies. An inspection error stops emergency
+removal. Only a SQLite corruption or invalid database result proves damage.
+While space is short the service skips new copies. If even staging one
+encryption cannot fit, free space elsewhere.
+
+For each unsent copy it must abandon, the uploader flushes the name to the
+journal as "Given up" before unlinking it. The unit fails even if the transfer
+then succeeds. After an interruption, check whether the named file is still
+present. The hourly schedule continues.
+
+Temporary files must be over two hours old before cleanup. When space is
+short, emergency cleanup can remove them before transfer. Otherwise a failed
+transfer or verification leaves them in place and fails the unit. Check the journal,
 free space elsewhere if necessary, then start the upload unit again.
 Local `last_backup_ms` alone does not prove an off-site copy exists.
 

@@ -64,6 +64,7 @@ async fn put(
         if body.is_empty() || digest(&body) != id {
             return Err(StatusCode::UNPROCESSABLE_ENTITY.into());
         }
+        let full = (service.full)();
         service
             .db
             .write_with(|tx| {
@@ -75,6 +76,14 @@ async fn put(
                     }
                     scope.open(tx)?;
                 }
+                // A file that is here already needs no room.
+                ensure!(
+                    !full
+                        || tx
+                            .prepare("SELECT 1 FROM service_uploads WHERE digest=?")?
+                            .exists([&id])?,
+                    shelved::FULL
+                );
                 tx.execute(
                     "INSERT OR IGNORE INTO service_uploads(digest,media,data) VALUES(?,?,?)",
                     (&id, &media, body.as_ref()),

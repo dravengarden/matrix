@@ -184,7 +184,7 @@ fn ok(value: Value) -> Value {
     json!({"schema":1,"state":"ok","value":value})
 }
 
-const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. purpose is exactly task or review, never free text; put the work itself in title and text. provider is codex or antigravity. commit and base belong to reviews only. Omit preset for automatic settings or name an owner-selected preset for that target. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out.";
+const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. purpose is exactly task or review, never free text; put the work itself in title and text. provider is codex or antigravity. commit and base belong to reviews only. Use preset for the exact owner-selected model and effort. Omit it only for the owner default. Never substitute another preset for a refused choice. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out.";
 const LIST_HELP: &str =
     "Only matrix_status, help and matrix_execute with action calls.list {after?} are available.";
 const ROUTING: &str = " For purpose review provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier.";
@@ -548,7 +548,29 @@ async fn handle(
         ),
         Action::Result { call_id } => ("calls.result".into(), json!({"call":call_id}), None),
     };
+    let choices = || {
+        let Caller::AgentSession { session } = &caller else {
+            return String::new();
+        };
+        let pins = if root.settings_agents && root.session_tiers {
+            root.task_presets(session)
+                .unwrap_or_else(|_| "unavailable".into())
+        } else {
+            "none".into()
+        };
+        format!(
+            " Allowed task presets are {pins}. Use the exact preset ID. The owner can choose it under Run Configuration > Tools."
+        )
+    };
     if let Err(code) = check(policy.mode, &name, &args, op.as_deref()) {
+        if name == "calls.start"
+            && policy.mode != Mode::List
+            && args["purpose"] == "task"
+            && matches!(code, "invalid_argument" | "provider_refused")
+            && let Some(reason) = problem(&name, &args)
+        {
+            return refused(code, &format!("{reason}{}", choices()));
+        }
         let message = match code {
             "invalid_argument" | "provider_refused" => problem(&name, &args),
             "commit_and_base_required" => {
@@ -591,7 +613,31 @@ async fn handle(
             policy.limits,
         )
         .await;
+        if let Err(error) = &result
+            && let Some(denied) =
+                error.downcast_ref::<crate::join::route_review::ReviewPresetDenied>()
+        {
+            return refused(
+                "preset_refused",
+                &format!(
+                    "Review model or effort is not allowed. The selected review tier allows {}.",
+                    denied.0
+                ),
+            );
+        }
+        if matches!(&result, Err(error) if error.is::<calls::PresetDenied>()) {
+            return refused(
+                "preset_refused",
+                &format!("Task model or effort is not allowed.{}", choices()),
+            );
+        }
         if matches!(&result, Err(error) if error.is::<calls::ToolLimit>()) {
+            if name == "calls.start" && args["purpose"] == "task" && args.get("preset").is_some() {
+                return refused(
+                    "tool_limit",
+                    &format!("Call refused by target or usage limits.{}", choices()),
+                );
+            }
             return no("tool_limit");
         }
         let Ok(value) = result else {

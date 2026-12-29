@@ -3,8 +3,11 @@
 pkgs.testers.runNixOSTest {
   name = "matrix-next-install";
   nodes.guest = {
+    virtualisation.restrictNetwork = true;
     virtualisation.memorySize = 3072;
     virtualisation.cores = 2;
+    # A disk with less than 1 GiB free makes the service skip its copies.
+    virtualisation.diskSize = 4096;
     systemd.packages = [ installation ];
     environment.systemPackages = [ pkgs.curl pkgs.caddy pkgs.jq pkgs.age pkgs.openssl pkgs.openssh ];
   };
@@ -60,6 +63,9 @@ pkgs.testers.runNixOSTest {
     guest.succeed("systemctl daemon-reload && systemctl start matrix-next-backup.timer")
     guest.wait_until_succeeds(health + f" | jq -e '.last_backup_ms > {initial}'", timeout=timedelta(seconds=25))
     guest.succeed(f"test $(ls {copies} | wc -l) = 2")
+    # The service says how much room a copy and its encryption need.
+    guest.succeed(f"n=$(stat -c %s {state}/store/ledger/ledger.sqlite); r=$(cat {state}/backups/room); "
+                  "test $r -ge $((2 * n + (1 << 30))) && test $r -lt $((3 * n + (1 << 30) + (40 << 20)))")
     guest.succeed("systemctl restart matrix-next.service")
     guest.wait_until_succeeds(health + " | jq -e '.blocked == false'")
     # Without the translator's token the service runs and offers none.
@@ -101,7 +107,7 @@ pkgs.testers.runNixOSTest {
     # Keep panic on global exhaustion, allow a local cgroup OOM kill.
     guest.succeed("sysctl -w vm.panic_on_oom=1")
     show = "systemctl show matrix-next.service --value -p "
-    assert guest.succeed(show + "MemoryMax").strip() == "1610612736"
+    assert guest.succeed(show + "MemoryMax").strip() == "1073741824"
     assert guest.succeed(show + "MemorySwapMax").strip() == "268435456"
     assert guest.succeed(show + "MemoryHigh").strip() == "infinity"
     guest.succeed("printf '[Service]\\nExecStart=\\nExecStart=%s\\n' "

@@ -88,6 +88,17 @@ def assemble(base, adapter, output, generation, guard=None, earlier=(), bundle=N
     html = html.replace(f'name="cowboy-web-build" content="{build}"', f'name="cowboy-web-build" content="{version}"')
     worker = worker.replace(f'const VERSION = "cowboy-v{old}";', f'const VERSION = "{version}";')
     shutil.copytree(base, output)
+    if guard is not None:
+        # Standalone install pages do not run the adapter. Only change display
+        # text, icon descriptions and the Apple home screen title.
+        for page in (output / "app-icons").glob("*/*/install.html"):
+            body, separator, script = page.read_text().partition("<script")
+            body = re.sub(r'(?<=>)[^<]+(?=<)|alt="[^"]*"|name="apple-mobile-web-app-title" content="[^"]*"',
+                          lambda m: m.group().replace("Cowboy", "Matrix"), body)
+            if re.search(r"\bcowboy\b", body, re.I):
+                raise ValueError(f"check install page name in {page.name}")
+            page.chmod(0o644)
+            page.write_text(body + separator + script)
     # Store inputs have read-only directories. Only the copy receives the new asset.
     (output / "assets").chmod(0o755)
     for name, contents in [("index.html", html.encode()), ("sw.js", worker.encode()), (path[1:], data)]:

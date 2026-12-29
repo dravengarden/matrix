@@ -291,7 +291,7 @@ test("an answer read ahead and the stream only hand on a Stop, with its ledger",
   const opened = line.bootstrap(session);
   await far.trips(opened);
   const shown = (await opened)?.["messages"];
-  expect(shown).toContainEqual(expect.objectContaining({ type: "snapshot", matrix_ledger: ledger }));
+  expect(shown).toContainEqual(expect.objectContaining({ type: "session_updated", session: expect.objectContaining({ matrix_ledger: ledger }) }));
   expect(JSON.stringify(shown)).toContain(`"matrix_hold":"${far.mark}"`);
   far.mark = "b".repeat(64);
   far.grow({ page: far.page(1, 0), record: far.history() });

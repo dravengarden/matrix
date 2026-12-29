@@ -22,7 +22,7 @@ impl Rig {
         ensure!(a["state"] == "ok", "{a}");
         Ok(a["value"]["child"].as_str().context("no child")?.to_owned())
     }
-    async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
+    pub(super) async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
         for _ in 0..200 {
             if done(self) {
                 return Ok(());
@@ -47,6 +47,17 @@ impl Rig {
             .await?;
         Ok(())
     }
+    async fn person_first(&mut self) -> Result<()> {
+        self.until("no first turn", |r| r.texts("n-a").len() >= 2)
+            .await?;
+        ensure!(
+            self.texts("n-a")[1] == "person" && self.notices() == 0,
+            "the notice went before the person: {:?}",
+            self.prompts
+        );
+        self.finish("n-a", "EndTurn").await
+    }
+
     /// The call has ended, its child works on for the person.
     async fn busy_child(&mut self, child: &str) -> Result<()> {
         self.say(child, "stay").await?;
@@ -459,6 +470,7 @@ async fn a_start_that_surely_did_not_happen_is_tried_again() -> Result<()> {
             r.until("the person waited", |r| r.launched().len() == 3)
                 .await?;
             ensure!(r.refused[0].0.elapsed() < Duration::from_secs(5));
+            r.person_first().await?;
         } else {
             r.until("no second try", |r| r.refused.len() == 2).await?;
             ensure!(r.gaps()[0] >= 4, "{:?}", r.gaps());
@@ -498,8 +510,13 @@ async fn a_start_tried_again_leaves_the_last_five_for_people() -> Result<()> {
     );
     r.refuse_start = 0;
     r.say("n-a", "person").await?;
+    r.person_first().await?;
     r.until("the caller was not told", |r| r.notices() == 1)
         .await?;
+    // Leave the notice turn running. It cannot delay the person or
+    // require a further start, however long it runs.
+    r.pump(1500).await?;
+    ensure!(r.texts("n-a").len() == 3 && r.notices() == 1);
     ensure!(r.launched() == ["n-a", &child, "n-a"]);
     r.host.stop().await
 }
@@ -538,4 +555,56 @@ async fn a_held_caller_is_not_started_again() -> Result<()> {
         r.host.stop().await?;
     }
     Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_refused_person_wake_does_not_spend_the_rest_of_the_reserve() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child) = asleep(root.path(), |v| {
+        v["account"]["policy"]["limits"]["starts_per_hour"] = json!(8);
+    })
+    .await?;
+    r.refuse_start = 20;
+    r.finish(&child, "EndTurn").await?;
+    r.until("no notice attempt", |r| r.refused.len() == 1)
+        .await?;
+    r.say("n-a", "person").await?;
+    r.until("no person attempt", |r| r.refused.len() >= 2)
+        .await?;
+    // Even after the second refusal's ten-second pause, the waiting
+    // text is not another instruction to use a reserved start.
+    r.pump(12_000).await?;
+    ensure!(r.refused.len() == 2, "repeated starts: {:?}", r.gaps());
+    ensure!(r.notices() == 0 && r.texts("n-a").len() == 1);
+    let why = r.reason(&child).await?;
+    ensure!(
+        why.as_str().is_some_and(|t| t.contains("last 5 are kept")),
+        "{why}"
+    );
+    r.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged service"]
+async fn a_refused_person_wake_retries_with_spacing_when_there_is_room() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let (mut r, child) = asleep(root.path(), |_| {}).await?;
+    r.refuse_start = 2;
+    r.finish(&child, "EndTurn").await?;
+    r.until("no notice attempt", |r| r.refused.len() == 1)
+        .await?;
+    r.say("n-a", "person").await?;
+    r.until("no person attempt", |r| r.refused.len() == 2)
+        .await?;
+    r.pump(7000).await?;
+    ensure!(
+        r.launched() == ["n-a", &child],
+        "the queued text bypassed the pause"
+    );
+    r.person_first().await?;
+    r.until("the notice was lost", |r| r.notices() == 1).await?;
+    ensure!(r.launched() == ["n-a", &child, "n-a"]);
+    ensure!(r.texts("n-a").len() == 3);
+    r.host.stop().await
 }

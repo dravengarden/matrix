@@ -239,3 +239,10 @@
     true,
   );
 })();
+
+// A definite sign-out can arrive before React mounts, or in another tab.
+// Cover both the saved picture and the running app through the logout reload.
+globalThis.addEventListener("matrix-device-closed", () => {
+  document.getElementById("boot-snapshot")?.remove();
+  document.documentElement.style.visibility = "hidden";
+});

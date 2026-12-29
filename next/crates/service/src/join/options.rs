@@ -95,6 +95,45 @@ fn desired(
     Ok(out)
 }
 
+// Check both the receipt and the actual launch map in the same snapshot.
+// Children admitted before model checks have no row. Keep the exact saved
+// options for them even if their rules omit or disagree with the model.
+pub(super) fn launch_options(tx: &Transaction<'_>, s: &str) -> Result<Map<String, Value>> {
+    let options = desired(tx, s, false, "service_options")?;
+    let contract: Option<Option<String>> = tx
+        .query_row(
+            "SELECT preset FROM agent_call_models WHERE session=?",
+            [s],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if let Some(admitted) = contract {
+        let reg = Joined::registration_in(tx, s)?.context("missing child")?;
+        let pin = call_presets::read(tx, s, &reg.provider)?;
+        ensure!(
+            admitted.as_deref() == pin.map(|p| p.id),
+            calls::PresetDenied
+        );
+        let initial = desired(tx, s, true, "service_options")?;
+        if let Some(pin) = pin {
+            for map in [&initial, &options] {
+                ensure!(
+                    map.get("model") == Some(&json!(pin.model))
+                        && map.get(pin.key) == Some(&json!(pin.effort)),
+                    calls::PresetDenied
+                );
+            }
+        } else {
+            // Calls with session options disabled have no model override.
+            ensure!(
+                !initial.contains_key("model") && !options.contains_key("model"),
+                calls::PresetDenied
+            );
+        }
+    }
+    Ok(options)
+}
+
 impl Joined {
     pub(crate) fn with_options(mut self, on: bool) -> Self {
         self.session_options = on;
@@ -238,9 +277,7 @@ impl Joined {
         Ok(())
     }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
-        let options = self
-            .db
-            .read_with(|tx| desired(tx, s, false, "service_options"))?;
+        let options = self.db.read_with(|tx| launch_options(tx, s))?;
         if options.is_empty() {
             return Ok(None);
         }

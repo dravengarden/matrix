@@ -9,6 +9,8 @@ use axum::{
 use rusqlite::Transaction;
 
 pub(crate) const RESTORE: &str = "not accepted: this session is in Trash, restore it first";
+pub(crate) const FULL: &str =
+    "not accepted: storage is almost full, keep the text and send it again when there is room";
 
 pub(super) fn open(tx: &Transaction<'_>, session: &str) -> Result<()> {
     ensure!(manage::trashed(tx, session)?.is_none(), RESTORE);
@@ -46,6 +48,7 @@ pub(super) fn said(status: StatusCode, error: &anyhow::Error) -> Refused {
     Refused(
         status,
         match error.to_string().as_str() {
+            FULL => return Refused(StatusCode::INSUFFICIENT_STORAGE, FULL),
             RESTORE => RESTORE,
             "operation conflict" => "operation conflict",
             _ => "",
@@ -569,6 +572,57 @@ mod tests {
         assert_eq!(send(&shelf, &path, "picture".into(), "n-b").await?, first);
         assert_eq!(holds(&shelf, "n-b")?, before);
         assert_eq!(send(&shelf, &path, "picture".into(), "n-a").await?.0, 409);
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_room_a_file_that_is_here_gets_its_receipt() -> Result<()> {
+        let shelf = shelf()?;
+        let path = |data: &str| format!("/v1/uploads/{:x}", Sha256::digest(data));
+        let first = send(&shelf, &path("picture"), "picture".into(), "n-b").await?;
+        assert_eq!(first.0, 200);
+        let shelf = shelf.with(|service| Ok(service.with_storage(|| true)))?;
+        let again = send(&shelf, &path("picture"), "picture".into(), "n-b").await?;
+        assert_eq!(again, first);
+        let new = send(&shelf, &path("other"), "other".into(), "n-b").await?;
+        assert_eq!(new, (507, FULL.into()));
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn without_room_a_saved_draft_gets_its_receipt() -> Result<()> {
+        let binding = format!("{:x}", Sha256::digest("matrix.gui.off:owner"));
+        let save = async |shelf: &Shelf, op: &str, rev: i64, change: Value| {
+            let request = axum::http::Request::post("/v1/drafts/library/mutations")
+                .header("content-type", "application/json")
+                .header("matrix-library", &binding)
+                .extension(person())
+                .body(axum::body::Body::from(
+                    json!({"document_id":"doc","operation_id":op,"expected_revision":rev,"change":change})
+                        .to_string(),
+                ))?;
+            let answer = shelf
+                .service()
+                .library_routes(true)
+                .oneshot(request)
+                .await?;
+            let status = answer.status().as_u16();
+            let bytes = axum::body::to_bytes(answer.into_body(), 65536).await?;
+            anyhow::Ok((status, serde_json::from_slice::<Value>(&bytes)?))
+        };
+        let text = |body: &str| json!({"type":"create","kind":"document","title":"t","parent_id":null,"body":body,"attachments":[]});
+        let shelf = shelf()?;
+        let first = save(&shelf, "one", 0, text("a")).await?;
+        assert_eq!(first.0, 200, "{first:?}");
+        let shelf = shelf.with(|service| Ok(service.with_storage(|| true)))?;
+        assert_eq!(save(&shelf, "one", 0, text("a")).await?, first);
+        let new = save(&shelf, "two", 1, json!({"type":"rename","title":"u"})).await?;
+        assert_eq!(new.0, 507);
+        assert!(new.1["error"].as_str().unwrap().contains("almost full"));
+        assert_eq!(
+            save(&shelf, "three", 1, json!({"type":"trash"})).await?.0,
+            200
+        );
         Ok(())
     }
 

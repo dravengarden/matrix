@@ -198,6 +198,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_retired", SESSION),
     ("service_reviews", SESSION),
     ("service_runs", SESSION),
+    ("agent_call_models", SESSION),
     ("service_session_tools", SESSION),
     ("service_sessions", SESSION),
     ("service_skips", SESSION),
@@ -2066,7 +2067,7 @@ pub(crate) mod tests {
                 "expected_revision":expected,"change":change}))?;
             let now = i64::try_from((self.joined.now)())?;
             let (code, said) =
-                (self.joined.db).write_with(|tx| library::mutate(tx, "owner", m, now))?;
+                (self.joined.db).write_with(|tx| library::mutate(tx, "owner", m, now, false))?;
             ensure!(code.is_success(), "{said}");
             Ok(said)
         }
