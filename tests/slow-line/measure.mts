@@ -213,7 +213,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       return { own, taken };
     };
     const quiet = async () => {
-      await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`);
+      await page.waitForFunction(`![...document.querySelectorAll("button")].some(b => b.getClientRects().length && !b.disabled && /^(Stop|Stop current.*|cancel)$/i.test(b.ariaLabel || b.innerText))`, undefined, { timeout: 90_000 });
       await pause(2000);
     };
     await step("send", async () => {
@@ -264,10 +264,10 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
         await pause(3000);
       });
     await step("stop", async () => {
-      if (!(await stopButton().isVisible())) {
-        await send("talk long");
-        await page.waitForFunction(shown(`flow${count}x5 `));
-      }
+      // The answer of the cuts lasts a minute and could end under the hand.
+      await quiet();
+      await send("talk long");
+      await page.waitForFunction(shown(`flow${count}x5 `));
       await stopButton().click();
       const yes = page.getByRole("dialog").getByRole("button", { name: /stop/i }).filter({ visible: true }).last();
       await yes.waitFor();
@@ -275,6 +275,7 @@ async function measure(line: Line, kind: Kind, round: number, wanted: readonly N
       await yes.click();
       const machine = async () => {
         for (;;) {
+          if (Date.now() - from > 45_000) throw new Error("Stop did not reach the Machine");
           const stop = readFileSync(join(OUT, "service.log"), "utf8").split("\n").findLast((text) => text.includes("cancel_turn"));
           const time = Number(stop?.split(" ")[1] ?? 0);
           if (time > from) return time - from;
