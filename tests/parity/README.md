@@ -19,8 +19,11 @@ gets internal IDs (`host-one`, `codex-main`) with display names beside them,
 the original page gets only the names. `catalog.mjs` builds the provider
 catalog of the original from `plugins/`, never from the adapter. It holds what
 a page draws, without the sign-in methods of a provider. A capture fails when
-a session row has no provider mark or when a page tells an internal ID, so a
-gap in both pages cannot pass as equal.
+a session row lacks the mark of its own provider or when a person can read an
+internal ID, so a gap in both pages cannot pass as equal. Two places are not
+covered: a child on a phone has no mark in the original either, and the hint of
+a call above the composer still tells the Machine ID. `page.test.ts` holds the
+tests of web/src which the original does not have.
 Only local fixture data is used. The test clicks the actual controls. If a
 settings destination is held, its capture shows the disabled entry point.
 The file case opens the source in the Code navigator. Opening the separate

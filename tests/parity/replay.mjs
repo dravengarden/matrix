@@ -24,7 +24,8 @@ const notice = (severity, title) => ({
   update: { sessionUpdate: "notice", severity, title, description: "Check the working directory." },
 });
 // The new service knows internal IDs and tells the page the names beside them.
-// The original page knows only the names. An ID on the new page is a fault.
+// The original page knows only the names. The new page keeps the IDs in its data
+// and draws the names, so an ID which a person can read is a fault.
 const RAW = {
   machines: { "host-one": "studio", "host-two": "office" },
   accounts: { "codex-main": "personal", "codex-spare": "spare", "google-main": "research" },
@@ -252,6 +253,9 @@ add("pinned", "Update offered", turn, {
   page: { provider_version: release.current, provider_generation_digest: release.source, provider_update_available: target },
 });
 add("rested", "Ended worker", turn, { service: { again: "offered" }, page: { status: "exited" } });
+add("dead", "Dead worker in its place", turn, {
+  service: { again: "offered", worker: { attempt_id: "dead", state: "available" } }, page: wait,
+});
 add("reload", "Message waits for a reload", turn, {
   queue: ["Go on"], service: { again: "offered" }, page: { status: "exited", ...wait },
 });
@@ -275,6 +279,9 @@ add("child-ask", "Pick a layout", turn, {
   },
 });
 const all = [...sessions.values()];
+/** The mark each row must have, by its session. */
+export const MARKED = Object.fromEntries(all.map(({ summary: { session, provider } }) =>
+  [session, catalog(provider)[0].manifest.display.name]));
 const expires = Date.UTC(2026, 11, 3, 7, 3);
 const who = { account: "Signed in", user_id: "demo", role: "operator", auth_enabled: true,
   primary_auth_method: "matrix", primary_reauth_due_at_ms: expires, session_reauth_kind: null };

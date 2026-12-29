@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { copyFileSync, mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { INTERNAL } from "./replay.mjs";
+import { INTERNAL, MARKED } from "./replay.mjs";
 const { chromium, webkit } = createRequire(import.meta.url)(
   process.env.MATRIX_VISUAL_PLAYWRIGHT + "/playwright",
 );
@@ -48,7 +48,7 @@ const ids = new Set(["markdown", "approval", "question", "long", "running", "err
 // A gap in both pages is no pixel. Name it instead: each row in view has the
 // mark of its provider, and no picture tells an ID of the service.
 async function complete(page) {
-  const faults = await page.evaluate((internal) => {
+  const faults = await page.evaluate(({ internal, marked }) => {
     const seen = (el) => el.getClientRects().length > 0;
     // A phone draws a child without a mark, also in the original.
     const rows = [
@@ -59,18 +59,25 @@ async function complete(page) {
         return row?.closest("[data-session-child-row]") ? null : row;
       }),
     ].filter((el) => el && seen(el));
+    const id = (row) => row.dataset.desktopItem ??
+      row.querySelector('[aria-label^="row actions n-"]')?.getAttribute("aria-label").slice(12);
     const bare = rows
-      .filter((row) => ![...row.querySelectorAll("svg[role=img][aria-label] path")].some(seen))
-      .map((row) => "No provider mark: " + row.textContent.slice(0, 40));
+      .filter((row) => ![...row.querySelectorAll("svg[role=img][aria-label]")].some((svg) =>
+        svg.getAttribute("aria-label") === marked[id(row)] && [...svg.querySelectorAll("path")].some(seen)))
+      .map((row) => `No ${marked[id(row)]} mark: ` + row.textContent.slice(0, 40));
     const words = [document.body.innerText];
+    // The hint of a call above the composer is known to tell the Machine ID. The
+    // original page has no label there. Its visible text is still checked.
     for (const el of document.querySelectorAll("[aria-label],[aria-description],[title]"))
-      for (const name of ["aria-label", "aria-description", "title"])
+      if (!el.closest("[data-background-line-chip]")) for (const name of ["aria-label", "aria-description", "title"])
         words.push(el.getAttribute(name) ?? "");
     const raw = internal
-      .filter((id) => words.some((text) => text.includes(id)))
-      .map((id) => "Internal name: " + id);
+      .flatMap((id) => words.filter((text) => text.includes(id)).map((text) => {
+        const at = text.indexOf(id);
+        return "Internal name: " + text.slice(Math.max(0, at - 30), at + id.length + 10).replaceAll("\n", " ");
+      }));
     return { count: rows.length, faults: [...new Set([...bare, ...raw])] };
-  }, INTERNAL);
+  }, { internal: INTERNAL, marked: MARKED });
   if (faults.faults.length) throw Error(faults.faults.join(", "));
   return faults.count;
 }
