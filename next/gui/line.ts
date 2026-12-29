@@ -1,3 +1,4 @@
+import { watchMissingWorker } from "./missingWorker.ts";
 import { paidReturn, PaidReturns, decide } from "./paid.ts";
 import { mayRepeat } from "./resend.ts";
 import { follows } from "./holds.ts";
@@ -659,7 +660,10 @@ export class Matrix {
   }
 
   paid?: PaidReturns;
+  stopMissing?: () => void;
   watchPaid(current: () => string | undefined, notice: (text: string) => void): void {
+    this.stopMissing?.();
+    this.stopMissing = watchMissingWorker(this.#service, current, s => this.#actions.row(s), s => this.changed(s), notice);
     this.paid = new PaidReturns(current, async (session, item, send, valid) => {
       try {
         const result = await decide(this.#service, session, item, send, valid);

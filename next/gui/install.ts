@@ -1145,6 +1145,7 @@ class Line extends EventTarget {
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
     this.#matrix.paid?.close();
+    this.#matrix.stopMissing?.();
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);

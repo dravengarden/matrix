@@ -100,7 +100,14 @@ async fn evidence(kind: ProviderKind) -> Result<()> {
     // must never present it as the way to release a lost prompt.
     assert_eq!(
         h["summary"]["issue"]["input_id"],
-        format!("worker:missing:{target}")
+        if matches!(
+            kind,
+            ProviderKind::DeepSeek | ProviderKind::Grok | ProviderKind::PiOpenAi
+        ) {
+            format!("worker:missing:confirm:{id}")
+        } else {
+            format!("worker:missing:{target}")
+        }
     );
     assert!(
         h["summary"]["issue"]["reason"]
