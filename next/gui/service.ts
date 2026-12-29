@@ -221,7 +221,7 @@ export class Service {
         this.#early.delete(key);
   }
   /** The number of the newest notice of each session. */
-  readonly noticed = new Map<string, number>();
+  readonly noticed: Map<string, number> = new Map();
   /** Throws if an answer is not of the ledger of the line that takes it. */
   readonly #belongs: ((reply: Response) => void) | undefined;
   async #take(key: string, fresh = false): Promise<{ reply: Response; text: string } | undefined> {
