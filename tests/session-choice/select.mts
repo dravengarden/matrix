@@ -1342,6 +1342,57 @@ async function refusedSteer(context: BrowserContext, url: string, phone: boolean
   await type(page, phone, text);
   await sendControl(page, phone).click();
   const choice = page.locator('[data-delivery-picker] [data-delivery-command=steer]');
+async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn"): Promise<void> {
+  const page = await opened(context, url, phone, how === "turn" ? ["liveTurn"] : []);
+  const id = "n-second";
+  if (how === "turn") running = id;
+  await page.goto(url + "?session=" + id);
+  const visible = (text: string) => page.getByText(text).filter({ visible: true }).first();
+  await visible(history(id)).waitFor();
+  await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+  unreachable = true;
+  for (const line of lines) line.destroy();
+  await context.setOffline(true);
+  await page.waitForFunction(() => !navigator.onLine);
+  const texts: string[] = [];
+  const write = async (text: string, key: boolean) => {
+    await type(page, phone, text);
+    if (key) {
+      await shortcut(page, "Enter");
+      await settledControl(page.locator("[role=menuitem][data-delivery-command=next]"));
+      await page.keyboard.press("Enter");
+    } else if (phone) await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click();
+    else await send(page, phone, 5000);
+    if (phone) {
+      await pause(900);
+      const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+      if (await next.isVisible()) await next.click();
+    }
+    await until("composer cleared", async () => !(await read(page, phone))?.includes(text), 5000);
+    texts.push(text);
+    // Beside a running turn the desktop counts it in its status line.
+    const waiting = how === "turn" && !phone ? new RegExp(`${String(texts.length)} queued`) : text;
+    await page.getByText(waiting).filter({ visible: true }).first().waitFor({ timeout: 5000 });
+  };
+  await pause(9000);
+  await write("first late", false);
+  await write("second late", !phone);
+  if (how === "reload") {
+    await page.reload({ waitUntil: "commit" });
+    for (const text of texts) await visible(text).waitFor();
+    await pause(7000);
+    await write("third after reload", !phone);
+  }
+  assert.deepEqual(prompts(), []);
+  unreachable = false;
+  await context.setOffline(false);
+  await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
+  await until("all delivered", () => prompts().length >= texts.length, 45_000);
+  await pause(2000);
+  assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), texts.map(text => [id, text]));
+  assert.equal(new Set(prompts().map(row => row["operation"])).size, texts.length);
+}
+
   await choice.waitFor();
   if (silent) {
     await until("failed options read", () => requests.includes("/v1/delivery-policy"));
@@ -2922,6 +2973,36 @@ const cases: Readonly<
   },
   async offline(context, url, phone) {
     const page = await opened(context, url, phone);
+  // A session known to be gone still takes no message, and the page says so.
+  async offlineRemoved(context, url, phone) {
+    const page = await opened(context, url, phone);
+    const id = await open(page);
+    await type(page, phone, "for nobody");
+    sessions.delete(id);
+    for (const watcher of pages) watcher.write("{}\n");
+    const button = sendControl(page, phone);
+    await until("Send off after removal", () => button.isDisabled());
+    unreachable = true;
+    for (const line of lines) line.destroy();
+    await context.setOffline(true);
+    await pause(9000);
+    const box = await button.boundingBox();
+    assert(box);
+    const [x, y] = [box.x + box.width / 2, box.y + box.height / 2];
+    if (phone) await page.touchscreen.tap(x, y);
+    else await page.mouse.click(x, y);
+    await page.getByText("Check the open conversation. Nothing was sent.").filter({ visible: true }).first().waitFor({ timeout: 3000 });
+    assert.equal(await read(page, phone), "for nobody");
+    unreachable = false;
+    await context.setOffline(false);
+    await pause(4000);
+    assert.deepEqual(prompts(), []);
+  },
+  // Long after the first reconnect has failed, Send still keeps what is
+  // written, also in a page that was opened again without a network.
+  offlineLate: (context, url, phone) => lateOffline(context, url, phone, "open"),
+  offlineLateReload: (context, url, phone) => lateOffline(context, url, phone, "reload"),
+  offlineLateTurn: (context, url, phone) => lateOffline(context, url, phone, "turn"),
     await page.goto(url + "?session=n-second");
     await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
     await type(page, phone, "half a thought");
