@@ -24,6 +24,24 @@ fn rest(tx: &Transaction<'_>, id: &str, state: &str, now: u64) -> Result<()> {
     Ok(())
 }
 
+/// In a copy of a lost service. Nobody is told by itself: the caller can have
+/// had the notice, and the call can have ended. Its result can still be read.
+pub(super) fn park(tx: &Transaction<'_>, now: u64) -> Result<()> {
+    let open = tx
+        .prepare("SELECT call FROM agent_calls WHERE state='open'")?
+        .query_map([], |r| r.get(0))?
+        .collect::<rusqlite::Result<Vec<String>>>()?;
+    for id in open {
+        rest(tx, &id, "unclear", now)?;
+    }
+    // A queued one is in the queue of its caller and waits there.
+    tx.execute(
+        "UPDATE agent_calls SET notice='dropped' WHERE notice='owed'",
+        [],
+    )?;
+    Ok(())
+}
+
 pub(super) fn ended(
     tx: &Transaction<'_>,
     session: &str,

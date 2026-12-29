@@ -2944,33 +2944,7 @@ pub(crate) mod tests {
         assert!(names.len() > 120);
         let mut open = Vec::new();
         // Also one that only some releases install, straight from its source.
-        let sources = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
-        let mut left = ["ledger/src", "push/src", "service/src"]
-            .map(|dir| sources.join(dir))
-            .to_vec();
-        let mut written = BTreeSet::new();
-        while let Some(path) = left.pop() {
-            let name = path
-                .file_name()
-                .context("name")?
-                .to_string_lossy()
-                .into_owned();
-            if ["tests", "tests.rs", "return_check", "purge.rs"].contains(&name.as_str()) {
-                continue;
-            }
-            if path.is_dir() {
-                for entry in std::fs::read_dir(&path)? {
-                    left.push(entry?.path());
-                }
-            } else if name.ends_with(".rs") || name.ends_with(".sql") {
-                let text = std::fs::read_to_string(&path)?;
-                for part in text.split("CREATE TABLE ").skip(1) {
-                    let part = part.strip_prefix("IF NOT EXISTS ").unwrap_or(part);
-                    let end = part.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
-                    written.insert(part[..end.unwrap_or(part.len())].to_owned());
-                }
-            }
-        }
+        let written = super::super::return_check::written()?;
         assert!(written.len() > 120, "{}", written.len());
         for name in written {
             if !JOURNAL.contains(&name.as_str()) && !TABLES.iter().any(|(known, _)| *known == name)

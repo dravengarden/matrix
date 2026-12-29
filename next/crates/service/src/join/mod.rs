@@ -21,6 +21,7 @@ mod pins;
 mod placement;
 pub(crate) mod profiles;
 pub(crate) mod project;
+pub(crate) mod restored;
 mod resubmit;
 pub mod return_check;
 pub(crate) mod route_review;
