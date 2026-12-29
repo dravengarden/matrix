@@ -107,8 +107,8 @@ pub(crate) fn catalog(review: &Review, providers: &[String]) -> Value {
             json!({"routine":{"auto":rows(&review.tiers.routine)},
             "high":{"auto":rows(&review.tiers.high)}}),
         );
-        choices.insert(provider,presets(provider).iter().enumerate().map(|(i,p)|json!({
-            "id":p.id,"name":format!("{} · {}",p.model,p.effort),"detail":p.id,"is_default":i==0,
+        choices.insert(provider,presets(provider).iter().map(|p|json!({
+            "id":p.id,"name":format!("{} · {}",p.model,p.effort),"detail":p.id,"is_default":p.id == MEDIUM.id || p.id == NEON_LOW.id,
             "values":{"model":p.model,(p.key):p.effort}
         })).collect::<Vec<_>>());
     }
@@ -137,6 +137,15 @@ impl Selection {
         options.insert(self.preset.key.into(), json!(self.preset.effort));
     }
 }
+#[derive(Debug)]
+pub(crate) struct ReviewPresetDenied(pub &'static str);
+impl std::fmt::Display for ReviewPresetDenied {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("preset outside review tier")
+    }
+}
+impl std::error::Error for ReviewPresetDenied {}
+
 fn choose<'a>(
     review: &'a Review,
     s: Option<&CallDefaults>,
@@ -179,7 +188,7 @@ fn choose<'a>(
     let preset = selected(first, s).context("preset unavailable")?;
     ensure!(
         q.preset.as_ref().is_none_or(|p| p == preset.id),
-        "preset outside tier"
+        ReviewPresetDenied(preset.id)
     );
     Ok((&first.provider, preset))
 }
@@ -246,7 +255,8 @@ mod tests {
         q.reason = Some("account state".into());
         assert_eq!(pick(&q, None)?.id, MEDIUM.id);
         q.preset = Some("astra-6-3-max".into());
-        assert!(pick(&q, None).is_err());
+        let denial = pick(&q, None).err().context("wrong model admitted")?;
+        assert_eq!(denial.downcast_ref::<ReviewPresetDenied>().unwrap().0, MEDIUM.id);
         q.preset = None;
         let mut policy = agent_defaults::read(&tx, "person", "codex")?;
         policy.settings = Some(CallDefaults {

@@ -648,11 +648,6 @@ async fn invoke_as(
     };
     ensure!(request.validate().is_ok(), "invalid call");
     let child = request.key().context("missing child")?.1;
-    let target = account
-        .as_ref()
-        .map_or_else(|| root.clone(), |scope| root.selected(scope))
-        .select_account(&request)?;
-    ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
     // Turning off the editor cannot withdraw limits a person already set.
     // The disabled editor has no writer. When enabled, admission always
     // rereads the current policy in the receipt transaction.
@@ -694,6 +689,11 @@ async fn invoke_as(
         preset.is_none() || root.session_tiers,
         "session tier unavailable"
     );
+    let target = account
+        .as_ref()
+        .map_or_else(|| root.clone(), |scope| root.selected(scope))
+        .select_account(&request)?;
+    ensure!(account.is_none_or(|a| a == target.scope), "wrong account");
     let fence = if cancel.is_none() {
         Some(root.db.read_with(|tx| Fence::read(tx, &target.scope))?)
     } else {

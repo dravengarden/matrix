@@ -613,6 +613,14 @@ async fn handle(
             policy.limits,
         )
         .await;
+        if let Err(error) = &result
+            && let Some(denied) = error.downcast_ref::<crate::join::route_review::ReviewPresetDenied>()
+        {
+            return refused(
+                "preset_refused",
+                &format!("Review model or effort is not allowed. The selected review tier allows {}.", denied.0),
+            );
+        }
         if matches!(&result, Err(error) if error.is::<calls::PresetDenied>()) {
             return refused(
                 "preset_refused",
