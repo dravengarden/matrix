@@ -1,6 +1,6 @@
 # Web migration exceptions
 
-Compared with main at 68e580ad7a. Paths are relative to web/src.
+Compared with main at 444e09200a. Paths are relative to web/src.
 
 | File | Why it differs |
 | --- | --- |

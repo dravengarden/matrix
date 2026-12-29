@@ -192,7 +192,7 @@ export function SettingsShell({
     );
     const [fontOpen, setFontOpen] = useState(false);
     // Respect SurfaceContext when mounted inside SurfaceProvider / SurfaceScope
-    // (DesktopApp / MobileApp / Storybook) so Desktop never falls back to the
+    // (DesktopApp / MobileApp / stories) so Desktop never falls back to the
     // touch Settings sheet when the host reports a coarse/no pointer; fall back
     // to the pointer/hover media query only when rendered without SurfaceContext.
     const surface = useContext(SurfaceContext);

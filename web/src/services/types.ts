@@ -28,7 +28,7 @@ export interface NotificationService {
 /**
  * Pure object ports containers and controller hooks read through `useServices()`.
  * Never put React hooks inside Services — expose plain functions and promises
- * so Storybook scenes and unit tests can inject fakes cleanly with
+ * so story scenes and unit tests can inject fakes cleanly with
  * `ServicesProvider`.
  */
 export interface Services {

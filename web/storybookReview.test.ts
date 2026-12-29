@@ -4,9 +4,10 @@
 // stays below the app's unreliable-visualViewport guard.
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
-import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { COWBOY_REVIEW_OPTIONS } from "../../storybook/.storybook/reviewOptions.ts";
-import { isUnreliableVisualViewport, UNRELIABLE_VIEWPORT_OVERLAP_RATIO } from "./keyboardGeometry";
+import { Glob } from "bun";
+import { assert, assertEquals } from "../tools/test-assert.ts";
+import { COWBOY_REVIEW_OPTIONS } from "../storybook/.storybook/reviewOptions.ts";
+import { isUnreliableVisualViewport, UNRELIABLE_VIEWPORT_OVERLAP_RATIO } from "./src/keyboardGeometry";
 
 interface CssRule {
   /** Enclosing at-rule preludes, outermost first. */
@@ -76,9 +77,9 @@ const isHover = (rule: CssRule): boolean => rule.media.some((m) => /\(\s*(any-)?
 const isRoot = (rule: CssRule): boolean => /^(:root|html)$/.test(rule.selector);
 
 async function sources(): Promise<{ app: CssRule[]; preview: CssRule[] }> {
-  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const index = await readFile(new URL("./index.html", import.meta.url), "utf8");
   const head = await readFile(
-    new URL("../../storybook/.storybook/preview-head.html", import.meta.url),
+    new URL("../storybook/.storybook/preview-head.html", import.meta.url),
     "utf8",
   );
   return { app: parseRules(styleText(index)), preview: parseRules(styleText(head)) };
@@ -159,4 +160,16 @@ test("the review keyboard detect ratio is the app's unreliable-viewport ratio", 
 test("the review options name Matrix's native shell flag and a valid leader", () => {
   assertEquals(COWBOY_REVIEW_OPTIONS.nativeShellFlag, "__cowboyNativeShell");
   assert(/^(?:(?:Control|Alt|Shift|Meta)\+)+[A-Za-z0-9]+$/.test(COWBOY_REVIEW_OPTIONS.leader));
+});
+
+// Main now checks for /stories/ imports. This branch still has the older preview too.
+test("the page does not import Storybook code", async () => {
+  const root = new URL("./src/", import.meta.url);
+  const importsPreview = /\b(?:from|import)\s*\(?\s*["'][^"']*storybook/i;
+  for (const file of new Glob("**/*.{ts,tsx,js,jsx}").scanSync(root.pathname)) {
+    if (/\.(test|isolated)\.[^.]+$/.test(file)) continue;
+    const source = await readFile(new URL(file, root), "utf8");
+    const code = source.replace(/\/\*[\s\S]*?\*\/|^\s*\/\/[^\n]*/gm, " ");
+    assert(!importsPreview.test(code), `web/src/${file} imports Storybook code`);
+  }
 });

@@ -1,6 +1,6 @@
 // Commit and navigation marks of the continuity signals
 // (docs/ui-continuity.md). Inert until the page installs an observer, so
-// components can call them in tests and Storybook without any telemetry.
+// components can call them in tests and stories without any telemetry.
 
 export type NavigationKind = "session" | "workspace";
 

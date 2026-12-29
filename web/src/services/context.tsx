@@ -64,7 +64,7 @@ const noopHaptics: HapticsService = {
   notify() {},
 };
 
-/** Deterministic no-op services for unit tests and Storybook scenes. */
+/** Deterministic no-op services for unit tests and story scenes. */
 export function createNoopServices(overrides: Partial<Services> = {}): Services {
   return {
     clock: overrides.clock ?? systemClock,
