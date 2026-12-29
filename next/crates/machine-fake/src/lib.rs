@@ -242,6 +242,11 @@ impl Machine {
     pub fn stall_after(&self, bytes: usize) {
         self.trace.lock().unwrap().stall = Some(bytes);
     }
+    /// The next frame finds a broken line.
+    pub fn cut_next(&self) {
+        let mut trace = self.trace.lock().unwrap();
+        trace.cut = Some((trace.count + 1, Edge::Before));
+    }
     pub fn bytes(&self) -> usize {
         self.trace.lock().unwrap().bytes
     }
@@ -326,6 +331,12 @@ impl Channel for Machine {
         ));
         self.send(text)
     }
+    fn attempt(&mut self, text: &str) -> Result<bool, Error> {
+        if self.trace.lock().unwrap().stall.is_some() {
+            return Ok(false);
+        }
+        self.send(text).map(|()| true)
+    }
 }
 
 impl Stream for Machine {
@@ -374,6 +385,7 @@ impl Machine {
                         | "managed_call_reply"
                         | "memory_relay_reply"
                         | "query_native_profile"
+                        | "collect_native_usage"
                         | "cancel_login_request"
                         | "submit_login_code"
                 )

@@ -166,18 +166,25 @@ enum Action {
 fn uncertain() -> Value {
     json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls before retrying. See matrix_read({help:"actions"})."#}})
 }
+const NO: &str =
+    r#"Check matrix_read({help:"actions"}) for the available operations and arguments."#;
 fn no(code: &str) -> Value {
     if code == "invalid_review_range" {
-        return json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted",
-            "message":"Provide base and commit as two distinct, nonzero full commit IDs, both 40 or both 64 hexadecimal characters long."}});
+        return refused(
+            code,
+            "Provide base and commit as two distinct, nonzero full commit IDs, both 40 or both 64 hexadecimal characters long.",
+        );
     }
-    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"Check matrix_read({help:"actions"}) for the available operations and arguments."#}})
+    refused(code, NO)
+}
+fn refused(code: &str, message: &str) -> Value {
+    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":message}})
 }
 fn ok(value: Value) -> Value {
     json!({"schema":1,"state":"ok","value":value})
 }
 
-const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. For purpose task use codex or antigravity. Omit preset for automatic settings or name an owner-selected preset for that target. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out.";
+const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?,chars?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. purpose is exactly task or review, never free text; put the work itself in title and text. provider is codex or antigravity. commit and base belong to reviews only. Omit preset for automatic settings or name an owner-selected preset for that target. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID. calls.result gives the final answer. chars may be 1 to 12000, a page may hold less, and next other than 0 is the offset of the rest. With a state other than finished it may be partial. earlier counts messages before the answer that it leaves out.";
 const LIST_HELP: &str =
     "Only matrix_status, help and matrix_execute with action calls.list {after?} are available.";
 const ROUTING: &str = " For purpose review provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier.";
@@ -231,6 +238,148 @@ fn help(code: &str) -> bool {
         })
 }
 
+/// The arguments of one action: name, whether it is required, what is allowed.
+/// The refusal text and the check below share this table.
+type Argument = (&'static str, bool, &'static str);
+const CALL: Argument = ("call", true, "the call ID returned by calls.start");
+fn arguments(name: &str) -> &'static [Argument] {
+    match name {
+        "calls.start" => &[
+            (
+                "provider",
+                true,
+                "codex or antigravity, for purpose review also auto",
+            ),
+            ("purpose", true, "task or review"),
+            ("title", true, "text of 1 to 512 characters"),
+            ("text", true, "text of 1 to 8192 characters"),
+            ("account", false, "an account ID, never with provider auto"),
+            ("project", false, "a project ID"),
+            ("preset", false, "a preset ID named by the help"),
+            (
+                "commit",
+                false,
+                "a full commit ID, required and only allowed for purpose review",
+            ),
+            (
+                "base",
+                false,
+                "a full commit ID, required and only allowed for purpose review",
+            ),
+            (
+                "risk",
+                false,
+                "routine or high, only for purpose review; high needs a reason",
+            ),
+            (
+                "reason",
+                false,
+                "text of up to 512 characters, only for purpose review",
+            ),
+        ],
+        "calls.continue" => &[CALL, ("text", true, "text of 1 to 8192 characters")],
+        "calls.get" | "calls.cancel" => &[CALL],
+        "calls.result" => &[
+            CALL,
+            ("offset", false, "the next value of the last page"),
+            ("chars", false, "a number from 1 to 12000"),
+        ],
+        "calls.list" => &[("after", false, "the next value of the last page")],
+        "receipts.get" => &[
+            ("domain", true, "calls"),
+            ("operation", true, "the original operation ID"),
+        ],
+        _ => &[],
+    }
+}
+
+/// Names the first refused argument and its rule. It never repeats the value,
+/// and an unknown name only if it cannot be anything but a name.
+fn problem(name: &str, args: &Value) -> Option<String> {
+    let known = arguments(name);
+    let names = || {
+        known
+            .iter()
+            .map(|(name, required, _)| format!("{name}{}", if *required { "" } else { "?" }))
+            .collect::<Vec<_>>()
+            .join(", ")
+    };
+    let Some(given) = args.as_object() else {
+        return Some(format!("arguments must be an object with {}.", names()));
+    };
+    if let Some(extra) = given
+        .keys()
+        .find(|k| known.iter().all(|(name, ..)| name != k))
+    {
+        let plain = extra.len() <= 40
+            && extra
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_');
+        let extra = if plain { extra } else { "an argument" };
+        return Some(format!(
+            "{extra} is not accepted by {name}; it takes {}.",
+            names()
+        ));
+    }
+    if let Some((name, _, rule)) = known.iter().find(|(k, r, _)| *r && !given.contains_key(*k)) {
+        return Some(format!("{name} is required: {rule}."));
+    }
+    // Put each given value alone into valid arguments, so that the generated
+    // decoder of the contract decides and not a second copy of its rules.
+    let sample = match name {
+        "calls.start" => {
+            json!({"provider":"codex","purpose":"task","title":"t","text":"t"})
+        }
+        "calls.continue" => json!({"call":"c","text":"t"}),
+        "calls.get" | "calls.result" | "calls.cancel" => json!({"call":"c"}),
+        "receipts.get" => json!({"domain":"calls","operation":"o"}),
+        _ => json!({}),
+    };
+    let decodes = |v: &Value| match name {
+        "calls.start" => valid::<CallStart>(v),
+        "calls.continue" => valid::<CallContinue>(v),
+        "calls.get" => valid::<CallGet>(v),
+        "calls.result" => result(v),
+        "calls.list" => valid::<CallList>(v),
+        "calls.cancel" => valid::<CallCancel>(v),
+        "receipts.get" => valid::<CallReceipt>(v),
+        _ => true,
+    };
+    let review = given.get("purpose") == Some(&json!("review"));
+    known.iter().find_map(|(key, required, rule)| {
+        let value = given.get(*key)?;
+        let mut one = sample.clone();
+        one[*key] = value.clone();
+        let blank = *required && value.as_str().is_some_and(|v| v.trim().is_empty());
+        let outside = name == "calls.start"
+            && match *key {
+                "provider" => !provider(value.as_str().unwrap_or_default(), review),
+                "account" => given.get("provider") == Some(&json!("auto")),
+                "reason" => !review,
+                "risk" => {
+                    !review
+                        || match value.as_str() {
+                            Some("routine") => false,
+                            Some("high") => given
+                                .get("reason")
+                                .and_then(Value::as_str)
+                                .is_none_or(|v| v.trim().is_empty()),
+                            _ => true,
+                        }
+                }
+                _ => false,
+            };
+        (blank || outside || !decodes(&one)).then(|| format!("{key} is refused: {rule}."))
+    })
+}
+fn provider(id: &str, review: bool) -> bool {
+    matches!(id, "codex" | "antigravity") || (id == "auto" && review)
+}
+
+fn result(v: &Value) -> bool {
+    CallResult::deserialize(v)
+        .is_ok_and(|q| q.chars.is_none_or(|n| (1..=calls::MOST_CHARS).contains(&n)))
+}
 fn valid<T: serde::de::DeserializeOwned>(v: &Value) -> bool {
     T::deserialize(v).is_ok()
 }
@@ -253,9 +402,7 @@ pub(super) fn check(
     let good = match name {
         "calls.start" => {
             let q = CallStart::deserialize(args).map_err(|_| "invalid_argument")?;
-            if !matches!(q.provider.as_str(), "codex" | "antigravity")
-                && !(q.provider == "auto" && q.purpose == CallPurpose::Review)
-            {
+            if !provider(&q.provider, q.purpose == CallPurpose::Review) {
                 return Err("provider_refused");
             }
             match q.purpose {
@@ -274,12 +421,12 @@ pub(super) fn check(
                 }
                 _ => {}
             }
-            !q.text.trim().is_empty() && !q.title.trim().is_empty()
+            // Risk, reason and account rules can never be admitted later either.
+            problem(name, args).is_none()
         }
         "calls.continue" => valid::<CallContinue>(args),
         "calls.get" => valid::<CallGet>(args),
-        "calls.result" => CallResult::deserialize(args)
-            .is_ok_and(|q| q.chars.is_none_or(|n| (1..=calls::MOST_CHARS).contains(&n))),
+        "calls.result" => result(args),
         "calls.list" => valid::<CallList>(args),
         "calls.cancel" => valid::<CallCancel>(args),
         "receipts.get" => valid::<CallReceipt>(args),
@@ -402,7 +549,21 @@ async fn handle(
         Action::Result { call_id } => ("calls.result".into(), json!({"call":call_id}), None),
     };
     if let Err(code) = check(policy.mode, &name, &args, op.as_deref()) {
-        return no(code);
+        let message = match code {
+            "invalid_argument" | "provider_refused" => problem(&name, &args),
+            "commit_and_base_required" => {
+                Some("commit and base are required for purpose review: two full commit IDs.".into())
+            }
+            "unexpected_range" => Some(
+                "commit and base are refused for purpose task: only purpose review takes them."
+                    .into(),
+            ),
+            _ => None,
+        };
+        return match message {
+            Some(message) => refused(code, &format!("{message} {NO}")),
+            None => no(code),
+        };
     }
     if name == "calls.continue" && policy.mode != Mode::Reviews {
         let Some(id) = args["call"].as_str() else {
@@ -472,6 +633,125 @@ async fn handle(
 }
 
 #[cfg(test)]
+mod argument_tests {
+    use super::*;
+
+    fn start(change: Value) -> Value {
+        let mut q = json!({"provider":"codex","purpose":"task","title":"t","text":"t"});
+        for (k, v) in change.as_object().unwrap() {
+            q[k] = v.clone();
+        }
+        q
+    }
+
+    #[test]
+    fn a_refused_argument_names_its_field_and_what_is_allowed() {
+        for (change, wanted) in [
+            (
+                json!({"purpose":"analysis"}),
+                "purpose is refused: task or review.",
+            ),
+            (json!({"title":" "}), "title is refused: text of 1 to 512"),
+            (
+                json!({"text":"x".repeat(8193)}),
+                "text is refused: text of 1 to 8192",
+            ),
+            (json!({"text":7}), "text is refused"),
+            (json!({"preset":"no spaces"}), "preset is refused"),
+            (
+                json!({"provider":"claude-code"}),
+                "provider is refused: codex or antigravity",
+            ),
+            (json!({"provider":"auto"}), "provider is refused"),
+            (
+                json!({"risk":"high"}),
+                "risk is refused: routine or high, only for purpose review",
+            ),
+            (json!({"reason":"r"}), "reason is refused"),
+            (
+                json!({"model":"x"}),
+                "model is not accepted by calls.start; it takes provider, purpose",
+            ),
+        ] {
+            let args = start(change);
+            let message = problem("calls.start", &args).unwrap();
+            assert!(message.starts_with(wanted), "{message}");
+            assert!(check(Mode::Tasks, "calls.start", &args, Some("op")).is_err());
+        }
+        assert_eq!(
+            problem("calls.result", &json!({"call":"c","chars":12000})),
+            None
+        );
+        assert_eq!(
+            problem("calls.result", &json!({"call":"c","chars":12001})).unwrap(),
+            format!(
+                "chars is refused: a number from 1 to {}.",
+                calls::MOST_CHARS
+            )
+        );
+        assert!(
+            problem("calls.result", &json!({"call":"c","size":1}))
+                .unwrap()
+                .contains("size is not accepted by calls.result; it takes call, offset?, chars?")
+        );
+        assert_eq!(
+            problem("calls.get", &json!({})).unwrap(),
+            "call is required: the call ID returned by calls.start."
+        );
+        // A name or a value that could be anything is not repeated.
+        for bad in [json!({"sk secret":1}), json!({"preset":"sk secret"})] {
+            assert!(
+                !problem("calls.start", &start(bad))
+                    .unwrap()
+                    .contains("secret")
+            );
+        }
+    }
+
+    #[test]
+    fn the_table_matches_the_contract() {
+        for name in [
+            "calls.start",
+            "calls.continue",
+            "calls.get",
+            "calls.result",
+            "calls.list",
+            "calls.cancel",
+            "receipts.get",
+        ] {
+            let mut full = json!({});
+            for (key, ..) in arguments(name) {
+                full[*key] = match *key {
+                    "base" => json!("a".repeat(40)),
+                    "commit" => json!("b".repeat(40)),
+                    "purpose" => json!("review"),
+                    "domain" => json!("calls"),
+                    "offset" | "after" | "chars" => json!(1),
+                    "risk" => json!("high"),
+                    _ => json!("codex"),
+                };
+            }
+            assert_eq!(problem(name, &full), None, "{name}");
+            assert_eq!(
+                check(
+                    Mode::Reviews,
+                    name,
+                    &full,
+                    (name != "receipts.get").then_some("op")
+                ),
+                Ok(()),
+                "{name}"
+            );
+        }
+        assert_eq!(problem("calls.start", &start(json!({}))), None);
+        for (_, _, rule) in arguments("calls.start") {
+            assert!(!rule.is_empty());
+        }
+        assert!(HELP.contains("purpose is exactly task or review"));
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use std::collections::{BTreeMap, BTreeSet};
@@ -518,6 +798,14 @@ mod tests {
             told.keys().copied().collect::<BTreeSet<_>>(),
             actions.iter().map(|a| a.0).collect()
         );
+        for (action, model) in actions.into_iter().chain([("receipts.get", "CallReceipt")]) {
+            // The refusal of an argument knows exactly the same ones.
+            let table: BTreeSet<_> = arguments(action)
+                .iter()
+                .map(|(name, required, _)| format!("{name}{}", if *required { "" } else { "?" }))
+                .collect();
+            assert_eq!(table, accepted(model), "{action}");
+        }
         for (action, model) in actions {
             let missing: Vec<_> = accepted(model)
                 .symmetric_difference(&told[action])

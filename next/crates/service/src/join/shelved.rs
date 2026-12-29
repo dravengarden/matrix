@@ -55,6 +55,11 @@ pub(super) fn said(status: StatusCode, error: &anyhow::Error) -> Refused {
         },
     )
 }
+impl Refused {
+    pub(super) fn stating(status: StatusCode, reason: &'static str) -> Self {
+        Self(status, reason)
+    }
+}
 impl From<StatusCode> for Refused {
     fn from(status: StatusCode) -> Self {
         Self(status, "")
@@ -424,6 +429,11 @@ mod tests {
         (Else, "/v1/settings/skills", "host/skills.rs"),
         (Else, "/v1/settings/translation", "host/translation.rs"),
         (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
+        (
+            Else,
+            "/v1/settings/limits/{label}",
+            "host/storage/dashboard.rs",
+        ),
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
         (
             Else,

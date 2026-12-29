@@ -1,5 +1,7 @@
 //! Only a verified profile can open the start gate. A missing answer to any
 //! write is recoverable by observation, never by another automatic begin.
+#[path = "login/limits.rs"]
+mod limits;
 #[path = "login/portable.rs"]
 mod portable;
 #[path = "login/records.rs"]
@@ -8,6 +10,7 @@ use super::{Account, Authority, Route, ac, now, protected};
 use crate::account_client::generated::{AccountCommand as Command, LoginView};
 use anyhow::{Context, Result, ensure};
 use ledger::Journal;
+pub(in crate::host) use limits::Answer;
 use machine_wire::{
     AuthState, MachineCommand as Out, MachineEvent as Event, MachineFrame, PluginInventory,
 };
@@ -45,6 +48,7 @@ pub(in crate::host) struct Login {
     signer: Option<portable::SigningKey>,
     generation: AtomicU64,
     live: Mutex<Live>,
+    limits: Mutex<Option<limits::Reading>>,
 }
 fn nonce() -> Result<String> {
     let mut id = [0; 16];
@@ -116,6 +120,7 @@ impl Login {
             binding: b,
             generation,
             live: Mutex::default(),
+            limits: Mutex::default(),
         })
     }
     pub fn store<'a>(db: Journal, logins: impl Iterator<Item = &'a Self>) -> Journal {
@@ -144,7 +149,9 @@ impl Login {
         });
     }
     pub fn disconnected(&self) {
-        *self.live.lock().unwrap() = Live::default()
+        *self.live.lock().unwrap() = Live::default();
+        // A lost line ends the reading. It is never repeated on the next one.
+        *self.limits.lock().unwrap() = None;
     }
     fn native(&self, row: &Row) -> Result<provider_plugins::Native> {
         let mut expected = self.binding.clone();
@@ -465,7 +472,7 @@ impl Login {
         {
             return self.confirm_logout(request_id, observation);
         }
-        if !event.private_reply() {
+        if !event.private_reply() || self.limits_event(route, event, send) {
             return Ok(());
         }
         let mut live = self.live.lock().unwrap();
@@ -848,32 +855,47 @@ mod tests;
 // presentation. Project only public drawing data from the checked package.
 // No runtime, credential methods, settings, reducers or effects cross over.
 impl Login {
-    pub(super) fn context_display(&self) -> Option<serde_json::Value> {
+    /// What the page needs to draw the context meter and Compact for one provider.
+    pub(super) fn context_display(&self, provider: &str) -> Option<serde_json::Value> {
         use base64::{Engine, engine::general_purpose::STANDARD};
-        use serde_json::{Value, json};
         let desired = self.package.desired();
         let r = &desired.release;
-        if r.plugin_id != "codex" {
+        if r.plugin_id != provider {
             return None;
         }
         let bytes = STANDARD.decode(&desired.package_base64).ok()?;
-        let package: Value = serde_json::from_slice(&bytes).ok()?;
-        let provider = &package["payload"]["contract"];
-        let m = &provider["manifest"];
-        if provider["package_schema"] != 2
-            || m["id"] != "codex"
-            || m["version"] != r.plugin_version
-            || m["publisher"] != r.publisher
-            || m["host"]["conversation_compaction"]["fallback_command"] != "compact"
-        {
-            return None;
-        }
-        let display = json!({
-            "version":r.plugin_version,"publisher":r.publisher,"package_digest":r.package_digest,
-            "contract_fingerprint":provider["contract_fingerprint"],"sdk_version":m["sdk_version"],
-            "display":m["display"],"assets":m["ui"]["assets"],"schema":m["ui"]["schema_version"],
-            "compatibility":m["compatibility"]
-        });
-        (serde_json::to_vec(&display).ok()?.len() <= 32768).then_some(display)
+        shown(
+            provider,
+            &r.plugin_version,
+            &r.publisher,
+            &r.package_digest,
+            &serde_json::from_slice(&bytes).ok()?,
+        )
     }
+}
+
+fn shown(
+    id: &str,
+    version: &str,
+    publisher: &str,
+    digest: &str,
+    package: &serde_json::Value,
+) -> Option<serde_json::Value> {
+    let provider = &package["payload"]["contract"];
+    let m = &provider["manifest"];
+    if provider["package_schema"] != 2
+        || m["id"] != id
+        || m["version"] != version
+        || m["publisher"] != publisher
+        || m["host"]["conversation_compaction"]["fallback_command"] != "compact"
+    {
+        return None;
+    }
+    let display = serde_json::json!({
+        "version":version,"publisher":publisher,"package_digest":digest,
+        "contract_fingerprint":provider["contract_fingerprint"],"sdk_version":m["sdk_version"],
+        "display":m["display"],"assets":m["ui"]["assets"],"schema":m["ui"]["schema_version"],
+        "compatibility":m["compatibility"]
+    });
+    (serde_json::to_vec(&display).ok()?.len() <= 32768).then_some(display)
 }

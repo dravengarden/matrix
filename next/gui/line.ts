@@ -90,6 +90,10 @@ interface Known {
   missedDrafts?: string;
   record: T_RecordPage | undefined;
   readonly awaiting: Map<string, string>;
+  /** Prompts the conversation has shown, the newest last. */
+  readonly echoed: Set<string>;
+  /** Accepted prompts the worker has and the conversation does not show yet. */
+  readonly unseen: Set<string>;
   drafts: Drafts;
   readonly saving: Map<string, DraftSave>;
   /** The last report of the worker, and when a compaction made it history. */
@@ -212,6 +216,9 @@ function waitingReason({ state, text, origin }: T_Entry): string[] {
 
 type Receipts = Pick<Storage, "getItem" | "setItem"> & Partial<Pick<Storage, "removeItem">>;
 
+/** As long as the page keeps a text that left the queue without a trace. */
+const ECHO_MS = 8000;
+
 class DraftRevisionChanged extends Error {}
 
 export class Matrix {
@@ -329,6 +336,8 @@ export class Matrix {
       notices: new Map(),
       record: undefined,
       awaiting: new Map(),
+      echoed: new Set(),
+      unseen: new Set(),
       drafts: NO_DRAFTS,
       saving: new Map(),
       context: {},
@@ -892,7 +901,10 @@ export class Matrix {
     this.#activity.clear();
     this.refreshMachines = undefined;
     this.#submissions.clear();
-    for (const known of this.#sessions.values()) known.awaiting.clear();
+    for (const known of this.#sessions.values()) {
+      known.awaiting.clear();
+      known.unseen.clear();
+    }
     this.#generation++;
     this.#send = undefined;
   }
@@ -911,8 +923,10 @@ export class Matrix {
     }
   }
 
-  /** The list of now, and what is new in the conversations that are open. */
-  async refresh(signal: AbortSignal): Promise<void> {
+  /** The list of now, and what is new in the conversations that are open.
+   *  `listed` runs once the page has the list. The conversations can take
+   *  much longer, and whether the service answers is known without them. */
+  async refresh(signal: AbortSignal, listed?: () => void): Promise<void> {
     const [rows] = await Promise.all([this.#listing(), this.#folders.read()]);
     if (signal.aborted) return;
     this.#removed(await this.#lost(this.#actions.rows.map((row) => row.session), rows));
@@ -930,6 +944,7 @@ export class Matrix {
     }) });
     this.#models(rows);
     this.#contexts(rows, this.#send);
+    listed?.();
     for (const row of rows) {
       if (signal.aborted) return;
       if (!this.#opened.has(row.session)) continue;
@@ -1316,6 +1331,7 @@ export class Matrix {
           }
           if (!known.projection.keep(result.envelope, result.notice)) break;
           const envelope = known.projection.questions.project(result.envelope, event);
+          if (envelope.cmid !== undefined) this.#echoed(known, envelope.cmid);
           if (live) this.#send?.({ type: "event", envelope });
           else events.push(envelope);
           break;
@@ -1343,6 +1359,41 @@ export class Matrix {
       known.position = Math.max(known.position, event.position);
     }
     return events;
+  }
+
+  #echoed(known: Known, prompt: string): void {
+    known.echoed.add(prompt);
+    for (const oldest of known.echoed) {
+      if (known.echoed.size <= 64) break;
+      known.echoed.delete(oldest);
+    }
+    // The next queue message of this session carries it.
+    if (known.unseen.delete(prompt)) known.savedEdits.add(prompt);
+  }
+
+  // The page drops its own copy of a text once the queue confirms it, and keeps
+  // a text that leaves the queue until the conversation shows it. A prompt that
+  // an idle worker takes at once is in neither place for some seconds. Confirm
+  // it with the conversation, at the latest when the page would give up too.
+  async #confirmPrompt(session: string, operation: string): Promise<void> {
+    const generation = this.#generation;
+    const tell = (late: boolean) => this.#serial(session, async () => {
+      const history = await this.#history(session);
+      if (generation !== this.#generation) return;
+      const known = this.#known(session);
+      const item = history.items.find((row) => row.prompt === operation);
+      const between = !late && this.#opened.has(session) && item !== undefined &&
+        !queued(item) && !kept(item) && !known.echoed.has(operation);
+      if (between) {
+        known.unseen.add(operation);
+        setTimeout(() => {
+          if (generation === this.#generation && known.unseen.delete(operation))
+            tell(true).catch(() => undefined);
+        }, ECHO_MS);
+      }
+      this.#send?.(await this.#queue(history, between ? [] : [operation]));
+    });
+    await tell(false);
   }
 
   #told(session: string): unknown {
@@ -2199,10 +2250,7 @@ export class Matrix {
     const response = answer.tag === "ok" ? answer.response : undefined;
     const matches = (receipt: T_Response | undefined): boolean =>
       promptMatches(receipt, session, operation, message["text"], refs);
-    const confirmPrompt = () => this.#serial(session, async () => {
-      const history = await this.#history(session);
-      this.#send?.(await this.#queue(history, [operation]));
-    });
+    const confirmPrompt = () => this.#confirmPrompt(session, operation);
     const confirmed = already ? matches(response) : acknowledged(answer, "accepted", session, operation);
     if (!confirmed) {
       // Unmarked legacy entries carry no restore proof. Inspect only.

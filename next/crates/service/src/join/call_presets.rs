@@ -159,10 +159,10 @@ pub(super) fn validate(
                 "preset needs target"
             );
         }
-        ensure!(
-            preset == choice(before.rules.as_ref(), target)? || (on && recent),
-            "recent sign-in required"
-        );
+        if preset != choice(before.rules.as_ref(), target)? {
+            ensure!(on, "unsupported task preset");
+            ensure!(recent, session_tools::RECENT);
+        }
     }
     Ok(())
 }
@@ -189,7 +189,7 @@ mod tests {
             concurrent: 1,
             per_turn: 4,
         });
-        assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_some());
+        assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_ok());
         assert!(matches!(pick(low)?, Some(Preset::AstraLow)));
         assert!(pick(medium).is_err());
         // A conflicting session choice arriving before commit invalidates

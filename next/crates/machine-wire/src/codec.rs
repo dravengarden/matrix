@@ -415,6 +415,7 @@ impl MachineEvent {
                 | Self::NativeLogoutObserved { .. }
                 | Self::NativeProfileCompleted { .. }
                 | Self::NativeProfileObserved { .. }
+                | Self::PluginHostResponse { .. }
                 | Self::LoginState { .. }
                 | Self::LoginChallenge { .. }
                 | Self::CommandResult { .. }

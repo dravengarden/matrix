@@ -127,6 +127,7 @@ fn native_login_and_profile() {
     for cmd in [
         json!({"command":"begin_native_login","request_id":"login","provider":"sample","account_id":account,"spec":spec}),
         json!({"command":"query_native_profile","request_id":"query","provider":"sample","account_id":account,"generation":1,"login_request_id":"login"}),
+        json!({"command":"collect_native_usage","request_id":"usage","profile":profiles()[0]["profile"]}),
     ] {
         round_trip(
             FromPeer::Controller,
@@ -221,6 +222,7 @@ fn all_release_event_tags_have_a_path() {
         .into_iter()
         .chain(profiles())
         .chain([json!({"event":"plugin_uninstall_step","request_id":"remove-1","observation":{"admission_enabled":true,"result":{"state":"unavailable","reason":"slot_fenced"}}})])
+        .chain([json!({"event":"plugin_host_response","request_id":"usage-1","accepted":false,"started":false,"detail":"native_usage_busy"})])
         .chain([json!({"event":"native_logout_observed","request_id":"logout-1","observation":null})])
         .chain([json!({"event":"memory_relay_request","request_id":"r","session_id":"n-p","request":{"path":"/v1/context","body":"{}"}}),json!({"event":"memory_relay_response","request_id":"r","response":{"status":503,"body":"{}"}})])
         .chain([workspace, json!({"event":"managed_call","request_id":"r","grant":{"grant_id":"g","parent_session_id":"n-p","agent_api":true,"agent_actions":true},"action":{"kind":"agent_status"}})])

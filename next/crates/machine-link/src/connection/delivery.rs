@@ -526,6 +526,53 @@ impl<L: Ledger> Link<L> {
         conn: Connection,
         command: machine_wire::MachineCommand,
     ) -> Result<(), Error> {
+        if matches!(
+            command,
+            machine_wire::MachineCommand::CollectNativeUsage { .. }
+        ) {
+            return Err(Error::Protocol);
+        }
+        self.login_when(conn, command, |i, command| {
+            i.send(machine_wire::MachineFrame::Command { command })
+        })
+    }
+
+    /// The question for the limits of a Google account: one attempt, never
+    /// queued. `gate` is the last look, it runs when everything else is right.
+    /// It calls `send` at most once and returns its result, or none to refuse.
+    /// A failed line is closed only after `gate` let go of whatever it held.
+    pub fn read_limits(
+        &self,
+        conn: Connection,
+        request_id: String,
+        profile: Box<machine_wire::NativeProfileReceipt>,
+        gate: impl FnOnce(&mut dyn FnMut() -> Result<bool, Error>) -> Option<Result<bool, Error>>,
+    ) -> Result<(), Error> {
+        let command = machine_wire::MachineCommand::CollectNativeUsage {
+            request_id,
+            profile,
+        };
+        self.login_when(conn, command, |i, command| {
+            let text = wire::encode(&machine_wire::MachineFrame::Command { command })?;
+            let socket = i.socket.as_mut().ok_or(Error::Closed)?;
+            match gate(&mut || socket.attempt(&text)) {
+                None => Err(Error::Conflict),
+                Some(Ok(true)) => Ok(()),
+                Some(Ok(false)) => Err(Error::Busy),
+                Some(Err(error)) => {
+                    i.close()?;
+                    Err(error)
+                }
+            }
+        })
+    }
+
+    fn login_when(
+        &self,
+        conn: Connection,
+        command: machine_wire::MachineCommand,
+        send: impl FnOnce(&mut Inner<L>, machine_wire::MachineCommand) -> Result<(), Error>,
+    ) -> Result<(), Error> {
         use machine_wire::MachineCommand::*;
         let allowed = match &command {
             NativeLogout { logout, .. } => {
@@ -558,6 +605,12 @@ impl<L: Ledger> Link<L> {
                     || cfg!(feature = "claude-open") && provider == "claude-code")
                     && !account_id.is_default()
                     && *generation > 0
+            }
+            CollectNativeUsage { profile, .. } => {
+                profile.provider_id == "antigravity"
+                    && profile.method == "google-subscription"
+                    && !profile.account_id.is_default()
+                    && profile.generation > 0
             }
             BeginLogin {
                 provider,
@@ -600,6 +653,7 @@ impl<L: Ledger> Link<L> {
                 BeginNativeLogin { provider, .. } | QueryNativeProfile { provider, .. } => {
                     super::vendor(provider)
                 }
+                CollectNativeUsage { profile, .. } => super::vendor(&profile.provider_id),
                 SubmitLoginCode { .. } => Some(crate::Vendor::Google),
                 _ => None,
             };
@@ -615,7 +669,7 @@ impl<L: Ledger> Link<L> {
             if i.phase != Phase::Online || i.pending.is_some() {
                 return Err(Error::Busy);
             }
-            i.send(machine_wire::MachineFrame::Command { command })
+            send(i, command)
         })
     }
 }

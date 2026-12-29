@@ -14,7 +14,7 @@ use hyper_util::rt::TokioIo;
 use ledger::Journal;
 use std::{future::poll_fn, pin::Pin};
 use tokio::io::AsyncReadExt;
-use tokio::io::AsyncWrite;
+use tokio::io::{AsyncRead, AsyncWrite};
 use tokio_tungstenite::tungstenite::protocol::frame::{
     Frame,
     coding::{Data, OpCode},
@@ -55,14 +55,14 @@ const SILENCE: Duration = Duration::from_secs(30);
 mod floor;
 mod memory;
 mod wire;
-struct Controls {
+struct Controls<S = Socket> {
     floor: floor::Floor,
     challenge: Option<String>,
-    socket: Arc<Mutex<wire::Wire<Socket>>>,
+    socket: Arc<Mutex<wire::Wire<S>>>,
     /// Dropping the channel ends the serving task and with it the socket.
     _closed: oneshot::Sender<()>,
 }
-impl Channel for Controls {
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> Channel for Controls<S> {
     fn floor(&self, vendor: machine_floor::Vendor) -> Result<(), String> {
         self.floor.check(vendor).map_err(|e| e.to_string())
     }
@@ -99,8 +99,18 @@ impl Channel for Controls {
         }
         self.socket.lock().unwrap().control(text.as_bytes())
     }
+    fn attempt(&mut self, text: &str) -> Result<bool, Error> {
+        if self.challenge.is_some() {
+            return Err(Error::Protocol);
+        }
+        let opcode = OpCode::Data(Data::Text);
+        match self.socket.lock().unwrap().now(text.as_bytes(), opcode) {
+            Poll::Ready(sent) => sent.map(|()| true).map_err(|_| Error::Closed),
+            Poll::Pending => Ok(false),
+        }
+    }
 }
-impl account_authority::Stream for Controls {
+impl<S: AsyncRead + AsyncWrite + Unpin + Send> account_authority::Stream for Controls<S> {
     fn poll_write(&mut self, cx: &mut Task<'_>, bytes: &[u8]) -> Poll<io::Result<usize>> {
         self.socket.lock().unwrap().leased(cx, bytes)
     }
@@ -219,6 +229,27 @@ impl Machines {
         login.operate(route, cmd, who, online, &|c| {
             active.is_some_and(|id| peer.link.login(id, c).is_ok())
         })
+    }
+    /// Ask the Machine of a Google account for its limits, once. `None` says
+    /// that the minute of this account is not over.
+    pub(super) fn read_limits(
+        &self,
+        route: &Route,
+        reserved: u64,
+        reserve: &dyn Fn(u64) -> Result<bool>,
+    ) -> Result<Option<tokio::sync::oneshot::Receiver<super::storage::login::Answer>>> {
+        let peer = self.peers.get(&route.machine).context("unknown Machine")?;
+        let state = peer.presence.lock().unwrap();
+        let active = state
+            .active
+            .filter(|_| state.away.is_none() && !*self.stop.borrow() && !self.db.needs_review())
+            .context("Machine offline")?;
+        route
+            .login()
+            .context("login unavailable")?
+            .read_limits(reserved, reserve, &|c| {
+                route.send_login(&peer.link, active, c)
+            })
     }
     pub(super) fn inventory(&self, generation: bool) -> Vec<crate::account_contract::MachineRow> {
         self.peers
@@ -421,7 +452,7 @@ impl Machines {
                                         return Ok(())
                                     }
                                     for route in &peer.routes {
-                                        if let Some(login)=route.login(){let _=login.receive(route,event,&text,&|c|peer.link.login(id,c).is_ok());}
+                                        if let Some(login)=route.login(){let _=login.receive(route,event,&text,&|c|route.send_login(&peer.link,id,c));}
                                     }
                                 }
                                 if let Ok(MachineFrame::Runtime{frame})=decoded{

@@ -4,7 +4,12 @@ import { record } from "../crates/service/contract.generated.ts";
 // catalog. This entry is presentation only, with no installable artifact.
 export function contextProviders(choice: unknown): readonly unknown[] {
   if (!record(choice) || choice["settings_quota"] !== true || choice["compact"] !== true) return [];
-  const source = choice["context_display"];
+  return [
+    ...entry("codex", choice["context_display"]),
+    ...entry("antigravity", choice["context_display_antigravity"]),
+  ];
+}
+function entry(id: string, source: unknown): readonly unknown[] {
   if (!record(source)) return [];
   const surfaces = Object.fromEntries(
     ["card", "setup", "settings", "information", "empty", "loading", "error", "session"].map(
@@ -12,12 +17,12 @@ export function contextProviders(choice: unknown): readonly unknown[] {
     ),
   );
   return [{
-    provider_id: "codex", provider_version: source["version"], publisher: source["publisher"],
+    provider_id: id, provider_version: source["version"], publisher: source["publisher"],
     package_digest: source["package_digest"], artifact_digest: null,
-    authentication_scope: "codex", release_state: "unbound", supported_platforms: [],
+    authentication_scope: id, release_state: "unbound", supported_platforms: [],
     contract_fingerprint: source["contract_fingerprint"],
     manifest: {
-      id: "codex", version: source["version"], publisher: source["publisher"],
+      id, version: source["version"], publisher: source["publisher"],
       sdk_version: source["sdk_version"], display: source["display"],
       compatibility: source["compatibility"],
       ui: { schema_version: source["schema"], assets: source["assets"], surfaces },

@@ -1,7 +1,62 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part1.generated.ts";
-import { Refusal, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Reasons, decodeReasons, type T_Holds, decodeHolds, array, type T_AccountReading, decodeAccountReading, type T_Detail, decodeDetail, type T_CapacityRows, decodeCapacityRows, type T_MachineRows, decodeMachineRows } from "./contract.part1.generated.ts";
+import { Refusal, record, refusal, type T_Id, decodeId, type T_Flag, decodeFlag, type T_Count, decodeCount, type T_Detail, decodeDetail, array, type T_Holds, decodeHolds, type T_AccountReading, decodeAccountReading, type T_CapacityRows, decodeCapacityRows } from "./contract.part1.generated.ts";
 
+
+export type T_MachineRow = { readonly machine: T_Id; readonly connected: T_Flag; readonly since_ms: T_Count; readonly version?: T_Detail; readonly generation?: T_Id; readonly maximum?: T_Count; readonly used: T_Count };
+
+export function decodeMachineRow(raw: unknown): T_MachineRow | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["machine", "connected", "since_ms", "version", "generation", "maximum", "used"];
+  for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "machine")) return new Refusal("machine", "required");
+  const v_machine = decodeId(raw["machine"]);
+  if (v_machine instanceof Refusal) return v_machine.at("machine");
+  if (!Object.hasOwn(raw, "connected")) return new Refusal("connected", "required");
+  const v_connected = decodeFlag(raw["connected"]);
+  if (v_connected instanceof Refusal) return v_connected.at("connected");
+  if (!Object.hasOwn(raw, "since_ms")) return new Refusal("since_ms", "required");
+  const v_since_ms = decodeCount(raw["since_ms"]);
+  if (v_since_ms instanceof Refusal) return v_since_ms.at("since_ms");
+  const v_version = Object.hasOwn(raw, "version") ? decodeDetail(raw["version"]) : undefined;
+  if (v_version instanceof Refusal) return v_version.at("version");
+  const v_generation = Object.hasOwn(raw, "generation") ? decodeId(raw["generation"]) : undefined;
+  if (v_generation instanceof Refusal) return v_generation.at("generation");
+  const v_maximum = Object.hasOwn(raw, "maximum") ? decodeCount(raw["maximum"]) : undefined;
+  if (v_maximum instanceof Refusal) return v_maximum.at("maximum");
+  if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
+  const v_used = decodeCount(raw["used"]);
+  if (v_used instanceof Refusal) return v_used.at("used");
+  return { machine: v_machine, connected: v_connected, since_ms: v_since_ms, ...(v_version === undefined ? {} : { version: v_version }), ...(v_generation === undefined ? {} : { generation: v_generation }), ...(v_maximum === undefined ? {} : { maximum: v_maximum }), used: v_used };
+}
+
+export type T_MachineRows = readonly T_MachineRow[];
+
+export function decodeMachineRows(raw: unknown): T_MachineRows | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_MachineRow>();
+  for (const item of raw) {
+    const value = decodeMachineRow(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_Reasons = readonly T_Detail[];
+
+export function decodeReasons(raw: unknown): T_Reasons | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1024) return new Refusal("", "length <= 1024", raw.length);
+  const values = new Array<T_Detail>();
+  for (const item of raw) {
+    const value = decodeDetail(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
 
 export type T_ProviderRow = { readonly label: T_Id; readonly provider: T_Id; readonly primary: T_Flag; readonly signed_in: T_Flag; readonly generation: T_Count; readonly holds: T_Reasons; readonly release?: T_Holds; readonly pending: T_Flag; readonly can_login: T_Flag; readonly can_logout: T_Flag; readonly uncertain: T_Flag };
 

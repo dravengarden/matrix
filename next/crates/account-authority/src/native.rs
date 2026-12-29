@@ -584,6 +584,24 @@ impl<S: Store, C: Clock> Authority<S, C> {
         state.holds.retain(|hold| !over.contains(&hold.id));
         Ok(state)
     }
+
+    /// Runs `send` only while the account has no hold. A hold that arrives
+    /// meanwhile counts after it, never between the look and the send. `send`
+    /// must not wait and must not ask this authority. It returns its failure:
+    /// whoever recovers the account needs the same lock.
+    ///
+    /// # Errors
+    /// The account is not open.
+    pub fn unheld<T>(&self, account: &str, send: impl FnOnce() -> T) -> Result<Option<T>, Refusal> {
+        let account = self.account(account)?;
+        let now = self.clock.now();
+        let inner = lock(&account.inner);
+        let state = inner.settled(&now);
+        let over = over(&state, &now);
+        // A change that is being stored may be a hold.
+        let held = inner.changing || state.holds.iter().any(|hold| !over.contains(&hold.id));
+        Ok((!held).then(send))
+    }
 }
 
 fn effective(host: &Policy, extras: &[Extra]) -> Result<Policy, Failed> {

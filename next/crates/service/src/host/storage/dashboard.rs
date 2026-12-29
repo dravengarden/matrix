@@ -65,6 +65,25 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
             let mut usage = Vec::new();
             for (label, route) in &accounts {
                 let Some(a) = route.account.as_ref().filter(|a| a.provider == "codex") else {
+                    // Older pages decode strictly and know one kind of quota.
+                    if quota
+                        && headers.get("matrix-quota").is_some_and(|v| v == "limits")
+                        && let Some(a) = route
+                            .account
+                            .as_ref()
+                            .filter(|a| a.provider == "antigravity")
+                        && let Some(g) = a.generation()
+                        && let Some(q) =
+                            db.read_with(|tx| crate::join::quota::latest(tx, label, g))?
+                    {
+                        usage.push(AccountReading {
+                            since_ms: None,
+                            quota: Some(q),
+                            label: label.clone(),
+                            observed: None,
+                            turn: None,
+                        });
+                    }
                     continue;
                 };
                 let generation = a.generation();
@@ -311,6 +330,14 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     })
 }
 
+fn limits_target(caller: &Caller, provider: Option<&str>) -> Result<(), StatusCode> {
+    match (caller, provider) {
+        (Caller::Person { .. }, Some("antigravity")) => Ok(()),
+        (Caller::Person { .. }, _) => Err(StatusCode::NOT_FOUND),
+        _ => Err(StatusCode::FORBIDDEN),
+    }
+}
+
 fn refresh_target(caller: &Caller, provider: Option<&str>) -> Result<(), StatusCode> {
     if !matches!(caller, Caller::Person { .. }) {
         return Err(StatusCode::FORBIDDEN);
@@ -321,83 +348,162 @@ fn refresh_target(caller: &Caller, provider: Option<&str>) -> Result<(), StatusC
     Ok(())
 }
 
+// The Machine ends its reader after 25 seconds, the page waits for 30.
+const READER: Duration = Duration::from_secs(28);
+
+/// One press, one question. The body of a refusal is one fixed word.
+async fn refresh_limits(
+    route: Option<Route>,
+    machines: Arc<Machines>,
+) -> (StatusCode, &'static str) {
+    let Some(route) = route else {
+        return (StatusCode::NOT_FOUND, "");
+    };
+    let db = route.service.journal().clone();
+    let scope = route.scope.clone();
+    let asked = tokio::task::spawn_blocking(move || {
+        let row = provider(&route, "", false)?;
+        anyhow::ensure!(
+            row.signed_in
+                && !row.pending
+                && !row.uncertain
+                && row.holds.is_empty()
+                && route.guard.valid(),
+            "account unavailable"
+        );
+        let at = now();
+        let db = route.service.journal();
+        machines
+            .read_limits(&route, at, &|at| {
+                crate::join::quota::reserve_limits(db, &route.scope, at)
+            })
+            .map(|r| r.map(|r| (r, row.generation)))
+    })
+    .await;
+    let (answer, generation) = match asked {
+        Ok(Ok(Some(asked))) => asked,
+        Ok(Ok(None)) => return (StatusCode::TOO_MANY_REQUESTS, ""),
+        _ => return (StatusCode::CONFLICT, ""),
+    };
+    match tokio::time::timeout(READER, answer).await {
+        Ok(Ok(Ok(quota))) => {
+            let saved = tokio::task::spawn_blocking(move || {
+                crate::join::quota::record_limits(&db, &scope, generation, &quota)
+            })
+            .await;
+            if matches!(saved, Ok(Ok(()))) {
+                (StatusCode::NO_CONTENT, "")
+            } else {
+                (StatusCode::SERVICE_UNAVAILABLE, "")
+            }
+        }
+        Ok(Ok(Err(code))) => (StatusCode::BAD_GATEWAY, code),
+        Ok(Err(_)) => (StatusCode::BAD_GATEWAY, "no_reading"),
+        Err(_) => (StatusCode::GATEWAY_TIMEOUT, ""),
+    }
+}
+
 fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
     use axum::{extract::Path, routing::post};
-    Router::new().route(
-        "/v1/settings/usage/{label}",
-        post(
-            move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
-                let route = routes.get(&label);
-                if let Err(status) = refresh_target(
-                    &caller,
-                    route
-                        .and_then(|r| r.account.as_ref())
-                        .map(|a| a.provider.as_str()),
-                ) {
-                    return status;
-                }
-                let Some(route) = route.cloned() else {
-                    return StatusCode::NOT_FOUND;
-                };
-                let at = now();
-                let db = route.service.journal().clone();
-                let send = tokio::task::spawn_blocking(move || {
-                    let row = provider(&route, "", false).map_err(|_| Error::Account)?;
-                    if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
-                        return Err(Error::Account);
+    let accounts = routes.clone();
+    let readers = machines.clone();
+    Router::new()
+        .route(
+            // Its own address: an older service answers 404 and asks nobody.
+            "/v1/settings/limits/{label}",
+            post(
+                move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
+                    let route = accounts.get(&label).cloned();
+                    if let Err(status) = limits_target(
+                        &caller,
+                        route
+                            .as_ref()
+                            .and_then(|r| r.account.as_ref())
+                            .map(|a| a.provider.as_str()),
+                    ) {
+                        return (status, "");
                     }
-                    machines
-                        .link(&route.machine)
-                        .read_windows(&route.scope, row.generation, |b| {
-                            if !route.guard.valid()
-                                || route.account.as_ref().and_then(|a| a.generation())
-                                    != Some(row.generation)
-                                || route
-                                    .authority
-                                    .state(&route.scope)
-                                    .map_err(|_| Error::Account)?
-                                    .hold_for(None)
-                                    .is_some()
-                            {
-                                return Err(Error::Account);
-                            }
-                            match route
-                                .service
-                                .claim_windows(b, at)
-                                .map_err(|_| Error::Storage)?
-                            {
-                                Some(true) => Ok(Some(format!("windows:{at}"))),
-                                Some(false) => Err(Error::Limit),
-                                None => Ok(None),
-                            }
-                        })
-                })
-                .await;
-                match send {
-                    Ok(Ok(true)) => {}
-                    Ok(Err(Error::Limit)) => return StatusCode::TOO_MANY_REQUESTS,
-                    Ok(Ok(false)) => return StatusCode::CONFLICT,
-                    _ => return StatusCode::SERVICE_UNAVAILABLE,
-                }
-                // Wait only for the answer to this click. Never resubmit on timeout.
-                for _ in 0..110 {
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                    match db.read_with(|tx| {
-                        Ok(tx.query_row(
-                            "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
-                            (&label, at),
-                            |r| r.get::<_, Option<bool>>(0),
-                        )?)
-                    }) {
-                        Ok(Some(true)) => return StatusCode::NO_CONTENT,
-                        Ok(None) => {}
-                        _ => return StatusCode::BAD_GATEWAY,
+                    refresh_limits(route, readers).await
+                },
+            ),
+        )
+        .route(
+            "/v1/settings/usage/{label}",
+            post(
+                move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
+                    let route = routes.get(&label);
+                    if let Err(status) = refresh_target(
+                        &caller,
+                        route
+                            .and_then(|r| r.account.as_ref())
+                            .map(|a| a.provider.as_str()),
+                    ) {
+                        return status;
                     }
-                }
-                StatusCode::GATEWAY_TIMEOUT
-            },
-        ),
-    )
+                    let Some(route) = route.cloned() else {
+                        return StatusCode::NOT_FOUND;
+                    };
+                    let at = now();
+                    let db = route.service.journal().clone();
+                    let send = tokio::task::spawn_blocking(move || {
+                        let row = provider(&route, "", false).map_err(|_| Error::Account)?;
+                        if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
+                            return Err(Error::Account);
+                        }
+                        machines.link(&route.machine).read_windows(
+                            &route.scope,
+                            row.generation,
+                            |b| {
+                                if !route.guard.valid()
+                                    || route.account.as_ref().and_then(|a| a.generation())
+                                        != Some(row.generation)
+                                    || route
+                                        .authority
+                                        .state(&route.scope)
+                                        .map_err(|_| Error::Account)?
+                                        .hold_for(None)
+                                        .is_some()
+                                {
+                                    return Err(Error::Account);
+                                }
+                                match route
+                                    .service
+                                    .claim_windows(b, at)
+                                    .map_err(|_| Error::Storage)?
+                                {
+                                    Some(true) => Ok(Some(format!("windows:{at}"))),
+                                    Some(false) => Err(Error::Limit),
+                                    None => Ok(None),
+                                }
+                            },
+                        )
+                    })
+                    .await;
+                    match send {
+                        Ok(Ok(true)) => {}
+                        Ok(Err(Error::Limit)) => return StatusCode::TOO_MANY_REQUESTS,
+                        Ok(Ok(false)) => return StatusCode::CONFLICT,
+                        _ => return StatusCode::SERVICE_UNAVAILABLE,
+                    }
+                    // Wait only for the answer to this click. Never resubmit on timeout.
+                    for _ in 0..110 {
+                        tokio::time::sleep(Duration::from_millis(100)).await;
+                        match db.read_with(|tx| {
+                            Ok(tx.query_row(
+                                "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
+                                (&label, at),
+                                |r| r.get::<_, Option<bool>>(0),
+                            )?)
+                        }) {
+                            Ok(Some(true)) => return StatusCode::NO_CONTENT,
+                            Ok(None) => {}
+                            _ => return StatusCode::BAD_GATEWAY,
+                        }
+                    }
+                    StatusCode::GATEWAY_TIMEOUT
+                },
+            ),
+        )
 }
 
 #[cfg(test)]
@@ -435,12 +541,27 @@ mod tests {
                 refresh_target(&person, Some(provider)),
                 Err(StatusCode::NOT_FOUND)
             );
+            assert_eq!(
+                limits_target(&person, Some(provider)),
+                if provider == "antigravity" {
+                    Ok(())
+                } else {
+                    Err(StatusCode::NOT_FOUND)
+                }
+            );
         }
         assert_eq!(
             refresh_target(&agent, Some("codex")),
             Err(StatusCode::FORBIDDEN)
         );
         assert_eq!(refresh_target(&person, Some("codex")), Ok(()));
+        for provider in [Some("codex"), None] {
+            assert_eq!(limits_target(&person, provider), Err(StatusCode::NOT_FOUND));
+        }
+        assert_eq!(
+            limits_target(&agent, Some("antigravity")),
+            Err(StatusCode::FORBIDDEN)
+        );
     }
 
     #[tokio::test]

@@ -257,7 +257,8 @@ mod tests {
         selected.apply(&mut map);
         assert_eq!(map["model"], "gemini-helium");
         assert_eq!(map["thought_level"], "high");
-        agent_defaults::change(&tx, "person", policy, 1, &["codex", "antigravity"], true)?;
+        agent_defaults::change(&tx, "person", policy, 1, &["codex", "antigravity"], true)?
+            .map_err(|why| anyhow::anyhow!("{why:?}"))?;
         assert!(selected.check(&tx).is_err());
         Ok(())
     }
