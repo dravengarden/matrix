@@ -360,7 +360,7 @@ async fn tool_limit_refuses_new_work_but_preserves_the_original_receipt() -> Res
         .await?;
     assert_eq!(
         conflict["error"],
-        json!({"admission":"unknown","code":"check_original_receipt"})
+        json!({"admission":"unknown","code":"check_original_receipt","message":r#"Check matrix_receipt with the original operation and domain calls before retrying. See matrix_read({help:"actions"})."#})
     );
     let replay = rig
         .ask("n-a", "first-call", "calls.start", job("one"))

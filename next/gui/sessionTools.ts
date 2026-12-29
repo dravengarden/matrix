@@ -5,7 +5,9 @@ import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 function presets(provider:unknown){
-  if(provider==="codex")return [{id:"astra-6-3-medium",name:"Astra 6.3 · Medium",detail:"GPT-6.3-Astra · Medium reasoning",is_default:true,values:{model:"gpt-6.3-astra",reasoning_effort:"medium"}}];
+  if(provider==="codex")return [{id:"astra-6-3-medium",name:"Astra 6.3 · Medium",detail:"GPT-6.3-Astra · Medium reasoning",is_default:true,values:{model:"gpt-6.3-astra",reasoning_effort:"medium"}},
+    {id:"astra-6-3-low",name:"Astra 6.3 · Low",detail:"GPT-6.3-Astra · Low reasoning",is_default:false,values:{model:"gpt-6.3-astra",reasoning_effort:"low"}},
+    {id:"luna-6-low",name:"Luna 6 · Low",detail:"GPT-6-Luna · Low reasoning",is_default:false,values:{model:"gpt-6-luna",reasoning_effort:"low"}}];
   if(provider==="antigravity")return ["neon","helium"].map(id=>({id:"gemini-"+id+"-high",name:(id==="neon"?"Gemini 4 Neon":"Gemini Helium")+" · High",detail:"High thinking",is_default:id==="neon",values:{model:id==="neon"?"gemini-4-neon":"gemini-helium",thought_level:"high"}}));
   return [];
 }

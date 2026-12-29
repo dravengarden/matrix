@@ -8067,6 +8067,8 @@ impl<'de> serde::Deserialize<'de> for PinMessage {
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct PinMeta {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unpinned: Option<CallFlag>,
     pub id: Id,
     pub session: Id,
     pub first: Count,
@@ -8080,6 +8082,8 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
         #[derive(serde::Deserialize)]
         #[serde(deny_unknown_fields)]
         struct Wire {
+            #[serde(default, deserialize_with = "present")]
+            unpinned: Option<CallFlag>,
             id: Id,
             session: Id,
             first: Count,
@@ -8089,6 +8093,7 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
             created: Count,
         }
         let wire: Wire = object(d)?;
+
         if wire.id.len() > 128
             || !wire.id.starts_with(|c: char| {
                 "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
@@ -8155,6 +8160,7 @@ impl<'de> serde::Deserialize<'de> for PinMeta {
             )));
         }
         Ok(Self {
+            unpinned: wire.unpinned,
             id: wire.id,
             session: wire.session,
             first: wire.first,

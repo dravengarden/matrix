@@ -327,6 +327,8 @@ mod tests {
         (Adds, "/v1/pins", "join/pins.rs"),
         (Reads, "/v1/pins/list", "join/pins.rs"),
         (Reads, "/v1/pins/read", "join/pins.rs"),
+        (Adds, "/v1/pins/unpin", "join/pins.rs"),
+        (Adds, "/v1/pins/repin", "join/pins.rs"),
         (Stays, "/v1/pins/remove", "join/pins.rs"),
         (Else, "/v1/projects", "host/storage.rs"),
         (Reads, "/v1/pulls", "host/checkout.rs"),

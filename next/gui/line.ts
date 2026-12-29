@@ -137,9 +137,10 @@ const queued = (item: T_Entry): boolean =>
 const unclear = (item: T_Entry): boolean =>
   item.state.tag === "unknown" ||
   (item.state.tag === "waiting" && item.state.reason.tag === "unknown");
-// Text the service kept without sending. Shown as a draft, so it can be read and sent again.
+// Explicit queue decisions have moved=true (a separate draft exists) or
+// moved=false (discarded). Keep recoverable text with no such decision.
 const kept = (item: T_Entry): boolean =>
-  item.state.tag === "kept" && item.origin === undefined && item.moved !== true;
+  item.state.tag === "kept" && item.origin === undefined && item.moved === undefined;
 // Omit failed previews only. The original service records retain every reference.
 async function previews(service: Service, session: string, content: T_Draft["content"]) {
   const parts = await Promise.all((content ?? []).map(async (part) => {

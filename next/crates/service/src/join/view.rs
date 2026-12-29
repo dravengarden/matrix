@@ -468,12 +468,9 @@ impl Joined {
                 {
                     continue;
                 }
-                let moved = self
-                    .db
-                    .read_with(|tx| drafts::holds(tx, session, op))?
-                    .then_some(true);
+                let moved = self.db.read_with(|tx| drafts::holds(tx, session, op))?;
                 items.push(Entry {
-                    moved,
+                    moved: Some(moved),
                     content,
                     origin,
                     steers: None,
@@ -481,7 +478,7 @@ impl Joined {
                     text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: if moved.is_some() {
+                        reason: if moved {
                             "Moved to drafts by a person."
                         } else {
                             "Removed from the queue by a person."

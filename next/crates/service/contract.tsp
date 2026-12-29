@@ -370,7 +370,7 @@ union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResu
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }
 model PinRead { id: Id; }
-model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
+model PinMeta { unpinned?: CallFlag; id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }

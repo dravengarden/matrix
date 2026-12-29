@@ -35,7 +35,7 @@ impl Calls {
     }
 }
 fn refused(code: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted"}})
+    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"When the session is connected, check matrix_read({help:"actions"}) for permitted operations."#}})
 }
 impl<L: Ledger + 'static> Link<L> {
     /// Register before the first connection. The handler must check service policy
@@ -78,7 +78,7 @@ where
         tokio::time::timeout(Duration::from_secs(wait), invoke(s, job.action))
             .await
             .unwrap_or_else(|_| {
-                json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown"}})
+                json!({"schema":1,"state":"error","error":{"code":"outcome_unknown","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls. Never retry under a new ID. See matrix_read({help:"actions"})."#}})
             })
     } else {
         refused("gateway_unavailable")
@@ -270,5 +270,20 @@ impl<L: Ledger> Inner<L> {
         });
         self.calls.running.insert(id, (parent, task));
         Ok(())
+    }
+}
+
+#[test]
+fn gateway_refusals_point_to_help_when_connected() {
+    for code in ["gateway_unavailable", "busy"] {
+        let reply = refused(code);
+        assert_eq!(reply["error"]["code"], code);
+        assert_eq!(reply["error"]["admission"], "not_submitted");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains(r#"matrix_read({help:"actions"})"#)
+        );
     }
 }
