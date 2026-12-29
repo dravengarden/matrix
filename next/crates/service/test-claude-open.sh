@@ -12,8 +12,14 @@ if [ "${1-}" = --breaks ]; then
   python3 crates/service/test-claude-open-breaks.py "$stage/copy"
   exit
 fi
-python3 plugins/claude-code/source_test.py
 run() { cargo test --locked -p service --features claude-open "$@"; }
+if [ "${1-}" = --guards ]; then
+  run --lib -- person_send:: protected:: claude_safety_tests
+  run --lib -- --ignored claude_safety_tests_handoff
+  run --test joined -- --ignored person_send::
+  exit
+fi
+python3 plugins/claude-code/source_test.py
 cargo test --locked -p account-authority
 (cd .. && node --import ./tools/register-memory-client.mjs --test --test-name-pattern "background work off" plugins/claude-code/runtime/{launch,context-mod,native-cycle,tools}.test.mjs)
 run --lib
