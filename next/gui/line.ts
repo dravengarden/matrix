@@ -1082,11 +1082,11 @@ export class Matrix {
       known.record = { ...known.record, summary: { ...known.record.summary, last: line.page.last } };
     if (history === undefined) return;
     await this.#tellChange(session, history);
-    this.#seen(session);
+    this.#arrived(session);
   }
   /** Who waits for the stream to bring a state. */
   readonly #sight = new Map<string, () => void>();
-  #seen(session: string): void {
+  #arrived(session: string): void {
     this.#sight.get(session)?.();
   }
   /** The state that has this message, if the stream has brought it or is about
