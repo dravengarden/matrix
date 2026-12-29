@@ -17,6 +17,16 @@ const groups = new Map<string, string>();
 const queueActions = resolve(webRoot, "src/store/queueActions.ts");
 const turnSend = resolve(webRoot, "src/store/currentTurnSend.ts");
 const steerQueue = resolve(webRoot, "steerQueue.ts");
+const storeEntry = resolve(webRoot, "src/store.ts");
+const queueRecovery = resolve(webRoot, "src/store/queueRecovery.ts");
+const queueCore = resolve(webRoot, "src/store/queueCore.ts");
+// Who sends a text, what it imports and what stands between them.
+const presses = [
+  [storeEntry, "./store/queueActions", resolve(webRoot, "press.ts")],
+  [queueActions, "./queueCore", resolve(webRoot, "pressedCore.ts")],
+  [queueRecovery, "./queueCore", resolve(webRoot, "pressedCore.ts")],
+  [queueCore, "../queueMutationCommand", resolve(webRoot, "pressedCommand.ts")],
+] as const;
 const listOrdering = resolve(webRoot, "src/sessions/useSessionListOrdering.ts");
 const sidebarArrivals = resolve(webRoot, "sidebarArrivals.ts");
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
@@ -162,6 +172,20 @@ export default defineConfig({
         const bypass = imports.some((id) => /\/store\/queue(Actions|Recovery)\.ts$/.test(id));
         if (bypass || !imports.includes(steerQueue))
           this.error("Current-turn fallback bypasses the Steer queue guard");
+      },
+    },
+    {
+      name: "matrix-press-order",
+      enforce: "pre",
+      resolveId(source, importer) {
+        return presses.find(([from, name]) => importer === from && source === name)?.[2] ?? null;
+      },
+      generateBundle() {
+        for (const [from, name, wrapper] of presses) {
+          const imports = this.getModuleInfo(from)?.importedIds;
+          if (imports && !imports.includes(wrapper))
+            this.error("A text leaves without its press: " + name);
+        }
       },
     },
     {

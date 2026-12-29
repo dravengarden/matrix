@@ -210,7 +210,7 @@ function summary(id: string): Json {
     ...(kept.get(id)?.includes("review") ? { trash_kept: true, trash_kept_reason: kept.get(id) } : {}),
     approvals: 0,
     questions: 0,
-    ...(id === "n-second" && offers.has("manualPause") ? { paused: true } : {}),
+    ...((id === "n-second" && offers.has("manualPause")) || offers.has("paused:" + id) ? { paused: true } : {}),
     queued: (id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause")) ? 1 : 0,
     start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
@@ -335,7 +335,11 @@ function page(id: string): Json {
     return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] },
       ...(offers.has("pauseMark") ? {pause_mark: mark.repeat(64)} : {}) };
   }
-  return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
+  for (const { operation, text } of keptBack.get(id) ?? [])
+    items.push({ prompt: operation, text, state: { tag: "waiting", reason: { tag: "unavailable", reason: "the queue is paused" } } });
+  const waits = keptBack.get(id)?.map(row => row.operation) ?? [];
+  return { tag: "record", summary: { ...summary(id), queued: waits.length }, items, queue: { prompts: waits },
+    ...(offers.has("holdMarks") ? { pause_mark: (offers.has("laterStop") ? "b" : "a").repeat(64) } : {}) };
 }
 /** The translator behind the service: it answers, or fails in one way. */
 let translator: "works" | "cut" | "budget" | "refused" | "away" | "busy" | "silent" = "works";
@@ -369,6 +373,12 @@ function translation(path: string, body: string, reply: ServerResponse, stopped:
     say("unit", { type: "unit", revision: 2 + index, unit: { index, generation: 0, status: "verified", translation: "译文" + String(index) } });
 }
 
+/** What waits behind a Pause or Stop, with the service's rule for it. */
+const keptBack = new Map<string, { operation: string; text: string }[]>();
+/** The answer to a stored Pause waits for this. */
+let pauseAnswer: ReturnType<typeof Promise.withResolvers<void>> | undefined;
+/** Every history read after a pause waits for this. */
+let pauseRead: Promise<void> | undefined;
 let forkList: ReturnType<typeof Promise.withResolvers<void>> | undefined;
 const forkRead = new Set<string>();
 async function command(asked: Json): Promise<readonly [number, Json]> {
@@ -432,6 +442,17 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "accepted", session: id, operation }];
     case "pause":
+      if (offers.has("slowPause")) {
+        await pause(1500);
+        offers.add("paused:" + id);
+        if (pauseAnswer) {
+          await pauseAnswer.promise;
+          return [200, { tag: "stored", session: id, operation }];
+        }
+        pauseRead = pause(12_000);
+        changed();
+        return [200, { tag: "stored", session: id, operation }];
+      }
       assert.equal(id, "n-second");
       if (offers.has("priorPause")) {
         if (asked["paused"]) offers.add("newPause");
@@ -514,6 +535,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "accepted", session: id, operation }];
     case "history":
+      await pauseRead;
       if (forkList && copies.has(id)) {
         if (forkRead.has(id)) await forkList.promise;
         forkRead.add(id);
@@ -535,6 +557,15 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
           mark["revision"] !== 1 || asked["text"] !== rows.get("d-recovered"))
           return [409, { tag: "error", field: "draft", rule: "draft changed", value: "" }];
         rows.delete("d-recovered");
+      }
+      if (asked["held"] === true && !offers.has("paused:" + id))
+        return [409, { tag: "error", field: "operation", value: "",
+          rule: "not accepted: The queue was resumed. Nothing was sent. Check the queue before sending." }];
+      if (offers.has("laterStop") && asked["pause_mark"] !== undefined && asked["pause_mark"] !== "b".repeat(64)) {
+        offers.add("paused:" + id);
+        keptBack.set(id, [...(keptBack.get(id) ?? []), { operation, text: String(asked["text"]) }]);
+        changed();
+        return [200, { tag: "accepted", session: id, operation }];
       }
       prompts.push({ operation, text: String(asked["text"]) });
       changed();
@@ -578,7 +609,7 @@ const noteTime = (id: unknown): number | undefined =>
 
 const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
-  if (offers.has("slowReceipt") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
+  if ((offers.has("slowReceipt") || offers.has("holdMarks")) && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
   if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
@@ -805,7 +836,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       ...(offers.has("draft_library") ? { draft_library: true } : {}),
       ...(offers.has("activity") ? { activity: true } : {}),
       ...(offers.has("message_pins") ? { message_pins: true } : {}),
-      ...(offers.has("pending") ? { queue_control: true } : {}),
+      ...(offers.has("pending") || offers.has("slowPause") ? { queue_control: true } : {}),
       ...(offers.has("lostPolicy") ? { delivery_policy: true } : {}),
       ...(offers.has("liveTurn") ? { send_first: true } : {}),
       ...Object.fromEntries(area.filter(key => offers.has(key)).map(key => [key, true])),
@@ -1076,8 +1107,12 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
     if (offers.has("twoTabs") && asked["tag"]==="lookup" && !offers.has("closeOffline"))
       return json({tag:"error",field:"operation",rule:"operation closed",value:""},409);
-    if (offers.has("slowReceipt") && asked["tag"]==="close")
+    if ((offers.has("slowReceipt") || offers.has("holdMarks")) && asked["tag"]==="close") {
+      if (offers.has("holdMarks")) offers.add("closed:" + String(asked["operation"]));
       return json({tag:"closed",session:asked["session"],operation:asked["operation"]});
+    }
+    if (asked["tag"]==="lookup" && offers.has("closed:" + String(asked["operation"])))
+      return json({tag:"error",field:"operation",rule:"operation closed",value:""},409);
     if (offers.has("priorPause") && asked["tag"] === "pause" && asked["paused"])
       reply.setHeader("matrix-pause-mark","b".repeat(64));
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
@@ -1092,6 +1127,11 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     }
     if (forkCut && forkCut !== "after" && asked["tag"] === "lookup")
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},422);
+    if (asked["tag"] === "prompt" && offers.delete("cutPrompt")) {
+      unreachable = true;
+      for (const line of lines) line.destroy();
+      return void reply.destroy();
+    }
     if (commandFailure !== undefined && asked["tag"] === "prompt") {
       if (commandFailure === "refused")
         return json({tag:"error",field:"operation",rule:"not accepted: previous input still pending, command not sent",value:""},409);
@@ -1575,8 +1615,8 @@ async function commandOutcome(
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
 }
 
-async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn"): Promise<void> {
-  const page = await opened(context, url, phone, how === "turn" ? ["liveTurn"] : []);
+async function lateOffline(context: BrowserContext, url: string, phone: boolean, how: "open" | "reload" | "turn", stop = false): Promise<void> {
+  const page = await opened(context, url, phone, ["holdMarks", ...(how === "turn" ? ["liveTurn"] : [])]);
   const id = "n-second";
   if (how === "turn") running = id;
   await page.goto(url + "?session=" + id);
@@ -1623,6 +1663,8 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
     await write("third after reload", !phone);
   }
   assert.deepEqual(prompts(), []);
+  // Meanwhile another device stops this session.
+  if (stop) offers.add("laterStop");
   unreachable = false;
   await context.setOffline(false);
   await page.evaluate(() => globalThis.dispatchEvent(new Event("online")));
@@ -1630,6 +1672,17 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   await pause(2000);
   assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), texts.map(text => [id, text]));
   assert.equal(new Set(prompts().map(row => row["operation"])).size, texts.length);
+  assert.deepEqual(new Set(prompts().map(row => row["pause_mark"])), new Set(["a".repeat(64)]));
+  if (!stop) return;
+  assert.deepEqual(sessions.get(id)?.map(row => row.text), []);
+  assert.deepEqual(keptBack.get(id)?.map(row => row.text), texts);
+  const resume = page.getByRole("button", { name: /^Resume( drain)?$/ }).filter({ visible: true }).first();
+  if (!phone && !await resume.isVisible()) {
+    const queue = page.getByRole("button", { name: /^Queue · automatic drain paused/ }).first();
+    await queue.waitFor({ timeout: 5000 });
+    if (await queue.getAttribute("aria-expanded") !== "true") await queue.click();
+  }
+  await resume.waitFor({ timeout: 5000 });
 }
 
 /** A row of the list, or the row below it, as the person sees it now. */
@@ -3596,6 +3649,123 @@ const cases: Readonly<
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
   },
+  // The queue pauses, then the text follows it, also when the line then
+  // takes longer to read the session than the page waits for the pause.
+  async sendPause(context, url, phone) {
+    pauseRead = undefined;
+    const page = await opened(context, url, phone, ["liveTurn", "slowPause", "holdMarks"]);
+    const id = "n-second";
+    running = id;
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    commands = [];
+    await type(page, phone, "hold this");
+    const choice = page.locator("[data-delivery-command=pause]").filter({ visible: true }).first();
+    if (phone) {
+      await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().tap();
+      await choice.waitFor();
+      await pause(900);
+      await choice.tap();
+    } else {
+      await shortcut(page, "Enter");
+      await settledControl(choice);
+      await choice.click();
+    }
+    await until("paused", () => offers.has("paused:" + id));
+    await until("queued", () => prompts().length > 0, 8000);
+    await until("composer cleared", async () => !(await read(page, phone))?.includes("hold this"), 5000);
+    assert.deepEqual(commands.map(row => row["tag"]).filter(tag => tag === "pause" || tag === "prompt"), ["pause", "prompt"]);
+    assert.equal(prompts()[0]?.["text"], "hold this");
+    assert.equal(prompts()[0]?.["held"], true);
+    pauseRead = undefined;
+    // The next ordinary text has nothing to do with that pause.
+    offers.delete("paused:" + id);
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await pause(1500);
+    await type(page, phone, "free again");
+    if (phone) {
+      await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().tap();
+      await pause(900);
+      const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+      if (await next.isVisible()) await next.tap();
+    } else await send(page, phone, 5000);
+    await until("ordinary text", () => prompts().length > 1, 8000);
+    assert.equal(prompts()[1]?.["text"], "free again");
+    assert.equal(prompts()[1]?.["held"], undefined);
+    assert.equal(prompts()[1]?.["pause_mark"], "a".repeat(64));
+  },
+  // The line breaks with the first copy of "Send & pause". Meanwhile another
+  // device resumes. The text still belongs to the pause after a reload.
+  async heldReload(context, url, phone) {
+    const page = await opened(context, url, phone, ["liveTurn", "slowPause", "holdMarks", "cutPrompt"]);
+    const id = "n-second";
+    running = id;
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await until("the stored shell", () => page.evaluate(async () => (await caches.match("/")) !== undefined));
+    commands = [];
+    await type(page, phone, "only behind the pause");
+    const choice = page.locator("[data-delivery-command=pause]").filter({ visible: true }).first();
+    if (phone) {
+      await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().tap();
+      await choice.waitFor();
+      await pause(900);
+      await choice.tap();
+    } else {
+      await shortcut(page, "Enter");
+      await settledControl(choice);
+      await choice.click();
+    }
+    await until("cut", () => unreachable, 20_000);
+    offers.delete("paused:" + id);
+    pauseRead = undefined;
+    unreachable = false;
+    commands = [];
+    await page.reload();
+    await until("sent again", () => prompts().length > 0, 20_000);
+    await pause(3000);
+    for (const row of prompts()) assert.equal(row["held"], true);
+    assert.equal(sessions.get(id)?.some(row => row.text === "only behind the pause"), false);
+    // It is the person's again, to send once more, keep or discard.
+    if (!phone) await page.getByRole("button", { name: /queue/i }).filter({ visible: true }).first().click();
+    const back = page.getByText("only behind the pause").filter({ visible: true });
+    await until("the text is back", async () => await back.count() > 0);
+    assert.equal(await page.getByText("Waiting for connection").filter({ visible: true }).count(), 0);
+  },
+  // The Pause is stored, but its answer is slow. Another device resumes and
+  // this page reads that first. The text stays here and never runs.
+  async pauseOvertaken(context, url, phone) {
+    const page = await opened(context, url, phone, ["liveTurn", "slowPause", "holdMarks"]);
+    const id = "n-second";
+    running = id;
+    pauseAnswer = Promise.withResolvers<void>();
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    commands = [];
+    await type(page, phone, "hold this");
+    const choice = page.locator("[data-delivery-command=pause]").filter({ visible: true }).first();
+    if (phone) {
+      await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().tap();
+      await choice.waitFor();
+      await pause(900);
+      await choice.tap();
+    } else {
+      await shortcut(page, "Enter");
+      await settledControl(choice);
+      await choice.click();
+    }
+    await until("paused", () => offers.has("paused:" + id));
+    offers.delete("paused:" + id);
+    offers.add("laterStop");
+    const reads = commands.length;
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: id }) + "\n");
+    await until("newer read", () => commands.slice(reads).some(q => q["tag"] === "history"));
+    await pause(500);
+    pauseAnswer.resolve();
+    await pause(11_000);
+    assert.equal(sessions.get(id)?.some(row => row.text === "hold this"), false);
+    assert((await read(page, phone))?.includes("hold this"), "the text left the editor");
+  },
   // A restored conversation asks for what stands above it at once.
   async earlierAtOnce(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -3869,6 +4039,8 @@ const cases: Readonly<
   // written, also in a page that was opened again without a network.
   offlineLate: (context, url, phone) => lateOffline(context, url, phone, "open"),
   offlineLateReload: (context, url, phone) => lateOffline(context, url, phone, "reload"),
+  offlineLateStop: (context, url, phone) => lateOffline(context, url, phone, "open", true),
+  offlineLateStopReload: (context, url, phone) => lateOffline(context, url, phone, "reload", true),
   offlineLateTurn: (context, url, phone) => lateOffline(context, url, phone, "turn"),
   async offlineRefusal(context, url, phone) {
     const page = await opened(context, url, phone);
@@ -6546,6 +6718,8 @@ async function opened(
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
   unsent.clear();
+  keptBack.clear();
+  pauseAnswer = pauseRead = undefined;
   moved.clear();
   // A completed call gets a named chip for ten minutes. A long suite
   // must start this fixture clock per case, not at process launch.
