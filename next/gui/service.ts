@@ -170,7 +170,7 @@ export class Service {
     }
   }
   #walked = new Set<number>();
-  /** The list from `position` on, page after page, before anyone asks. */
+  /** The list beginning at `position`, page after page, before anyone asks. */
   earlyList(position: number, call = this.#call): void {
     if (this.#walked.has(position)) return;
     this.#walked.add(position);
@@ -507,7 +507,7 @@ export class Service {
     return result;
   }
 
-  /** A conversation as it grows, from `after` on. It ends without a word when
+  /** A conversation as it grows, beginning behind `after`. It ends without a word when
    *  the service cannot vouch for the next line: the caller then reads. */
   async *follow(session: string, after: number, finished: number | undefined, signal: AbortSignal): AsyncGenerator<T_Followed> {
     const ask = decodeFollowAsk({ session, after, ...(finished === undefined ? {} : { finished }) });
