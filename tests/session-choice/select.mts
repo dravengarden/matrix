@@ -4749,6 +4749,8 @@ const cases: Readonly<
     const other = await context.newPage();
     await other.goto(url + "?session=n-second");
     await other.getByText(history("n-second")).first().waitFor();
+    // The page writes the history down a moment after it shows it.
+    await until("stored history", () => stored(other, "n-second", history("n-second")));
     commands = [];
     offers.add("stallFirst");
     offers.add("stallNext");
