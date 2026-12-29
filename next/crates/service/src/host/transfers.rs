@@ -171,7 +171,7 @@ mod tests {
             for (path, limit) in [
                 (crate::PATH, crate::http::COMMAND_LIMIT),
                 ("/v1/commands/retry", crate::http::COMMAND_LIMIT),
-                ("/v1/ordinary", 65536),
+                ("/v1/delivery-policy", 65536),
             ] {
                 for len in [70_000, limit, limit + 1] {
                     let request = Request::post(path)
