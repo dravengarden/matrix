@@ -20,6 +20,10 @@ RULES = "crates/account-authority/src/rules.rs"
 AUTHORITY = ["--test", "rules", "--"]
 RUNTIME = "../plugins/claude-code/runtime/"
 SETTINGS = ["--test", "host", "--", "moved_account_config"]
+FLOOR = ["--lib", "--"]
+SECOND = ["--test", "host", "--", "a_similar_machine_never_gets"]
+NAME = ["--test", "host", "--", "a_second_machine_cannot_enrol"]
+POLICY = "crates/machine-floor/src/policy.rs"
 NEON = ["--test", "joined", "--", "--ignored", "person_send::claude_safety_tests::"]
 HANDOFF = ["--lib", "--", "--ignored", "claude_safety_tests_handoff"]
 BREAKS = [
@@ -203,6 +207,28 @@ BREAKS = [
     ("a person declares the worker gone", JOIN + "anyway.rs",
      "!self.only_person(&reg),", "true,", OPEN,
      ["--test", "joined", "--", "--ignored", "end_anyway_requires_each"], "end_anyway_requires_each"),
+    ("a copied rule file with another key", "crates/machine-floor/src/signature.rs",
+     'verifier.is_weak() || format!("{:x}", Sha256::digest(&blob)) != pin', "verifier.is_weak()",
+     [], FLOOR, "a_second_host_never_serves"),
+    ("another rule file", POLICY, "if digest != expected {", "if false {", [], FLOOR, "a_second_host_never_serves"),
+    ("another exit", POLICY, """        if !valid_address(f.ipv4_egress) || (self.google != ip && self.anthropic != ip) {
+            return Err(Refusal::Route);
+        }
+        if (f.authorized.google && self.google != ip)
+            || (f.authorized.anthropic && self.anthropic != ip)
+        {
+            return Err(Refusal::Authorization);
+        }
+""", "        let _ = ip;\n", [], FLOOR, "a_second_host_never_serves"),
+    ("a Machine whose name begins alike", HOST + "storage.rs",
+     "super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),",
+     "super::config::anthropic_machine(&cfg.floors)?.is_some_and(|m| self.place.machine.starts_with(m)),",
+     OPEN, SECOND, "a_similar_machine_never_gets"),
+    ("two Machines for the moved account", HOST + "config.rs",
+     '    ensure!(ids.next().is_none(), "Only one Machine may serve Anthropic");\n', "",
+     OPEN, SECOND, "a_similar_machine_never_gets"),
+    ("a second Machine under a taken name", HOST + "trust.rs",
+     "!entries.contains_key(machine)\n                && ", "", OPEN, NAME, "a_second_machine_cannot_enrol"),
     ("an open gate in an ordinary build", JOIN + "provider.rs",
      'const BEFORE_CUTOVER: bool = !cfg!(feature = "claude-open");', "const BEFORE_CUTOVER: bool = false;",
      [], ["--test", "joined", "--", "--ignored", "line::controls::"], "bh_"),
@@ -234,7 +260,7 @@ def main(copy):
             print("CAUGHT" if failed else "MISSED", name, flush=True)
             bad += not failed
             continue
-        crate = "account-authority" if args is AUTHORITY else "service"
+        crate = "account-authority" if args is AUTHORITY else "machine-floor" if args is FLOOR else "service"
         cut = args.index("--")
         build = ["cargo", "test", "--locked", "-p", crate, *features, *args[:cut]]
         built = subprocess.run([*build, "--no-run"], cwd=copy, capture_output=True, text=True)
@@ -242,7 +268,7 @@ def main(copy):
         # Keep the original target and ignored-test mode. Run the named
         # witness on its own instead of repeating the entire fixture suite.
         witness = [*args[cut:]]
-        if args in (LAB, NEON, UNITS, LIB, AUTHORITY):
+        if args in (LAB, NEON, UNITS, LIB, AUTHORITY, FLOOR):
             witness = ["--", *(["--ignored"] if "--ignored" in args else []), test]
         ran = subprocess.run([*build, *witness], cwd=copy, capture_output=True, text=True)
         path.write_text(text)

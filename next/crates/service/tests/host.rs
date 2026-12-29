@@ -529,6 +529,45 @@ async fn enrolled_identity_reconnect_health_and_sigterm() -> Result<()> {
     Ok(())
 }
 
+/// A new token for a name that is taken does not replace the Machine behind it.
+#[tokio::test]
+async fn a_second_machine_cannot_enrol_under_a_taken_name() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let root = temp.path();
+    let path = setup(root)?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&path)
+            .status()?
+            .success()
+    );
+    let (first, second) = (root.join("first"), root.join("second"));
+    let encryption = STANDARD.encode([1; 32]);
+    let ask = |token, public: &str| {
+        serde_json::to_string(&EnrollmentRequest {
+            token,
+            public_key: public,
+            encryption_public_key: &encryption,
+        })
+    };
+    let url = "/api/machine/enroll";
+    let host = Process::start(&path).await?;
+    let body = ask(TOKEN, &keypair(&first)?)?;
+    assert_eq!(host.http(url, Some(&body)).await?.0, 200);
+    host.stop().await?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    cfg["machines"]["fixture"] = json!(format!("{:x}", Sha256::digest("fresh")));
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let body = ask("fresh", &keypair(&second)?)?;
+    assert_eq!(host.http(url, Some(&body)).await?.0, 403);
+    closed(&mut dial(&host, &second, &encryption).await?).await?;
+    online(&host, &first, &encryption).await?;
+    host.stop().await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
     let temp = tempfile::tempdir()?;

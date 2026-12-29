@@ -2,6 +2,7 @@
 //! from Matrix 68e580ad7ad79c634f211474a3e522253b27a265, synthetic probe values,
 //! and a disposable OpenSSH signing key. Each negative fact has its own signature.
 use super::*;
+use base64::{Engine, engine::general_purpose::STANDARD};
 use sha2::{Digest, Sha256};
 use std::{collections::BTreeMap, sync::LazyLock};
 
@@ -265,4 +266,118 @@ fn connection_address_cannot_switch_between_vendor_pins() {
     c.address = Some("192.0.2.11".parse().unwrap());
     c.consume(&FRAMES["ok"], now, WALL);
     assert_eq!(c.check(Vendor::Google, now), Err(Refusal::Route));
+}
+
+/// A disposable host with its own key. The signature is made here, so every
+/// observation below is genuine for the host that sends it.
+struct Host(ed25519_dalek::SigningKey);
+impl Host {
+    fn new(seed: u8) -> Self {
+        Self(ed25519_dalek::SigningKey::from_bytes(&[seed; 32]))
+    }
+    fn blob(&self) -> Vec<u8> {
+        let mut blob = b"\0\0\0\x0bssh-ed25519\0\0\0\x20".to_vec();
+        blob.extend_from_slice(self.0.verifying_key().as_bytes());
+        blob
+    }
+    fn key(&self) -> String {
+        format!("ssh-ed25519 {}", STANDARD.encode(self.blob()))
+    }
+    fn floor(&self, exit: &str) -> String {
+        format!(
+            "version = 1\nenrollment_key_sha256 = \"{:x}\"\ndeny_vendors = []\n[vendor.anthropic]\nipv4_egress = \"{exit}\"\nrequire_network = \"ipv4_only_v1\"\n",
+            Sha256::digest(self.blob())
+        )
+    }
+    fn reply(&self, exit: &str, digest: &str, epoch: &str, nonce: u128) -> String {
+        use ed25519_dalek::Signer;
+        let facts = observation::Facts {
+            authorized: observation::Authorization {
+                anthropic: true,
+                google: false,
+            },
+            ipv4_egress: exit.parse().unwrap(),
+            global_ipv6_route: false,
+            floor_file_digest: digest.into(),
+            confinement_capable: true,
+            boot_id: "e2c77538-2aa4-46df-9642-540c4782d297".into(),
+            observed_at_ms: WALL,
+        };
+        let challenge = format!("{nonce:032x}");
+        let mut field = Vec::new();
+        let mut put = |data: &[u8]| {
+            field.extend_from_slice(&(data.len() as u32).to_be_bytes());
+            field.extend_from_slice(data);
+        };
+        for data in [&b"cowboy-machine-v1"[..], b"", b"sha512"] {
+            put(data);
+        }
+        let hash = sha2::Sha512::digest(facts.proof(epoch, &challenge).unwrap());
+        let mut signed = [&b"SSHSIG"[..], &field].concat();
+        signed.extend_from_slice(&64u32.to_be_bytes());
+        signed.extend_from_slice(&hash);
+        let mut armor = [&b"SSHSIG\0\0\0\x01\0\0\0\x33"[..], &self.blob(), &field].concat();
+        armor.extend_from_slice(b"\0\0\0\x53\0\0\0\x0bssh-ed25519\0\0\0\x40");
+        armor.extend_from_slice(&self.0.sign(&signed).to_bytes());
+        let signature = format!(
+            "-----BEGIN SSH SIGNATURE-----\n{}\n-----END SSH SIGNATURE-----\n",
+            STANDARD.encode(armor)
+        );
+        let reply = Reply {
+            challenge,
+            facts,
+            signature,
+        };
+        format!("{PREFIX}{}", serde_json::to_string(&reply).unwrap())
+    }
+}
+
+/// The host that may serve Anthropic is one key with one exit, in one reviewed
+/// file. A second host fails on each of them, also with a copied configuration.
+#[test]
+fn a_second_host_never_serves_anthropic() {
+    const EXIT: &str = "192.0.2.10";
+    let (first, second) = (Host::new(1), Host::new(2));
+    let floor = first.floor(EXIT);
+    let digest = format!("{:x}", Sha256::digest(&floor));
+    // The key that connected, the host that signs, the exit it really has.
+    let ask = |file: &str, key: &Host, signer: &Host, exit: &str| {
+        let now = Instant::now();
+        let mut line = Core::new(Policy::parse(file, &key.key(), &digest)?, "line")?;
+        line.issue(now, Ok(ONE))?;
+        // An honest host names the file it really has.
+        let own = format!("{:x}", Sha256::digest(file));
+        assert!(line.consume(&signer.reply(exit, &own, "line", ONE), now, WALL));
+        line.check(Vendor::Anthropic, now)
+    };
+    assert_eq!(ask(&floor, &first, &first, EXIT), Ok(()));
+    for (name, result, why) in [
+        (
+            "copied file, own key",
+            ask(&floor, &second, &second, EXIT),
+            Refusal::Key,
+        ),
+        (
+            "own file in its place",
+            ask(&second.floor("192.0.2.11"), &second, &second, "192.0.2.11"),
+            Refusal::Digest,
+        ),
+        (
+            "answer on the line of the first",
+            ask(&floor, &first, &second, EXIT),
+            Refusal::Signature,
+        ),
+        (
+            "copied file and key, own exit",
+            ask(&floor, &first, &first, "192.0.2.11"),
+            Refusal::Route,
+        ),
+        (
+            "an exit that only begins alike",
+            ask(&floor, &first, &first, "192.0.2.1"),
+            Refusal::Route,
+        ),
+    ] {
+        assert_eq!(result, Err(why), "{name}");
+    }
 }
