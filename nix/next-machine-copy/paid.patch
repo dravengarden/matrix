@@ -1,0 +1,23 @@
+--- a/src/acp.rs
++++ b/src/acp.rs
+@@ -3441,5 +3441,5 @@
+         prompt_cancellation,
+         codex_full_access: AtomicBool::new(false),
+-        grok_permission_mode: Arc::new(Mutex::new(GrokPermissionMode::AlwaysApprove)),
++        grok_permission_mode: Arc::new(Mutex::new(if spec.id == "grok" { GrokPermissionMode::Default } else { GrokPermissionMode::AlwaysApprove })),
+         suppress_updates: AtomicBool::new(false),
+         last_echoed_user_contents: Mutex::new(Vec::new()),
+@@ -4254,4 +4254,5 @@
+     // adapter advertises it; a failed set falls back to the adapter default.
+     if !state.sink.session_is_managed_read_only(&session_id)
++        && provider_id != "codex-deepseek"
+         && crate::provider::uses_config_full_access(provider_id)
+         && config_options
+@@ -4333,7 +4334,4 @@
+             .map(|mode| mode.current_mode_id.0.to_string()),
+     ));
+-    // Grok workers launch with `--always-approve`; persisted Cowboy
+-    // preferences replay after this option is surfaced and can narrow the
+-    // resident session to Auto or Default without restarting the process.
+     let current_permission_mode = Arc::clone(&state.grok_permission_mode);
+     let mode_select: Option<Vec<SessionConfigSelectOption>> = if mode_config_id.is_some() {

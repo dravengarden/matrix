@@ -1,13 +1,10 @@
-//! What a worker may do without asking. A worker starts in the widest mode,
-//! so a narrower choice is confirmed before every prompt, also after a
-//! restart. No prompt leaves while the reported mode differs.
+//! Confirm a selected mode before a prompt, including after restart.
 use super::*;
 use rusqlite::{OptionalExtension, Transaction};
 
 /// The modes of a released worker with its own names, narrowest first. The
 /// number compares them between the providers: what a mode allows without
-/// asking is allowed by every one with a higher number. The worker sets the
-/// last one itself at every start.
+/// asking is allowed by every one with a higher number.
 type Modes = &'static [(u8, &'static str, &'static str)];
 const CODEX: Modes = &[
     (0, "read-only", "Read-only"),
@@ -57,13 +54,18 @@ pub(super) fn rank(value: &Value) -> Result<u8> {
 }
 
 /// For the creation form, in the same order.
+pub(super) fn default_mode(provider: &str) -> &'static str {
+    match provider {
+        "grok" | "antigravity" => "default",
+        "codex-deepseek" => "read-only",
+        _ => "agent-full-access",
+    }
+}
+
 pub(crate) fn offer(provider: &str) -> Option<Value> {
-    let rows = list(provider)?.iter().map(|(rank, id, name)| {
+    let rows = list(provider)?.iter().map(|(_, id, name)| {
         let mut row = json!({"value":id,"name":name});
-        // This provider's worker asks first unless a person chooses otherwise.
-        if (provider == "antigravity" && *id == "default")
-            || (provider != "antigravity" && *rank == FULL)
-        {
+        if *id == default_mode(provider) {
             row["default"] = json!(true);
         }
         row
@@ -184,13 +186,11 @@ impl Joined {
         row: &mut Summary,
         reg: &Registration,
     ) -> Result<()> {
-        if let Some((_, widest, _)) = self.modes(reg).and_then(|m| m.last())
-            && self.access_modes
-        {
+        if self.modes(reg).is_some() && self.access_modes {
             let mode = chosen(tx, &row.session)?;
             row.mode = Some(match mode {
                 Some(value) => value.as_str().context("invalid stored mode")?.into(),
-                None => (*widest).into(),
+                None => default_mode(&reg.provider).into(),
             });
         }
         Ok(())
@@ -239,6 +239,26 @@ impl Joined {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn safe_provider_defaults() {
+        for (id, mode) in [
+            ("codex-deepseek", "read-only"),
+            ("grok", "default"),
+            ("codex", "agent-full-access"),
+        ] {
+            let offered = offer(id).unwrap();
+            assert_eq!(
+                offered
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .filter(|row| row["default"] == true)
+                    .map(|row| row["value"].as_str().unwrap())
+                    .collect::<Vec<_>>(),
+                [mode]
+            );
+        }
+    }
     #[test]
     fn every_provider_has_a_mode_for_every_limit() {
         for modes in [CODEX, ANTIGRAVITY] {

@@ -1,0 +1,48 @@
+"""Check the isolated worker source and provider build inputs before signing."""
+import json
+from pathlib import Path
+from prepare import manifest, patched, verify
+
+
+def test_stale():
+    for name in ("codex-deepseek", "grok"):
+        verify(name, manifest(name))
+        try:
+            verify(name, json.loads(Path(f"plugins/{name}/provider.json").read_bytes()))
+        except ValueError:
+            continue
+        raise AssertionError(name)
+
+
+def test_worker():
+    worker = patched("src/acp.rs", "nix/next-machine-copy/paid.patch")
+    assert 'spec.id == "grok"' in worker and 'GrokPermissionMode::Default' in worker
+    assert 'provider_id != "codex-deepseek"\n        && crate::provider::uses_config_full_access' in worker
+
+
+def test_deepseek():
+    spec = manifest("codex-deepseek")
+    rt = spec["runtime"]
+    assert rt["behavior"]["default_preferences"]["reasoning_effort"] == "low"
+    assert spec["configuration_presets"][0]["values"]["reasoning_effort"] == "low"
+    args = rt["arguments"]
+    for setting in ('features.memories=false', 'model_reasoning_effort="low"',
+                    'approval_policy="on-request"', 'sandbox_mode="read-only"',
+                    'model_providers.deepseek-local.request_max_retries=0',
+                    'model_providers.deepseek-local.stream_max_retries=0'):
+        assert [v for v in args if isinstance(v, str) and v.startswith(setting.split("=")[0]+"=")] == [setting]
+    assert not any(rule.get("retry_once_without_visible_update") for rule in rt["behavior"]["error_rules"])
+
+
+def test_grok():
+    spec = manifest("grok")
+    assert spec["configuration_presets"][0]["values"]["permission_mode"] == "default"
+    assert spec["runtime"]["behavior"]["default_preferences"]["permission_mode"] == "default"
+    assert not {"--always-approve", "--experimental-memory"}.intersection(spec["runtime"]["arguments"])
+
+
+if __name__ == "__main__":
+    test_deepseek()
+    test_grok()
+    test_worker()
+    test_stale()

@@ -461,6 +461,13 @@ impl Ledger for Host {
                         profiles::bind(tx,session,&i.caller,&service.scope,&i.registration.provider,&i.initial,agent)?;
                     }
                     options::create(tx, session, &i.initial)?;
+                    // An implicit default must gate the worker without becoming
+                    // an explicit preference in the original Create receipt.
+                    if service.access_modes && !i.initial.contains_key(modes::OPTION)
+                        && matches!(reg.provider.as_str(), "codex-deepseek" | "grok") {
+                        tx.execute("INSERT INTO service_modes(session,name,desired,revision) VALUES(?,'mode',?,1)",
+                            (session,json!(modes::default_mode(&reg.provider)).to_string()))?;
+                    }
                     service.pin_project(tx,session,&i.registration)?;
                     if let Some(order) = &i.fork {
                         service.store_fork(tx, order, &i.registration, &i.caller)?;
