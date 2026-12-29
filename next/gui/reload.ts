@@ -73,7 +73,9 @@ export async function endDelivery(
 }
 
 declare global {
-  var matrixLaunchAsk: typeof globalThis.matrixAsk;
+  var matrixLaunchAsk: ((question: Parameters<NonNullable<typeof globalThis.matrixAsk>>[0] & {
+    readonly session: string;
+  }) => Promise<boolean>) | undefined;
 }
 
 type Summary = T_RecordPage["summary"];
@@ -112,7 +114,7 @@ export async function recoverLaunch(
     ? "Start a new worker and continue the saved queue. Do not send the message again."
     : "Ask this worker to end. Your saved message will wait for a separate Resume.";
   if (!await globalThis.matrixLaunchAsk?.({
-    title: action + " · " + (row.title || session), text, confirm: action, cancel: "Cancel", signal,
+    session, title: action + " · " + (row.title || session), text, confirm: action, cancel: "Cancel", signal,
   })) return conflict("Cancelled. Nothing changed.");
   const { summary: now } = await history();
   if (signal.aborted || now.session !== session || launchAction(now) !== action ||

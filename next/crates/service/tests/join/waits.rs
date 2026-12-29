@@ -321,6 +321,20 @@ async fn lost_start_is_visible_until_the_original_worker_returns() -> Result<()>
     host.stop().await
 }
 
+async fn wait_for_issue(host: &Process, expected: &str) -> Result<Value> {
+    timeout(Duration::from_secs(5), async {
+        loop {
+            let page = history(host, "n-a").await?;
+            if page["summary"]["issue"]["input_id"] == expected {
+                return Ok::<_, anyhow::Error>(page);
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .context(format!("waiting for issue {expected}"))?
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn lost_start_returns_after_end() -> Result<()> {
@@ -334,7 +348,9 @@ async fn lost_start_returns_after_end() -> Result<()> {
     let lost = wait_start(&host, "n-a", "unknown").await?;
     let id = &lost["summary"]["start"]["attempt_id"];
     let mut ws = online(&host, &key, &enc).await?;
-    tokio::time::sleep(Duration::from_millis(250)).await;
+    let page = wait_for_issue(&host, id.as_str().unwrap()).await?;
+    assert_eq!(page["summary"]["worker"]["attempt_id"], *id, "{page}");
+    assert_eq!(page["summary"]["worker"]["state"], "unknown", "{page}");
     api(
         &host,
         &json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id}),
@@ -342,13 +358,9 @@ async fn lost_start_returns_after_end() -> Result<()> {
     .await?;
     let end = workers::next(&mut ws, "hibernate_session").await?;
     send(&mut ws,json!({"type":"command_ack","command_id":end["command_id"],"session_id":"n-a","accepted":false,"reason":"session has no live worker"})).await?;
-    tokio::time::sleep(Duration::from_millis(250)).await;
-    let page = history(&host, "n-a").await?;
-    assert_eq!(
-        page["summary"]["issue"]["input_id"],
-        format!("worker:force:{}", end["command_id"].as_str().unwrap()),
-        "{page}"
-    );
+    let issue = format!("worker:force:{}", end["command_id"].as_str().unwrap());
+    let page = wait_for_issue(&host, &issue).await?;
+    assert_eq!(page["summary"]["worker"]["attempt_id"], *id, "{page}");
     assert!(
         timeout(Duration::from_secs(1), workers::ready(&mut ws, &start, "w"))
             .await
@@ -362,6 +374,8 @@ async fn lost_start_returns_after_end() -> Result<()> {
         "{page}"
     );
     assert_eq!(page["items"][0]["text"], "hello");
+    assert_eq!(page["items"][0]["state"]["tag"], "held", "{page}");
+    assert_eq!(page["summary"]["worker"]["attempt_id"], *id, "{page}");
     api(
         &host,
         &json!({"tag":"end_worker","operation":"again","session":"n-a","attempt_id":id}),

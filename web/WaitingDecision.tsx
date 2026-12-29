@@ -50,6 +50,7 @@ const noticeStyle = {
 };
 
 interface LaunchChoice {
+  session: string;
   title: string;
   text: string;
   confirm: string;
@@ -68,7 +69,7 @@ function LaunchDecision() {
     };
     let pending: (() => void) | undefined;
     host.matrixLaunchAsk = (choice) => new Promise<boolean>((resolve) => {
-      if (!session || pending || choice.signal.aborted) return resolve(false);
+      if (session !== choice.session || pending || choice.signal.aborted) return resolve(false);
       const finish = (yes: boolean) => {
         if (pending !== cancel) return;
         pending = undefined;
