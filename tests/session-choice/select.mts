@@ -1891,8 +1891,10 @@ async function refusedSteer(context: BrowserContext, url: string, phone: boolean
   assert(notice, "missing Steer refusal");
 }
 
-async function lateCreate(context: BrowserContext, url: string, phone: boolean, reload: boolean) {
-  const first = await opened(context, url, phone, ["rename"]);
+/** A Create that arrives long after the page has asked for it. "alone": nobody
+ *  presses "Check creation", the page finds it by itself. */
+async function lateCreate(context: BrowserContext, url: string, phone: boolean, how: "reload" | "tab" | "alone", marks = false) {
+  const first = await opened(context, url, phone, ["rename", ...(marks ? ["holdMarks"] : [])]);
   const form = await creation(first, phone);
   const title = "Slow creation";
   await form.getByRole("textbox", { name: "Title", exact: true }).fill(title);
@@ -1901,37 +1903,55 @@ async function lateCreate(context: BrowserContext, url: string, phone: boolean, 
   createAnswer = Promise.withResolvers<void>();
   try {
     await form.getByRole("button", { name: START }).click();
-    if (reload) await first.reload();
-    await until("in flight", () => creates().length === 1);
-    const page = reload ? first : await context.newPage();
-    if (!reload) await page.goto(url);
+    if (how !== "tab") await first.reload();
+    await until("in flight", () => creates().length >= 1);
+    const page = how === "tab" ? await context.newPage() : first;
+    if (how === "tab") await page.goto(url);
     await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
-    if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click();
-    await page.getByRole("button", { name: /new session|create/i }).first().click();
-    const dialog = page.getByRole("dialog", { name: "Create" });
-    await dialog.getByRole("button", { name: "Check creation" }).click();
+    const drawer = async () => { if (phone) await page.getByRole("button", { name: /^Open sessions$/ }).click(); };
     const request = creates()[0];
     assert(request);
     const { session, operation } = request;
-    const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
-    await until("lookup ahead of Create", () => reads().length >= 1);
-    const firstRead = performance.now();
-    if (!reload) {
-      await until("still checking after ten seconds", () => reads().length >= 2 && performance.now() - firstRead >= 9500);
-      assert(performance.now() - firstRead >= 9500);
+    const open = () => page.getByRole("button", { name: /new session|create/i }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Create" });
+    if (how !== "alone") {
+      await drawer();
+      await open();
+      await dialog.getByRole("button", { name: "Check creation" }).click();
     }
-    await pause(800);
+    const reads = () => commands.filter(row => row["tag"] === "lookup" && row["operation"] === operation);
+    // Only the numbered Create itself may be repeated, and only for a service
+    // that keeps a ledger. Without one the page reads and does nothing else.
+    const asked = () => reads().length + (marks ? creates().length - 1 : 0);
+    // WebKit can drop the first copy with the old page. The new page then sends
+    // it, and needs fifteen seconds to take that one for lost.
+    await until("asks ahead of Create", () => asked() >= 1, marks ? 40_000 : 15_000);
+    await pause(10_500);
+    assert(marks || asked() >= 3, "it goes on asking");
     assert(!sessions.has(String(session)));
-    assert(!(await dialog.innerText()).includes("No creation was found"), "premature final refusal");
+    if (how !== "alone") assert(!(await dialog.innerText()).includes("No creation was found"), "premature final refusal");
     createArrival.resolve();
-    await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25000 });
+    if (marks || how === "alone") createAnswer.resolve();
+    // No further press.
+    if (how === "alone") {
+      await until("found", () => page.evaluate(() =>
+        !Object.keys(sessionStorage).some(key => key.startsWith("matrix.pending-create."))), 25_000);
+      // An open drawer holds its rows still, so it is opened behind the news.
+      await pause(1500);
+      await drawer();
+      await (phone ? page.getByText(title, { exact: true }) : rowOf(page, String(session)).getByText(title))
+        .filter({ visible: true }).first().waitFor();
+      await open();
+      await dialog.getByRole("button", { name: START }).waitFor();
+      assert.equal(await dialog.getByRole("button", { name: "Check creation" }).count(), 0);
+    } else
+      await dialog.getByText("Creation completed. Open " + String(session) + " in Sessions.", { exact: true }).waitFor({ timeout: 25_000 });
     assert.equal(titles.get(String(session)), title);
-    assert(performance.now() - firstRead >= (reload ? 9500 : 19500));
-    // The other tab can also look up the operation. Only Create must be unique.
-    if (reload) assert.equal(reads().length, 2);
-    else assert(reads().length >= 3);
     assert(reads().every(row => row["session"] === session));
-    assert.equal(creates().length, 1);
+    await pause(3000);
+    for (const row of creates()) assert.deepEqual(row, request);
+    if (!marks) assert.equal(creates().length, 1);
+    assert.deepEqual([...sessions.keys()].filter(id => titles.get(id) === title), [session]);
   } finally {
     createArrival.resolve();
     createArrival = undefined;
@@ -3350,8 +3370,12 @@ const cases: Readonly<
       createArrival = undefined;
     }
   },
-  createLateReload: (context, url, phone) => lateCreate(context, url, phone, true),
-  createLateTab: (context, url, phone) => lateCreate(context, url, phone, false),
+  createLateReload: (context, url, phone) => lateCreate(context, url, phone, "reload"),
+  createLateTab: (context, url, phone) => lateCreate(context, url, phone, "tab"),
+  createLateAlone: (context, url, phone) => lateCreate(context, url, phone, "alone"),
+  createLateReloadMarked: (context, url, phone) => lateCreate(context, url, phone, "reload", true),
+  createLateTabMarked: (context, url, phone) => lateCreate(context, url, phone, "tab", true),
+  createLateAloneMarked: (context, url, phone) => lateCreate(context, url, phone, "alone", true),
   createImmediate: (context, url, phone) => reloadCreate(context, url, phone, true),
   createReload: (context, url, phone) => reloadCreate(context, url, phone, false),
   async create(context, url, phone) {
