@@ -14,7 +14,8 @@
 // | a Stop the author knew, then Send    | goes on, unless others wait: refused|
 // | a Stop unseen by the author, Send    | waits, as if the Stop came later    |
 // A refused text stays with the person. A cut, a lost answer, a busy refusal,
-// a reload, a second tab and a second device change none of these.
+// a reload, a second tab and a second device change none of these. Known is a
+// Stop this tab has read, or pressed in this browser after one it has read.
 import assert from "node:assert/strict";
 import { Delivery, ledger } from "../dispatch.ts";
 import { Matrix } from "../line.ts";
@@ -97,8 +98,9 @@ function text(op: string): "taken" | "refused" {
   const count = (what: string) => { it.ended = what; seen[what] = (seen[what] ?? 0) + 1; };
   assert(it.before.every(hold => settled.has(hold)), "a text overtook an earlier Pause or Stop of its own device");
   if (it.held && !paused) { count("held, resumed"); return "refused"; }
-  const last = stops.at(-1);
-  if (stopped && last !== undefined && !it.knows.has(last)) {
+  // Back over the Stops of the own hand to the last one of another.
+  const other = stops.findLast(stop => it.knows.has(stop) || !it.before.includes(stop));
+  if (stopped && other !== undefined && !it.knows.has(other)) {
     count("later Stop");
     paused = true;
     asked = false;
@@ -229,7 +231,6 @@ class Tab {
     this.service.onHold = (id, operation) => {
       own?.(id, operation);
       browser.holds.push(operation);
-      for (const tab of browser.tabs) tab.knows.add(operation);
     };
     this.line.ledger = () => mark!;
     await delivery.resume();
@@ -309,7 +310,7 @@ async function run() {
     } else if (what < 0.9) {
       log.push(`${tab.name} RELOAD`);
       tab.line.close();
-      if (chance(0.3)) { tab.kept.clear(); tab.knows = new Set(tab.browser.holds); }
+      if (chance(0.3)) { tab.kept.clear(); tab.knows = new Set(); }
       void tab.open();
     } else { log.push("END"); await end(); }
     if (chance(0.5)) await Bun.sleep(rnd() * 25);
