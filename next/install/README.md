@@ -16,6 +16,12 @@ the page, session Pack, replay data and Codex manifest, and contains no
 operator secrets. Test it with `import ./next/install/guest.nix { inherit pkgs installation; }`.
 Here `installation` is the assembled output. The guest uses synthetic data.
 
+`claudeOpen = true` needs a `package` built the same way. It is a separate,
+reviewed release and never an ordinary one. It stays closed until the recorded
+handover is finished and the operator admits the account. Rehearse it with
+`next/tests/claude/whole/run.sh` first. The Claude package itself is made from
+`next/plugins/claude-code/source.py`, which removes the automatic repeats.
+
 The service has a 1,536 MiB hard memory limit and restarts automatically
 after a cgroup OOM kill. Leave MemoryHigh at infinity. Remove any old
 throttling override and check the effective limits and restart count with
@@ -321,6 +327,16 @@ checkout for the `file_view` and `change_view` lists. The unit supplies filtered
 `change_view` of the service only after that. An earlier program refuses what
 it does not know. Pin a Machine built with the file socket first: an older one refuses to start with it. Without the variable the resident
 runs as before and the page shows the function disabled.
+
+`NEXT_EXECUTION` names the execution configuration in the store. Set it only on
+the Machine that serves files and commands for a worker on another Machine. The
+service names the digest of its executor in `execution.executor_digest`. Such a
+Machine serves no account, and the service refuses a configuration that places
+one there. On a host that already has a Machine use `matrix-next-code.service`
+with a private root of its own at `~/.config/matrix-next-code`. Generate its
+workspace file as above. `execution.workspace` is the name people choose as the
+project. A worker Machine that was enrolled by an earlier service keeps that
+service ID, and `execution.worker_service` names it.
 
 `NEXT_FLOOR` names the network rule of this Machine, a file directly in the
 Nix store. A Google provider cannot start without it. Build it for the public

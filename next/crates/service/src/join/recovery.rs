@@ -86,6 +86,15 @@ impl Joined {
                     reason: detail.into(),
                 }));
             }
+            if ticket.is_none()
+                && matches!(
+                    reason,
+                    Reason::CodeOffline | Reason::WorkerOffline | Reason::Interrupted
+                )
+                && let Some(issue) = self.unsent_start(session, reg)?
+            {
+                return Ok(Some(issue));
+            }
             let detail = match reason {
                 Reason::Lost => "Code Machine lost the workspace process.",
                 Reason::Capacity => {
@@ -224,6 +233,9 @@ impl Joined {
             return Ok(Some(InputIssue{input_id:"approval".into(),state:IssueState::Waiting,reason:"Approval outcome unknown. Waiting for the worker to confirm whether the question is still open.".into()}));
         }
         let Some(row) = self.failure(session)? else {
+            if let Some(issue) = self.unsent_issue(session, reg)? {
+                return Ok(Some(issue));
+            }
             return self.dispatch_error(session);
         };
         Ok(Some(InputIssue {
@@ -324,7 +336,10 @@ impl Joined {
         })?;
         if let Some((id, by)) = prior {
             ensure!(id == q.input_id && by == principal, "operation conflict");
-            if id.starts_with("recover:") || tree_choice(&id).is_some() {
+            if id.starts_with("recover:")
+                || id.starts_with(person_send::PREFIX)
+                || tree_choice(&id).is_some()
+            {
                 return Ok(receipt);
             }
             ensure!(
@@ -352,6 +367,10 @@ impl Joined {
             )?;
             Ok(())
         };
+        if q.input_id.starts_with(person_send::PREFIX) {
+            self.retry_unsent(session, owner, &q.input_id, record)?;
+            return Ok(receipt);
+        }
         if let Some((choice, ticket)) = tree_choice(&q.input_id) {
             ensure!(owner.signed_in(), "signed-in person required");
             self.db.write_with(|tx| {
@@ -563,6 +582,7 @@ fn execution_offline_is_visible() -> Result<()> {
             workspace: "project".into(),
             source_path: "/project".into(),
             executor_digest: format!("sha256:{}", "a".repeat(64)),
+            worker_service: None,
         },
     )?;
     let network = joined.execution.as_ref().unwrap();
@@ -610,6 +630,7 @@ async fn only_a_person_can_dismiss_the_exact_unknown_tool_result() -> Result<()>
             workspace: "project".into(),
             source_path: "/project".into(),
             executor_digest: format!("sha256:{}", "a".repeat(64)),
+            worker_service: None,
         },
     )?;
     let person = Principal::Person("owner".into());

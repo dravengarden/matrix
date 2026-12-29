@@ -50,9 +50,13 @@ pub(super) fn pending(tx: &Transaction<'_>, s: &str) -> Result<Option<u64>> {
 impl Joined {
     /// While its account or usage group is on hold, a prompt stays in the
     /// queue. Handed to the worker's writer, it would keep the worker, and
-    /// with it the place another group could use.
+    /// with it the place another group could use. A provider that only a person
+    /// starts never waits here: its release alone must not send anything.
     pub(super) fn held_epoch(&self, s: &str, reg: &Registration) -> Result<Option<u64>> {
-        if !matches!((self.gate)(s), StartGate::AccountHold) || !self.host_idle(reg) {
+        if self.only_person(reg)
+            || !matches!((self.gate)(s), StartGate::AccountHold)
+            || !self.host_idle(reg)
+        {
             return Ok(None);
         }
         let Some(turn) = self.db.read(&key(s), None)? else {

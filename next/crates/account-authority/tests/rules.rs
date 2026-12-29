@@ -810,6 +810,38 @@ fn an_uncertain_item_of_the_old_owner_blocks_its_session_until_it_is_settled() {
 }
 
 #[test]
+fn an_import_belongs_to_its_handover() {
+    use account_authority::State;
+    let import = |number| account_authority::Import {
+        evidence: "digest".into(),
+        number,
+        provider: "p".into(),
+        account: "a".into(),
+        machine: "m".into(),
+        generation: 1,
+        request: "r".into(),
+        version: "1".into(),
+        package: "d".into(),
+        identity: "i".into(),
+    };
+    let mut state = State {
+        handover: 1,
+        owner: Owner::Moving,
+        steps: vec![Step::Disabled { proof: "p".into() }],
+        ..State::default()
+    };
+    // A release from before reads every state without an import.
+    let plain = String::from_utf8(state.write().unwrap()).unwrap();
+    assert!(!plain.contains("imported"));
+    state.imported = Some(import(1));
+    let bytes = state.write().unwrap();
+    assert_eq!(State::read(&bytes).unwrap(), state);
+    let other = String::from_utf8(bytes).unwrap();
+    let other = other.replace(r#""number":1"#, r#""number":2"#);
+    assert!(State::read(other.as_bytes()).is_err());
+}
+
+#[test]
 fn an_account_goes_back_only_when_nothing_is_open() {
     let world = World::new();
     world.worker("s", 1);
@@ -820,6 +852,31 @@ fn an_account_goes_back_only_when_nothing_is_open() {
     let owner = Owner::Old;
     assert_eq!(why(&world, &start("s", 2)), Reason::Owner { owner });
     assert!(world.hand(1, Step::Enabled).is_err());
+}
+
+#[test]
+fn an_account_goes_back_only_when_the_old_owners_items_are_settled() {
+    let world = World::empty(policy());
+    let mut all = steps(carried());
+    let (session, id) = ("s".to_owned(), "old-1".to_owned());
+    all[2] = Step::Uncertain {
+        items: vec![Item { session, id }],
+    };
+    for step in all {
+        world.hand(1, step).unwrap();
+    }
+    assert!(world.hand(1, Step::GivenBack).is_err());
+    assert_eq!(world.state().owner, Owner::New);
+    let report = Report {
+        session: "s".into(),
+        id: "old-1".into(),
+        number: 0,
+        what: Reported::Ended,
+    };
+    let done = world.accounts.report(ACCOUNT, report);
+    assert_eq!(done, Ok(Answer::Done));
+    world.hand(1, Step::GivenBack).unwrap();
+    assert_eq!(world.state().owner, Owner::Old);
 }
 
 #[test]

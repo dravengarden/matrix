@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { accounts, challenge, operate, pending, progress, reason } from "./accounts.ts";
+import { accounts, challenge, operate, pending, progress, reason, signsIn } from "./accounts.ts";
 import {
   decodeAccountHold,
   decodeLoginView,
@@ -36,10 +36,11 @@ test("a hold of one model group says so", () => {
   expect(reason(scoped)).toContain("closes only the Gemini models.");
 });
 
-test("only accounts that a person can sign in to are listed", () => {
+test("only accounts that a person can look after are listed", () => {
   const list: ReturnType<typeof accounts> = [
     { scope: "main", provider: "codex", machine: "one" },
     { scope: "second", provider: "antigravity", machine: "one" },
+    { scope: "third", provider: "claude-code", machine: "one" },
   ];
   expect(accounts({ accounts: list })).toEqual(list);
   for (const raw of [null, {}, { accounts: {} }]) expect(accounts(raw)).toEqual([]);
@@ -80,6 +81,25 @@ test("a device code belongs to Codex alone", () => {
   };
   expect(challenge("codex", login(device), 0)?.code).toBe("SAMPLE");
   expect(challenge("antigravity", login(device), 0)).toBeUndefined();
+});
+
+test("Claude is held and released here but never signed in", () => {
+  expect(["codex", "antigravity", "claude-code"].map((p) => signsIn(p as "codex"))).toEqual([
+    true,
+    true,
+    false,
+  ]);
+  const { input_required: _, ...rest } = sent;
+  for (const other of [sent, { ...rest, user_code: "SAMPLE" }])
+    for (const verification_url of [
+      GOOGLE,
+      "https://auth.openai.com/codex/device",
+      "https://claude.ai/oauth/authorize?x=1",
+    ])
+      expect(challenge("claude-code", login({ ...other, verification_url }), 0)).toBeUndefined();
+  expect(reason(hold("account_on_hold"))).toContain("everywhere else");
+  for (const name of ["login_rejected", "authentication_failed"])
+    expect(reason(hold(name))).toContain("Nothing signs in again");
 });
 
 test("each command leaves once and a lost answer is never repeated", async () => {

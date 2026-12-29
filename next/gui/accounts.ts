@@ -14,7 +14,7 @@ import type { Call } from "./service.ts";
 
 export interface Account {
   readonly scope: string;
-  readonly provider: "matrix-pi-openai" | "grok" | "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity";
+  readonly provider: "matrix-pi-openai" | "grok" | "codex-deepseek" | "deepseek-harness" | "codex" | "antigravity" | "claude-code";
   readonly machine: string;
 }
 export type Outcome =
@@ -22,6 +22,7 @@ export type Outcome =
   | { readonly tag: "refused" | "signed_out" | "unknown" };
 
 export const NAMES = {
+  "claude-code": "Claude",
   grok: "Grok Build",
   "matrix-pi-openai": "Matrix Pi · OpenAI",
   "codex-deepseek": "Codex · DeepSeek",
@@ -42,7 +43,7 @@ export function accounts(raw: unknown): Account[] {
         provider === "codex-deepseek" ||
         provider === "deepseek-harness" ||
         provider === "codex" ||
-        provider === "antigravity") &&
+        provider === "antigravity" || provider === "claude-code") &&
       typeof machine === "string"
       ? [{ scope, provider, machine }]
       : [];
@@ -98,6 +99,7 @@ export function challenge(
 ): Challenge | undefined {
   const url = login?.verification_url;
   if (
+    provider === "claude-code" ||
     login?.state !== "sent" ||
     url === undefined ||
     !ADDRESS[provider].test(url) ||
@@ -113,6 +115,12 @@ export function challenge(
     ...(login.user_code === undefined ? {} : { code: login.user_code }),
   };
 }
+
+/**
+ * Claude keeps the login it was moved with. Its card shows what holds the
+ * account and lets a person release it, and never offers a sign-in.
+ */
+export const signsIn = (provider: Account["provider"]): boolean => provider !== "claude-code";
 
 export const pending = (login: T_LoginView | undefined): boolean =>
   login?.state === "sending" || login?.state === "sent";
@@ -138,6 +146,7 @@ export function progress(login: T_LoginView | undefined, shown: boolean): string
 
 const ELSEWHERE =
   " Stop using this account everywhere else too, then look at it with the provider.";
+const NO_NEW_LOGIN = " Nothing signs in again by itself.";
 const REASONS: Readonly<Record<string, string>> = {
   verification_required: "The provider asks for a verification." + ELSEWHERE,
   suspended: "The provider suspended the account." + ELSEWHERE,
@@ -146,6 +155,9 @@ const REASONS: Readonly<Record<string, string>> = {
   rate_limited: "The provider limits the account without saying for how long.",
   unknown_refusal: "The provider refused, and the reason is not known.",
   unlisted_signal: "The provider refused, and the reason is not known.",
+  account_on_hold: "The provider put the account on hold." + ELSEWHERE,
+  login_rejected: "The provider did not accept the login." + NO_NEW_LOGIN,
+  authentication_failed: "The provider did not accept the login." + NO_NEW_LOGIN,
   overloaded: "The provider could not be reached. This ends by itself.",
 };
 const GROUPS: Readonly<Record<string, string>> = {

@@ -22,7 +22,9 @@ impl Binding {
             provider: a.provider.clone(),
             account_id: a.provider_account_id.clone(),
             adopted: false,
-            method: if a.provider == "grok" {
+            method: if a.provider == "claude-code" {
+                "claude-subscription"
+            } else if a.provider == "grok" {
                 "xai-account"
             } else if matches!(
                 a.provider.as_str(),

@@ -190,6 +190,7 @@ pub(crate) fn restrict(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         state.admitted = None;
         state.owner = Owner::Unknown;
         state.steps.clear();
+        state.imported = None;
         for slot in state.sessions.values_mut() {
             slot.used.spent = true;
         }

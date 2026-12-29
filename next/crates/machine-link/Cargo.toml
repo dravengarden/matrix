@@ -7,6 +7,10 @@ publish.workspace = true
 [lints]
 workspace = true
 
+[features]
+# Only a reviewed release for the end of the handover, and its tests.
+claude-open = []
+
 [dependencies]
 machine-floor = { path = "../machine-floor" }
 actor-contract.workspace = true

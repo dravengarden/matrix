@@ -73,7 +73,7 @@ interface Offer {
 }
 
 import { NAMES as names } from "./accounts.ts";
-const providers = ["codex", "antigravity", "grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai"];
+const providers = ["codex", "antigravity", "grok", "codex-deepseek", "deepseek-harness", "matrix-pi-openai", "claude-code"];
 export const supported = (provider: string): boolean => providers.includes(provider);
 const id = (x: unknown): x is string => typeof x === "string" && !(decodeId(x) instanceof Refusal);
 

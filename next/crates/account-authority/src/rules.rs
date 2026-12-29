@@ -413,6 +413,7 @@ fn open(
 fn lose(state: &mut State, now: &Now, number: u64) {
     state.owner = Owner::Unknown;
     state.steps.clear();
+    state.imported = None;
     state.handover = state.handover.max(number);
     state.floor = state.floor.max(number);
     state.lost = state.lost.max(number);
@@ -1179,7 +1180,7 @@ fn handover(
             policy.own_login_allowed && state.handover == 0
         }
         Step::GivenBack => {
-            if state.leaving.is_some() || !state.sessions.values().all(Session::empty) {
+            if state.leaving.is_some() || !state.sessions.values().all(Session::idle) {
                 return Err(Reason::Open.into());
             }
             if same && taken == 0 && state.owner == Owner::Old {
@@ -1196,6 +1197,7 @@ fn handover(
         Step::GivenBack => {
             state.owner = Owner::Old;
             state.steps.clear();
+            state.imported = None;
             // Two owners never use the same sign-in.
             for login in state.logins.values_mut() {
                 login.usable = false;

@@ -838,6 +838,9 @@ async function stopAgent($, event, next, agentId) {
 }
 
 async function agent($, event, next) {
+  if (context?.backgroundOff) {
+    return { deny: "Subagents are turned off in this session; do the work directly." };
+  }
   if (event.agentId !== undefined) {
     return {
       deny: "Nested agents are not available in this execution environment; do the work directly.",
@@ -1854,6 +1857,9 @@ export function register(on) {
     const task = event.task_id ?? event.shell_id;
     if (event.tool === "TaskStop" && agentOutputs.has(task)) {
       return stopAgent($, event, next, task);
+    }
+    if (event.tool === "SendMessage" && context.backgroundOff) {
+      return { deny: "Subagents are turned off in this session; do the work directly." };
     }
     if (event.tool === "SendMessage") {
       if (!agentOutputs.has(event.to) || event.notify_when_idle === true) {

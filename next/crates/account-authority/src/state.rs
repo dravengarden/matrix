@@ -342,6 +342,26 @@ pub enum Step {
     },
 }
 
+/// What the import tool really took over from the old owner: which account, on
+/// which Machine, with which sign-in. Written with its restrictions in one save.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Import {
+    /// The digest of the reviewed export, as named by the first step.
+    pub evidence: String,
+    pub number: u64,
+    pub provider: String,
+    pub account: String,
+    pub machine: String,
+    /// The completed sign-in there: its generation, request and package.
+    pub generation: u64,
+    pub request: String,
+    pub version: String,
+    pub package: String,
+    /// The digest of who signed in. Never the identity itself.
+    pub identity: String,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
@@ -351,6 +371,10 @@ pub struct State {
     pub handover: u64,
     /// The steps of that handover so far.
     pub steps: Vec<Step>,
+    /// Belongs to that handover and ends with it. A state without one reads and
+    /// writes as before.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub imported: Option<Import>,
     /// Counts the openings.
     pub run: u64,
     pub opened: Option<Stamp>,
@@ -423,6 +447,7 @@ impl Default for State {
             owner: Owner::Unknown,
             handover: 0,
             steps: Vec::new(),
+            imported: None,
             run: 0,
             opened: None,
             closed: true,
@@ -485,6 +510,13 @@ impl State {
         );
         if (self.owner == Owner::New) != entered || (entered && self.handover == 0) {
             return Err("owner: it does not follow from the handover");
+        }
+        if self
+            .imported
+            .as_ref()
+            .is_some_and(|it| it.number != self.handover || self.steps.is_empty())
+        {
+            return Err("imported: it belongs to another handover");
         }
         for (id, session) in &self.sessions {
             for kind in Kind::ALL {

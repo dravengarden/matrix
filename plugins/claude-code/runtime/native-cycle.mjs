@@ -5,6 +5,7 @@
 // already lets a new turn take a self-started cycle over. Delete this adapter
 // when upstream steers a self-started cycle itself.
 import { randomUUID } from "node:crypto";
+import { backgroundOff } from "./one-turn.mjs";
 
 export const NATIVE_CYCLE_SUBTYPE = "cowboy_native_cycle";
 
@@ -43,7 +44,7 @@ export function currentNativeCycle(agent, sessionId) {
   return names.get(agent)?.get(sessionId);
 }
 
-export function installNativeCycles(Agent) {
+export function installNativeCycles(Agent, only = backgroundOff()) {
   const proto = Agent.prototype;
   const { startForeground, endForeground, steer, startTurn } = proto;
   if (
@@ -64,6 +65,13 @@ export function installNativeCycles(Agent) {
       const name = `native-${randomUUID()}`;
       cycles.set(sessionId, name);
       announce(this, sessionId, name);
+      // Every source of such work is off. Should Claude begin one anyway, no
+      // prompt owns it, so it ends here instead of going on.
+      if (only) {
+        void Promise.resolve()
+          .then(() => this.sessions?.[sessionId]?.query?.interrupt?.())
+          .catch(() => {});
+      }
     }
     return result;
   };
