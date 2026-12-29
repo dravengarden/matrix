@@ -21,6 +21,8 @@ def manifest(name):
 def verify(name, signed):
     expected = manifest(name)["runtime"]
     actual = signed["runtime"]
+    if name == "grok" and actual["environment"] != expected["environment"]:
+        raise ValueError("provider requires a new signed build")
     if signed["id"] != name or any(actual[key] != expected[key] for key in ("arguments", "behavior")):
         raise ValueError("provider requires a new signed build")
 

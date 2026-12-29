@@ -30,3 +30,12 @@
 -      "--always-approve",
        "--no-leader",
        "stdio"
+@@ -93,5 +91,7 @@
+     ],
+     "environment": {
+-      "GROK_FOLDER_TRUST": "0"
++      "GROK_FOLDER_TRUST": "0",
++      "GROK_MAX_RETRIES": "0",
++      "GROK_TURN_TRANSIENT_RETRY": "false"
+     },
+     "remove_environment": [],

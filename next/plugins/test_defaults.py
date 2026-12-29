@@ -36,6 +36,8 @@ def test_deepseek():
 
 def test_grok():
     spec = manifest("grok")
+    assert spec["runtime"]["environment"]["GROK_MAX_RETRIES"] == "0"
+    assert spec["runtime"]["environment"]["GROK_TURN_TRANSIENT_RETRY"] == "false"
     assert spec["configuration_presets"][0]["values"]["permission_mode"] == "default"
     assert spec["runtime"]["behavior"]["default_preferences"]["permission_mode"] == "default"
     assert not {"--always-approve", "--experimental-memory"}.intersection(spec["runtime"]["arguments"])
