@@ -42,7 +42,7 @@ const DELIVERY = "worker:delivery:";
 
 export function deliveryAttempt(row: T_RecordPage["summary"]): string | undefined {
   const key = row.issue?.input_id;
-  return key?.startsWith(DELIVERY) ? key.slice(DELIVERY.length) : undefined;
+  return key?.startsWith(DELIVERY) || key?.startsWith("worker:end:") ? key : undefined;
 }
 
 // An explicit Reload can end only the attempt named by the visible warning.
@@ -50,14 +50,19 @@ export function deliveryAttempt(row: T_RecordPage["summary"]): string | undefine
 export async function endDelivery(
   service: Service,
   session: string,
-  attempt: string,
+  issue: string,
   history: () => Promise<T_RecordPage>,
 ): Promise<Response> {
   const { summary } = await history();
-  if (summary.session !== session || deliveryAttempt(summary) !== attempt ||
-      summary.worker?.attempt_id !== attempt || summary.worker.state !== "available")
+  const worker = summary.worker;
+  const end = /^worker:end:([0-9a-f]{64}):(0|[1-9][0-9]*)$/.exec(issue);
+  const attempt = worker?.attempt_id;
+  if (summary.session !== session || deliveryAttempt(summary) !== issue ||
+      summary.holds?.length || summary.trashed_ms !== undefined || !worker || !attempt ||
+      !(end ? end[1] === attempt && (worker.state === "unknown" || worker.state === "ending")
+            : issue === DELIVERY + attempt && worker.state === "available"))
     return conflict("The worker changed. Check the conversation before reloading.");
-  const operation = "end-" + attempt;
+  const operation = "end-" + attempt + (end && end[2] !== "0" ? "-" + end[2] : "");
   const result = await service.command({ tag: "end_worker", session, operation, attempt_id: attempt });
   if (result.tag === "refused") return conflict(result.reason);
   if (result.tag === "ok" && result.response.tag === "accepted" &&
