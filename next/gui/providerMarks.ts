@@ -2,7 +2,11 @@ import { array, record } from "../crates/service/contract.generated.ts";
 import { contextProviders } from "./contextDisplay.ts";
 import { MARKS } from "./providerMarks.generated.ts";
 
-type Mark = (typeof MARKS)[number];
+type Listed = (typeof MARKS)[number];
+type Mark = Omit<Listed, "version" | "source"> & {
+  readonly version: string;
+  readonly source: string;
+};
 
 // The page draws a provider only from its catalog. Without an entry there is
 // no icon, no name and no activity line. These entries are for drawing. The
@@ -84,12 +88,32 @@ function entry(p: Mark): unknown {
  *  service account for each drawn provider, which does not exist. */
 export const NO_SERVICE_ACCOUNT: readonly string[] = MARKS.map((p) => p.id);
 
+/** A session, and the release it is pinned to when the service tells it. */
+export interface Drawn {
+  readonly provider: string;
+  readonly version?: string;
+  readonly digest?: string;
+}
+
 /** What the page draws for the accounts of this service and its sessions. */
-export function catalog(choice: unknown, sessions: readonly string[] = []): readonly unknown[] {
+export function catalog(choice: unknown, sessions: readonly Drawn[] = []): readonly unknown[] {
   const checked = contextProviders(choice);
   const known = new Set(checked.filter(record).map((row) => row["provider_id"]));
-  const used = new Set<unknown>(sessions);
+  const used = new Set<unknown>(sessions.map((row) => row.provider));
   if (record(choice) && array(choice["accounts"]))
     for (const row of choice["accounts"]) if (record(row)) used.add(row["provider"]);
-  return [...checked, ...MARKS.filter((p) => used.has(p.id) && !known.has(p.id)).map(entry)];
+  // The page reads the name of a pinned session from exactly its release.
+  const pinned = new Map(
+    sessions.flatMap(({ provider, version, digest }) => {
+      const mark = MARKS.find((p) => p.id === provider);
+      return mark && version !== undefined && digest !== undefined
+        ? [[provider + digest, entry({ ...mark, version, source: digest })] as const]
+        : [];
+    }),
+  );
+  return [
+    ...checked,
+    ...MARKS.filter((p) => used.has(p.id) && !known.has(p.id)).map(entry),
+    ...pinned.values(),
+  ];
 }

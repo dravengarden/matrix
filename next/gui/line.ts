@@ -17,6 +17,7 @@ import { claim, fingerprint, locked, remember, type Prompt } from "./resubmit.ts
 import { unchanged } from "./outboxTarget.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import { explain } from "./explain.ts";
+import type { Drawn } from "./providerMarks.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
 import { fork, lineage, type Copied } from "./fork.ts";
@@ -798,8 +799,12 @@ export class Matrix {
   #machine({ project, login_scope, fork_account }: T_Summary): string | undefined {
     return this.#places.get(project ?? "") ?? this.#homes.get(login_scope ?? fork_account ?? "");
   }
-  providers(): string[] {
-    return this.#actions.rows.map((row) => row.provider);
+  providers(): Drawn[] {
+    return this.#actions.rows.map(({ provider, update }) =>
+      this.#updates && update
+        ? { provider, version: update.current, digest: update.source }
+        : { provider },
+    );
   }
   told(): Told[] {
     return this.#actions.told();
