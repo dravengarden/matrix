@@ -554,6 +554,56 @@ async fn restore_is_visible_and_no_enrolment_is_possible() -> Result<()> {
 }
 
 #[tokio::test]
+async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
+    let run = |mode: &str, cfg: &Path| Command::new(BIN).arg(mode).arg(cfg).output();
+    let old = tempfile::tempdir()?;
+    let cfg = setup(old.path())?;
+    ensure!(run("--init", &cfg)?.status.success());
+    // A running service is never released, and a live ledger is no copy.
+    ensure!(!run("--release-restored", &cfg)?.status.success());
+    let host = Process::start(&cfg).await?;
+    websocket::enroll(&host, old.path()).await?;
+    let copy = timeout(Duration::from_secs(5), async {
+        loop {
+            for file in fs::read_dir(old.path().join("backups"))? {
+                let file = file?;
+                if file.file_name().to_string_lossy().starts_with("ledger-") {
+                    return Ok::<_, anyhow::Error>(file.path());
+                }
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await??;
+    host.stop().await?;
+
+    let new = tempfile::tempdir()?;
+    let cfg = setup(new.path())?;
+    ensure!(!run("--restore", &cfg)?.status.success());
+    use std::os::unix::fs::DirBuilderExt;
+    fs::DirBuilder::new()
+        .mode(0o700)
+        .create(new.path().join("ledger"))?;
+    fs::copy(copy, new.path().join("ledger/ledger.sqlite"))?;
+    let out = run("--restore", &cfg)?;
+    ensure!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    ensure!(String::from_utf8_lossy(&out.stdout).contains(r#""blocked":true"#));
+    ensure!(!run("--restore", &cfg)?.status.success(), "only once");
+    // Until a person releases it, it does not serve.
+    ensure!(Process::start(&cfg).await.is_err());
+    ensure!(run("--release-restored", &cfg)?.status.success());
+    let host = Process::start(&cfg).await?;
+    assert_eq!(host.http("/healthz", None).await?.0, 200);
+    // The registry of Machines was empty, so the Machine enrols again.
+    websocket::enroll(&host, new.path()).await?;
+    host.stop().await
+}
+
+#[tokio::test]
 async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     let temp = tempfile::tempdir()?;
     let cfg = setup(temp.path())?;
