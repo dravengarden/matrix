@@ -2601,8 +2601,6 @@ const cases: Readonly<
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
   },
-  // The phone cut the stream while the app was in the background. The page still
-  // calls it open, and nothing arrives on it any more.
   async manualResume(context, url, phone) {
     const page = await openWorkSession(context, url, ["pending", "manualPause"]);
     const resume = page.getByRole("button", {name:/^Resume( drain)?$/}).filter({visible:true}).first();
@@ -2619,6 +2617,8 @@ const cases: Readonly<
     assert.deepEqual(attempts()[0], attempts()[1]);
     assert(!commands.some(q => q["tag"] === "resume" || q["tag"] === "prompt"));
   },
+  // The phone cut the stream while the app was in the background. The page still
+  // calls it open, and nothing arrives on it any more.
   async resume(context, url, phone) {
     const page = await opened(context, url, phone);
     await type(page, phone, "half a thought");
