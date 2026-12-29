@@ -812,3 +812,60 @@ async fn lost_start_inventory_checks_provider_and_outcome() -> Result<()> {
     }
     Ok(())
 }
+
+#[test]
+#[ignore = "staged Pack"]
+fn lost_start_only_rebinds_end_to_its_own_start() -> Result<()> {
+    for (scope, session_id, epoch, action, matches) in [
+        ("fixture", SESSION, 1, Action::Start, true),
+        ("other", SESSION, 1, Action::Start, false),
+        ("fixture", "n-other", 1, Action::Start, false),
+        ("fixture", SESSION, 2, Action::Start, false),
+        ("fixture", SESSION, 1, Action::Prompt("text".into()), false),
+    ] {
+        // Claim a real attempt, then point an unanswered End at it. Each
+        // negative case disagrees with the target on exactly one field.
+        let prompt = action != Action::Start;
+        let (lab, link) = setup(prompt);
+        let peer = lab.peer();
+        let workers = if prompt { vec![worker(0)] } else { vec![] };
+        open(&link, &peer, "first", workers);
+        let target = lab.effect("target", action);
+        unknown(if prompt {
+            run(link.write(&target, "text"))
+        } else {
+            run(link.start(&target))
+        });
+        drop(link);
+        let unbound = format!("unbound-start-{epoch}");
+        lab.db.write_with(|tx| {
+            tx.execute(
+                "INSERT INTO service_ends(session,epoch,worker,target,effect)
+                 VALUES(?,?,?,?,'pending-end')",
+                (session_id, epoch, &unbound, &target.attempt_id),
+            )?;
+            Ok(())
+        })?;
+        let service = fixture_service(lab.db.clone(), lab.cat.clone(), scope.into());
+        let mut adapter = account::adapter(lab.db.clone(), service, lab.store.clone());
+        let prior = adapter.view(session_id).unwrap();
+        let mut binding = session(session_id, Some("returned"));
+        binding.account = scope.into();
+        binding.epoch = epoch;
+        let next = machine_link::View::new(binding).unwrap();
+        adapter.bind(&next, prior.as_ref(), None).unwrap();
+        let actual: String = lab.db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT worker FROM service_ends WHERE effect='pending-end'",
+                [],
+                |r| r.get(0),
+            )?)
+        })?;
+        assert_eq!(
+            actual,
+            if matches { "returned" } else { &unbound },
+            "{scope} {session_id} epoch {epoch} prompt={prompt}"
+        );
+    }
+    Ok(())
+}
