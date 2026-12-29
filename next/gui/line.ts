@@ -106,8 +106,6 @@ interface Known {
   reported: boolean;
   options: unknown;
   /** The first pages of the history, while all in them is delivered. */
-  /** Where the newest part begins that the page got when it opened. */
-  begins: number;
   finished?: { readonly after: T_PageCursor; readonly items: readonly T_Entry[] };
   /** The options last handed to the GUI, as text. */
   told: string | undefined;
@@ -261,9 +259,6 @@ export class Pages {
   }
 }
 
-/** From where on the page has each conversation. It outlives a line. */
-const BEGINS = new Map<string, number>();
-
 export class Matrix {
   readonly #receipts: Receipts | undefined;
   readonly #service: Service;
@@ -384,7 +379,6 @@ export class Matrix {
       record: undefined,
       awaiting: new Map(),
       echoed: new Set(),
-      begins: Infinity,
       unseen: new Set(),
       drafts: NO_DRAFTS,
       saving: new Map(),
@@ -1366,8 +1360,6 @@ export class Matrix {
       this.#opened.add(session);
       // The page keeps what it had read back to over a new line.
       const first = events[0]?.["seq"];
-      const begin = this.#known(session).begins = reached ? 0 : typeof first === "number" ? first : Infinity;
-      BEGINS.set(session, Math.min(begin, BEGINS.get(session) ?? Infinity));
       this.#probeSide(session);
       const known = this.#known(session);
       if ("options" in history.summary && history.summary.last >= known.position)
@@ -1531,57 +1523,55 @@ export class Matrix {
 
   older(session: string, before: number): Promise<Json> {
     const answer = this.#olderOnce(session, before);
-    // The page says where its part begins, and gets what lies before it.
-    if (this.#sessions.has(session)) {
-      BEGINS.set(session, before);
+    const goal = this.#goal;
+    if (goal?.session === session)
       answer.then((page) => {
         const from = page["next_before_seq"];
-        BEGINS.set(session, typeof from === "number" ? from : 0);
-      }, () => undefined);
-    }
+        if (typeof from !== "number" || from <= goal.position) goal.reached();
+      }, () => { if (--goal.tries === 0) goal.failed(); });
     return answer;
-  }
-  holds(session: string, position: number): boolean {
-    return (BEGINS.get(session) ?? Infinity) <= position;
-  }
-  /** The page has let go of what it had read back to. */
-  dropped(session: string): void {
-    BEGINS.set(session, this.#known(session).begins);
   }
   search(session: string, text: string, before: number | undefined, signal: AbortSignal): Promise<Hits> {
     return this.#service.search(session, text, before, signal);
   }
-  /** Reads back to one message, many pages at a time. The page then asks once
-   *  for older messages and has them all, without a gap. */
+  /** The message a person wants to go to. Only the page knows where its part
+   *  of the conversation begins: it may have kept more than this line has seen.
+   *  Its next question for older messages is answered as far back as this one. */
+  #goal: { readonly session: string; readonly position: number; readonly signal: AbortSignal;
+    tries: number; readonly reached: () => void; readonly failed: () => void } | undefined;
+  /** Ends once an answer has the message in it. */
   async reach(session: string, position: number, signal: AbortSignal): Promise<void> {
-    const before = BEGINS.get(session) ?? this.#known(session).begins;
-    if (before <= position) return;
-    if (before === Infinity) throw new Error("Not open.");
-    // The page let go of what was read a moment ago. It is still here.
-    if (this.#back?.session === session && this.#back.before === before) {
-      const kept = await this.#back.answer.catch(() => undefined);
-      const from = kept?.["next_before_seq"];
-      if (kept !== undefined && (from === null || (typeof from === "number" && from <= position))) return;
+    signal.throwIfAborted();
+    const { promise, resolve, reject } = Promise.withResolvers<void>();
+    const ended = () => reject(new Error("Not wanted any more."));
+    const goal = this.#goal = { session, position, signal, tries: 3, reached: resolve,
+      failed: () => reject(new Error("The older messages were not read.")) };
+    signal.addEventListener("abort", ended, { once: true });
+    try {
+      await promise;
+    } finally {
+      signal.removeEventListener("abort", ended);
+      if (this.#goal === goal) this.#goal = undefined;
     }
+  }
+  /** Many pages at a time, in one answer without a gap. */
+  async #backTo(session: string, before: number, position: number, signal: AbortSignal): Promise<Json> {
     const parts: Json[][] = [];
     let from = before;
     let reached = false;
-    for (let size = 0; from > position && !reached; ) {
+    for (let size = 0; from > position && !reached && !signal.aborted && size < 64 * 1024 * 1024; ) {
       this.#ahead(session, from, Math.min(9, Math.ceil((from - position) / 128)));
       const page = await this.#projected(session, from);
-      signal.throwIfAborted();
       parts.unshift(page.rows);
       ({ from, reached } = page);
       size += page.size;
-      if (size > 64 * 1024 * 1024) throw new Error("Too far back.");
     }
-    this.#back = { session, before, answer: Promise.resolve({
-      events: parts.flat(), next_before_seq: reached ? null : from, reached_start: reached,
-    }) };
+    return { events: parts.flat(), next_before_seq: reached ? null : from, reached_start: reached };
   }
   #olderOnce(session: string, before: number): Promise<Json> {
     if (this.#back?.session === session && this.#back.before === before) return this.#back.answer;
-    const answer = this.#older(session, before);
+    const goal = this.#goal?.session === session && this.#goal.position < before ? this.#goal : undefined;
+    const answer = goal ? this.#backTo(session, before, goal.position, goal.signal) : this.#older(session, before);
     this.#back = { session, before, answer };
     answer.catch(() => {
       if (this.#back?.answer === answer) this.#back = undefined;

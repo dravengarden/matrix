@@ -327,29 +327,45 @@ test("reading back 2500 frames needs few answers, none of them twice", async () 
   line.close();
 });
 
-test("the way to one old message is one answer without a gap", async () => {
+test("the way to one old message is one answer, from where the page really begins", async () => {
   const far = new Far();
   far.length = 2500;
   const line = new Matrix(new Service(far.call));
   await far.trips(line.connect(() => undefined));
-  const first = await begin(far, line);
-  const signal = new AbortController().signal;
-  line.dropped(session);
-  expect(line.holds(session, 5)).toBe(false);
-  expect(await far.trips(line.reach(session, 5, signal))).toBeLessThanOrEqual(9);
-  expect(line.holds(session, 5)).toBe(false);
-  const answer = line.older(session, first);
-  expect(await far.trips(answer)).toBe(0);
-  const events = (await answer)["events"];
+  await begin(far, line);
+  const { signal } = new AbortController();
+  // The page kept more over a reload than this line has read.
+  const kept = 1800;
+  let there = false;
+  const reach = line.reach(session, 5, signal).then(() => { there = true; });
+  expect(there).toBe(false);
+  // It gives up after some seconds and asks the same again.
+  const given = line.older(session, kept);
+  const again = line.older(session, kept);
+  expect(await far.trips(Promise.all([given, reach]))).toBeLessThanOrEqual(6);
+  const events = (await again)["events"];
   if (!Array.isArray(events)) throw new Error("no events");
-  expect(events.map((event: Json) => event["seq"])).toEqual(Array.from({ length: first - 1 }, (_, i) => i + 1));
-  expect(line.holds(session, 5)).toBe(true);
-  // The page let go of it again: nothing is read twice.
-  line.dropped(session);
-  expect(line.holds(session, 5)).toBe(false);
-  far.asked = [];
-  expect(await far.trips(line.reach(session, 5, signal))).toBe(0);
-  expect(kinds(far)).toEqual([]);
+  expect(events.map((event: Json) => event["seq"])).toEqual(Array.from({ length: kept - 1 }, (_, i) => i + 1));
+  const befores = far.asked.flatMap(({ body }) => typeof body["before"] === "number" ? [body["before"]] : []);
+  expect(Math.max(...befores)).toBe(kept);
+  expect(new Set(befores).size).toBe(befores.length);
+  expect(there).toBe(true);
+  line.close();
+});
+
+test("a message nobody wants any more is not read back to", async () => {
+  const far = new Far();
+  far.length = 2500;
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  await begin(far, line);
+  const end = new AbortController();
+  const reach = line.reach(session, 5, end.signal);
+  end.abort();
+  expect(reach).rejects.toThrow("Not wanted");
+  const answer = line.older(session, 2000);
+  await far.trips(answer);
+  expect((await answer)["next_before_seq"]).toBeGreaterThan(1700);
   line.close();
 });
 
@@ -398,8 +414,6 @@ test("a search goes back until something is found, and never says so too early",
       return answers[asked.length - 1] ?? { found: [] };
     },
     reach: async () => undefined,
-    holds: () => true,
-    dropped: () => undefined,
   };
   const { signal } = new AbortController();
   expect((await searchAll(finder, session, "x", undefined, signal)).found).toHaveLength(1);

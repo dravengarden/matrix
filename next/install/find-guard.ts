@@ -15,12 +15,9 @@ export interface Hits {
 }
 export interface Finder {
   search(session: string, text: string, before: number | undefined, signal: AbortSignal): Promise<Hits>;
-  /** Gets everything from this message on ready for the page's own question. */
+  /** The page's next question for older messages is answered back to this one.
+   *  Ends once that answer is there. */
   reach(session: string, position: number, signal: AbortSignal): Promise<void>;
-  /** Whether the page has it. */
-  holds(session: string, position: number): boolean;
-  /** The page let go of it again. */
-  dropped(session: string): void;
 }
 
 const POPOVER = "[data-message-jump-popover]";
@@ -65,23 +62,29 @@ const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, 
 async function bring(finder: Finder, scroller: HTMLElement, hit: Hit, signal: AbortSignal): Promise<void> {
   const session = scroller.dataset["transcriptSession"] ?? "";
   const key = String(hit.position);
-  for (let round = 0; round < 2; round++) {
-    await finder.reach(session, hit.position, signal);
-    // The page asks for older messages by itself once its upper end is seen.
-    for (let i = 0; i < 40 && !finder.holds(session, hit.position); i++) {
+  const jump = async (): Promise<boolean> => {
+    const settled = new Promise<void>((resolve) => go(scroller, "jump-message", { key, onSettled: resolve }));
+    await Promise.race([settled, wait(4000)]);
+    return scroller.querySelector(`[data-key="${CSS.escape(key)}"]`) !== null;
+  };
+  // The page may have it already, also from an earlier visit.
+  if (await jump()) return;
+  const enough = new AbortController();
+  let there = false;
+  const read = finder.reach(session, hit.position, AbortSignal.any([signal, enough.signal]))
+    .then(() => { there = true; });
+  read.catch(() => undefined);
+  try {
+    // The page asks once its upper end is seen, gives up after some seconds and
+    // asks the same again. It then lays the messages out before it can go to one.
+    for (let tries = 0; tries < 25; tries += Number(there)) {
       signal.throwIfAborted();
+      if (there && await jump()) return;
       go(scroller, "oldest");
-      await wait(250);
+      await Promise.race([wait(250), ...(there ? [] : [read])]);
     }
-    signal.throwIfAborted();
-    // The page lays the older messages out before it can go to one of them.
-    for (const end = Date.now() + 5000; Date.now() < end; await wait(200)) {
-      signal.throwIfAborted();
-      const settled = new Promise<void>((resolve) => go(scroller, "jump-message", { key, onSettled: resolve }));
-      await Promise.race([settled, wait(4000)]);
-      if (scroller.querySelector(`[data-key="${CSS.escape(key)}"]`)) return;
-    }
-    finder.dropped(session);
+  } finally {
+    enough.abort();
   }
   throw new Error("This message is not shown in this view.");
 }

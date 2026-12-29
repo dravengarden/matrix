@@ -1112,6 +1112,14 @@ class Line extends EventTarget {
         this.#answered();
         // Proved, so the rest need not wait for each other.
         this.#matrix.early(network);
+        // The page reads the open conversation anew over a new line.
+        // Asking early is only a gain of time and must never cost the line.
+        try {
+          const shown = screen();
+          if (shown) this.#matrix.earlyConversation(shown, network);
+        } catch {
+          /* There is no page to look at. */
+        }
       }
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
