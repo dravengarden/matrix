@@ -1,5 +1,5 @@
 // Synthetic Evals responses shaped exactly like spec chg-7c77sv §5. Shared by
-// unit tests, Storybook (mock endpoints) and browser conformance. Includes
+// unit tests, stories (mock endpoints) and browser conformance. Includes
 // null-CI estimates, a partial trailing bucket and omitted counts on purpose.
 import type {
   EvalsCompare,

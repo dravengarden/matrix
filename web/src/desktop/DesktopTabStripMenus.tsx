@@ -378,7 +378,7 @@ function DesktopTabPill({
   );
 }
 
-/** Pure presentational Desktop tab strip for Storybook and interactive prototypes. */
+/** Pure presentational Desktop tab strip for stories and interactive prototypes. */
 export function DesktopTabStripView({
   items,
   currentKey,

@@ -493,7 +493,7 @@ export interface DesktopSessionsRailViewProps {
   onViewChange?: (view: SidebarView) => void;
 }
 
-/** Pure presentational collapsed Sessions rail for production and Storybook. */
+/** Pure presentational collapsed Sessions rail for production and stories. */
 export function DesktopSessionsRailView({
   groups,
   activeId,

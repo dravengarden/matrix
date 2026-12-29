@@ -6,7 +6,7 @@ import { useSheetFocusReveal } from "./sheetFocusReveal";
 
 /**
  * The document-level layout effects every Matrix surface needs, shared by the
- * production root and full-app Storybook harnesses. Boot, auth, update and
+ * production root and full-app story harnesses. Boot, auth, update and
  * service-worker wiring stay in `main.tsx`.
  */
 export function useAppLayoutHooks(): void {

@@ -356,7 +356,7 @@ export function uiTokenReferences(mode: UiMode): MatrixUiTokens {
   return TOKEN_VIEWS[mode];
 }
 
-/** Compatibility for the not-yet-migrated Storybook specimens. This no longer
+/** Compatibility for the not-yet-migrated story specimens. This no longer
  * derives colours from an accent seed; it selects a complete registered
  * theme by its concrete palette and returns its resolved values. Remove when
  * the parallel Drafts/Foundation picker migration lands. */

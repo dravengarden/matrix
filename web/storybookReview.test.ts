@@ -4,9 +4,9 @@
 // stays below the app's unreliable-visualViewport guard.
 import { readFile } from "node:fs/promises";
 import { test } from "bun:test";
-import { assert, assertEquals } from "../../tools/test-assert.ts";
-import { COWBOY_REVIEW_OPTIONS } from "../../storybook/.storybook/reviewOptions.ts";
-import { isUnreliableVisualViewport, UNRELIABLE_VIEWPORT_OVERLAP_RATIO } from "./keyboardGeometry";
+import { assert, assertEquals } from "../tools/test-assert.ts";
+import { COWBOY_REVIEW_OPTIONS } from "../storybook/.storybook/reviewOptions.ts";
+import { isUnreliableVisualViewport, UNRELIABLE_VIEWPORT_OVERLAP_RATIO } from "./src/keyboardGeometry";
 
 interface CssRule {
   /** Enclosing at-rule preludes, outermost first. */
@@ -76,9 +76,9 @@ const isHover = (rule: CssRule): boolean => rule.media.some((m) => /\(\s*(any-)?
 const isRoot = (rule: CssRule): boolean => /^(:root|html)$/.test(rule.selector);
 
 async function sources(): Promise<{ app: CssRule[]; preview: CssRule[] }> {
-  const index = await readFile(new URL("../index.html", import.meta.url), "utf8");
+  const index = await readFile(new URL("./index.html", import.meta.url), "utf8");
   const head = await readFile(
-    new URL("../../storybook/.storybook/preview-head.html", import.meta.url),
+    new URL("../storybook/.storybook/preview-head.html", import.meta.url),
     "utf8",
   );
   return { app: parseRules(styleText(index)), preview: parseRules(styleText(head)) };
