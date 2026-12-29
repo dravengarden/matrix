@@ -702,11 +702,11 @@ export function decodePauseTag(raw: unknown): T_PauseTag | Refusal {
   return raw === "pause" ? raw : refusal;
 }
 
-export type T_Pause = { readonly tag: T_PauseTag; readonly operation: T_Id; readonly session: T_Id; readonly paused: T_CallFlag };
+export type T_Pause = { readonly tag: T_PauseTag; readonly operation: T_Id; readonly session: T_Id; readonly paused: T_CallFlag; readonly pause_mark?: T_UploadDigest };
 
 export function decodePause(raw: unknown): T_Pause | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "paused"];
+  const keys: readonly string[] = ["tag", "operation", "session", "paused", "pause_mark"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodePauseTag(raw["tag"]);
@@ -720,7 +720,9 @@ export function decodePause(raw: unknown): T_Pause | Refusal {
   if (!Object.hasOwn(raw, "paused")) return new Refusal("paused", "required");
   const v_paused = decodeCallFlag(raw["paused"]);
   if (v_paused instanceof Refusal) return v_paused.at("paused");
-  return { tag: v_tag, operation: v_operation, session: v_session, paused: v_paused };
+  const v_pause_mark = Object.hasOwn(raw, "pause_mark") ? decodeUploadDigest(raw["pause_mark"]) : undefined;
+  if (v_pause_mark instanceof Refusal) return v_pause_mark.at("pause_mark");
+  return { tag: v_tag, operation: v_operation, session: v_session, paused: v_paused, ...(v_pause_mark === undefined ? {} : { pause_mark: v_pause_mark }) };
 }
 
 export type T_MuteTag = "mute";

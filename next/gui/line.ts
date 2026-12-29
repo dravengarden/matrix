@@ -1,3 +1,4 @@
+import { follows } from "./holds.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
@@ -80,6 +81,7 @@ interface Known {
   pending: Promise<void>;
   control: Promise<void>;
   hold: number;
+  resumed?: { mark:string; hold:number };
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
@@ -1295,6 +1297,13 @@ export class Matrix {
       if (this.#generation !== generation) return;
       const summary = history.summary;
       const row = this.#meta(summary);
+      // A hold on a disconnected device may arrive even after a successful
+      // Resume. Explain the changed queue when the service reports it.
+      if (known.resumed && history.pause_mark !== known.resumed.mark && (summary.paused || this.#stopHold(session))) {
+        if (known.resumed.hold===known.hold)
+          this.#error(session,"The queue was paused again after Resume. Check the queue before pressing Resume.");
+        delete known.resumed;
+      }
       if ("options" in summary && summary.last >= known.position) known.options = summary.options;
       this.#tell(session);
       this.#send?.({ type: "session_updated", session: row });
@@ -1503,7 +1512,7 @@ export class Matrix {
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
     const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
-    const result = await (edit.kind === "pause" ? this.#control(known, run) : run());
+    const result = await (edit.kind === "pause" && !known.record?.pause_mark ? this.#control(known, run) : run());
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1555,10 +1564,10 @@ export class Matrix {
     if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
-    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session));
+    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session),known.record?.pause_mark);
     const known = this.#known(session);
     if (confirm) known.hold++;
-    return (confirm ? this.#control(known, run) : run())
+    return (confirm && !known.record?.pause_mark ? this.#control(known, run) : run())
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
   }
 
@@ -1572,7 +1581,7 @@ export class Matrix {
     return response;
   }
 
-  // Order a new hold after a Resume already on the wire. Never hold this
+  // On an older service order holds after a Resume on the wire. Never hold this
   // place during the retry delay or the read that decides whether to retry.
   #control<T>(known: Known, run: () => Promise<T>): Promise<T> {
     const result = known.control.then(run);
@@ -1590,15 +1599,20 @@ export class Matrix {
     // The list can show a hold before history identifies which command releases it.
     const original = known.record ?? await this.#history(session).catch(() => undefined);
     if (!original || generation !== this.#generation) return { state: "refused", reason: LATER };
-    const stopped = this.#stopHold(session);
+    const local = !this.ledger?.() && original.pause_mark ? await this.#service.held(session) : undefined;
+    const own = original.pause_mark && follows(local,original.pause_mark) ? local : undefined;
+    const stopped = this.#stopHold(session) || !!own?.stop;
+    const mark = own?.mark ?? original.pause_mark;
     const operation = "c-" + crypto.randomUUID();
     const resume = async () => {
-      const result = await this.#control<Changed>(known, async () => {
+      const run = async (): Promise<Changed> => {
         if (superseded()) return { state: "refused" };
         return stopped
-          ? change(this.#service, session, { kind: "resume" }, operation)
-          : editQueue(this.#service, session, known.record, { kind: "pause", paused: false }, known.drafts.items, operation);
-      });
+          ? change(this.#service, session, { kind: "resume", ...(mark ? {pause_mark: mark} : {}) }, operation)
+          : editQueue(this.#service, session, own ? {...original,pause_mark:own.mark} : original, { kind: "pause", paused: false }, known.drafts.items, operation);
+      };
+      const result = await (mark ? run() : this.#control(known, run));
+      if (!superseded() && result.state==="done" && mark) known.resumed={mark, hold};
       if (!superseded()) await this.changed(session).catch(() => undefined);
       return result;
     };
@@ -1608,6 +1622,10 @@ export class Matrix {
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (superseded()) break;
       const current = await this.#history(session).catch(() => undefined);
+      if (current && !superseded() && current.pause_mark !== mark) {
+        await this.changed(session).catch(() => undefined);
+        return {state:"refused", reason:"The queue was paused again. Check the queue before pressing Resume."};
+      }
       if (!current || superseded() || this.#stopHold(session) !== stopped ||
           current.summary.paused !== original.summary.paused ||
           (!stopped && (!original.summary.paused || !current.summary.paused ||
@@ -1622,8 +1640,16 @@ export class Matrix {
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
+    let move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
     if (typeof move === "string") return { state: "refused", reason: move };
+    if (move.kind === "resume") {
+      const page = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
+      if (!page) return {state:"refused", reason:LATER};
+      if (page.pause_mark) {
+        const local = this.ledger?.() ? undefined : await this.#service.held(session);
+        move = { ...move, pause_mark: local && follows(local,page.pause_mark) ? local.mark : page.pause_mark };
+      }
+    }
     const { trashed, ...result } = await change(this.#service, session, move, operation);
     if (wish.kind === "trash" && result.state === "done") this.#trash.moved(session, trashed);
     if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);

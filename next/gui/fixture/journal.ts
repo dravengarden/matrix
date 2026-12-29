@@ -1,6 +1,12 @@
+import type { Hold } from "../holds.ts";
 import type { Entry, Journal } from "../dispatch.ts";
 export class Memory implements Journal {
   rows: Entry[] = [];
+  #holds = new Map<string,Hold>();
+  hold(key:string,value?:Hold):Hold|undefined {
+    if (value) this.#holds.set(key,value);
+    return this.#holds.get(key);
+  }
   async add(row: Entry): Promise<void> { this.rows.push(row); }
   async first(lane: string): Promise<Entry | undefined> { return this.rows.find(x=>x.lane===lane); }
   async pending(owner: string): Promise<Entry[]> { return this.rows.filter(x=>x.owner===owner); }

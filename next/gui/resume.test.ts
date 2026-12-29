@@ -12,6 +12,8 @@ async function race(stop: boolean, mode: Race) {
   const entered = Promise.withResolvers<void>();
   const release = Promise.withResolvers<void>();
   let reads = 0;
+  let mark = "a".repeat(64);
+  const posted: string[] = [];
   const line = new Matrix(new Service(async (_, init) => {
     const q = JSON.parse(String(init.body));
     const summary = { session, title: "t", created_ms: 1, changed_ms: 1, last: 3, activity: "idle",
@@ -20,7 +22,7 @@ async function race(stop: boolean, mode: Race) {
     if (q.tag === "list") return Response.json({ tag: "listing", sessions: [{ ...summary, paused: true }] });
     if (q.tag === "history") {
       const items = prompts.map(prompt => ({ prompt, text: prompt, state: { tag: "waiting", reason: { tag: "queued" } } }));
-      const answer = Response.json({ tag: "record", summary: { ...summary, paused: paused || undefined },
+      const answer = Response.json({ tag: "record", ...(mode === "other device" ? {pause_mark:mark} : {}), summary: { ...summary, paused: paused || undefined },
         items: mode === "full Stop" ? [...items, {prompt:"work",text:"work",state:{tag:"running"}}] : items, queue: { prompts }, ...(stopped ? { stopped_queue: { prompts: ["a"] } } : {}) });
       if (++reads === 3 && mode === "reading") {
         entered.resolve();
@@ -38,6 +40,7 @@ async function race(stop: boolean, mode: Race) {
       return Response.json({ tag: "accepted", ...receipt });
     }
     if (q.tag !== (stop ? "resume" : "pause")) throw Error(q.tag);
+    posted.push(q.pause_mark);
     resumes++;
     if (mode !== "reading") entered.resolve();
     if (mode === "in flight") await release.promise;
@@ -53,6 +56,7 @@ async function race(stop: boolean, mode: Race) {
   await entered.promise;
   if (mode === "other device") {
     paused = false;
+    mark = "b".repeat(64);
     paused = true;
   } else if (mode === "full Stop") {
     await line.reload(session, "POST", true);
@@ -67,13 +71,11 @@ async function race(stop: boolean, mode: Race) {
   line.close();
   expect(paused || stopped).toBe(true);
   expect(resumes).toBe(1);
+  if (mode === "other device") expect(posted).toEqual(["a".repeat(64)]);
   expect(stops).toBe(mode === "full Stop" ? 1 : 0);
 }
 
 for (const stop of [false, true]) {
-  for (const mode of ["Pause", "direct edit", "Send & pause", "reading", "in flight", "full Stop"] as const)
+  for (const mode of ["Pause", "other device", "direct edit", "Send & pause", "reading", "in flight", "full Stop"] as const)
     test(`${stop ? "Stop" : "Pause"} hold, Resume interrupted by ${mode}`, () => race(stop, mode));
 }
-// The other page can restore the exact same history between reads. Run with --todo
-// when the service accepts a conditional Resume naming the observed Pause.
-test.todo("another device resumes and pauses between reads", () => race(false, "other device"));

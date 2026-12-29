@@ -339,6 +339,9 @@ impl Ledger for Host {
                 "unknown session"
             );
             self.slots.commit(tx, session)?;
+            if let Some(i) = &self.intake {
+                pause_mark::check(tx, session, i.pause_mark.as_deref())?;
+            }
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             decision.commit(
                 tx,

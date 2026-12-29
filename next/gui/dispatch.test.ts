@@ -266,6 +266,17 @@ test("an offline burst leaves a slot for Stop and never runs more than four requ
   expect(started).toHaveLength(9);
 });
 
+test("a busy reply repeats the original prompt under its ledger and operation", async () => {
+  const posts: unknown[] = [];
+  const delivery = box(async (url, init) => {
+    posts.push([url, init.body, new Headers(init.headers).get("matrix-ledger")]);
+    return posts.length === 1 ? fail("not accepted: session busy, retry with the same operation ID") : reply(ok);
+  });
+  expect((await delivery.call(path, post(prompt))).ok).toBe(true);
+  const expected = [path, JSON.stringify(prompt), mark];
+  expect(posts).toEqual([expected, expected]);
+});
+
 test("busy update pauses twice without blocking a prompt, then closes once", async()=>{
   const busy="not accepted: session busy, retry with the same operation ID";
   const journal=new Memory();

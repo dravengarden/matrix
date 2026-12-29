@@ -66,6 +66,9 @@ pub trait Backend: Send + Sync + 'static {
     fn retry_fence(&self, _: &Request) -> Option<String> {
         None
     }
+    fn hold_mark(&self, _request: &Request) -> Option<String> {
+        None
+    }
     fn ledger_mark(&self) -> Option<String> {
         None
     }
@@ -244,6 +247,16 @@ async fn command<B: Backend>(
                 .await;
             let absent =
                 kind == "lookup" && matches!(&outcome, Err(p) if p.rule == "never accepted");
+            let pause_mark = if outcome.is_ok()
+                && headers
+                    .get(READS)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.split(',').any(|f| f == "pause_mark"))
+            {
+                backend.hold_mark(&request)
+            } else {
+                None
+            };
             let reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
@@ -255,6 +268,11 @@ async fn command<B: Backend>(
                 && let Some(value) = mark.and_then(|v| v.parse().ok())
             {
                 response.headers_mut().insert(MARK, value);
+            }
+            if response.status().is_success()
+                && let Some(mark) = pause_mark.and_then(|m| m.parse().ok())
+            {
+                response.headers_mut().insert("matrix-pause-mark", mark);
             }
             (response, reason)
         }),
@@ -347,6 +365,13 @@ fn reply(
 fn readable(response: &mut Response, headers: &HeaderMap) {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    if !reads("pause_mark") {
+        match response {
+            Response::RecordPage(page) => page.pause_mark = None,
+            Response::LookupResult(found) => found.record.pause_mark = None,
+            _ => {}
+        }
+    }
     if !reads("queue_lease") {
         let page = match response {
             Response::RecordPage(page) => Some(page),

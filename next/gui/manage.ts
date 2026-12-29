@@ -18,6 +18,7 @@ export interface Trash {
 /** Starts the worker again after a refused start. The kept prompt then goes first. */
 export interface Resume {
   readonly kind: "resume";
+  readonly pause_mark?: string;
 }
 /** For every device, unlike the choices of one browser. */
 export interface Mute {

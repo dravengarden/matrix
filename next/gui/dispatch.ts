@@ -1,3 +1,4 @@
+import { type Hold, type Observed, follows, receipt, validMark } from "./holds.ts";
 // A record is the request itself, never instructions to construct another.
 // Only the authenticated service supplies the ledger mark. No credentials,
 // one-use values, login replies or caller-supplied URLs go into the journal.
@@ -21,6 +22,7 @@ const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-ma
 type Data = string | Uint8Array<ArrayBuffer>;
 type Write = { path: string; method: string; headers: [string,string][]; body: Data };
 export interface Entry extends Write {
+  observedHold?:string;
   waitingContent?: unknown;
   fromRestore?: boolean;
   check?: string;
@@ -29,6 +31,7 @@ export interface Entry extends Write {
   id: string; lane: string; mark: string; owner: string;
 }
 export interface Journal {
+  hold(key:string, value?:Hold): Hold|undefined;
   update(entry: Entry): Promise<void>;
   add(entry: Entry): Promise<void>;
   first(lane: string): Promise<Entry | undefined>;
@@ -43,6 +46,25 @@ function message(body: Data) {
 function command(path: string) {
   return path === commands || /^\/accounts\/[\w-]+\/v1\/commands$/u.test(path);
 }
+function scope(row:Entry) {
+  return JSON.stringify(["queue",row.owner,row.mark,message(row.body)["session"]]);
+}
+function holding(row:Entry) {
+  if (row.check || !command(row.path)) return false;
+  const q=message(row.body);
+  return (q["tag"]==="pause" && q["paused"]===true) || (q["tag"]==="stop" && !q["turn_only"]);
+}
+function releasing(row:Entry) {
+  if (row.check || !command(row.path)) return;
+  const q=message(row.body), mark=q["pause_mark"];
+  if (validMark(mark) && (q["tag"]==="resume" || (q["tag"]==="pause" && q["paused"]===false))) return mark;
+  return;
+}
+function bind(row:Entry,hold:Hold) {
+  const q={...message(row.body)};
+  if (hold.stop) { q["tag"]="resume"; delete q["paused"]; }
+  row.body=JSON.stringify({...q,pause_mark:hold.mark});
+}
 function group({ path, method, body, headers }: Write, legacy=false): string | undefined {
   const q = message(body);
   const tag = q["tag"];
@@ -54,6 +76,9 @@ function group({ path, method, body, headers }: Write, legacy=false): string | u
     if (tag === "close") return "close:" + session;
     const req = decodeRequest(q);
     if (req instanceof Refusal || !("operation" in req) || tag === "lookup") return;
+    // Pause must be able to overtake an unanswered Resume,
+    // including one owned by another tab in this browser's journal.
+    if (req.tag === "pause" && req.paused && (!legacy || req.pause_mark)) return "pause:" + session;
     if (!legacy && tag === "hibernate") return "provider:" + session;
     return tag === "stop" ? "stop:" + session : session;
   }
@@ -106,7 +131,7 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
     const error: unknown = await response.clone().json().catch(() => undefined);
     const rule = record(error) ? error["rule"] : text;
     if (typeof rule === "string" && ["review required","still in progress","closure unknown, check the operation"].includes(rule)) return;
-    if (rule === "not accepted: session busy, retry with the same operation ID" && (row.busy ?? 0) < 2) {
+    if (rule === "not accepted: session busy, retry with the same operation ID" && (row.busy ?? 0) < (releasing(row) ? 10 : 2)) {
       row.busy = (row.busy ?? 0) + 1;
       await journal.update(row);
       return;
@@ -319,9 +344,21 @@ export class Delivery {
     }
     const { owner, mark } = this;
     const lane = JSON.stringify([owner,mark,groupId]);
-    const row = {...write, id:crypto.randomUUID(), lane, owner, mark};
+    const row:Entry = {...write, id:crypto.randomUUID(), lane, owner, mark};
+    const seen=(init as Observed).observedHold;
+    if (validMark(seen)) row.observedHold=seen;
     return this.#lock.request(row.id, async () => {
-      await this.#journal.add(row);
+      const release = releasing(row);
+      if (release || holding(row)) {
+        // Serialize only journal edits with hold retirement. Never hold this
+        // lock over a network call or retry delay.
+        const key=scope(row);
+        await this.#lock.request(key,async()=>{
+          const last=this.#journal.hold(key);
+          if (release && last && follows(last,release)) bind(row,last);
+          await this.#journal.add(row);
+        });
+      } else await this.#journal.add(row);
       await this.#recover(lane, row.id);
       return this.#run(row);
     });
@@ -350,6 +387,44 @@ export class Delivery {
         if (!answer.ok && !this.#changed && this.#active()) this.#tell("Check the session. A waiting change was refused.");
       });
     }
+  }
+
+  async #before(row: Entry): Promise<Entry> {
+    // The previous tab may have closed. Take over only earlier holds,
+    // never any row added after this Resume, even after a reload.
+    while (this.#active() && !this.#changed) {
+      const rows=await this.#journal.pending(this.owner);
+      const at=rows.findIndex(r=>r.id===row.id);
+      const current=rows[at];
+      if (!current) throw Error("Missing Resume");
+      const prior=rows.slice(0,at).find(r=>holding(r) && scope(r)===scope(row));
+      if (!prior) return current;
+      const earlier=rows.find(r=>r.lane===prior.lane)!;
+      await this.#lock.request(earlier.id,async()=>{
+        const head=await this.#journal.first(prior.lane);
+        if (head?.id===earlier.id) await this.#run(head);
+      });
+    }
+    return row;
+  }
+
+  async #held(row:Entry,mark:Hold["mark"]):Promise<void> {
+    const key=scope(row);
+    await this.#lock.request(key,async()=>{
+      const rows=await this.#journal.pending(this.owner);
+      const at=rows.findIndex(r=>r.id===row.id);
+      if (at<0) return;
+      const last=receipt(mark,row.observedHold,message(row.body)["tag"]==="stop",this.#journal.hold(key));
+      // These entries cannot have been sent yet. Persist the exact body
+      // before retiring their predecessor, so a cut cannot rebind a retry.
+      for (const later of rows.slice(at+1)) {
+        if (!releasing(later) || scope(later)!==key) continue;
+        bind(later,last);
+        await this.#journal.update(later);
+      }
+      this.#journal.hold(key,last);
+      await this.#journal.remove(row.id);
+    });
   }
 
   async #run(row: Entry): Promise<Response> {
@@ -407,10 +482,12 @@ export class Delivery {
   }
 
   async #repeat(row:Entry, call:Call):Promise<Response> {
+    if (releasing(row)) row=await this.#before(row);
     const tag = message(row.body)["tag"];
-    const limit = tag === "stop" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
+    const limit = tag === "stop" || tag === "pause" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
     for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {
       let result: Response | undefined;
+      const busy=row.busy;
       if (this.#sending < limit) {
         this.#sending++;
         try { result = await settleRefusal(call,row,this.#journal); } catch { /* Lost answer. */ }
@@ -426,12 +503,16 @@ export class Delivery {
           row.lane = JSON.stringify([this.owner,this.mark,"check:"+row.id]);
           await this.#journal.update(row);
           await this.showPrevious();
-        } else await this.#journal.remove(row.id);
+        } else {
+          const mark=result.headers.get("matrix-pause-mark");
+          if (result.ok && holding(row) && validMark(mark)) await this.#held(row,mark);
+          else await this.#journal.remove(row.id);
+        }
         if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule?.startsWith("Session deleted"))
           this.#tell("Session deleted or unavailable. Check earlier delivery before sending again.");
         return result;
       }
-      if (this.#active()) await this.#wait(delay);
+      if (this.#active()) await this.#wait(row.busy !== busy && releasing(row) ? 300 : delay);
     }
     return new Response(null,{status:503});
   }
@@ -440,6 +521,14 @@ export class Delivery {
 // One transaction allocates order across tabs. Resolve only after commit.
 // Web Locks are per entry, never held across a whole session or across Stop.
 export class BrowserJournal implements Journal {
+  hold(key:string,value?:Hold):Hold|undefined {
+    try {
+      if (value) localStorage.setItem(key,JSON.stringify(value));
+      const last=JSON.parse(localStorage.getItem(key) ?? "null");
+      if (validMark(last?.mark) && Array.isArray(last.prior) && last.prior.every(validMark) && typeof last.stop==="boolean") return last;
+    } catch { /* A stale tab will receive a refusal. */ }
+    return;
+  }
   async #use<T>(fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
     const db = await new Promise<IDBDatabase>((resolve,reject) => {
       const request = indexedDB.open("matrix-delivery",1);
