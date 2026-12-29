@@ -3,7 +3,7 @@
 //! Every step can be repeated, so a restart simply begins again.
 use super::*;
 use crate::join::{Joined, Remains};
-use machine_wire::execution::{Cleanup, Event, Frame as Packet, Response};
+
 use std::time::Instant;
 
 const ANSWER: Duration = Duration::from_secs(60);
@@ -13,7 +13,7 @@ const TOGETHER: usize = 4;
 
 enum Step {
     /// The Machine was told, or asked for the checkout, under this ID.
-    Asked(String, Instant),
+    Asked(String, Instant, Connection, bool),
     /// It knows, and the checkout can be asked for.
     Told,
     /// It was asked to remove what was there then.
@@ -21,14 +21,14 @@ enum Step {
 }
 impl Step {
     fn open(&self) -> bool {
-        matches!(self, Self::Asked(_, at) if at.elapsed() < ANSWER)
+        matches!(self, Self::Asked(_, at,..) if at.elapsed() < ANSWER)
     }
 }
 #[derive(Default)]
 pub(super) struct Reclaims {
     owner: Option<(Joined, String)>,
     steps: BTreeMap<String, Step>,
-    looked: BTreeMap<String, u32>,
+    reasons: BTreeMap<String, String>,
 }
 
 fn random() -> Option<String> {
@@ -51,7 +51,7 @@ impl Machines {
             let mut work = self.reclaims.lock().unwrap();
             let open = |s: &String| left.iter().any(|r| r.session == *s);
             work.steps.retain(|s, _| open(s));
-            work.looked.retain(|s, _| open(s));
+            work.reasons.retain(|s, _| open(s));
             work.owner = Some((service.clone(), service_id.to_owned()));
         }
         for item in left {
@@ -68,34 +68,52 @@ impl Machines {
                 break;
             }
             let told = match work.steps.get(&item.session) {
-                None => false,
-                Some(step) if step.open() => continue,
-                Some(Step::Asked(..)) => false,
+                Some(Step::Asked(_, at, line, _)) if *line == conn && at.elapsed() < ANSWER => {
+                    continue;
+                }
                 Some(Step::Told) => true,
-                Some(Step::Wait(at)) if *at <= Instant::now() => true,
-                Some(Step::Wait(_)) => continue,
+                Some(Step::Wait(at)) if *at > Instant::now() => continue,
+                _ => false,
             };
             let Some(id) = random() else { continue };
-            let sent = match &item.tree {
-                Some(tree) if told => peer.link.clean_checkout(
-                    conn,
-                    id.clone(),
-                    service_id.into(),
-                    Cleanup::Inspect {
-                        session_id: Some(tree.clone()),
-                    },
-                ),
-                _ => peer.link.forget_session(conn, id.clone(), &item.session),
+            let sent = if told {
+                if item.linked {
+                    continue;
+                }
+                let Some(request) = item.request else {
+                    continue;
+                };
+                peer.link.retire_checkout(conn, id.clone(), request)
+            } else {
+                peer.link.forget_session(conn, id.clone(), &item.session)
             };
             if sent.is_ok() {
                 work.steps
-                    .insert(item.session, Step::Asked(id, Instant::now()));
+                    .insert(item.session, Step::Asked(id, Instant::now(), conn, told));
             }
         }
         Ok(())
     }
 
-    /// Whether this frame answers one of the questions above.
+    // Keep filenames out of the ledger and logs. A restart schedules a fresh check.
+    pub(in crate::host) fn checkout_status(
+        &self,
+        service: &Joined,
+        subject: &str,
+    ) -> Result<Vec<serde_json::Value>> {
+        let away = self.away();
+        let rows = service.remains()?;
+        let work = self.reclaims.lock().unwrap();
+        Ok(rows.into_iter().filter(|r|r.tree.is_some() && r.owner.as_deref()==Some(subject)).map(|r|{
+            let reason=if r.linked {"A linked copy or another session still needs it."}
+            else if !matches!(away.get(&r.machine),Some(None)) {"Machine away. Waiting to check."}
+            else if let Some(detail)=work.reasons.get(&r.session){detail}
+            else if r.request.is_none() {"The original Machine supplied no checkout identity. Manual inspection required."}
+            else {"Waiting for the Machine to confirm removal."};
+            serde_json::json!({"session":r.session,"reason":reason})
+        }).collect())
+    }
+
     pub(super) fn reclaimed(
         &self,
         peer: &Peer,
@@ -105,34 +123,39 @@ impl Machines {
         if !text.contains(machine_link::CLEANUP_PREFIX) {
             return Ok(false);
         }
-        let mut work = self.reclaims.lock().unwrap();
-        let find = |work: &Reclaims, id: &str| {
-            work.steps
-                .iter()
-                .find(|(_, step)| matches!(step, Step::Asked(asked, _) if asked == id))
-                .map(|(session, _)| session.clone())
+        let (id, ack, accepted, payload) = match machine_wire::decode(text) {
+            Ok(MachineFrame::Runtime {
+                frame:
+                    machine_wire::Frame::CommandAck {
+                        command_id,
+                        session_id,
+                        accepted,
+                        ..
+                    },
+            }) => (command_id, Some(session_id), accepted, None),
+            Ok(MachineFrame::Event {
+                event:
+                    machine_wire::MachineEvent::AdapterResponse {
+                        request_id,
+                        accepted,
+                        payload,
+                        ..
+                    },
+            }) => (request_id, None, accepted, payload),
+            _ => return Ok(false),
         };
-        let (id, response) = if let Ok(MachineFrame::Runtime {
-            frame: machine_wire::Frame::CommandAck { command_id, .. },
-        }) = machine_wire::decode(text)
-        {
-            (command_id, None)
-        } else if let Ok(Packet::Event {
-            event:
-                Event::ExecutionResponse {
-                    request_id,
-                    response,
-                },
-        }) = Packet::decode(FromPeer::Machine, text)
-        {
-            (request_id, Some(*response))
-        } else {
+        if !id.starts_with(machine_link::CLEANUP_PREFIX) {
             return Ok(false);
-        };
-        let Some(session) = find(&work, &id) else {
+        }
+        let mut work = self.reclaims.lock().unwrap();
+        let Some(session) = work.steps.iter().find_map(|(s, step)| {
+            matches!(step,Step::Asked(key,_,line,retiring)
+            if key==&id && *line==conn && *retiring==ack.is_none())
+            .then(|| s.clone())
+        }) else {
             return Ok(true);
         };
-        let Some((service, service_id)) = work.owner.clone() else {
+        let Some((service, _)) = work.owner.clone() else {
             return Ok(true);
         };
         let Some(Remains { machine, tree, .. }) = service
@@ -141,45 +164,52 @@ impl Machines {
             .into_iter()
             .find(|r| r.session == session)
         else {
-            work.steps.remove(&session);
             return Ok(true);
         };
-        let Some(response) = response else {
-            // Even a refusal is no reason to leave the checkout. The Machine
-            // checks again by itself what may still use it.
-            if tree.is_none() {
-                service.cleaned(&session).map_err(|_| Error::Storage)?;
-                work.steps.remove(&session);
-            } else {
-                work.steps.insert(session, Step::Told);
-            }
+        if !self
+            .peers
+            .get(&machine)
+            .is_some_and(|p| std::ptr::eq(p.as_ref(), peer))
+        {
             return Ok(true);
-        };
-        let looks = work.looked.get(&session).copied().unwrap_or(0);
-        let wait = if looks == 0 { SOON } else { LATER };
-        let next = match response {
-            Response::Worktrees { candidates } if candidates.is_empty() => {
-                service.cleaned(&session).map_err(|_| Error::Storage)?;
-                work.steps.remove(&session);
+        }
+        let mut wait = SOON;
+        let reason = if let Some(target) = ack {
+            if target != session {
                 return Ok(true);
             }
-            Response::Worktrees { candidates } => {
-                work.looked.insert(session.clone(), looks + 1);
-                let mut mine = candidates
-                    .into_iter()
-                    .filter(|c| Some(&c.session_id) == tree.as_ref() && c.runtime == machine);
-                let sent = match (mine.next(), mine.next(), random()) {
-                    (Some(candidate), None, Some(id)) => peer
-                        .link
-                        .clean_checkout(conn, id, service_id, Cleanup::Reclaim { candidate })
-                        .is_ok(),
-                    _ => false,
-                };
-                Step::Wait(Instant::now() + if sent { wait } else { LATER })
+            if accepted && tree.is_some() {
+                work.steps.insert(session, Step::Told);
+                return Ok(true);
             }
-            _ => Step::Wait(Instant::now() + LATER),
+            (!accepted).then_some(
+                "The Machine did not confirm a durable session end. Check its deletion writer.",
+            )
+        } else {
+            let answer = payload
+                .as_ref()
+                .filter(|v| accepted && v["retire"] == session)
+                .and_then(|v| v["outcome"].as_str());
+            match answer {
+                Some("absent") => None,
+                Some(s) if !s.trim().is_empty() && s.len() <= 4096 => {
+                    wait = LATER;
+                    Some(s)
+                }
+                _ => Some(
+                    "The Machine could not verify ownership or safe removal. Check its version and Git checkout.",
+                ),
+            }
         };
-        work.steps.insert(session, next);
+        if let Some(reason) = reason {
+            work.reasons.insert(session.clone(), reason.into());
+            work.steps
+                .insert(session, Step::Wait(Instant::now() + wait));
+        } else {
+            service.cleaned(&session).map_err(|_| Error::Storage)?;
+            work.steps.remove(&session);
+            work.reasons.remove(&session);
+        }
         Ok(true)
     }
 }

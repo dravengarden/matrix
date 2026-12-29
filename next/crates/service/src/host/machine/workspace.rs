@@ -66,6 +66,7 @@ impl Machines {
                         machine,
                         &root,
                         &work.name,
+                        None,
                         Err("Machine request timed out.".into()),
                     )
                     .is_ok()
@@ -174,6 +175,7 @@ pub(super) fn response(
             &work.machine,
             &work.root,
             &work.name,
+            payload.as_ref().and_then(|p| p["checkout_proof"].as_str()),
             result.and_then(|p| validate(&work.name, &work.root, Some(p))),
         )
     }

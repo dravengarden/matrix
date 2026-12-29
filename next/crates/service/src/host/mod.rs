@@ -112,7 +112,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
     let side = side::routes(cfg, service.clone(), peers.clone());
     let folders = folders::routes(service.clone(), cfg.folders && !blocked);
     let deletes = trash::offered(cfg) && !blocked;
-    let trash = trash::routes(service.clone(), deletes);
+    let trash = trash::routes(service.clone(), peers.clone(), deletes);
     if deletes {
         trash::run(
             cfg,

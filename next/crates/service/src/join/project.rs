@@ -30,6 +30,9 @@ pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
         session TEXT PRIMARY KEY REFERENCES service_projects(session),
         name TEXT UNIQUE NOT NULL, candidate TEXT, ticket TEXT NOT NULL
     ) STRICT;
+    CREATE TABLE IF NOT EXISTS service_checkout_cleanup(
+        session TEXT PRIMARY KEY, machine TEXT, project TEXT, checkout TEXT, proof TEXT, owner TEXT
+    ) STRICT;
     CREATE TABLE IF NOT EXISTS service_colocated(session TEXT PRIMARY KEY REFERENCES service_projects(session),binding BLOB NOT NULL) STRICT;
     CREATE TABLE IF NOT EXISTS service_tree_names(name TEXT PRIMARY KEY) STRICT;
     INSERT OR IGNORE INTO service_worktrees
@@ -167,9 +170,13 @@ pub(crate) fn finish(
     machine: &str,
     root: &str,
     name: &str,
+    proof: Option<&str>,
     result: Result<(String, bool), String>,
 ) -> Result<()> {
     db.write_with(|tx| {
+        if let Ok((cwd,true))=&result && name==s && let Some(proof)=proof.filter(|v| !v.is_empty() && v.len()<=8192) {
+            tx.execute("INSERT INTO service_checkout_cleanup VALUES(?,?,?,?,?,NULL)",(s,machine,root,cwd,proof))?;
+        }
         let mut candidate=None;
         let (cwd, error) = match result {
             Ok((path,true)) => (Some(path), None),

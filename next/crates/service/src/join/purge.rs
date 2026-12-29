@@ -214,6 +214,7 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_uploads", Apart(NOBODY)),
     // Kept as long as a copy shows them.
     ("service_deletions", Apart(NOBODY)),
+    ("service_checkout_cleanup", Apart(NOBODY)),
     ("service_frames", Apart(HERE)),
     ("transcript_events", Apart(HERE)),
     ("transcript_heads", Apart(HERE)),
@@ -665,6 +666,9 @@ pub(crate) struct Remains {
     pub session: String,
     pub machine: String,
     pub tree: Option<String>,
+    pub owner: Option<String>,
+    pub linked: bool,
+    pub request: Option<machine_wire::RetireCheckout>,
 }
 
 /// Deletions of the last minutes, and whether they were looked at again.
@@ -1023,6 +1027,8 @@ impl Joined {
             for s in plan.keys() {
                 self.own_uploads(tx, tables, s, &mut uploads)?;
                 self.mark(tx, tables, s)?;
+            }
+            for s in plan.keys() {
                 remove(tx, tables, s)?;
             }
             if let Some(items) = folders.or(swept.folders.as_ref()) {
@@ -1156,6 +1162,18 @@ impl Joined {
             ),
             None => (None, None),
         };
+        if tree.is_some() {
+            let owner = person_of(tx, s)?;
+            tx.execute("DELETE FROM service_checkout_cleanup WHERE session=?1 AND NOT EXISTS(
+                SELECT 1 FROM service_projects p JOIN service_worktrees w USING(session)
+                WHERE p.session=?1 AND w.name=?1 AND p.machine=service_checkout_cleanup.machine
+                AND p.root=service_checkout_cleanup.project AND p.cwd=service_checkout_cleanup.checkout)",[s])?;
+            tx.execute(
+                "INSERT INTO service_checkout_cleanup(session,owner) VALUES(?,?)
+                ON CONFLICT(session) DO UPDATE SET owner=excluded.owner",
+                (s, owner),
+            )?;
+        }
         let edge: Option<(String, u64)> = if clearing::position(tx, s)? > 0 {
             None
         } else {
@@ -1489,14 +1507,24 @@ impl Joined {
         self.db.read_with(|tx| {
             Ok(tx
                 .prepare(
-                    "SELECT session,machine,tree FROM service_deletions
-                     WHERE cleaned=0 AND machine IS NOT NULL ORDER BY session",
+                    "SELECT d.session,d.machine,d.tree,c.owner,
+                        d.archive>0 OR EXISTS(SELECT 1 FROM service_projects p JOIN service_worktrees w USING(session)
+                            WHERE w.name=d.tree OR (p.machine=d.machine AND (p.cwd=c.checkout OR w.candidate=c.checkout))),
+                        c.project,c.checkout,c.proof FROM service_deletions d
+                        LEFT JOIN service_checkout_cleanup c ON c.session=d.session AND (c.machine=d.machine OR c.machine IS NULL)
+                     WHERE d.cleaned=0 AND d.machine IS NOT NULL ORDER BY d.session",
                 )?
                 .query_map([], |r| {
                     Ok(Remains {
                         session: r.get(0)?,
                         machine: r.get(1)?,
                         tree: r.get(2)?,
+                        owner:r.get(3)?,
+                        linked:r.get(4)?,
+                        request:match r.get::<_,Option<String>>(7)? {
+                            Some(proof)=>Some(machine_wire::RetireCheckout{retire:r.get(0)?,project:r.get(5)?,checkout:r.get(6)?,proof}),
+                            None=>None,
+                        },
                     })
                 })?
                 .collect::<rusqlite::Result<_>>()?)
@@ -1505,6 +1533,10 @@ impl Joined {
 
     pub(crate) fn cleaned(&self, session: &str) -> Result<()> {
         self.db.write_with(|tx| {
+            tx.execute(
+                "DELETE FROM service_checkout_cleanup WHERE session=?",
+                [session],
+            )?;
             tx.execute(
                 "UPDATE service_deletions SET cleaned=1 WHERE session=?",
                 [session],

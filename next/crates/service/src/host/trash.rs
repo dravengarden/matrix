@@ -28,22 +28,43 @@ pub(super) fn offered(cfg: &Config) -> bool {
     cfg.trash && (cfg.delete_permanently || cfg.empty_trash)
 }
 
-pub(super) fn routes(service: Joined, offered: bool) -> Router {
+pub(super) fn routes(service: Joined, peers: Arc<Machines>, offered: bool) -> Router {
     if !offered {
         return Router::new();
     }
     let reads = service.clone();
-    Router::new().route(
-        PATH,
-        get(move |caller: Extension<Caller>| answer(reads, caller, None)).post(
-            move |caller: Extension<Caller>, body: Bytes| async move {
-                match serde_json::from_slice(&body) {
-                    Ok(ask) => answer(service, caller, Some(ask)).await,
-                    Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid Trash change"),
+    let status = service.clone();
+    Router::new()
+        .route(
+            "/v1/trash/checkouts",
+            get(move |Extension(caller): Extension<Caller>| async move {
+                let Caller::Person { subject } = caller else {
+                    return refused(StatusCode::FORBIDDEN, "person required");
+                };
+                match tokio::task::spawn_blocking(move || peers.checkout_status(&status, &subject))
+                    .await
+                {
+                    Ok(Ok(rows)) => {
+                        ([(header::CACHE_CONTROL, "no-store")], Json(rows)).into_response()
+                    }
+                    _ => refused(
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        "Checkout status unavailable",
+                    ),
                 }
-            },
-        ),
-    )
+            }),
+        )
+        .route(
+            PATH,
+            get(move |caller: Extension<Caller>| answer(reads, caller, None)).post(
+                move |caller: Extension<Caller>, body: Bytes| async move {
+                    match serde_json::from_slice(&body) {
+                        Ok(ask) => answer(service, caller, Some(ask)).await,
+                        Err(_) => refused(StatusCode::UNPROCESSABLE_ENTITY, "invalid Trash change"),
+                    }
+                },
+            ),
+        )
 }
 
 fn refused(status: StatusCode, reason: &str) -> Response {
