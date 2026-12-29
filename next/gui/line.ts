@@ -1855,6 +1855,7 @@ export class Matrix {
   }
 
   ledger?: () => string | undefined;
+  keepPrevious?: (mark:string,prompt:Record<string,unknown>,content:unknown)=>Promise<void>;
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
   steerOnly?: (session: string, operation: string, text: unknown) => boolean;
@@ -1923,8 +1924,15 @@ export class Matrix {
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.
     const original = storage?.getItem(key);
-    if (original?.startsWith("waiting:") && original.slice(8) !== this.ledger?.())
+    if (original?.startsWith("waiting:") && original.slice(8) !== this.ledger?.()) {
+      if (!this.ledger?.()) return this.#error(session,"Check the connection before sending.");
+      if (this.keepPrevious) {
+        await this.keepPrevious(original.slice(8),{tag:"prompt",session,operation,text:message["text"],
+          ...(front?{front}:{}),...(wrap?{wrap}:{})},content??[]);
+        return async()=>undefined;
+      }
       return this.#error(session,"The service was restored. Check first.");
+    }
     const posted = sent();
     if (!ready && !posted)
       return reject("Waiting for an earlier message. Check it first, then retry in order.");

@@ -2,6 +2,7 @@
 // Only the authenticated service supplies the ledger mark. No credentials,
 // one-use values, login replies or caller-supplied URLs go into the journal.
 import { decodeCloseResult, decodeRequest, decodeResponse, record, Refusal } from "../crates/service/contract.generated.ts";
+import { prepare, put } from "./uploads.ts";
 import { transferMs } from "./link.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import type { Call } from "./service.ts";
@@ -20,6 +21,7 @@ const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-ma
 type Data = string | Uint8Array<ArrayBuffer>;
 type Write = { path: string; method: string; headers: [string,string][]; body: Data };
 export interface Entry extends Write {
+  waitingContent?: unknown;
   fromRestore?: boolean;
   check?: string;
   busy?: number;
@@ -41,12 +43,12 @@ function message(body: Data) {
 function command(path: string) {
   return path === commands || /^\/accounts\/[\w-]+\/v1\/commands$/u.test(path);
 }
-function group({ path, method, body, headers }: Write): string | undefined {
+function group({ path, method, body, headers }: Write, legacy=false): string | undefined {
   const q = message(body);
   const tag = q["tag"];
   const session = typeof q["session"] === "string" ? q["session"] : path;
   if (method === "PUT" && /^\/v1\/uploads\/[a-f0-9]{64}$/u.test(path))
-    return new Headers(headers).get("matrix-session") ?? path;
+    return (legacy ? "" : "upload:") + (new Headers(headers).get("matrix-session") ?? path);
   if (method !== "POST" && method !== "PUT") return;
   if (command(path)) {
     if (tag === "close") return "close:" + session;
@@ -55,12 +57,12 @@ function group({ path, method, body, headers }: Write): string | undefined {
     // A marked Pause must be able to overtake an unanswered Resume,
     // including one owned by another tab in this browser's journal.
     if (req.tag === "pause" && req.paused && req.pause_mark) return "pause:" + session;
-    if (tag === "hibernate") return "provider:" + session;
+    if (!legacy && tag === "hibernate") return "provider:" + session;
     return tag === "stop" ? "stop:" + session : session;
   }
   if (/^\/v1\/account(?:\/[\w-]+)?$/u.test(path))
     return tag === "begin_login" || tag === "cancel_login" ? path : undefined;
-  if (path === "/v1/delivery-policy" && q["policy"]) return session;
+  if (path === "/v1/delivery-policy" && q["policy"]) return legacy ? session : "policy:" + session;
   if (path === "/v1/trash" && (tag === "erase" || tag === "keep_for")) return path;
   if (path === "/v1/push" && tag === "choose") return path;
   if (routes.has(path)) return session;
@@ -106,7 +108,7 @@ async function send(call: Call, row: Entry, journal: Journal, closing = false): 
   if (!response.ok) {
     const error: unknown = await response.clone().json().catch(() => undefined);
     const rule = record(error) ? error["rule"] : text;
-    if (typeof rule === "string" && /review required|still in progress|closure unknown/u.test(rule)) return;
+    if (typeof rule === "string" && ["review required","still in progress","closure unknown, check the operation"].includes(rule)) return;
     if (rule === "not accepted: session busy, retry with the same operation ID" && (row.busy ?? 0) < 2) {
       row.busy = (row.busy ?? 0) + 1;
       await journal.update(row);
@@ -168,6 +170,27 @@ export class Delivery {
   onRestore?: () => void;
   onDecision?: (decision?: Decision) => void;
 
+  // A navigation may have stopped the old page between saving the
+  // composer row and committing its request to the delivery journal.
+  async keepPrevious(mark: string, prompt: Record<string,unknown>, content: unknown): Promise<void> {
+    const {session,operation,text}=prompt;
+    if (typeof session!=="string" || typeof operation!=="string" ||
+      !/^[a-f0-9]{24}$/u.test(mark) || mark===this.mark) return;
+    const {owner}=this;
+    const uploads=await prepare(content,text);
+    const body=JSON.stringify({...prompt,...(uploads.length?{content:uploads.map(u=>u.part)}:{})});
+    if (decodeRequest(JSON.parse(body)) instanceof Refusal) throw new Error("Invalid waiting message");
+    const key=submitKey(session,operation);
+    await this.#lock.request(key,async()=>{
+      if (!this.#active() || localStorage.getItem(key)!=="waiting:"+mark) return;
+      const exists=(await this.#journal.pending(owner)).some(r=>command(r.path) &&
+        message(r.body)["session"]===session && message(r.body)["operation"]===operation);
+      if (!exists) await this.#journal.add({owner,mark,id:crypto.randomUUID(),lane:JSON.stringify([owner,mark,session]),
+        path:commands,method:"POST",body,waitingContent:content,headers:[["content-type","application/json"]]});
+    });
+    await this.showPrevious();
+  }
+
   async showPrevious(): Promise<void> {
     const rows = await this.#journal.pending(this.owner);
     if (!this.#active() || this.#changed) return;
@@ -199,6 +222,14 @@ export class Delivery {
         return;
       }
       const q = message(row.body);
+      const files=row.waitingContent===undefined ? [] : await prepare(row.waitingContent,q["text"]);
+      if (row.waitingContent!==undefined && JSON.stringify(files.map(file=>file.part))!==JSON.stringify(q["content"]??[]))
+        throw new Error("Attachments changed");
+      for (const file of files) {
+        if (!await put((p,i)=>this.call(p,i),file,String(q["session"])))
+          throw new Error("Attachment not confirmed");
+      }
+      if (!this.#active() || this.#changed) throw new Error("Check sign-in first.");
       const lane = JSON.stringify([this.owner,this.mark,q["session"]]);
       const body = JSON.stringify({...q,operation:"p-"+crypto.randomUUID()});
       const {id,owner,method,path,headers}=row;
@@ -405,9 +436,10 @@ function valid(value: unknown): value is Entry {
     !(typeof body === "string" || (body instanceof Uint8Array && body.buffer instanceof ArrayBuffer)) ||
     !Array.isArray(headers) || !headers.every(h=>Array.isArray(h) && h.length===2 &&
       typeof h[0]==="string" && allowed.has(h[0]) && typeof h[1]==="string")) return false;
-  const name = group({path,method,headers,body:typeof body==="string"?body:new Uint8Array(body)});
+  const write = {path,method,headers,body:typeof body==="string"?body:new Uint8Array(body)};
+  const name = group(write);
   if (value["check"]) return value["fromRestore"] === true && typeof value["check"] === "string" &&
     lane === JSON.stringify([owner,mark,"check:"+id]);
   return !!name && (lane === JSON.stringify([owner,mark,name]) ||
-    (name.startsWith("provider:") && lane === JSON.stringify([owner,mark,name.slice(9)])));
+    lane === JSON.stringify([owner,mark,group(write,true)]));
 }

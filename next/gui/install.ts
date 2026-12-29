@@ -853,6 +853,9 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
+      this.#matrix.keepPrevious = async (mark,prompt,content) => {
+        if (active === this) await outgoing?.keepPrevious(mark,prompt,content);
+      };
       this.#matrix.ledger = () => outgoing?.mark;
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
