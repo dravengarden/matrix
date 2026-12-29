@@ -1219,3 +1219,58 @@ test("command receipts distinguish No, change course, Stop and approval without 
   await unoffered.choose("reject and cancel");
   expect(unoffered.sent).toEqual([]);
 });
+
+test("only the matching completed child tool retires a question without a rejection", async () => {
+  const ask = (id: string, child: string, tool: string) => ({
+    event: "permission_request", request_id: id, options: [{ optionId: "decline", kind: "reject_once" }],
+    tool_call: { title: "Run", toolCallId: tool, _cowboy: { subagent: { sessionId: child } } },
+  });
+  const closed = (id: string, option: string | null = null) => ({
+    event: "permission_resolved", request_id: id, option_id: option,
+  });
+  const done = { event: "update", update: {
+    sessionUpdate: "cowboy_subagent", sessionId: "child",
+    activity: [{ kind: "tool", id: "t", title: "Run", status: "completed" }],
+  } };
+  const events = [
+    frame(1, ask("ran", "child", "t")), frame(2, ask("other", "sibling", "t")),
+    frame(3, ask("stopped", "child", "other")), frame(4, done),
+    frame(5, closed("ran")), frame(6, closed("other")), frame(7, closed("stopped")),
+    frame(8, ask("ran", "child", "t")), frame(9, closed("ran")),
+    frame(10, ask("old", "child", "t")), frame(11, done, session, "two"), frame(12, closed("old")),
+    frame(13, ask("decision", "child", "t")), frame(14, done), frame(15, closed("decision", "decline")),
+  ];
+  const updates: Json[] = [];
+  let last = 3;
+  const live = client(body => {
+    if (body["tag"] === "list") return listing;
+    if (body["tag"] === "history") return history;
+    return page(events.slice(Number(body["after"] ?? 0), last), last);
+  });
+  await live.connect(message => updates.push(message));
+  await live.bootstrap(session);
+  for (last of [4, 5]) await live.changed(session);
+  expect(updates.filter(m => m["type"] === "event").at(-1)?.["envelope"])
+    .toMatchObject({ kind: "permission_resolved", request_id: "ran", option_id: "child tool completed" });
+  live.close();
+
+  const read = (split: number) => client(body => {
+    if (body["tag"] === "history") return history;
+    return page(body["before"] === split + 1 ? events.slice(0, split) : events.slice(split), events.length);
+  });
+  for (const split of [0, 3, 4]) {
+    const previous = await read(split).older(session, 16);
+    const rows = previous["events"];
+    if (!Array.isArray(rows)) throw new Error("missing events");
+    expect(rows.map(object).filter(e => e["kind"] === "permission_resolved").map(e => e["option_id"]))
+      .toEqual(["child tool completed", ...Array<string>(4).fill("rejected (cancelled)"), "reject once"]);
+  }
+});
+
+test("the desktop's exact form decline id survives projection across pages", async () => {
+  const request = forms[0]?.request;
+  if (!request) throw new Error("missing recorded request");
+  const line = client(body => page(body["before"] === 2 ? [frame(1, request)] :
+    [frame(2, { event: "permission_resolved", request_id: request.request_id, option_id: "decline" })], 2));
+  expect((await line.older(session, 3))["events"]).toMatchObject([{ kind: "permission_resolved", option_id: "decline" }]);
+});

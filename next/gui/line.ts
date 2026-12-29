@@ -778,6 +778,9 @@ export class Matrix {
 
   async #prior(session: string, from: number, missing: Set<string>) {
     const projection = new Projection();
+    // Walking backwards, keep only the newest activity per child until
+    // we find the matching request on the other side of the page edge.
+    const snapshots = new Map<string, ReadonlySet<string>>();
     let previous: Page | undefined;
     let before = from;
     while (missing.size !== 0) {
@@ -787,8 +790,12 @@ export class Matrix {
         const result = shown(session, frame);
         if (result.tag !== "envelope") continue;
         const key = edgeKey(result.envelope);
-        if (key !== undefined && missing.delete(key))
+        if (key !== undefined && missing.delete(key)) {
           projection.keep(result.envelope, result.notice);
+          projection.questions.project(result.envelope, frame, snapshots);
+        } else if (result.envelope.kind === "update" && missing.size > Number(missing.has("phase"))) {
+          projection.questions.project(result.envelope, frame, snapshots);
+        }
       }
       before = page.events[0]?.position ?? page.first;
       if (before <= page.first) break;
@@ -1118,7 +1125,7 @@ export class Matrix {
         page.events.flatMap((event) => {
           const result = this.#shown(session, event);
           return result.tag === "envelope" && projection.keep(result.envelope, result.notice)
-            ? [result.envelope]
+            ? [projection.questions.project(result.envelope, event)]
             : [];
         }),
       ),
@@ -1142,8 +1149,9 @@ export class Matrix {
               known.context = { ...known.context, compacted: Date.now() };
           }
           if (!known.projection.keep(result.envelope, result.notice)) break;
-          if (live) this.#send?.({ type: "event", envelope: result.envelope });
-          else events.push(result.envelope);
+          const envelope = known.projection.questions.project(result.envelope, event);
+          if (live) this.#send?.({ type: "event", envelope });
+          else events.push(envelope);
           break;
         case "options":
           known.options = result.options;
