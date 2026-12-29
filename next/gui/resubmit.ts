@@ -46,6 +46,11 @@ export async function remember(key: string, field: "press" | "post", value: unkn
 }
 
 export type Prompt = { tag: string; operation: string; session: string; text: unknown; front?: boolean; wrap?: unknown };
+// Only the page-to-service hop. Provider admission remains with the service.
+const ordinary = new Set([
+  "codex", "antigravity", "claude", "claude-code", "claude-deepseek", "anthropic",
+  "claude-code.anthropic", "claude-code.anthropic.subscription", "matrix-pi-anthropic", "matrix-pi.anthropic",
+]);
 export type Check = (dataset: string, session: string, operation: string) => Promise<string | undefined>;
 
 // Called under a cross-document lock. Spend before fetch, including on
@@ -53,7 +58,7 @@ export type Check = (dataset: string, session: string, operation: string) => Pro
 export async function claim(store: StoragePort, prompt: Prompt, provider: string | undefined,
   check: Check, current: () => boolean, fresh: string | undefined): Promise<string | undefined> {
   if (prompt.tag !== "prompt" || prompt.front || prompt.wrap !== undefined ||
-    (provider !== "codex" && provider !== "antigravity")) return;
+    !provider || !ordinary.has(provider)) return;
   const key = submitKey(prompt.session, prompt.operation);
   const read = (field: string): unknown => JSON.parse(store.getItem(prefix + key + field) ?? "null");
   const press = read("press");

@@ -14,7 +14,8 @@ impl Joined {
     pub(super) fn fence(&self, tx: &Transaction<'_>, session: &str) -> Result<String> {
         let reg = Self::registration_in(tx, session)?.context("missing session")?;
         ensure!(
-            matches!(reg.provider.as_str(), "codex" | "antigravity")
+            (matches!(reg.provider.as_str(), "codex" | "antigravity")
+                || machine_link::vendor(&reg.provider) == Some(machine_link::Vendor::Anthropic))
                 && !manage::resting(tx, session)?
                 && pausing::mark(tx, session)?.is_none()
                 && end::hold_reasons(tx, &self.scope)?.is_empty(),
