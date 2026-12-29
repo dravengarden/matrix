@@ -632,3 +632,17 @@ for (const loss of ["replace", "history", "wrong receipt"]) {
     }
   });
 }
+
+test("an older stopped queue shows Resume and waits for the person", async () => {
+  const queue = { prompts: ["a", "b", "c"] };
+  const { line, sent, messages, ready, history } = open(three, queue, accept, { queue_control: true });
+  Object.assign(history, { stopped_queue: queue });
+  await ready;
+  expect(sent).toHaveLength(0);
+  expect(messages.findLast(m => m["type"] === "session_updated")).toMatchObject({
+    session: { paused: true },
+  });
+  await line.receive({ type: "set_paused", session_id: session, paused: false });
+  expect(sent.map(q => q["tag"])).toEqual(["resume"]);
+  line.close();
+});

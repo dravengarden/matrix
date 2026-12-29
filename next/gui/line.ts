@@ -352,6 +352,14 @@ export class Matrix {
     }
   }
 
+  // Older Stop commands held the queue independently of Pause drain.
+  // Opening a session must never release that hold.
+  #stopHold(session: string): boolean {
+    const record = this.#sessions.get(session)?.record;
+    return this.#actions.queueControl && record?.summary.activity === "idle" &&
+      Boolean(record.stopped_queue?.prompts.length);
+  }
+
   loginOwner: () => unknown = () => undefined;
   #meta(summary: T_Summary): Json {
     if (this.#send) this.#review(summary, this.#send);
@@ -432,7 +440,7 @@ export class Matrix {
           }),
       created_at_ms: summary.created_ms,
       ...(summary.muted === true ? { next_muted: true } : {}),
-      ...(summary.paused === true ? { paused: true } : {}),
+      ...(summary.paused === true || this.#stopHold(summary.session) ? { paused: true } : {}),
       ...this.#trash.show(summary, title),
       status: status(summary),
       origin: "web",
@@ -1332,6 +1340,7 @@ export class Matrix {
         if (item === undefined) return this.#error(session, "Nothing is running.");
         await this.#act(session, {
           tag: "stop",
+          turn_only: true,
           operation: `c-${crypto.randomUUID()}`,
           session,
           prompt: item.prompt,
@@ -1342,7 +1351,9 @@ export class Matrix {
         const paused = message["paused"];
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
-        const { reason } = await this.edit(session, { kind: "pause", paused });
+        const { reason } = !paused && this.#stopHold(session)
+          ? await this.manage(session, { kind: "resume" })
+          : await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
       }

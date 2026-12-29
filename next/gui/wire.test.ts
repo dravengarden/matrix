@@ -1086,7 +1086,7 @@ test("Stop on an old idle page reads the current prompt without an offer", async
   running = true;
   await line.receive({ type: "cancel", session_id: session });
   expect(stops).toHaveLength(1);
-  expect(stops[0]).toMatchObject({ session, prompt: "current" });
+  expect(stops[0]).toMatchObject({ session, turn_only: true, prompt: "current" });
   line.close();
 });
 

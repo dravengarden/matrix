@@ -57,8 +57,11 @@ const reasons: Readonly<Record<S.T_Code, string>> = {
   gap: "Waiting for missing worker events.",
   uncertain: "Outcome unknown. Check the worker before continuing.",
 };
-function apply(s: S.T_State, r: S.T_CoreReply): Result {
-  const c = r.state;
+function apply(s: S.T_State, r: S.T_CoreReply, turnOnly = false): Result {
+  // Keep the target and stop attempt. Only its matching Finished can
+  // advance the queue. Never lift an earlier Stop or a separate pause.
+  const cancel = r.action === "stop" && turnOnly && !s.cursor.stopped;
+  const c = cancel ? { ...r.state, stopped: false } : r.state;
   const base = { ...s, cursor: c, reason: reasons[r.code] };
   if (r.action === "stop") base.paused_by_stop = true;
   if (!c.stopped || c.phase === "cold") delete base.paused_by_stop;
@@ -107,7 +110,7 @@ function apply(s: S.T_State, r: S.T_CoreReply): Result {
       });
       return payload instanceof S.Refusal
         ? payload
-        : change({ ...base, reason: reasons.stopped }, "Stop requested.", [
+        : change({ ...base, reason: cancel ? "Stopping the current turn." : reasons.stopped }, "Stop requested.", [
             effect("stop", payload.attempt_id, payload),
           ]);
     }
@@ -116,10 +119,11 @@ function apply(s: S.T_State, r: S.T_CoreReply): Result {
 function advance(
   ctx: Context,
   s: S.T_State,
-  step: Step,
+  step: Step & { readonly turnOnly?: boolean },
   admission?: S.T_Admission,
 ): Result {
-  const r = decide(ctx, s, step, admission);
+  const { turnOnly, ...operation } = step;
+  const r = decide(ctx, s, operation, admission);
   if (r instanceof S.Refusal) return r;
   if (
     (step.operation === "resume" || step.operation === "stop") &&
@@ -138,7 +142,7 @@ function advance(
     );
   if (r.code === "stale" || r.code === "duplicate")
     return change(s, reasons[r.code]);
-  return apply(s, r);
+  return apply(s, r, turnOnly);
 }
 function submit(
   ctx: Context,
@@ -469,7 +473,7 @@ export function command(ctx: Context, s: S.T_State, c: S.T_Command): Result {
       }, "Queue cleared.");
     case "stop":
       return c.prompt === s.cursor.current
-        ? advance(ctx, s, { operation: "stop" })
+        ? advance(ctx, s, { operation: "stop", turnOnly: c.turn_only === true })
         : decline(s, "That prompt is no longer running.");
     case "approve":
       return answer(s, c);
