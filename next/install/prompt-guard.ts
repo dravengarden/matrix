@@ -91,7 +91,7 @@ export function watchPrompt(
   refused: () => void,
   change: () => void,
   select: () => void,
-  author: (session: string, text: string | undefined, steer: boolean, ordinary: boolean) => void,
+  author: (session: string, text: string | undefined, steer: boolean) => void,
   canSteer: () => boolean,
 ): void {
   watchNextTap();
@@ -122,7 +122,6 @@ export function watchPrompt(
   }
   function capture(id: string, event: Event): void {
     const target = event.target;
-    const choice = target instanceof Element ? target.closest("[data-delivery-command]") : null;
     const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]") ??
       visible("[data-mobile-primary-composer] [data-mobile-editor-area] [contenteditable=true]") ??
       visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
@@ -133,8 +132,7 @@ export function watchPrompt(
     }) | undefined;
     const text = editor instanceof HTMLTextAreaElement ? editor.value : content?.cmTile?.root?.view?.state.doc.toString();
     author(id, text?.trimEnd(), target instanceof Element &&
-      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'),
-      event.isTrusted && (!choice || choice.getAttribute("data-delivery-command") === "next"));
+      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'));
   }
   let starting: Element | null = null;
   let pressed: string | null | undefined;
@@ -203,4 +201,47 @@ export function guardSend(blocked: boolean): void {
 function stop(event: Event): void {
   event.preventDefault();
   event.stopImmediatePropagation();
+}
+
+// A local row has no HTTP delete. Keep the original confirmation dialog
+// and interpose only on its final action. Never infer a number from prose.
+export function guardPending(close: (session:string,id:string) => Promise<boolean> | undefined): void {
+  let target: {session:string;id:string} | undefined;
+  const replay = new WeakSet<Event>();
+  let busy = false;
+  function capture(e: Event): void {
+    if (replay.has(e) || !(e.target instanceof Element)) return;
+    const button = e.target.closest("button");
+    const key = e instanceof KeyboardEvent ? e.key.toLowerCase() : "";
+    const row = e.target.closest<HTMLElement>("[data-desktop-item],[data-desktop-held-message]");
+    const id = row?.dataset["desktopHeldMessage"] ?? row?.dataset["desktopItem"]?.match(/^opt-(.+)$/u)?.[1];
+    const session = row?.closest<HTMLElement>("[data-desktop-held-session]")?.dataset["desktopHeldSession"] ?? screen();
+    const label = button?.getAttribute("aria-label") ?? button?.textContent?.trim() ?? "";
+    const action = button?.dataset["desktopItemAction"];
+    if (key === "escape") { target = undefined; return; }
+    const dialog = visible("[data-ui-interrupt-confirm]")?.closest('[role="dialog"]');
+    if (!dialog && (key === "x" || action === "remove" || /^Discard/u.test(label))) {
+      target = session && id ? {session,id} : undefined;
+      return;
+    }
+    const confirm = dialog && target && (key === "x" || (e instanceof KeyboardEvent && key === "enter" &&
+      (e.metaKey || e.ctrlKey)) || (!key && button && dialog.contains(button) && /^(Remove|Discard)/u.test(label)));
+    const local = confirm ? target : id && session && !key && (action === "return" || action === "edit" ||
+      /^(Return to drafts|Save as draft)/u.test(label)) ? {session,id} : undefined;
+    if (!local) return;
+    if (busy) return stop(e);
+    const check = close(local.session,local.id);
+    if (!check) return;
+    stop(e);
+    busy = true;
+    const source = e.target;
+    void check.then(closed => {
+      if (!closed || !source.isConnected || (confirm ? target !== local || !dialog?.isConnected : !row?.contains(source))) return;
+      const copy = e instanceof KeyboardEvent ? new KeyboardEvent(e.type,e) : new MouseEvent("click",{bubbles:true,cancelable:true});
+      replay.add(copy);
+      source.dispatchEvent(copy);
+    }).catch(() => undefined).finally(() => { busy=false; });
+  }
+  window.addEventListener("click",capture,true);
+  window.addEventListener("keydown",capture,true);
 }

@@ -1,0 +1,202 @@
+import {expect,test} from "bun:test";
+import {Delivery, restored, type Entry} from "./dispatch.ts";
+import {Memory,locks} from "./fixture/journal.ts";
+import type {Call} from "./service.ts";
+import {Service} from "./service.ts";
+
+const session = "n-test";
+const operation = "op";
+const prompt = {tag:"prompt",session,operation,text:"  待って\n "};
+const mark = "a".repeat(24);
+const key = {session,operation};
+const path = "/v1/commands";
+const ok = {tag:"accepted",...key};
+const reply = (body: unknown,status=200,stamp=mark) => Response.json(body,{status,headers:{"Matrix-Ledger":stamp}});
+const fail = (rule: string,status=409) => reply({tag:"error",field:"operation",rule,value:""},status);
+const post = (q: unknown): RequestInit => ({method:"POST",body:JSON.stringify(q)});
+const wait = () => Bun.sleep(1);
+const box = (call: Call, memory = new Memory(), alive = ()=>true) =>
+  new Delivery("me",mark,memory,call,alive,()=>undefined,locks(),wait);
+
+test("durable before fetch, same number and bytes through every cut including the reply body",async()=>{
+  const journal = new Memory();
+  let n=0, attempts=0;
+  const delivery = box(async (url,init)=>{
+    attempts++;
+    expect(url).toBe(path);
+    expect(new Headers(init.headers).get("matrix-ledger")).toBe(mark);
+    expect(journal.rows[0]?.body).toBe(JSON.stringify(prompt));
+    expect(init.body).toBe(journal.rows[0]?.body);
+    switch (++n) {
+      case 1: throw new Error("offline");
+      case 2: return fail("not accepted: unavailable",502);
+      case 3: return fail("still in progress");
+      case 4: return fail("review required");
+      case 5: return fail("sign-in required",401);
+      case 6: return reply({...ok,operation:"other"});
+      case 7: return reply({...ok,session:"wrong"});
+      case 8: return reply("cut");
+      default: return reply(ok);
+    }
+  },journal);
+  expect(await (await delivery.call(path,post(prompt))).json()).toEqual(ok);
+  expect(n).toBe(9);
+  expect(attempts).toBe(9);
+  expect(journal.rows).toHaveLength(0);
+});
+
+for(const winner of ["accepted","closed"]) test("refusal vs delayed copy: "+winner,async()=>{
+  const sent: string[]=[];
+  const delivery=box(async(url,init)=>{
+    expect(url).toBe(path);
+    const body = JSON.parse(String(init.body));
+    sent.push(body.tag);
+    if(body.tag==="close"){
+      expect(body).toEqual({tag:"close",...key});
+      expect(new Headers(init.headers).get("matrix-ledger")).toBe(mark);
+      return reply({...key,tag:winner});
+    }
+    return sent.length===1 ? fail("not accepted: unavailable") : reply(ok);
+  });
+  const answer=await new Service((p,i)=>delivery.call(p,i)).command(prompt);
+  expect(answer.tag).toBe(winner==="closed"?"refused":"ok");
+  expect(sent).toEqual(winner==="closed"?["prompt","close"]:["prompt","close","prompt"]);
+});
+
+test("an open page and a reload never adopt a restored ledger or another account's actions",async()=>{
+  const journal = new Memory();
+  const notices: string[]=[];
+  let n=0;
+  const send:Call=async(_,init)=>{
+    expect(new Headers(init.headers).get("matrix-ledger")).toBe(mark);
+    n++;
+    return reply({tag:"error",field:"ledger",rule:"restored, check first",value:""},409,"b".repeat(24));
+  };
+  const open = new Delivery("me",mark,journal,send,()=>true,m=>notices.push(m),locks(),wait);
+  const result=await open.call(path,post(prompt));
+  expect(result.status).toBe(409);
+  for(const owner of ["other","me"])
+    await new Delivery(owner,"b".repeat(24),journal,send,()=>true,m=>notices.push(m),locks(),wait).resume();
+  await Bun.sleep(20); // resume schedules the owner of each lane.
+  expect(notices).toEqual([restored,restored]);
+  expect(journal.rows[0]?.mark).toBe(mark);
+  expect(n).toBe(1);
+});
+
+test("a replacement tab takes a cut request over, in order, with Stop independent",async()=>{
+  const journal=new Memory();
+  let signed=true;
+  const old=box(async()=>{ signed=false; return fail("signed out",401); },journal,()=>signed);
+  await old.call(path,post(prompt));
+  const gate=Promise.withResolvers<void>();
+  const sent:string[]=[];
+  const endpoint:Call=async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    sent.push(q.operation);
+    if(q.tag==="prompt")await gate.promise;
+    return reply({tag:q.tag==="rename"?"stored":"accepted",session,operation:q.operation});
+  };
+  const lock=locks();
+  const tab=()=>new Delivery("me",mark,journal,endpoint,()=>true,()=>undefined,lock,wait);
+  const page=tab();
+  await Promise.all([page.resume(),tab().resume()]);
+  const rename=page.call(path,post({tag:"rename",session,title:"second",operation:"later"}));
+  await tab().call(path,post({tag:"stop",session,operation:"stop",prompt:operation}));
+  expect(sent).toEqual(["op","stop"]);
+  gate.resolve();
+  await rename;
+  expect(sent).toEqual(["op","stop","later"]);
+});
+
+test("class c calls and reads never enter the repeat path",async()=>{
+  const memory=new Memory();
+  let calls=0;
+  const delivery=box(async()=>{calls++; throw new Error("cut");},memory);
+  for(const [url,tag] of [["/v1/side","ask"],["/v1/account","submit_login_code"],["/v1/account/a","submit_login_code"],
+    [path,"lookup"],["/v1/checks/test","start"],["/v1/repository/commit","commit"]] as const)
+    await expect(delivery.call(url,post({tag,...key}))).rejects.toThrow("cut");
+  expect(calls).toBe(6);
+  expect(memory.rows).toEqual([]);
+});
+
+test("each numbered family repeats on the service hop only",async()=>{
+  const seen:Entry[]=[];
+  const memory=new Memory();
+  let attempts=0;
+  const delivery=box(async()=>{
+    if(++attempts%2)throw new Error("cut");
+    const row=memory.rows[0];
+    if(row)seen.push(row);
+    return reply(ok);
+  },memory);
+  for(const [url,tag] of [["/v1/account","begin_login"],["/v1/account/a","cancel_login"],["/v1/push","choose"],
+    ["/v1/activity/stop","stop"],["/v1/calls/stop","stop"],["/v1/folders","create"],["/v1/trash","erase"],
+    ["/v1/settings/agents","save"],["/v1/settings/skills","save"],["/v1/queue/lease","release"],
+    ["/v1/delivery-policy","save"],["/v1/drafts/order","save"],["/v1/drafts/move","move"],["/v1/drafts/time","save"],
+    ["/v1/pins","pin"],["/v1/calls/dismiss","dismiss"]] as const){
+    await delivery.call(url,post({tag,...key,policy:{mode:"steer"}}));
+    expect(seen.at(-1)?.path).toBe(url);
+  }
+  await delivery.call("/v1/uploads/"+"b".repeat(64),{method:"PUT",body:new Uint8Array([7,2])});
+  expect(seen.at(-1)?.body).toEqual(new Uint8Array([7,2]));
+});
+
+for(const tag of ["replace","withdraw"]) test(tag+" checks the source before changing an accepted queue row",async()=>{
+  for(const result of ["closed","accepted"]){
+    const sent:string[]=[];
+    const delivery=box(async(_,init)=>{
+      const q=JSON.parse(String(init.body));
+      sent.push(q.tag+":"+q.operation);
+      return reply({session,operation:q.operation,tag:q.tag==="close"?result:"accepted"});
+    });
+    const change=tag==="replace"?{text:"edited"}:{to_draft:true};
+    const answer=await new Service((p,i)=>delivery.call(p,i)).command({...key,tag,prompt:"source",...change});
+    expect(sent).toEqual(result==="closed"?["close:source"]:["close:source",tag+":op"]);
+    expect(answer.tag).toBe(result==="closed"?"refused":"ok");
+  }
+});
+
+test("a lost policy receipt accepts only the requested mode",async()=>{
+  for(const mode of ["steer","next_turn"]){
+    const service=new Service(async()=>reply({mode,revision:6},409));
+    const answer=await service.deliveryPolicy(session,{mode:"steer",revision:5});
+    expect(answer instanceof Response).toBe(mode!=="steer");
+  }
+});
+
+test("stop processing a restored journal even when another action is waiting",async()=>{
+  const journal=new Memory();
+  let n=0;
+  const delivery=box(async()=>{
+    n++;
+    return reply({tag:"error",field:"ledger",rule:"restored, check first",value:""},409,"f".repeat(24));
+  },journal);
+  await delivery.call(path,post(prompt));
+  await delivery.call(path,post({...prompt,operation:"after"}));
+  expect(n).toBe(1);
+  expect(journal.rows[0]?.body).toBe(JSON.stringify(prompt));
+});
+
+test("a definite refusal cannot block its successor or release a late first copy", async()=>{
+  const journal=new Memory();
+  const sent:string[]=[];
+  const delivery=box(async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    sent.push(q.tag+":"+q.operation);
+    if(q.tag==="close")return reply({tag:"closed",session,operation:q.operation});
+    if(q.operation==="op")return fail("not accepted: unavailable");
+    return reply({...ok,operation:q.operation});
+  },journal);
+  const [a,b]=await Promise.all([delivery.call(path,post(prompt)),delivery.call(path,post({...prompt,operation:"next"}))]);
+  expect([a.status,b.status]).toEqual([409,200]);
+  expect(sent).toEqual(["prompt:op","close:op","prompt:next"]);
+});
+
+test("a denied save cannot start a POST",async()=>{
+  const journal=new Memory();
+  journal.add=async()=>{throw new Error("not stored");};
+  let n=0;
+  const delivery=box(async()=>{n++;return reply(ok);},journal);
+  await expect(delivery.call(path,post(prompt))).rejects.toThrow("not stored");
+  expect(n).toBe(0);
+});

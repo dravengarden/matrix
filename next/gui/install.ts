@@ -1,3 +1,6 @@
+import {guardPending} from "../install/prompt-guard.ts";
+import {submitKey} from "./reviewSubmit.ts";
+import { BrowserJournal, Delivery, ledger, restored } from "./dispatch.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -77,8 +80,8 @@ if (!migrating) watchMute((id, muted) => {
     if (line === active && result.state !== "done") line?.tell(result.reason ?? LATER);
   }).catch(() => line?.tell("Mute unconfirmed. Check the session."));
 });
-const notices = new Subscription((path, init) => network(path, init));
-const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"]);
+const notices = new Subscription(call);
+const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 const waiting = new Waiting();
 const reviewSubmit = new ReviewSubmit({
   identity: () => identity,
@@ -99,7 +102,7 @@ Object.assign(globalThis, {
   matrixExtensions: (session: string) => active?.connected()?.checkout.extensions(session) === true,
   matrixRepository: (session: string) => active?.connected()?.checkout.repository(session) === true,
   matrixSettings: settings,
-  matrixAccountAction: accountActionForPerson,
+  matrixAccountAction: (account: unknown, action: unknown) => accountActionForPerson(account, action, call),
   matrixQueue: async (session: string, edit: Edit): Promise<Edited> =>
     (await active?.connected()?.edit(session, edit)) ?? { state: "refused", reason: away("new") },
   matrixManage: async (session: string, wish: Change): Promise<Changed> =>
@@ -136,7 +139,6 @@ function signedOut(): void {
   publish("signed-out");
 }
 function publish(next: Access, finishReply = false): void {
-  if (next !== "ready") for (const checks of promptChecks.values()) checks.never = 0;
   if (next === state) return;
   state = next;
   Object.assign(globalThis, { matrixNewAccess: state });
@@ -148,8 +150,8 @@ function publish(next: Access, finishReply = false): void {
     uploads.close();
     uploads = new Attachments();
     offerRead(undefined);
+    outgoing = undefined;
     reviewState = new ReviewState();
-    promptChecks = new Map();
     origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
@@ -439,6 +441,35 @@ async function check(signal: AbortSignal): Promise<boolean> {
   return next === "ready";
 }
 
+let outgoing: Delivery | undefined;
+if (targetScreen) guardPending((session,id) => {
+  if (!localStorage.getItem(submitKey(session,id))) return;
+  if (outgoing) return outgoing.close(session,id);
+  active?.tell("Check this message when connected before taking it back.");
+  return Promise.resolve(false);
+});
+function enableDelivery(reply: Response): void {
+  if (migrating || !reply.ok || !identity || state !== "ready") return;
+  const mark = ledger(reply);
+  if (!mark || !navigator.locks) { outgoing = undefined; return; }
+  if (outgoing?.owner === identity && outgoing.mark !== mark) {
+    active?.tell(restored);
+    return;
+  }
+  if (!outgoing || outgoing.owner !== identity) {
+    const sender: Delivery = new Delivery(identity,mark,new BrowserJournal(), direct,
+      () => outgoing === sender && state === "ready" && identity === sender.owner,
+      text => active?.tell(text));
+    outgoing = sender;
+  }
+  void outgoing.resume().catch(() => active?.tell("Check device storage. Sending is waiting."));
+}
+async function direct(path: string, init: RequestInit): Promise<Response> {
+  const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
+  if (reply.status === 401) publish("signed-out", true);
+  return reply;
+}
+
 async function call(path: string, init: RequestInit): Promise<Response> {
   if (path === "/api/agents") return migrating ? network(path, init) : no(LATER);
   if (path === "/v1/projects" && !(await check(init.signal ?? AbortSignal.timeout(4000))))
@@ -450,32 +481,21 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     return no(away("new"));
   if (state !== "ready" || Date.now() >= expires)
     return no("New service unavailable.", state === "away" ? 503 : 401);
-  const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
-  if (reply.status === 401) publish("signed-out", true);
-  return reply;
+  return outgoing ? outgoing.call(path,init) : direct(path,init);
 }
 
-// A missing registration can also mean the service cannot read its ledger.
-// Let the person leave the check without erasing or repeating the operation.
-function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
-  if (signal.aborted || state !== "ready") return Promise.resolve(false);
-  const question = {
-    title: "Stop checking this creation?",
-    text:
-      "Creation of " +
-      session +
-      " is unconfirmed. It may still appear in Sessions. Stop checking to start another one without sending again.",
-    confirm: "Stop checking",
-    cancel: "Keep checking",
-    signal,
-  };
+async function stopChecking(session: string, signal: AbortSignal): Promise<boolean> {
+  if (signal.aborted || state !== "ready") return false;
   if (!globalThis.matrixAsk) {
     active?.tell("Creation is unconfirmed. Check Sessions. Nothing was sent again.");
-    return Promise.resolve(false);
+    return false;
   }
-  return globalThis.matrixAsk(question).then(
-    (yes) => yes && !signal.aborted && state === "ready",
-  );
+  const yes = await globalThis.matrixAsk({
+    title: "Stop checking this creation?",
+    text: `Creation of ${session} is unconfirmed. It may still appear in Sessions. Stop checking to start another one without sending again.`,
+    confirm: "Stop checking", cancel: "Keep checking", signal,
+  });
+  return yes && !signal.aborted && state === "ready";
 }
 
 // The page remembers an open creation for its tab only. This device keeps it
@@ -526,6 +546,7 @@ async function write(req: Request, scope: Saved, fresh: boolean, text?: string):
     req.headers.has("matrix-creation-receipt") && sessionStorage.getItem(forTab()) === operation
     ? creationTitle() : undefined;
   const writer = new Creation({
+    ...(outgoing ? {ledger:outgoing.mark} : {}),
     ...(title !== undefined ? { title } : {}),
     read: (k) => scope.load(k),
     write: (k, v) => {
@@ -764,7 +785,6 @@ const BEAT_MS = 15_000;
 const WAKE_MS = 3000;
 
 let reviewState = new ReviewState();
-let promptChecks = new Map<string, { never: number; due: number }>();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -788,7 +808,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState, promptChecks,
+    undefined, undefined, undefined, reviewState,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -809,6 +829,7 @@ class Line extends EventTarget {
     activate(this);
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
+      this.#matrix.ledger = () => outgoing?.mark;
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
       this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
@@ -970,7 +991,7 @@ class Line extends EventTarget {
           AbortSignal.timeout(migrating ? 2500 : ANSWER_MS),
         ]),
       })
-        .then(async (r): Promise<unknown> => (r.ok ? await r.json() : undefined))
+        .then(async (r): Promise<unknown> => { if (!this.#end.signal.aborted) enableDelivery(r); return r.ok ? await r.json() : undefined; })
         .catch(() => undefined)
         .then((list) => {
           if (this.#end.signal.aborted) return list;
@@ -1039,7 +1060,6 @@ class Line extends EventTarget {
     if (this.readyState === Line.CLOSED) return;
     // Resolve any open side panel as unconfirmed while the page still
     // accepts its matched event. A new connection must not resend it.
-    if (!wasClean && active === this) for (const checks of promptChecks.values()) checks.never = 0;
     this.#matrix.close();
     this.readyState = Line.CLOSED;
     clearTimeout(this.#limit);

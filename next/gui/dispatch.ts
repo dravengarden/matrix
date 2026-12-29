@@ -1,0 +1,304 @@
+// A record is the request itself, never instructions to construct another.
+// Only the authenticated service supplies the ledger mark. No credentials,
+// one-use values, login replies or caller-supplied URLs go into the journal.
+import { decodeCloseResult, decodeRequest, decodeResponse, record, Refusal } from "../crates/service/contract.generated.ts";
+import { submitKey } from "./reviewSubmit.ts";
+import type { Call } from "./service.ts";
+
+const commands = "/v1/commands";
+const header = "matrix-ledger";
+const routes = new Set([
+  "/v1/activity/stop", "/v1/calls/stop", "/v1/calls/dismiss", "/v1/drafts/time", "/v1/drafts/move",
+  "/v1/drafts/order", "/v1/drafts/library/mutations", "/v1/folders", "/v1/pins", "/v1/queue/lease",
+  "/v1/settings/agents", "/v1/settings/skills", "/v1/settings/layout", "/v1/reviews",
+]);
+const allowed = new Set(["content-type", "matrix-session", "matrix-reads", "x-matrix-account", "x-matrix-provider-digest"]);
+type Data = string | Uint8Array<ArrayBuffer>;
+type Write = { path: string; method: string; headers: [string,string][]; body: Data };
+export interface Entry extends Write {
+  id: string; lane: string; mark: string; owner: string;
+}
+export interface Journal {
+  add(entry: Entry): Promise<void>;
+  first(lane: string): Promise<Entry | undefined>;
+  remove(id: string): Promise<void>;
+  pending(owner: string): Promise<Entry[]>;
+}
+
+function message(body: Data) {
+  const q: unknown = typeof body === "string" ? JSON.parse(body) : {};
+  return record(q) ? q : {};
+}
+function command(path: string) {
+  return path === commands || /^\/accounts\/[\w-]+\/v1\/commands$/u.test(path);
+}
+function group({ path, method, body, headers }: Write): string | undefined {
+  const q = message(body);
+  const tag = q["tag"];
+  const session = typeof q["session"] === "string" ? q["session"] : path;
+  if (method === "PUT" && /^\/v1\/uploads\/[a-f0-9]{64}$/u.test(path))
+    return new Headers(headers).get("matrix-session") ?? path;
+  if (method !== "POST" && method !== "PUT") return;
+  if (command(path)) {
+    if (tag === "close") return "close:" + session;
+    const req = decodeRequest(q);
+    if (req instanceof Refusal || !("operation" in req) || tag === "lookup") return;
+    return tag === "stop" ? "stop:" + session : session;
+  }
+  if (/^\/v1\/account(?:\/[\w-]+)?$/u.test(path))
+    return tag === "begin_login" || tag === "cancel_login" ? path : undefined;
+  if (path === "/v1/delivery-policy" && q["policy"]) return session;
+  if (path === "/v1/trash" && (tag === "erase" || tag === "keep_for")) return path;
+  if (path === "/v1/push" && tag === "choose") return path;
+  if (path === "/v1/handoff" && q["action"] === "send" && typeof q["operation"] === "string") return session;
+  if (routes.has(path)) return path.endsWith("/stop") ? "stop:" + session : session;
+  return;
+}
+
+export function ledger(reply: Response): string | undefined {
+  const mark = reply.headers.get(header);
+  return mark && /^[a-f0-9]{24}$/u.test(mark) ? mark : undefined;
+}
+
+export const restored = "The service was restored. Check first.";
+const problem = (rule: string) => Response.json({tag:"error",field:"operation",rule,value:""}, {status:409});
+const later = (reply: Response) => [401,408,425,429].includes(reply.status) || reply.status >= 500;
+const sleep = (ms: number): Promise<void> => new Promise<void>(resolve => {
+  const finish = () => { clearTimeout(timer); globalThis.removeEventListener?.("online",finish); resolve(); };
+  const timer = setTimeout(finish, ms);
+  globalThis.addEventListener?.("online",finish);
+});
+
+async function send(call: Call, row: Entry, closing = false): Promise<Response | undefined> {
+  const { path, body, method } = row;
+  const headers = new Headers(row.headers);
+  headers.set(header, row.mark);
+  const q = message(body);
+  if (!closing && command(path) && (q["tag"] === "replace" || q["tag"] === "withdraw")) {
+    // Editing an accepted queue entry is its own numbered change. Fence
+    // the original first, even if its first copy is still on the wire.
+    const prior = await send(call,{...row,body:JSON.stringify({tag:"close",session:q["session"],operation:q["prompt"]})});
+    if (!prior?.ok) return prior;
+    if ((await prior.json()).tag !== "accepted") return problem("not accepted: Taken back. It can never run.");
+  }
+  const response = await call(closing ? commands : path, {
+    method, headers, signal: AbortSignal.timeout(typeof body === "string" ? 15000 : 120000),
+    body: closing ? JSON.stringify({ tag:"close", session:q["session"], operation:q["operation"] }) : body,
+  });
+  if (later(response)) return;
+  if (ledger(response) !== row.mark) return problem(restored);
+  // Consume the body before retiring the number. A cut after HTTP headers
+  // is just as inconclusive as a connection failure.
+  const text = await response.clone().text();
+  if (/review required|still in progress|not accepted: session (?:busy|changed), retry/u.test(text) && !response.ok) return;
+  if (!command(path)) return response;
+  const raw: unknown = JSON.parse(text);
+  const close = closing || q["tag"] === "close";
+  const result = close ? decodeCloseResult(raw) : decodeResponse(raw);
+  if (result instanceof Refusal) return;
+  if (response.ok) {
+    if ((result.tag === "accepted" || result.tag === (close ? "closed" : "stored")) &&
+        "operation" in result && result.operation === q["operation"] && result.session === q["session"]) return response;
+    return;
+  }
+  if (result.tag !== "error") return;
+  if (close) return response;
+  if (result.rule === "operation conflict" || result.rule === "operation closed") return response;
+  // A delayed first copy can beat a refusal. Only a closed number can
+  // release the original text. Accepted means replay for its typed receipt.
+  const fence: Response | undefined = await send(call, row, true);
+  if (fence?.status === 409 && (await fence.clone().json()).rule === restored) return fence;
+  if (fence?.ok && (await fence.clone().json()).tag === "closed") return response;
+  return;
+}
+
+export class Delivery {
+  readonly #journal: Journal;
+  readonly #call: Call;
+  readonly #active: () => boolean;
+  #sending = 0;
+  #changed = false;
+  readonly #tell: (text: string) => void;
+  readonly #lock: LockManager;
+  readonly #wait: typeof sleep;
+  readonly owner: string;
+  readonly mark: string;
+
+  constructor(owner: string, mark: string, journal: Journal, call: Call, active: () => boolean,
+    tell: (text: string) => void, lock: LockManager = navigator.locks, wait: typeof sleep = sleep) {
+    this.owner = owner; this.mark = mark;
+    this.#journal = journal; this.#call = call; this.#active = active;
+    this.#tell = tell; this.#lock = lock; this.#wait = wait;
+  }
+
+  async close(session: string, operation: string): Promise<boolean> {
+    const reply = await this.call(commands,{method:"POST",headers:{"content-type":"application/json"},
+      body:JSON.stringify({ tag:"close", session, operation })});
+    const receipt = decodeCloseResult(await reply.json());
+    if (!reply.ok || receipt instanceof Refusal || receipt.tag === "error") return false;
+    const closed = receipt.tag === "closed";
+    this.#tell(closed ? "Taken back. It can never run." : "It was already accepted.");
+    return closed;
+  }
+
+  async call(path: string, init: RequestInit): Promise<Response> {
+    const { method, body } = init;
+    if (!method || !(typeof body === "string" || (body instanceof Uint8Array && body.buffer instanceof ArrayBuffer)))
+      return this.#call(path,init);
+    const write: Write = {path, method, body: typeof body === "string" ? body : new Uint8Array(body),
+      headers: [...new Headers(init.headers)].filter(([key]) => allowed.has(key))};
+    const groupId = group(write);
+    if (this.#changed && (groupId || message(write.body)["tag"] === "lookup")) return problem(restored);
+    if (!groupId) {
+      if (!command(path) || message(write.body)["tag"] !== "lookup") return this.#call(path,init);
+      // A reload can ask for a receipt before the old tab or our recovery
+      // loop finishes the POST. Never turn that gap into a fresh operation.
+      const q = message(write.body);
+      while (!this.#changed && this.#active()) {
+        const pending = (await this.#journal.pending(this.owner)).find(row => command(row.path) &&
+          message(row.body)["session"] === q["session"] && message(row.body)["operation"] === q["operation"]);
+        if (!pending) break;
+        if (pending.mark !== this.mark) return problem(restored);
+        await this.#recover(pending.lane);
+        await this.#wait(250);
+      }
+      if (!this.#active() || this.#changed) return new Response(null,{status:503});
+      const headers = new Headers(init.headers);
+      headers.set(header,this.mark);
+      return this.#call(path,{...init,headers,signal:AbortSignal.timeout(15000)});
+    }
+    const { owner, mark } = this;
+    const lane = JSON.stringify([owner,mark,groupId]);
+    const row = {...write, id:crypto.randomUUID(), lane, owner, mark};
+    return this.#lock.request(row.id, async () => {
+      await this.#journal.add(row);
+      return this.#run(row);
+    });
+  }
+
+  async resume(): Promise<void> {
+    const pending = await this.#journal.pending(this.owner);
+    if (pending.some(row => row.mark !== this.mark)) this.#tell(restored);
+    for (const lane of new Set(pending.filter(row => row.mark === this.mark).map(row => row.lane)))
+      void this.#recover(lane, true).catch(() => this.#tell("Check device storage. Sending is waiting."));
+  }
+
+  async #recover(lane: string, waitForOwner = false): Promise<void> {
+    while (!this.#changed && this.#active()) {
+      const first = await this.#journal.first(lane);
+      if (!first) return;
+      const ran = await this.#lock.request(first.id, {ifAvailable:!waitForOwner}, async lock => {
+        if (!lock) return false;
+        if ((await this.#journal.first(lane))?.id !== first.id) return true;
+        const answer = await this.#run(first);
+        if (this.#changed) return false;
+        if (!answer.ok && answer.status !== 401) this.#tell("Check the session. A waiting change was refused.");
+        return true;
+      });
+      if (!ran) return;
+    }
+  }
+
+  async #run(row: Entry): Promise<Response> {
+    let delay = 125;
+    while (!this.#changed && this.#active()) {
+      const first = await this.#journal.first(row.lane);
+      if (first?.id !== row.id) {
+        await this.#recover(row.lane);
+      } else {
+        if (!this.#active()) break;
+        // Reserve one place for Stop and closing a pending number.
+        const action = message(row.body)["tag"];
+        const priority = action === "stop" || action === "close" || row.path.endsWith("/stop");
+        let result: Response | undefined;
+        if (this.#sending < (priority ? 4 : 3)) {
+          this.#sending++;
+          try { result = await send(this.#call,row); } catch { /* Lost answer. */ }
+          finally { this.#sending--; }
+        }
+        if (result) {
+          if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {
+            this.#changed = true;
+            this.#tell(restored);
+            return result;
+          }
+          await this.#journal.remove(row.id);
+          return result;
+        }
+      }
+      if (!this.#active()) break;
+      await this.#wait(delay);
+      delay = Math.min(delay * 2, 5000);
+    }
+    return new Response(null,{status:503});
+  }
+}
+
+// One transaction allocates order across tabs. Resolve only after commit.
+// Web Locks are per entry, never held across a whole session or across Stop.
+export class BrowserJournal implements Journal {
+  async #use<T>(fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+    const db = await new Promise<IDBDatabase>((resolve,reject) => {
+      const request = indexedDB.open("matrix-delivery",1);
+      request.onupgradeneeded = () => {
+        const table = request.result.createObjectStore("waiting",{autoIncrement:true});
+        for (const name of ["lane","owner","id"]) table.createIndex(name,name,{unique:name==="id"});
+      };
+      request.onerror = () => reject(request.error);
+      request.onsuccess = () => resolve(request.result);
+    });
+    try {
+      return await new Promise<T>((resolve,reject) => {
+        const tx = db.transaction("waiting","readwrite",{durability:"strict"});
+        const request = fn(tx.objectStore("waiting"));
+        tx.oncomplete = () => resolve(request.result);
+        tx.onabort = () => reject(tx.error);
+      });
+    } finally { db.close(); }
+  }
+  async add(row: Entry): Promise<void> {
+    await this.#use(s => {
+      const count = s.count();
+      count.onsuccess = () => {
+        if (count.result >= (["stop","close"].includes(String(message(row.body)["tag"])) ? 512 : 508)) s.transaction.abort();
+        else s.add(row);
+      };
+      return count;
+    });
+    // The composer can recover a navigation before this commit. Once
+    // committed, this journal alone owns repeats of the exact request.
+    const q = message(row.body);
+    if (command(row.path) && q["tag"] === "prompt" && typeof q["session"] === "string" && typeof q["operation"] === "string") {
+      const key = submitKey(q["session"], q["operation"]);
+      if (localStorage.getItem(key) === "waiting:" + row.mark) localStorage.setItem(key,"1");
+    }
+  }
+  async remove(id: string): Promise<void> {
+    await this.#use(s => {
+      const key = s.index("id").getKey(id);
+      key.onsuccess = () => { if (key.result !== undefined) s.delete(key.result); };
+      return key;
+    });
+  }
+  async pending(owner: string): Promise<Entry[]> {
+    const rows: unknown[] = await this.#use(s => s.index("owner").getAll(owner));
+    return rows.filter(valid);
+  }
+  async first(lane: string): Promise<Entry | undefined> {
+    const row: unknown = await this.#use(s => s.index("lane").get(lane));
+    if (row === undefined || valid(row)) return row;
+    throw new Error("Unreadable waiting change");
+  }
+}
+
+function valid(value: unknown): value is Entry {
+  if (!record(value)) return false;
+  const {id,lane,owner,mark,path,method,headers,body} = value;
+  if (typeof id !== "string" || typeof owner !== "string" || typeof mark !== "string" ||
+    !/^[a-f0-9]{24}$/u.test(mark) || typeof path !== "string" || typeof method !== "string" ||
+    !(typeof body === "string" || (body instanceof Uint8Array && body.buffer instanceof ArrayBuffer)) ||
+    !Array.isArray(headers) || !headers.every(h=>Array.isArray(h) && h.length===2 &&
+      typeof h[0]==="string" && allowed.has(h[0]) && typeof h[1]==="string")) return false;
+  const name = group({path,method,headers,body:typeof body==="string"?body:new Uint8Array(body)});
+  return !!name && lane === JSON.stringify([owner,mark,name]);
+}

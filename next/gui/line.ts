@@ -13,8 +13,6 @@ import { Checkout } from "./checkout.ts";
 import { Commands, completionUpdate } from "./commands.ts";
 // The GUI keeps its connection code. This object stands where its server line was
 // and answers from the new service instead.
-import { claim, fingerprint, locked, remember, type Prompt } from "./resubmit.ts";
-import { unchanged } from "./outboxTarget.ts";
 import { submitKey } from "./reviewSubmit.ts";
 import { explain } from "./explain.ts";
 import { array, record } from "../crates/service/contract.generated.ts";
@@ -39,7 +37,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service, TRASHED, type Answer, type Found } from "./service.ts";
+import { acknowledged, CallChildren, newSession, Service, TRASHED, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -239,8 +237,6 @@ export class Matrix {
     operations: Set<string>;
   }>();
   readonly #posted = new Set<string>();
-  /** Prompts whose fate is asked a second time, see `#settle`. */
-  readonly #progress: Map<string, { never: number; due: number; fence?: string }>;
   readonly #settling = new Set<string>();
   // Joined sessions keep tabs on the page. Seed the old capability flag
   // once, never replay an empty workspace on reconnect or refresh.
@@ -264,12 +260,10 @@ export class Matrix {
   constructor(
     service: Service,
     receipts?: Receipts,
-    settleMs = 10_000,
+    settleMs = 1000,
     busyMs = 300,
     review: ReviewState = new ReviewState(),
-    progress: Map<string, { never: number; due: number; fence?: string }> = new Map(),
   ) {
-    this.#progress = progress;
     this.settleMs = settleMs;
     this.busyMs = busyMs;
     this.review = review;
@@ -570,6 +564,7 @@ export class Matrix {
       state: `queue:${record.summary.session}`,
       version: this.#version,
       value: {
+        ...(this.#submissions.get(record.summary.session)?.operations.size ? {saving:true} : {}),
         ...(this.#leases ? editFields(record.queue?.editing) : {}),
         queue: await Promise.all(
           inOrder(record.items.filter(queued), record).map((item) => row(item, this.#service, record.summary.session)),
@@ -1305,10 +1300,14 @@ export class Matrix {
           const result = valid
             ? await this.#service.reorderDrafts({session, expected, order: order.slice(fixed.length)})
             : "changed";
-          if (result === "changed") this.#error(session, "Check the current draft order. Nothing was changed.");
+          const patch = await this.#queue(await this.#history(session), []);
+          const saved = this.#known(session).drafts.items;
+          if (result === "changed" && !(valid && saved.length === items.length &&
+              saved.every((d,i) => order[fixed.length+i] === d.id)))
+            this.#error(session, "Check the current draft order. Nothing was changed.");
           if (result === "trashed") this.#error(session, TRASHED);
           if (result === "unknown") this.#error(session, "Draft order unconfirmed. Check the list before moving again.");
-          this.#send?.(await this.#queue(await this.#history(session), []));
+          this.#send?.(patch);
         });
       }
       case "move_draft": {
@@ -1598,10 +1597,7 @@ export class Matrix {
         this.#error(session, "This session is in Trash. Restore it to continue. The text stays on this device.");
       return { reason: answer.reason.replace(/^not accepted: /, "") };
     }
-    return answer.tag === "ok" &&
-      answer.response.tag === "stored" &&
-      answer.response.operation === operation &&
-      answer.response.session === session
+    return acknowledged(answer, "stored", session, operation)
       ? "stored"
       : "unclear";
   }
@@ -1733,6 +1729,7 @@ export class Matrix {
     });
   }
 
+  ledger?: () => string | undefined;
   waitForSelection?: (session: string, operation: string) => Promise<void> | undefined;
   navigation?: () => Promise<void> | undefined;
   steerOnly?: (session: string, operation: string, text: unknown) => boolean;
@@ -1750,6 +1747,13 @@ export class Matrix {
     if (batch.operations.has(operation)) return;
     batch.operations.add(operation);
     this.#submissions.set(session, batch);
+    // Let the original page keep its sending state while the shared outbox
+    // is busy. Use the last snapshot, never acknowledge on a timer.
+    const prior = this.#known(session).record;
+    if (prior && batch.operations.size === 1)
+      void this.#serial(session, async () => {
+        if (batch.operations.size) this.#send?.(await this.#queue(this.#known(session).record ?? prior, []));
+      }).catch(() => undefined);
     const generation = this.#generation;
     const current = () => generation === this.#generation;
     const reject = (reason: string): void => {
@@ -1769,6 +1773,7 @@ export class Matrix {
     batch.tail = tail;
     try {
       const refresh = await next;
+      batch.operations.delete(operation);
       if (current() && refresh) await refresh();
     } finally {
       if (batch.tail === tail && this.#submissions.get(session) === batch)
@@ -1790,12 +1795,14 @@ export class Matrix {
     const key = submitKey(session, operation);
     const storage =
       this.#receipts ?? (typeof window === "undefined" ? undefined : window.localStorage);
-    // "2" survives reload and another tab's watch, even if the service
-    // refused our conditional POST. The original may still arrive later.
-    const retried = (): boolean => storage?.getItem(key) === "2";
-    const sent = (): boolean => this.#posted.has(key) || storage?.getItem(key) === "1" || retried();
+    // Earlier pages used either value for a possibly posted operation.
+
+    const sent = (): boolean => this.#posted.has(key) || ["1","2"].includes(storage?.getItem(key) ?? "");
     // A rejection parks the row in Drafts on reload. A posted operation
     // needs its own lookup even when an earlier receipt is missing.
+    const original = storage?.getItem(key);
+    if (original?.startsWith("waiting:") && original.slice(8) !== this.ledger?.())
+      return this.#error(session,"The service was restored. Check first.");
     const posted = sent();
     if (!ready && !posted)
       return reject("Waiting for an earlier message. Check it first, then retry in order.");
@@ -1820,7 +1827,7 @@ export class Matrix {
     // Mark an attachment synchronously, before hashing yields to another
     // outbox replay. A replay missing any block must not post just the text.
     const pending = (): string | undefined =>
-      storage?.getItem(key) === "" ? undefined : (storage?.getItem(key) ?? this.#pending.get(key));
+      storage?.getItem(key) === "" || storage?.getItem(key)?.startsWith("waiting:") ? undefined : (storage?.getItem(key) ?? this.#pending.get(key));
     const markPending = (mark: string): void => {
       storage?.setItem(key, mark);
       this.#pending.set(key, mark);
@@ -1877,13 +1884,13 @@ export class Matrix {
       else storage?.setItem(key, "");
     };
     const markPosted = (): void => {
-      this.#progress.delete(key);
-      storage?.setItem(key, "1");
+      const mark = !confirmedReview && this.ledger?.();
+      storage?.setItem(key, mark ? "waiting:" + mark : "1");
       this.#posted.add(key);
       this.#pending.delete(key);
     };
     if (!already) markPosted();
-    const prompt: Prompt = {
+    const prompt = {
       tag: "prompt",
       operation,
       session,
@@ -1893,12 +1900,10 @@ export class Matrix {
       ...(wrap ? { wrap } : {}),
     };
     const request = already ? { tag: "lookup", operation, session } : prompt;
-    if (!already && !confirmedReview && typeof window !== "undefined")
-      void fingerprint(prompt).then(digest => remember(key, "post", { digest, at: Date.now() })).catch(() => undefined);
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; current() && !already && !retried() && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       // A reload in this pause owns a definitely unposted operation.
       // Never clear a newer tab's marker when the old timer wakes.
       release();
@@ -1908,13 +1913,16 @@ export class Matrix {
       markPosted();
       answer = await this.#service.command(request);
     }
-    if (!already && !retried() && answer.tag === "signed_out") {
+    if (!already && answer.tag === "signed_out") {
       release();
       return reject("Sign in again. Your prompt was not sent.");
     }
-    if (!already && !retried() && answer.tag === "refused") {
+    if (!already && answer.tag === "refused") {
       release();
-      return reject(answer.reason);
+      reject(answer.reason);
+      // A closed request leaves no delivery gap for the next prompt.
+      if (this.ledger?.()) return async () => undefined;
+      return;
     }
     if (!current()) return;
     const response = answer.tag === "ok" ? answer.response : undefined;
@@ -1924,23 +1932,20 @@ export class Matrix {
       const history = await this.#history(session);
       this.#send?.(await this.#queue(history, [operation]));
     });
-    const confirmed = already ? matches(response) :
-      response?.tag === "accepted" && response.operation === operation && response.session === session;
+    const confirmed = already ? matches(response) : acknowledged(answer, "accepted", session, operation);
     if (!confirmed) {
-      if (already && !(answer.tag === "refused" && answer.reason === "never accepted"))
-        this.#progress.delete(key);
+      // Unmarked legacy entries carry no restore proof. Inspect only.
+      if (answer.tag === "refused" && answer.reason === "operation closed")
+        return reject("Taken back. It can never run.");
+      if (confirmedReview || this.#settling.has(key)) return;
       this.#error(session, "Delivery unconfirmed. Check the conversation first.");
-      // The fork outbox owns its lookup across connections under a browser lock.
-      if (confirmedReview) return;
-      const back = (reason: string): void => {
-        if (retried()) return;
-        release();
-        reject(reason);
-      };
-      this.#settle(session, operation, key, back, matches, confirmPrompt, prompt, current).catch(() => undefined);
+      this.#settling.add(key);
+      void this.#lookupPrompt(session, operation, matches).then(outcome => {
+        if (current() && outcome === "confirmed") return confirmPrompt();
+        return;
+      }).catch(() => undefined).finally(() => this.#settling.delete(key));
       return;
     }
-    this.#progress.delete(key);
     confirmedReview?.();
     return confirmPrompt;
   }
@@ -1961,110 +1966,38 @@ export class Matrix {
   }
 
   reviewOutcome(
-    session: string, operation: string, checks: { never: number },
+    session: string, operation: string,
   ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     // A queued question can be edited. Its identity remains the original
     // prompt operation in the same fork, even when the visible text changes.
     return this.#lookupPrompt(session, operation, receipt =>
       receipt.tag === "lookup_result" && receipt.operation === operation &&
       receipt.record.summary.session === session &&
-      receipt.record.items.some(item => item.prompt === operation), checks);
-  }
-
-  // Only an ordinary composer press can authorize a single conditional POST.
-  // A lost second answer goes back through lookup, never the busy retry loop.
-  async #retryPrompt(key: string, prompt: Prompt, fresh: string | undefined, current: () => boolean): Promise<Answer | undefined> {
-    const retry = this.retry;
-    if (!retry) return;
-    return retry.locked(key, async () => {
-      const row = this.#actions.row(prompt.session);
-      if (row?.holds?.length || row?.paused || row?.trashed_ms) return;
-      const fence = await claim(retry.storage, prompt, row?.provider, retry.unchanged, current, fresh);
-      return fence ? this.#service.command(prompt, fence) : undefined;
-    });
-  }
-
-  retry: { storage: Pick<Storage, "getItem" | "setItem">; locked: typeof locked; unchanged: typeof unchanged } | undefined =
-    typeof window !== "undefined" && navigator.locks ? { storage: localStorage, locked, unchanged } : undefined;
-
-  async #settle(
-    session: string,
-    operation: string,
-    key: string,
-    reject: (reason: string) => void,
-    matches: (response: T_Response) => boolean,
-    confirmPrompt: () => Promise<void>,
-    prompt: Prompt, current: () => boolean,
-  ): Promise<void> {
-    if (this.#settling.has(key)) return;
-    this.#settling.add(key);
-    try {
-      // Retain both the deadline and the evidence across replacement
-      // watches in this document. A reload starts with no evidence.
-      const checks = this.#progress.get(key) ?? { never: 0, due: performance.now() + this.settleMs };
-      this.#progress.set(key, checks);
-      const outcome = await this.#lookupPrompt(session, operation, matches, undefined, checks);
-      if (outcome !== "unknown") this.#progress.delete(key);
-      if (outcome === "confirmed") await confirmPrompt();
-      if (outcome !== "never" || !current()) return;
-      const retry = await this.#retryPrompt(key, prompt, checks.fence, current);
-      if (!current()) return;
-      if (retry === undefined) return reject("Your message did not arrive. Nothing was sent.");
-      if (retry.tag === "ok" && retry.response.tag === "accepted" &&
-          retry.response.operation === operation && retry.response.session === session) return await confirmPrompt();
-      // Even a refusal can follow a commit, and the original POST can
-      // overtake a negative lookup. Never release this operation for resend.
-      const result = await this.#service.command({ tag: "lookup", operation, session });
-      if (!current()) return;
-      if (result.tag === "ok" && matches(result.response)) await confirmPrompt();
-      else this.#error(session, "Delivery unconfirmed. Check the conversation first.");
-    } finally {
-      this.#settling.delete(key);
-    }
+      receipt.record.items.some(item => item.prompt === operation), true);
   }
 
   async #lookupPrompt(
-    session: string, operation: string, matches: (response: T_Response) => boolean, review?: { never: number },
-    progress?: { never: number; due: number; fence?: string },
+    session: string, operation: string, matches: (response: T_Response) => boolean, review = false,
   ): Promise<"confirmed" | "never" | "unknown" | "deleted"> {
     const generation = this.#generation;
-    const checks = review ?? progress ?? { never: 0 };
-    while (checks.never < 2) {
-      const wait = progress ? Math.max(0, progress.due - performance.now()) : this.settleMs;
-      await new Promise((resolve) => setTimeout(resolve, wait));
+    do {
+      await new Promise(resolve => setTimeout(resolve,this.settleMs));
       if (generation !== this.#generation) return "unknown";
-      const previous = checks.never;
-      checks.never = 0; // A cut during lookup breaks consecutive evidence.
       const answer = await this.#service.command({ tag: "lookup", operation, session });
       if (generation !== this.#generation) return "unknown";
-      if (progress) progress.due = performance.now() + this.settleMs;
-      if (answer.tag === "ok") {
-        if (matches(answer.response)) return "confirmed";
-        if (!review) return "unknown";
-      }
+      if (answer.tag === "ok" && matches(answer.response)) return "confirmed";
       // A fork can disappear while this watch stays open.
       if (review && answer.tag !== "ok" && await this.deletedFork(session)) return "deleted";
       if (generation !== this.#generation) return "unknown";
-      if (answer.tag === "refused" && answer.reason === "never accepted") {
-        if (progress) {
-          if (answer.fence) progress.fence = answer.fence;
-          else delete progress.fence;
-        }
-        checks.never = previous + 1;
-      }
-    }
-    return "never";
+      if (answer.tag === "refused" && answer.reason === "operation closed") return "never";
+    } while (review);
+    return "unknown";
   }
 
   async #act(session: string, request: Json): Promise<void> {
     const answer = await this.#service.command(request);
     if (answer.tag === "refused") return this.#error(session, answer.reason);
-    if (
-      answer.tag !== "ok" ||
-      answer.response.tag !== "accepted" ||
-      answer.response.operation !== request["operation"] ||
-      answer.response.session !== session
-    )
+    if (!acknowledged(answer, "accepted", session, request["operation"]))
       return this.#error(session, "Unconfirmed. Check the conversation first.");
     await this.changed(session);
   }

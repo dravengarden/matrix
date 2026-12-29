@@ -2,7 +2,7 @@
 // its worker the conversation. Neither the page nor this file starts a turn.
 import { record, type T_GoneItem, type T_Summary } from "../crates/service/contract.generated.ts";
 import { forkTarget } from "./forkTarget.ts";
-import type { Service } from "./service.ts";
+import { acknowledged, type Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 export type Copied =
@@ -43,10 +43,7 @@ export async function fork(service: Service, source: string, body: unknown, link
     return { state: "done", session };
   if (answer.tag === "refused") return refused(answer.reason.replace(/^not accepted: /, "Not forked: "));
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
-  return answer.tag === "ok" &&
-    answer.response.tag === "accepted" &&
-    answer.response.operation === operation &&
-    answer.response.session === session
+  return acknowledged(answer, "accepted", session, operation)
     ? { state: "done", session }
     : {
         state: "unclear",

@@ -451,3 +451,38 @@ async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
     assert!(!closed.is_empty());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack and Bun"]
+async fn dp_page_model() -> Result<()> {
+    let (root, service, db) = setup().await?;
+    let copies = root.path().join("copies");
+    fs::create_dir(&copies)?;
+    let backup = db.backup(&copies)?;
+    let home = root.path().join("restored");
+    fs::create_dir(&home)?;
+    fs::copy(backup, home.join("ledger.sqlite"))?;
+    let restored = Journal::restore(&home, &root.path().join("restored-stamp"))?;
+    assert!(restored.needs_review());
+    restored.release("reviewer", 100)?;
+    let mut driver = tokio::process::Command::new("bun");
+    driver.arg("../../gui/fixture/deliveryModel.ts");
+    for joined in [
+        service,
+        fixture_service(restored, catalog().await?, "fixture".into()),
+    ] {
+        let app = router(joined).layer(axum::Extension(Caller::Person {
+            subject: "reader".into(),
+        }));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
+        driver.arg(format!("http://{}", listener.local_addr()?));
+        tokio::spawn(async move { axum::serve(listener, app).await });
+    }
+    let result = tokio::time::timeout(
+        std::time::Duration::from_secs(35),
+        driver.kill_on_drop(true).status(),
+    )
+    .await??;
+    assert!(result.success());
+    Ok(())
+}

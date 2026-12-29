@@ -1,9 +1,7 @@
-// Changes to waiting prompts. One command per change, never repeated: after an
-// unclear answer only its receipt is looked up. The service replaces a text and
-// starts a prompt in one order, so exactly one text is ever sent.
+// Changes to accepted queue entries name the exact prompt or revision.
 import type { T_Draft, T_DraftMark, T_RecordPage } from "../crates/service/contract.generated.ts";
 import { LATER } from "./held.ts";
-import type { Service } from "./service.ts";
+import { acknowledged, type Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 export type Edit =
@@ -143,25 +141,15 @@ export async function editQueue(
   if (answer.tag === "refused") return refused(plain(answer.reason));
   // The door refused the sign-in before it read the command.
   if (answer.tag === "signed_out") return refused("Sign in again. Nothing was changed.");
-  return answer.tag === "ok" &&
-    answer.response.tag === (STORED.includes(edit.kind) ? "stored" : "accepted") &&
-    answer.response.operation === operation &&
-    answer.response.session === session
+  return acknowledged(answer, STORED.includes(edit.kind) ? "stored" : "accepted", session, operation)
     ? { state: "done" }
     : unclear(operation);
 }
 
 async function check(service: Service, session: string, operation: string): Promise<Edited> {
-  const lookup = () => service.command({ tag: "lookup", operation, session });
-  let answer = await lookup();
-  if (answer.tag === "refused" && answer.reason === "never accepted") {
-    // The first lookup can overtake the write. Check its receipt again,
-    // without repeating the change or treating a cut as a second refusal.
-    await new Promise(resolve => setTimeout(resolve, 10_000));
-    answer = await lookup();
-    if (answer.tag === "refused" && answer.reason === "never accepted")
-      return refused("The change did not arrive. Nothing was changed.");
-  }
+  const answer = await service.command({ tag:"lookup", operation, session });
+  if (answer.tag === "refused" && answer.reason === "operation closed")
+    return refused("Taken back. It can never run.");
   return answer.tag === "ok" &&
     answer.response.tag === "lookup_result" &&
     answer.response.not_written === undefined &&

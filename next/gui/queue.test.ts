@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { decodeDraftMark, Refusal, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -516,7 +516,7 @@ test("a held account cannot send or promote from the original page", async () =>
   expect(messages.filter(m => m["outcome"] === "rejected")).toHaveLength(2);
 });
 
-test("a competing draft reorder refreshes the winning order and never edits or sends text", async () => {
+for (const same of [false,true]) test("a competing draft reorder refreshes the winning order without sending text, same order "+same, async () => {
   let changes=2;
   const messages:Json[]=[];
   const writes:Json[]=[];
@@ -528,7 +528,7 @@ test("a competing draft reorder refreshes the winning order and never edits or s
     if(body["tag"]==="history")return Response.json({tag:"record",summary:row,items:[]});
     if(body["tag"]==="drafts"){
       expect(body["expected"]).toBe(changes);
-      const order=changes===2?["a","b"]:["b","a"];
+      const order=changes===2||!same?["a","b"]:["b","a"];
       return Response.json({tag:"drafts",session,items:order.map(id=>({id,text:id,revision:1}))});
     }
     writes.push(body);
@@ -544,8 +544,8 @@ test("a competing draft reorder refreshes the winning order and never edits or s
   messages.length = 0;
   await line.receive(msg);
   expect(writes).toEqual([{session,expected:2,order:["b","a"]}]);
-  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({drafts:[{id:"b"},{id:"a"}]});
-  expect(messages.some(m=>m["type"]==="error")).toBe(true);
+  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({drafts:same?[{id:"b"},{id:"a"}]:[{id:"a"},{id:"b"}]});
+  expect(messages.some(m=>m["type"]==="error")).toBe(!same);
 });
 
 
@@ -561,7 +561,7 @@ test("a lost draft order reply is unconfirmed and never resubmitted", async () =
 });
 
 for (const later of ["accepted", "missing", "cut"]) {
-  test("one negative queue lookup waits for a second answer: " + later, async () => {
+  test("a negative legacy queue lookup never releases the number: " + later, async () => {
     const missing = () => Response.json(
       { tag: "error", field: "operation", value: "", rule: "never accepted" }, { status: 409 },
     );
@@ -574,17 +574,10 @@ for (const later of ["accepted", "missing", "cut"]) {
       });
     });
     await ready;
-    jest.useFakeTimers();
-    try {
-      const result = line.edit(session, { kind: "check", operation: "edit" });
-      await jest.advanceTimersByTimeAsync(9000);
-      expect(checks).toBe(1);
-      await jest.advanceTimersByTimeAsync(2000);
-      expect((await result).state).toBe(later === "accepted" ? "done" : later === "cut" ? "unclear" : "refused");
-      expect(sent.map(row => [row["tag"], row["operation"]])).toEqual([["lookup", "edit"], ["lookup", "edit"]]);
-    } finally {
-      jest.useRealTimers();
-    }
+    const check = () => line.edit(session, {kind:"check",operation:"edit"});
+    expect((await check()).state).toBe("unclear");
+    expect((await check()).state).toBe(later === "accepted" ? "done" : "unclear");
+    expect(sent.map(row => [row["tag"], row["operation"]])).toEqual([["lookup", "edit"], ["lookup", "edit"]]);
   });
 }
 

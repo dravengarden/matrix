@@ -1,4 +1,4 @@
-import { observed } from "./resubmit.ts";
+
 import { SideQuestions } from "./side.ts";
 import { Children } from "./children.ts";
 // Calls to the new service. A change is sent once per call and never repeated here.
@@ -36,10 +36,15 @@ import type { Page } from "./wire.ts";
 export type Call = (path: string, init: RequestInit) => Promise<Response>;
 export type Answer =
   | { readonly tag: "ok"; readonly response: T_Response }
-  | { readonly tag: "refused"; readonly reason: string; readonly fence?: string }
+  | { readonly tag: "refused"; readonly reason: string }
   | { readonly tag: "signed_out" }
   /** No evidence either way. The caller keeps the text and shows it as unconfirmed. */
   | { readonly tag: "unknown"; readonly canStopChecking?: boolean };
+
+export function acknowledged(answer: Answer, tag: "accepted" | "stored", session: string, operation: unknown): boolean {
+  return answer.tag === "ok" && answer.response.tag === tag &&
+    answer.response.session === session && answer.response.operation === operation;
+}
 
 export type Read<T> =
   | { readonly tag: "ok"; readonly value: T }
@@ -150,7 +155,7 @@ export class Service {
     if (policy instanceof Refusal || (reply.ok && q.policy !== undefined &&
         (q.policy.mode !== policy.mode || q.policy.revision + 1 !== policy.revision)))
       return new Response(null, { status: 503 });
-    return reply.ok ? policy : Response.json(policy, { status: 409 });
+    return reply.ok || q.policy?.mode === policy.mode ? policy : Response.json(policy, { status: 409 });
   }
 
   async timeDraft(raw: unknown): Promise<Answer> {
@@ -200,7 +205,7 @@ export class Service {
       answer.response.operation === operation && answer.response.record.summary.session === session;
   }
 
-  async command(raw: unknown, fence?: string): Promise<Answer> {
+  async command(raw: unknown): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
@@ -208,14 +213,7 @@ export class Service {
       const measured = this.#link && (request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup")
         ? await this.#readBody("/v1/commands", request) : undefined;
       const init = post(request);
-      if (fence) {
-        const headers = new Headers(init.headers);
-        headers.set("matrix-prompt-fence", fence);
-        init.headers = headers;
-      }
-      const reply = measured?.reply ?? await this.#call(fence ? "/v1/commands/retry" : "/v1/commands", init);
-      if (request.tag === "history" && reply.ok) observed(request.session, reply.headers.get("matrix-prompt-fence"));
-      if (fence && reply.status === 412) return { tag: "refused", reason: "Check the session and retry manually." };
+      const reply = measured?.reply ?? await this.#call("/v1/commands", init);
       if (reply.status === 401) return { tag: "signed_out" };
       const rawReply = strictJson(measured?.text ?? await reply.text(), 8_388_608, 64);
       const body = fromService(() => decodeResponse(rawReply));
@@ -247,13 +245,11 @@ export class Service {
             body.rule === "expected an existing session" &&
             String(body.value) === request.session)
         )
-          {
-            const fence = body.field === "operation" && reply.headers.get("matrix-prompt-fence");
-            return { tag: "refused", reason: "never accepted", ...(fence ? { fence } : {}) };
-          }
+          return { tag: "refused", reason: "never accepted" };
+        if (body.rule === "operation closed") return { tag:"refused", reason:body.rule };
       }
       return request.tag !== "lookup" && (reply.status === 409 || reply.status === 422) &&
-        body.rule.startsWith("not accepted: ")
+        (body.rule.startsWith("not accepted: ") || body.rule === "operation closed")
         ? { tag: "refused", reason: clear(body.rule) }
         : { tag: "unknown" };
     } catch {

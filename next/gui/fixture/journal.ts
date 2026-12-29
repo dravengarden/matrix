@@ -1,0 +1,19 @@
+import type { Entry, Journal } from "../dispatch.ts";
+export class Memory implements Journal {
+  rows: Entry[] = [];
+  async add(row: Entry): Promise<void> { this.rows.push(row); }
+  async first(lane: string): Promise<Entry | undefined> { return this.rows.find(x=>x.lane===lane); }
+  async pending(owner: string): Promise<Entry[]> { return this.rows.filter(x=>x.owner===owner); }
+  async remove(id: string): Promise<void> { this.rows = this.rows.filter(x=>x.id!==id); }
+}
+
+export function locks(): LockManager {
+  const held = new Set<string>();
+  const request = async <T>(name: string, options: LockOptions | LockGrantedCallback<T>, run?: LockGrantedCallback<T>) => {
+    if (held.has(name) && run) return run(null);
+    held.add(name);
+    try { return await (typeof options === "function" ? options : run)?.({name,mode:"exclusive"}); }
+    finally { held.delete(name); }
+  };
+  return {request, query: async()=>({})};
+}
