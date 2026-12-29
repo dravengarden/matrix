@@ -1267,3 +1267,144 @@ async fn preset_withdrawn_offer_and_agent() -> Result<()> {
     );
     host.stop().await
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn call_model_agrees_on_receipt_and_worker_start() -> Result<()> {
+    let medium = "astra-6-3-medium";
+    let luna = "luna-6-low";
+    for review in [true, false] {
+        for global in [Some(luna), Some(medium), None] {
+            for local in [Some(medium), Some(luna), None] {
+                for explicit in [false, true] {
+                    let expected = local.or(global).unwrap_or(medium);
+                    call_model_case(review, global, local, explicit, expected)
+                        .await.with_context(|| format!("review={review} global={global:?} local={local:?} explicit={explicit}"))?;
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+async fn call_model_case(
+    review: bool,
+    global: Option<&str>,
+    local: Option<&str>,
+    explicit: bool,
+    expected: &str,
+) -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = config(root.path())?;
+    let mut v: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    for field in [
+        "settings_agents",
+        "settings_integration",
+        "session_tools",
+        "session_tiers",
+        "session_options",
+        "review_routing",
+    ] {
+        v[field] = json!(true);
+    }
+    v["agent_calls"] = json!({"mode":"reviews"});
+    fs::write(&cfg, v.to_string())?;
+    let open = || Journal::open(&root.path().join("ledger"), &root.path().join("witness"));
+    open()?.write_with(|tx|{
+        tx.execute_batch("CREATE TABLE service_agent_defaults(owner TEXT NOT NULL,provider TEXT NOT NULL,policy BLOB NOT NULL,PRIMARY KEY(owner,provider)) STRICT;
+            CREATE TABLE service_session_tools(session TEXT PRIMARY KEY, policy TEXT NOT NULL) STRICT;")?;
+        let mut settings = json!({"targets":["codex"],"enabled":true,"preferred":"auto","per_turn":4,"concurrent":1});
+        if let Some(pin)=global { settings["codex_preset"]=json!(pin); }
+        let policy=json!({"provider":"codex","revision":1,"settings":settings});
+        tx.execute("INSERT INTO service_agent_defaults VALUES('person','codex',?)",[serde_json::to_vec(&policy)?])?;
+        let mut rules=json!({"targets":["codex"]});
+        if let Some(pin)=local { rules["codex_preset"]=json!(pin); }
+        tx.execute("INSERT INTO service_session_tools VALUES('n-a',?)",[json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules}).to_string()])?;
+        Ok(())
+    })?;
+    let host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root.path()).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    api(&host, &create("n-a")).await?;
+    let id = request(&mut ws, "n-a").await?;
+    reply(&mut ws, id, "/worktrees/n-a", true).await?;
+    let g = grant(&mut ws).await?;
+    let start = workers::next(&mut ws, "ensure_session").await?;
+    workers::ready(&mut ws, &start, "w").await?;
+    let mut args = if review {
+        json!({"provider":"codex","title":"diff","purpose":"review","text":"check","base":"a".repeat(40),"commit":"b".repeat(40)})
+    } else {
+        task()
+    };
+    if explicit {
+        args["preset"] = json!(if expected == "luna-6-low" {
+            "astra-6-3-medium"
+        } else {
+            "luna-6-low"
+        });
+        let denied = ask(&mut ws, &g, invoke("calls.start", args.clone())).await?;
+        ensure!(
+            denied["error"]["admission"] == "not_submitted"
+                && denied["error"]["message"]
+                    .as_str()
+                    .is_some_and(|s| s.contains(expected)),
+            "{denied}"
+        );
+        args["preset"] = json!(expected);
+    }
+    let frame = json!({"type":"event","event":{"event":"managed_call","request_id":"ask","grant":g,"action":invoke("calls.start",args)}});
+    ws.send(Message::Text(frame.to_string().into())).await?;
+    let mut prepared = None;
+    let result = loop {
+        let text = timeout(Duration::from_secs(5), ws.next())
+            .await?
+            .context("closed")??;
+        let v: Value = serde_json::from_str(text.to_text()?)?;
+        let cmd = &v["command"];
+        match cmd["command"].as_str() {
+            Some("adapter_request") => prepared = Some(cmd["request_id"].clone()),
+            Some("managed_call_reply") => break cmd["response"].clone(),
+            _ => {}
+        }
+    };
+    ensure!(result["state"] == "ok", "{result}");
+    let child = result["value"]["child"].as_str().context("no child")?;
+    let checkout = match prepared {
+        Some(id) => id,
+        None => request(&mut ws, child).await?,
+    };
+    reply(&mut ws, checkout, &format!("/worktrees/{child}"), true).await?;
+    let started = workers::next(&mut ws, "ensure_session").await?;
+    ensure!(started["session"]["session_id"] == child);
+    drop(ws);
+    host.stop().await?;
+    let (model, effort) = if expected == "luna-6-low" {
+        ("gpt-6-luna", "low")
+    } else {
+        ("gpt-6.3-astra", "medium")
+    };
+    open()?.read_with(|tx| {
+        let policy: String = tx.query_row(
+            "SELECT policy FROM service_session_tools WHERE session=?",
+            [child],
+            |r| r.get(0),
+        )?;
+        let row: Value = serde_json::from_str(&policy)?;
+        ensure!(row["rules"]["codex_preset"] == expected, "{row}");
+        for (k, want) in [("model", model), ("reasoning_effort", effort)] {
+            let (initial, desired): (String, String) = tx.query_row(
+                "SELECT initial,desired FROM service_options WHERE session=? AND name=?",
+                (child, k),
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )?;
+            ensure!(
+                initial == json!(want).to_string()
+                    && desired == initial
+                    && started["session"]["initial_config_preferences"][k] == want,
+                "saved {row}, initial {initial}, desired {desired}, start {}",
+                started["session"]["initial_config_preferences"]
+            );
+        }
+        Ok(())
+    })
+}

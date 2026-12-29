@@ -5,35 +5,71 @@ use crate::preferences::{SessionPolicy, SessionRules};
 use rusqlite::Transaction;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Preset {
-    Astra,
-    AstraLow,
-    LunaLow,
-    Neon,
-    Helium,
-    NeonLow,
-    HeliumLow,
+pub(super) struct Preset {
+    pub(super) id: &'static str,
+    pub(super) model: &'static str,
+    pub(super) key: &'static str,
+    pub(super) effort: &'static str,
+}
+pub(super) const MEDIUM: Preset = Preset {
+    id: "astra-6-3-medium",
+    model: "gpt-6.3-astra",
+    key: "reasoning_effort",
+    effort: "medium",
+};
+pub(super) const LOW: Preset = Preset {
+    id: "astra-6-3-low",
+    effort: "low",
+    ..MEDIUM
+};
+pub(super) const NEON: Preset = Preset {
+    id: "gemini-neon-high",
+    model: "gemini-4-neon",
+    key: "thought_level",
+    effort: "high",
+};
+pub(super) const HELIUM: Preset = Preset {
+    id: "gemini-helium-high",
+    model: "gemini-helium",
+    ..NEON
+};
+pub(super) const LUNA: Preset = Preset {
+    id: "luna-6-low",
+    model: "gpt-6-luna",
+    ..LOW
+};
+pub(super) const NEON_LOW: Preset = Preset {
+    id: "gemini-neon-low",
+    effort: "low",
+    ..NEON
+};
+pub(super) const HELIUM_LOW: Preset = Preset {
+    id: "gemini-helium-low",
+    effort: "low",
+    ..HELIUM
+};
+pub(super) fn presets(provider: &str) -> &'static [Preset] {
+    match provider {
+        "codex" => &[MEDIUM, LOW, LUNA],
+        "antigravity" => &[NEON, HELIUM, NEON_LOW, HELIUM_LOW],
+        _ => &[],
+    }
+}
+pub(super) fn named(provider: &str, id: &str) -> Option<Preset> {
+    presets(provider).iter().copied().find(|p| p.id == id)
 }
 
 impl Preset {
-    pub(super) fn kind(self) -> ProviderKind {
-        match self {
-            Self::Astra | Self::AstraLow | Self::LunaLow => ProviderKind::Codex,
-            _ => ProviderKind::Antigravity,
+    fn kind(self) -> ProviderKind {
+        if self.key == "reasoning_effort" {
+            ProviderKind::Codex
+        } else {
+            ProviderKind::Antigravity
         }
     }
     pub(super) fn apply(self, map: &mut serde_json::Map<String, Value>) {
-        let (model, key, value) = match self {
-            Self::Astra => ("gpt-6.3-astra", "reasoning_effort", "medium"),
-            Self::LunaLow => ("gpt-6-luna", "reasoning_effort", "low"),
-            Self::AstraLow => ("gpt-6.3-astra", "reasoning_effort", "low"),
-            Self::NeonLow => ("gemini-4-neon", "thought_level", "low"),
-            Self::HeliumLow => ("gemini-helium", "thought_level", "low"),
-            Self::Neon => ("gemini-4-neon", "thought_level", "high"),
-            Self::Helium => ("gemini-helium", "thought_level", "high"),
-        };
-        map.insert("model".into(), json!(model));
-        map.insert(key.into(), json!(value));
+        map.insert("model".into(), json!(self.model));
+        map.insert(self.key.into(), json!(self.effort));
     }
 }
 
@@ -49,10 +85,6 @@ pub(super) fn apply(
             "target worker unavailable"
         );
         preset.apply(initial);
-    } else if enabled && provider == Some(ProviderKind::Antigravity) {
-        // A personal Antigravity session can default to Claude. An agent
-        // without a model choice gets a Gemini model at its lowest effort.
-        Preset::NeonLow.apply(initial);
     }
     Ok(())
 }
@@ -64,61 +96,68 @@ fn choice(r: Option<&SessionRules>, target: &str) -> Result<Option<Preset>> {
         "antigravity" => r.antigravity_preset.as_deref(),
         _ => None,
     };
-    id.map(|id| named(target, id)).transpose()
+    id.map(|id| named(target, id).context("unsupported task preset"))
+        .transpose()
 }
 
-fn named(target: &str, id: &str) -> Result<Preset> {
-    Ok(match (target, id) {
-        ("codex", "astra-6-3-medium") => Preset::Astra,
-        ("codex", "astra-6-3-low") => Preset::AstraLow,
-        ("codex", "luna-6-low") => Preset::LunaLow,
-        ("antigravity", "gemini-neon-low") => Preset::NeonLow,
-        ("antigravity", "gemini-helium-low") => Preset::HeliumLow,
-        ("antigravity", "gemini-neon-high") => Preset::Neon,
-        ("antigravity", "gemini-helium-high") => Preset::Helium,
-        _ => bail!("unsupported task preset"),
-    })
+#[derive(Clone, Copy)]
+pub(super) struct Policy {
+    pub(super) review: Option<Preset>,
+    pub(super) tiers: bool,
+    pub(super) options: bool,
 }
-
-// The session owner can replace the default for this target. The
-// caller still has to match that one effective choice.
-fn permitted(
-    tx: &Transaction<'_>,
-    session: &str,
-    owner: &str,
-    provider: &str,
-    target: &str,
-) -> Result<Option<String>> {
-    let rules = session_tools::stored(tx, session)?.and_then(|r| r.rules);
-    let settings = agent_defaults::read(tx, owner, provider)?.settings;
-    let (local, global) = match target {
-        "codex" => (
-            rules.and_then(|r| r.codex_preset),
-            settings.and_then(|s| s.codex_preset),
-        ),
-        "antigravity" => (
-            rules.and_then(|r| r.antigravity_preset),
-            settings.and_then(|s| s.antigravity_preset),
-        ),
-        _ => return Ok(None),
-    };
-    Ok(local.or(global))
-}
-
-pub(super) fn requested(
-    tx: &Transaction<'_>,
-    session: &str,
-    owner: &str,
-    provider: &str,
-    target: &str,
-    request: Option<&str>,
-) -> Result<Option<Preset>> {
-    let pin = permitted(tx, session, owner, provider, target)?;
-    ensure!(
-        request.is_none() || request == pin.as_deref(),
-        calls::PresetDenied
-    );
-    pin.map(|id| named(target, &id)).transpose()
+impl Policy {
+    pub(super) fn resolve(
+        self,
+        target: &str,
+        local: Option<Preset>,
+        settings: Option<&crate::preferences::CallDefaults>,
+        request: Option<&str>,
+    ) -> Result<Option<Preset>> {
+        let global = settings.and_then(|s| match target {
+            "codex" => s.codex_preset.as_deref(),
+            "antigravity" => s.antigravity_preset.as_deref(),
+            _ => None,
+        });
+        let pin = match local {
+            Some(p) => Some(p),
+            None => global
+                .map(|id| named(target, id).context("unsupported task preset"))
+                .transpose()?,
+        };
+        ensure!(
+            self.tiers || pin.is_none() || (self.review.is_some() && local.is_none()),
+            calls::PresetDenied
+        );
+        let chosen = pin.or(self.review).or(match target {
+            "codex" if self.options => Some(MEDIUM),
+            // Never inherit the personal Claude default for an agent.
+            "antigravity" if self.options => Some(NEON_LOW),
+            _ => None,
+        });
+        if request.is_some() && request != chosen.map(|p| p.id) {
+            if self.review.is_some()
+                && let Some(p) = chosen
+            {
+                bail!(route_review::ReviewPresetDenied(p.id));
+            }
+            bail!(calls::PresetDenied);
+        }
+        Ok(chosen)
+    }
+    pub(super) fn requested(
+        self,
+        tx: &Transaction<'_>,
+        session: &str,
+        owner: &str,
+        provider: &str,
+        target: &str,
+        request: Option<&str>,
+    ) -> Result<Option<Preset>> {
+        let local = read(tx, session, target)?;
+        let defaults = agent_defaults::read(tx, owner, provider)?;
+        self.resolve(target, local, defaults.settings.as_ref(), request)
+    }
 }
 
 impl Joined {
@@ -132,16 +171,21 @@ impl Joined {
             session_tools::narrow(tx, session, &reg.provider, &mut settings["calls"])?;
             let calls = &settings["calls"];
             let mut ids = vec![];
+            let policy = Policy {
+                review: None,
+                tiers: self.session_tiers,
+                options: self.session_options,
+            };
             for target in ["codex", "antigravity"] {
                 if calls["enabled"] == true
                     && !self.person_only_account(target)
                     && calls["targets"]
                         .as_array()
                         .is_some_and(|ts| ts.iter().any(|t| t["agent"] == target))
-                    && let Some(id) = permitted(tx, session, &owner, &reg.provider, target)?
-                    && named(target, &id).is_ok()
+                    && let Some(p) =
+                        policy.requested(tx, session, &owner, &reg.provider, target, None)?
                 {
-                    ids.push(format!("{target} {id}"));
+                    ids.push(format!("{target} {}", p.id));
                 }
             }
             Ok(if ids.is_empty() {
@@ -196,16 +240,26 @@ mod tests {
         let mut initial = serde_json::Map::new();
         models::complete(&mut initial);
         let worker = Some(ProviderKind::Antigravity);
-        apply(None, true, worker, &mut initial)?;
+        let policy = Policy {
+            review: None,
+            tiers: true,
+            options: true,
+        };
+        apply(
+            policy.resolve("antigravity", None, None, None)?,
+            true,
+            worker,
+            &mut initial,
+        )?;
         assert_eq!(initial["model"], "gemini-4-neon");
         assert_eq!(initial["thought_level"], "low");
-        apply(Some(Preset::HeliumLow), true, worker, &mut initial)?;
+        apply(Some(HELIUM_LOW), true, worker, &mut initial)?;
         assert_eq!(initial["model"], "gemini-helium");
-        assert!(apply(Some(Preset::LunaLow), true, worker, &mut initial).is_err());
-        assert!(apply(Some(Preset::HeliumLow), false, worker, &mut initial).is_err());
+        assert!(apply(Some(LUNA), true, worker, &mut initial).is_err());
+        assert!(apply(Some(HELIUM_LOW), false, worker, &mut initial).is_err());
         assert!(
             apply(
-                Some(Preset::HeliumLow),
+                Some(HELIUM_LOW),
                 true,
                 Some(ProviderKind::Claude),
                 &mut initial
@@ -220,7 +274,12 @@ mod tests {
         let mut db = rusqlite::Connection::open_in_memory()?;
         let tx = db.transaction()?;
         agent_defaults::install(&tx)?;
-        let pick = |name: &str| requested(&tx, "n-a", "owner", "codex", "codex", Some(name));
+        let policy = Policy {
+            review: None,
+            tiers: true,
+            options: true,
+        };
+        let pick = |name: &str| policy.requested(&tx, "n-a", "owner", "codex", "codex", Some(name));
         let medium = "astra-6-3-medium";
         let low = "astra-6-3-low";
         assert!(pick(low).is_err());
@@ -235,26 +294,25 @@ mod tests {
             per_turn: 4,
         });
         assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_ok());
-        assert!(matches!(pick(low)?, Some(Preset::AstraLow)));
+        assert!(matches!(pick(low)?, Some(LOW)));
         assert!(pick(medium).is_err());
         assert!(matches!(
-            requested(&tx, "n-a", "owner", "codex", "codex", None)?,
-            Some(Preset::AstraLow)
+            policy.requested(&tx, "n-a", "owner", "codex", "codex", None)?,
+            Some(LOW)
         ));
         // A session choice overrides the global default. A request
         // made under the old choice must fail at commit.
         let rules = json!({"targets":["codex"],"codex_preset":medium});
-        let policy =
-            json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
+        let saved = json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
         tx.execute(
             "INSERT INTO service_session_tools VALUES('n-a',?)",
-            [policy.to_string()],
+            [saved.to_string()],
         )?;
         assert!(pick(low).is_err());
-        assert!(matches!(pick(medium)?, Some(Preset::Astra)));
+        assert!(matches!(pick(medium)?, Some(MEDIUM)));
         assert!(matches!(
-            requested(&tx, "n-a", "owner", "codex", "codex", None)?,
-            Some(Preset::Astra)
+            policy.requested(&tx, "n-a", "owner", "codex", "codex", None)?,
+            Some(MEDIUM)
         ));
         Ok(())
     }

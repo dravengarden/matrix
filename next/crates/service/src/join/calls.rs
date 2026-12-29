@@ -79,7 +79,8 @@ impl Fence {
 
 #[derive(Clone)]
 pub(super) struct Record {
-    pub(super) review: Option<route_review::Selection>,
+    review: Option<route_review::Selection>,
+    policy: call_presets::Policy,
     requested_preset: Option<String>,
     pub(super) preset: Option<call_presets::Preset>,
     defaults: Option<(String, String, String)>,
@@ -169,15 +170,10 @@ impl Record {
         }
         if let Some((owner, provider, target)) = &self.defaults {
             agent_defaults::admit(tx, owner, provider, caller, target, l.open)?;
-            if create && self.purpose == "review" {
-                ensure!(
-                    self.preset == call_presets::read(tx, caller, target)?,
-                    "call preset changed"
-                );
-            } else if create {
+            if create {
                 ensure!(
                     self.preset
-                        == call_presets::requested(
+                        == self.policy.requested(
                             tx,
                             caller,
                             owner,
@@ -242,6 +238,9 @@ impl Record {
         let id = call_id(caller, &self.operation)?;
         tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms) VALUES(?1,?2,?3,?4,?5,?6,?7,?1,?8,?9)",
             (&id,caller,&self.operation,&self.input_digest,&self.purpose,scope,child,&self.text_digest,now))?;
+        if create {
+            options::launch_options(tx, child)?;
+        }
         if let Some(plan) = &self.selected {
             plan.save(tx, caller, child, &id)?;
         }
@@ -580,6 +579,9 @@ async fn invoke_as(
                 requested_preset = q.preset.take();
             }
             review = route_review::select(root, &reg, &mut q)?;
+            if review.is_some() {
+                requested_preset = q.preset.take();
+            }
             let (purpose, mut text) = instruction(&q, reg.project())?;
             if let Some(plan) = &selected {
                 text = plan.prompt(&q.text)?;
@@ -663,36 +665,28 @@ async fn invoke_as(
     } else {
         false
     };
+    let policy = call_presets::Policy {
+        review: review.as_ref().map(|r| r.fallback),
+        tiers: root.session_tiers,
+        options: root.session_options,
+    };
     let preset = if let Request::Create(c) = &request {
+        let Principal::Person(owner) = &reg.owner else {
+            bail!("person required")
+        };
         root.db.read_with(|tx| {
-            if purpose != "task" {
-                return call_presets::read(tx, &parent, &c.provider);
-            }
-            if let Principal::Person(owner) = &reg.owner {
-                call_presets::requested(
-                    tx,
-                    &parent,
-                    owner,
-                    &reg.provider,
-                    &c.provider,
-                    requested_preset.as_deref(),
-                )
-            } else {
-                ensure!(requested_preset.is_none(), "person required");
-                call_presets::read(tx, &parent, &c.provider)
-            }
+            policy.requested(
+                tx,
+                &parent,
+                owner,
+                &reg.provider,
+                &c.provider,
+                requested_preset.as_deref(),
+            )
         })?
     } else {
         None
     };
-    if purpose == "task" {
-        ensure!(preset.is_none() || root.session_tiers, PresetDenied);
-    } else {
-        ensure!(
-            preset.is_none() || root.session_tiers,
-            "session tier unavailable"
-        );
-    }
     let target = account
         .as_ref()
         .map_or_else(|| root.clone(), |scope| root.selected(scope))
@@ -708,6 +702,7 @@ async fn invoke_as(
         allowed(route(root, &reg)?, &parent)?;
     }
     let record = Record {
+        policy,
         requested_preset,
         review,
         preset,

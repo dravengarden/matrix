@@ -95,6 +95,38 @@ fn desired(
     Ok(out)
 }
 
+// Check both the receipt and the actual launch map in the same snapshot.
+// Ordinary sessions can change model and have no call pin.
+pub(super) fn launch_options(tx: &Transaction<'_>, s: &str) -> Result<Map<String, Value>> {
+    let options = desired(tx, s, false, "service_options")?;
+    let reg = Joined::registration_in(tx, s)?.context("missing session")?;
+    if let Principal::Agent(parent) = &reg.owner
+        && tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM agent_calls WHERE caller=? AND child=?)",
+            (parent, s),
+            |r| r.get::<_, bool>(0),
+        )?
+    {
+        let initial = desired(tx, s, true, "service_options")?;
+        if let Some(pin) = call_presets::read(tx, s, &reg.provider)? {
+            for map in [&initial, &options] {
+                ensure!(
+                    map.get("model") == Some(&json!(pin.model))
+                        && map.get(pin.key) == Some(&json!(pin.effort)),
+                    calls::PresetDenied
+                );
+            }
+        } else {
+            // Calls with session options disabled have no model override.
+            ensure!(
+                !initial.contains_key("model") && !options.contains_key("model"),
+                calls::PresetDenied
+            );
+        }
+    }
+    Ok(options)
+}
+
 impl Joined {
     pub(crate) fn with_options(mut self, on: bool) -> Self {
         self.session_options = on;
@@ -238,9 +270,7 @@ impl Joined {
         Ok(())
     }
     pub(super) fn initial_options(&self, s: &str) -> Result<Option<Map<String, Value>>> {
-        let options = self
-            .db
-            .read_with(|tx| desired(tx, s, false, "service_options"))?;
+        let options = self.db.read_with(|tx| launch_options(tx, s))?;
         if options.is_empty() {
             return Ok(None);
         }
