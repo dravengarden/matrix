@@ -64,7 +64,7 @@ fn accepted(s: &str, op: &str, start: Option<Start>) -> Response {
 }
 
 impl Joined {
-    pub(super) fn close_number(&self, owner: &Principal, q: &Close) -> Result<Response> {
+    pub(super) fn close_number(&self, owner: &Principal, q: &Close) -> Result<CloseResult> {
         ensure!(owner.signed_in(), "person required");
         let (s, op) = (&q.session, &q.operation);
         ensure!(!self.db.needs_review(), "review required");
@@ -92,10 +92,15 @@ impl Joined {
                 (s, command(op), op),
                 |r| r.get::<_, bool>(0),
             )? {
-                return Ok(accepted(s, op, None));
+                return Ok(CloseResult::Accepted(Accepted {
+                    tag: AcceptedTag::Accepted,
+                    session: s.clone(),
+                    operation: op.clone(),
+                    start: None,
+                }));
             }
             tx.execute("INSERT OR IGNORE INTO service_closed VALUES(?,?)", (s, op))?;
-            Ok(Response::Closed(Closed {
+            Ok(CloseResult::Closed(Closed {
                 tag: ClosedTag::Closed,
                 session: s.clone(),
                 operation: op.clone(),
@@ -113,12 +118,32 @@ impl Joined {
         };
         let reg = self.find_registration(s)?;
         if let Some(reg) = &reg {
+            // A foreign agent must not learn that the number exists.
+            // Its ordinary route supplies the same refusal as for a fresh ID.
+            if !owner.signed_in() && &reg.owner != owner {
+                return Ok(None);
+            }
+            if !owner.signed_in()
+                && matches!(
+                    request,
+                    Request::Create(_)
+                        | Request::Prompt(_)
+                        | Request::Approve(_)
+                        | Request::Resume(_)
+                        | Request::SendNow(_)
+                )
+            {
+                ensure!(
+                    !self
+                        .reader(reg)
+                        .person_only(&reg.provider, Some(&reg.digest)),
+                    "person required"
+                );
+            }
             ensure!(
-                (owner.signed_in() || &reg.owner == owner)
-                    && self
-                        .selected
-                        .as_ref()
-                        .is_none_or(|a| a == reg.account().unwrap_or(&self.original)),
+                self.selected
+                    .as_ref()
+                    .is_none_or(|a| a == reg.account().unwrap_or(&self.original)),
                 "unknown session"
             );
         } else if !owner.signed_in() {
@@ -131,14 +156,14 @@ impl Joined {
             return Ok(None);
         }
         let Some(reg) = reg else { return Ok(None) };
-        let review = self.db.read_with(|tx| {
-            Ok(tx.query_row(
-            "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
-            (s,op),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?)
+        let (review, hash) = self.db.read_with(|tx| {
+            let read = |name: &str| {
+                tx.query_row(
+                "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
+                (s,name),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()
+            };
+            Ok((read(op)?, read(&format!("request/{op}"))?))
         })?;
-        let hash=self.db.read_with(|tx|Ok(tx.query_row(
-            "SELECT input_id,principal FROM service_reviews WHERE session=? AND operation=?",
-            (s,format!("request/{op}")),|r|Ok((r.get::<_,String>(0)?,r.get::<_,Vec<u8>>(1)?))).optional()?))?;
         if let Some((hash, by)) = hash {
             ensure!(
                 by == serde_json::to_vec(owner)? && hash == digest(request)?,

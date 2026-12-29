@@ -947,9 +947,21 @@ impl Joined {
 
 impl Backend for Joined {
     fn ledger_mark(&self) -> Option<String> {
-        Some(self.restore_mark().expect("ledger review history"))
+        self.restore_mark().ok()
     }
 
+    fn close(&self, caller: Caller, q: Close) -> Result<CloseResult, Problem> {
+        let Caller::Person { subject } = caller else {
+            return Err(problem("operation", "not accepted: person required", ""));
+        };
+        self.close_number(&Principal::Person(subject), &q)
+            .map_err(|err| match err.to_string().as_str() {
+                "person required" | "unknown session" => {
+                    problem("operation", "not accepted: person required", "")
+                }
+                _ => problem("operation", "closure unknown, check the operation", ""),
+            })
+    }
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         request.validate()?;
         let owner = match caller {
@@ -967,15 +979,8 @@ impl Backend for Joined {
         {
             return Err(problem("operation", "not accepted: unknown session", ""));
         }
-        let _submission = if matches!(request, Request::Close(_)) {
-            None
-        } else {
-            self.entering(&owner, &request)?
-        };
+        let _submission = self.entering(&owner, &request)?;
         let outcome = async {
-            if let Request::Close(q) = &request {
-                return self.close_number(&owner, q);
-            }
             if let Some(receipt) = self.prior(&owner, &request)? {
                 return Ok(receipt);
             }

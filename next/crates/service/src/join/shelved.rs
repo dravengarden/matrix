@@ -118,7 +118,6 @@ mod tests {
                 json!({"epoch":1,"sequence":1,"request":"r","option":"o"}),
             ),
             (Adds, "fork", json!({"source":"n-a","session":"n-copy"})),
-            (Stays, "close", json!({})),
             (Stays, "trash", json!({})),
             (Stays, "restore", json!({})),
             (Stays, "restore_shown", json!({})),

@@ -1,7 +1,76 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part6.generated.ts";
-import { Refusal, record, refusal, newer, type T_LinkLevel, decodeLinkLevel, brand, type T_Count, decodeCount, type T_Id, decodeId, type T_CallFlag, decodeCallFlag, array, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_LeaseAction, decodeLeaseAction, type T_Detail, decodeDetail, type T_Body, decodeBody, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart, type T_Attachments, decodeAttachments, type T_DraftSchedule, decodeDraftSchedule, type T_Events, decodeEvents } from "./contract.part6.generated.ts";
+import { Refusal, record, refusal, newer, type T_KeepForTag, decodeKeepForTag, type T_Id, decodeId, type T_Count, decodeCount, type T_Detail, decodeDetail, array, brand, type T_CallFlag, decodeCallFlag, type T_UploadDigest, decodeUploadDigest, type T_FileName, decodeFileName, type T_CommitRows, decodeCommitRows, type T_DraftMark, decodeDraftMark, type T_PinMeta, decodePinMeta, type T_PromptText, decodePromptText, type T_PinRows, decodePinRows, type T_DeliveryPolicy, decodeDeliveryPolicy, type T_ResourceNumber, decodeResourceNumber, type T_ResourceName, decodeResourceName, type T_ExtensionResource, decodeExtensionResource, type T_Editing, decodeEditing, type T_Body, decodeBody, type T_CallResult, decodeCallResult, type T_CallStart, decodeCallStart } from "./contract.part6.generated.ts";
 
+
+export type T_KeepFor = { readonly tag: T_KeepForTag; readonly operation: T_Id; readonly revision: T_Count; readonly days: T_Count };
+
+export function decodeKeepFor(raw: unknown): T_KeepFor | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["tag", "operation", "revision", "days"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
+  const v_tag = decodeKeepForTag(raw["tag"]);
+  if (v_tag instanceof Refusal) return v_tag.at("tag");
+  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
+  const v_operation = decodeId(raw["operation"]);
+  if (v_operation instanceof Refusal) return v_operation.at("operation");
+  if (!Object.hasOwn(raw, "revision")) return new Refusal("revision", "required");
+  const v_revision = decodeCount(raw["revision"]);
+  if (v_revision instanceof Refusal) return v_revision.at("revision");
+  if (!Object.hasOwn(raw, "days")) return new Refusal("days", "required");
+  const v_days = decodeCount(raw["days"]);
+  if (v_days instanceof Refusal) return v_days.at("days");
+  return { tag: v_tag, operation: v_operation, revision: v_revision, days: v_days };
+}
+
+export type T_KeptItem = { readonly session: T_Id; readonly reason: T_Detail };
+
+export function decodeKeptItem(raw: unknown): T_KeptItem | Refusal {
+  if (!record(raw)) return refusal;
+  const keys: readonly string[] = ["session", "reason"];
+  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
+  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
+  const v_session = decodeId(raw["session"]);
+  if (v_session instanceof Refusal) return v_session.at("session");
+  if (!Object.hasOwn(raw, "reason")) return new Refusal("reason", "required");
+  const v_reason = decodeDetail(raw["reason"]);
+  if (v_reason instanceof Refusal) return v_reason.at("reason");
+  return { session: v_session, reason: v_reason };
+}
+
+export type T_KeptItems = readonly T_KeptItem[];
+
+export function decodeKeptItems(raw: unknown): T_KeptItems | Refusal {
+  if (!array(raw)) return new Refusal("", "array", raw);
+  if (raw.length > 1000) return new Refusal("", "length <= 1000", raw.length);
+  const values = new Array<T_KeptItem>();
+  for (const item of raw) {
+    const value = decodeKeptItem(item);
+    if (value instanceof Refusal) return value.at(String(values.length));
+    values.push(value);
+  }
+  return values;
+}
+
+export type T_LeaseAction = "acquire" | "renew" | "release";
+
+export function decodeLeaseAction(raw: unknown): T_LeaseAction | Refusal {
+  return raw === "acquire" || raw === "renew" || raw === "release" ? raw : new Refusal("", "acquire | renew | release", raw);
+}
+
+export type T_LinkLevel = number & { readonly [brand]: "Service.LinkLevel" };
+
+export function isLinkLevel(raw: unknown): raw is T_LinkLevel {
+  return typeof raw === "number" && Number.isSafeInteger(raw) && raw >= 0 && raw <= 2;
+}
+export function makeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
+  return isLinkLevel(raw) ? raw : new Refusal("", "LinkLevel", raw);
+}
+
+export function decodeLinkLevel(raw: unknown): T_LinkLevel | Refusal {
+  return makeLinkLevel(raw);
+}
 
 export type T_LinkBounds = { readonly min?: T_LinkLevel; readonly max?: T_LinkLevel };
 
@@ -722,63 +791,4 @@ export function decodeSideReply(raw: unknown): T_SideReply | Refusal {
   const v_answer = Object.hasOwn(raw, "answer") ? decodePromptText(raw["answer"]) : undefined;
   if (v_answer instanceof Refusal) return v_answer.at("answer");
   return { state: v_state, ...(v_worker === undefined ? {} : { worker: v_worker }), ...(v_operation === undefined ? {} : { operation: v_operation }), ...(v_question === undefined ? {} : { question: v_question }), ...(v_answer === undefined ? {} : { answer: v_answer }) };
-}
-
-export type T_TimeDraft = { readonly operation: T_Id; readonly session: T_Id; readonly draft?: T_DraftMark; readonly text?: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
-
-export function decodeTimeDraft(raw: unknown): T_TimeDraft | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["operation", "session", "draft", "text", "content", "schedule"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "operation")) return new Refusal("operation", "required");
-  const v_operation = decodeId(raw["operation"]);
-  if (v_operation instanceof Refusal) return v_operation.at("operation");
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_draft = Object.hasOwn(raw, "draft") ? decodeDraftMark(raw["draft"]) : undefined;
-  if (v_draft instanceof Refusal) return v_draft.at("draft");
-  const v_text = Object.hasOwn(raw, "text") ? decodePromptText(raw["text"]) : undefined;
-  if (v_text instanceof Refusal) return v_text.at("text");
-  const v_content = Object.hasOwn(raw, "content") ? decodeAttachments(raw["content"]) : undefined;
-  if (v_content instanceof Refusal) return v_content.at("content");
-  const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
-  if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
-  return { operation: v_operation, session: v_session, ...(v_draft === undefined ? {} : { draft: v_draft }), ...(v_text === undefined ? {} : { text: v_text }), ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
-}
-
-export type T_Transcript = { readonly events: T_Events; readonly first: T_Count; readonly last: T_Count };
-
-export function decodeTranscript(raw: unknown): T_Transcript | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["events", "first", "last"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "events")) return new Refusal("events", "required");
-  const v_events = decodeEvents(raw["events"]);
-  if (v_events instanceof Refusal) return v_events.at("events");
-  if (!Object.hasOwn(raw, "first")) return new Refusal("first", "required");
-  const v_first = decodeCount(raw["first"]);
-  if (v_first instanceof Refusal) return v_first.at("first");
-  if (!Object.hasOwn(raw, "last")) return new Refusal("last", "required");
-  const v_last = decodeCount(raw["last"]);
-  if (v_last instanceof Refusal) return v_last.at("last");
-  return { events: v_events, first: v_first, last: v_last };
-}
-
-export type T_TranscriptAsk = { readonly session: T_Id; readonly before?: T_Count; readonly after?: T_Count; readonly limit?: T_TranscriptLimit };
-
-export function decodeTranscriptAsk(raw: unknown): T_TranscriptAsk | Refusal {
-  if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["session", "before", "after", "limit"];
-  if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
-  if (!Object.hasOwn(raw, "session")) return new Refusal("session", "required");
-  const v_session = decodeId(raw["session"]);
-  if (v_session instanceof Refusal) return v_session.at("session");
-  const v_before = Object.hasOwn(raw, "before") ? decodeCount(raw["before"]) : undefined;
-  if (v_before instanceof Refusal) return v_before.at("before");
-  const v_after = Object.hasOwn(raw, "after") ? decodeCount(raw["after"]) : undefined;
-  if (v_after instanceof Refusal) return v_after.at("after");
-  const v_limit = Object.hasOwn(raw, "limit") ? decodeTranscriptLimit(raw["limit"]) : undefined;
-  if (v_limit instanceof Refusal) return v_limit.at("limit");
-  return { session: v_session, ...(v_before === undefined ? {} : { before: v_before }), ...(v_after === undefined ? {} : { after: v_after }), ...(v_limit === undefined ? {} : { limit: v_limit }) };
 }

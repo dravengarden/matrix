@@ -1911,6 +1911,14 @@ impl<'de> serde::Deserialize<'de> for Close {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum CloseResult {
+    Closed(Closed),
+    Accepted(Accepted),
+    Problem(Problem),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
 pub enum CloseTag {
     #[serde(rename = "close")]
@@ -9621,7 +9629,6 @@ impl TryFrom<String> for ReplyTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Request {
-    Close(Close),
     Fork(Fork),
     ClearConversation(ClearConversation),
     SaveDraft(SaveDraft),
@@ -9669,7 +9676,6 @@ pub type ResourcePage = u64;
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Response {
-    Closed(Closed),
     SessionInfo(SessionInfo),
     DraftPage(DraftPage),
     Stored(Stored),

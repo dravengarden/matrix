@@ -151,7 +151,6 @@ impl Request {
 
     pub fn key(&self) -> Option<(&str, &str)> {
         match self {
-            Self::Close(x) => Some((&x.operation, &x.session)),
             Self::Mute(x) => Some((&x.operation, &x.session)),
             Self::Hibernate(x) => Some((&x.operation, &x.session)),
             Self::ClearConversation(x) => Some((&x.operation, &x.session)),
@@ -269,7 +268,6 @@ impl Request {
                 }
                 Ok(())
             }
-            Self::Close(_) => Ok(()),
             Self::Lookup(x) => {
                 id("session", &x.session)?;
                 id("operation", &x.operation)
@@ -362,10 +360,6 @@ impl Response {
     pub fn matches_request(&self, request: &Request) -> bool {
         let mut seen = std::collections::HashSet::new();
         match self {
-            Self::Closed(x) => {
-                matches!(request, Request::Close(_))
-                    && request.key() == Some((&x.operation, &x.session))
-            }
             Self::Stored(x) => {
                 request.is_stored() && request.key() == Some((&x.operation, &x.session))
             }

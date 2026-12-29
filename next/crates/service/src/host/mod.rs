@@ -145,7 +145,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         Router::new()
     };
     let mark = service.restore_mark()?;
-    let api = http::router(service.clone())
+    let api = http::commands(service.clone())
         .merge(browsers)
         .merge(extensions)
         .merge(service.upload_routes())

@@ -73,6 +73,13 @@ async fn dp_accepted_then_refused() -> Result<()> {
     call(&off, prompt("plain")).await?;
     Ok(())
 }
+async fn seal(s: &Joined, q: Value) -> Result<Value> {
+    let (status, _, value) = marked(s, q.clone(), None).await?;
+    assert_eq!(status, 200, "{value}");
+    assert_eq!(q["session"], value["session"]);
+    assert_eq!(q["operation"], value["operation"]);
+    Ok(value)
+}
 fn close(op: &str) -> Value {
     json!({"tag":"close","operation":op,"session":"n-a"})
 }
@@ -83,9 +90,9 @@ async fn dp_late_first() -> Result<()> {
     for _ in 0..2 {
         assert!(ask(&s, lookup("a")).await.contains("never accepted"));
     }
-    assert_eq!(call(&s, close("a")).await?["tag"], "closed");
+    assert_eq!(seal(&s, close("a")).await?["tag"], "closed");
     call(&s, prompt("b")).await?;
-    assert_eq!(call(&s, close("b")).await?["tag"], "accepted");
+    assert_eq!(seal(&s, close("b")).await?["tag"], "accepted");
     for req in [lookup("a"), prompt("a")] {
         assert!(ask(&s, req).await.contains("operation closed"));
     }
@@ -107,7 +114,7 @@ async fn dp_late_first() -> Result<()> {
     }
     let mut c = close("late");
     c["session"] = json!("n-new");
-    assert_eq!(call(&s, c).await?["tag"], "closed");
+    assert_eq!(seal(&s, c).await?["tag"], "closed");
     assert!(
         ask(
             &s,
@@ -209,6 +216,11 @@ async fn dp_restore() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn dp_lost_frame() -> Result<()> {
+    lost_frame(false).await?;
+    lost_frame(true).await
+}
+
+async fn lost_frame(end: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let db = Journal::create(&root.path().join("db"), &root.path().join("stamp"))?;
     Joined::install_events(&db)?;
@@ -280,6 +292,20 @@ async fn dp_lost_frame() -> Result<()> {
             .await
             .contains("worker not resolved")
     );
+    if end {
+        let request = json!({"tag":"end_worker","session":"n-a","operation":"end","attempt_id":id});
+        let first = call(&s, request.clone()).await?;
+        assert_eq!(first, call(&s, request).await?);
+        let control = s.reserve("n-a")?.unwrap();
+        assert!(!matches!(
+            control.request().action,
+            machine_link::Action::Prompt(_)
+        ));
+        control.send(&link).await?;
+        assert_eq!(peer2.commands().len(), 1);
+        assert!(s.reserve("n-a")?.is_none());
+        return Ok(());
+    }
     link.receive(c2, &started(1, &id), 4).unwrap();
     assert!(matches!(
         db.attempt(&id)?.unwrap().2,
@@ -322,7 +348,8 @@ async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
                     if cut == 0 && copy > 1 {
                         return None;
                     }
-                    let result = post(&s, body.clone()).await.unwrap();
+                    let (_, _, value) = marked(&s, body.clone(), None).await.unwrap();
+                    let result = serde_json::from_value::<CloseResult>(value).unwrap();
                     (cut != 1).then_some((body, result))
                 });
             }
@@ -339,7 +366,7 @@ async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
         s = fixture_service(db, catalog().await?, "fixture".into());
         for n in 0..6 {
             let op = format!("r{round}-{n}");
-            let outcome = call(&s, close(&op)).await?;
+            let outcome = seal(&s, close(&op)).await?;
             if outcome["tag"] == "closed" {
                 assert_ne!(n, 0);
                 assert!(ask(&s, prompt(&op)).await.contains("operation closed"));
@@ -350,15 +377,15 @@ async fn dp_reordered_copies_cuts_and_restarts() -> Result<()> {
                 accepted.insert(op);
             }
         }
-        for (body, (_, response)) in seen {
+        for (body, response) in seen {
             let op = body["operation"].as_str().unwrap();
             match response {
-                Response::Accepted(_) => assert!(accepted.contains(op)),
-                Response::Closed(_) => assert!(closed.contains(op)),
-                Response::Problem(p) if p.rule == "operation closed" => {
+                CloseResult::Accepted(_) => assert!(accepted.contains(op)),
+                CloseResult::Closed(_) => assert!(closed.contains(op)),
+                CloseResult::Problem(p) if p.rule == "operation closed" => {
                     assert!(closed.contains(op))
                 }
-                Response::Problem(p)
+                CloseResult::Problem(p)
                     if p.rule == "still in progress" && body["tag"] == "prompt" => {}
                 other => panic!("{other:?}"),
             }
