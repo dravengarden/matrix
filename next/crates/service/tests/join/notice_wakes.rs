@@ -22,7 +22,7 @@ impl Rig {
         ensure!(a["state"] == "ok", "{a}");
         Ok(a["value"]["child"].as_str().context("no child")?.to_owned())
     }
-    async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
+    pub(super) async fn until(&mut self, what: &str, done: impl Fn(&Self) -> bool) -> Result<()> {
         for _ in 0..200 {
             if done(self) {
                 return Ok(());

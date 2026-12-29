@@ -1391,6 +1391,14 @@ async fn call_model_case(
         )?;
         let row: Value = serde_json::from_str(&policy)?;
         ensure!(row["rules"]["codex_preset"] == expected, "{row}");
+        assert_eq!(
+            tx.query_row(
+                "SELECT preset FROM agent_call_models WHERE session=?",
+                [child],
+                |r| r.get::<_, String>(0)
+            )?,
+            expected
+        );
         for (k, want) in [("model", model), ("reasoning_effort", effort)] {
             let (initial, desired): (String, String) = tx.query_row(
                 "SELECT initial,desired FROM service_options WHERE session=? AND name=?",

@@ -245,8 +245,7 @@ mod tests {
         agent_defaults::install(&tx)?;
         options::install(&tx)?;
         tx.execute_batch(
-            "CREATE TABLE agent_calls(child TEXT,caller TEXT);
-            INSERT INTO agent_calls VALUES('n-child','n-parent');
+            "CREATE TABLE agent_call_models(session TEXT PRIMARY KEY,preset TEXT);
             CREATE TABLE service_sessions(session TEXT,registration BLOB);",
         )?;
         for (provider, default) in [("codex", MEDIUM), ("antigravity", NEON_LOW)] {
@@ -306,6 +305,10 @@ mod tests {
                             )?;
                             tx.execute("DELETE FROM service_options", [])?;
                             save_rules(&tx, "n-child", provider, rules.clone(), Some(chosen))?;
+                            tx.execute(
+                                "INSERT OR REPLACE INTO agent_call_models VALUES('n-child',?)",
+                                [chosen.id],
+                            )?;
                             let mut map = serde_json::Map::new();
                             chosen.apply(&mut map);
                             options::create(&tx, "n-child", &map)?;

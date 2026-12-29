@@ -3,6 +3,7 @@ use super::*;
 use std::collections::BTreeMap;
 
 struct Rig {
+    defer_checkout: bool,
     host: Process,
     ws: Socket,
     grants: BTreeMap<String, Value>,
@@ -24,7 +25,12 @@ struct Rig {
     line: (PathBuf, String),
 }
 fn worker_of(start: &Value, seq: u64) -> Value {
-    let mut w = snapshot(start);
+    let mut launch = start.clone();
+    launch["session"]
+        .as_object_mut()
+        .unwrap()
+        .remove("initial_config_preferences");
+    let mut w = snapshot(&launch);
     w["generation"] = start["session"]["generation"].clone();
     w["last_runtime_seq"] = json!(seq);
     w["agent_session_id"] = json!(format!(
@@ -42,11 +48,15 @@ impl Rig {
         }
         tweak(&mut v);
         fs::write(&cfg, v.to_string())?;
-        let host = Process::start(&cfg).await?;
+        Self::launch(root, cfg, Path::new(BIN)).await
+    }
+    async fn launch(root: &Path, cfg: PathBuf, binary: &Path) -> Result<Self> {
+        let host = Process::start_with(&cfg, binary).await?;
         let (key, enc) = enroll(&host, root).await?;
         // A tested build: its refusal of a start proves that nothing ran.
         let ws = trusted::connect(&host, &key, &enc, "0.1.0", &["/", "/source"]).await?;
         Ok(Self {
+            defer_checkout: false,
             host,
             ws,
             grants: Default::default(),
@@ -97,6 +107,9 @@ impl Rig {
             match c["command"].as_str() {
                 Some("adapter_request") => {
                     let s = c["payload"]["session_id"].as_str().unwrap().to_owned();
+                    if self.defer_checkout && s != "n-a" {
+                        continue;
+                    }
                     reply(
                         &mut self.ws,
                         c["request_id"].clone(),
@@ -150,10 +163,19 @@ impl Rig {
                         *self.epoch.entry(s.clone()).or_default() += 1;
                         self.log.remove(&s);
                         self.starts.push(c.clone());
-                        let mut w = worker_of(&c, 1);
+                        let preferences = c["session"]["initial_config_preferences"].as_object();
+                        let mut w = worker_of(&c, if preferences.is_some() { 2 } else { 1 });
                         w["worker_epoch"] = json!(self.ep(&s));
                         send(&mut self.ws, json!({"type":"snapshot","worker":w})).await?;
                         self.seq.insert(s.clone(), 0);
+                        if let Some(prefs) = preferences {
+                            let options = prefs
+                                .iter()
+                                .map(|(id, value)| json!({"id":id,"currentValue":value}))
+                                .collect::<Vec<_>>();
+                            self.ev(&s, json!({"event":"config_options","options":options}))
+                                .await?;
+                        }
                         self.ev(&s, json!({"event":"status","state":"running"}))
                             .await?;
                         self.ev(&s, json!({"event":"agent_session_id","agent_session_id":format!("thread-{s}"),"materialized":true})).await?;
@@ -588,3 +610,6 @@ async fn delivery_call_behind_a_starting_prompt() -> Result<()> {
     }
     Ok(())
 }
+
+#[path = "call_upgrade.rs"]
+mod upgrade;
