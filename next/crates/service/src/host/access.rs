@@ -35,7 +35,7 @@ impl Access {
 }
 
 /// `left` runs after each completed sign-out.
-pub(crate) fn protect(
+pub fn protect(
     auth: SignIn,
     api: Router,
     left: impl Fn() + Clone + Send + Sync + 'static,
@@ -65,7 +65,7 @@ pub(crate) fn protect(
                 let headers = request.headers().clone();
                 let identity = request.extensions().get::<Caller>().cloned();
                 let person = matches!(identity, Some(Caller::Person { .. }));
-                if person && request.uri().path() == crate::PATH {
+                if person && method == axum::http::Method::POST {
                     let check = auth
                         .browser_check(&headers)
                         .unwrap_or_else(|_| Arc::new(|| false));

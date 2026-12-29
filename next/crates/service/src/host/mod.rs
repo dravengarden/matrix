@@ -16,8 +16,8 @@ mod skills;
 mod translation;
 mod trash;
 pub use access::credential;
-#[cfg(test)]
-pub(crate) use access::protect;
+#[cfg(any(test, feature = "claude-open"))]
+pub use access::protect;
 pub use config::Config;
 pub(crate) use translation::install_reader_schema;
 mod machine;

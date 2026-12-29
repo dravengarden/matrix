@@ -1143,3 +1143,62 @@ fn a_policy_without_a_value_is_refused() {
     zero.start_gap_ms = 0;
     assert_eq!(zero.check(), Err("start_gap_ms"));
 }
+
+#[test]
+fn claude_safety_tests_restored_settings_do_not_reopen_an_import() {
+    use account_authority::{Import, ImportGate, State};
+    let world = World::new();
+    let mut state = world.state();
+    state.imported = Some(Import {
+        evidence: "reviewed".into(),
+        number: state.handover,
+        provider: "p".into(),
+        account: "a".into(),
+        machine: "machine".into(),
+        generation: 1,
+        request: "r".into(),
+        version: "1".into(),
+        package: "d".into(),
+        identity: "i".into(),
+    });
+    let change = |state: &mut State, op| apply(state, &world.policy, &world.time.now(), &op);
+    let admission = |grant| Op::Admission {
+        granted: Some(grant),
+    };
+    assert!(
+        change(&mut state, admission(true)).is_err(),
+        "pre-lock import"
+    );
+    state.import_gate = Some(ImportGate::Prepared);
+    change(&mut state, admission(false)).unwrap();
+    change(&mut state, admission(true)).unwrap();
+    assert_eq!(state.import_gate, Some(ImportGate::Open));
+    let opened = state.write().unwrap();
+    let mut old = State::read(&opened).unwrap();
+    change(&mut old, Op::Open { older: Some(100) }).unwrap();
+    assert_eq!(old.owner, Owner::Unknown);
+    assert!(old.imported.is_none() && old.import_gate.is_none());
+    change(&mut state, Op::Open { older: None }).unwrap();
+    change(&mut state, admission(true)).unwrap();
+    change(&mut state, admission(false)).unwrap();
+    let mut restarted = State::read(&state.write().unwrap()).unwrap();
+    change(&mut restarted, Op::Open { older: None }).unwrap();
+    assert!(
+        change(&mut restarted, admission(true)).is_err(),
+        "restored settings"
+    );
+    assert_ne!(restarted.admitted, Some(true));
+    change(
+        &mut restarted,
+        Op::Handover {
+            number: 1,
+            step: Step::GivenBack,
+        },
+    )
+    .unwrap();
+    assert!(
+        !String::from_utf8(restarted.write().unwrap())
+            .unwrap()
+            .contains("import_gate")
+    );
+}

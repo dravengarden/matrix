@@ -368,7 +368,7 @@ impl Joined {
             Ok(())
         };
         if q.input_id.starts_with(person_send::PREFIX) {
-            self.retry_unsent(session, owner, &q.input_id, record)?;
+            self.retry_unsent(session, owner, q, record)?;
             return Ok(receipt);
         }
         if let Some((choice, ticket)) = tree_choice(&q.input_id) {

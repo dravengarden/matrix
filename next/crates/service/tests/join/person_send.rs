@@ -121,14 +121,7 @@ impl Lab {
         .await;
     }
     async fn person(&self, body: Value) -> Result<Response, service::generated::Problem> {
-        self.s
-            .execute(
-                Caller::Person {
-                    subject: "reader".into(),
-                },
-                serde_json::from_value(body).unwrap(),
-            )
-            .await
+        claude_safety_tests::signed(self, body).await.unwrap()
     }
     async fn agent(&self, body: Value) -> String {
         let caller = Caller::AgentSession {
@@ -190,6 +183,18 @@ impl Lab {
     }
 }
 
+fn split_target() -> service::execution::Target {
+    service::execution::Target {
+        service: "service".into(),
+        worker: "node".into(),
+        code: CODE.into(),
+        workspace: "project".into(),
+        source_path: "/source".into(),
+        executor_digest: format!("sha256:{}", "a".repeat(64)),
+        worker_service: None,
+    }
+}
+
 type Relay = Arc<dyn machine_link::Execution>;
 /// The code Machine speaks to the relay alone. The worker's line is the Link.
 const CODE: &str = "code";
@@ -204,15 +209,7 @@ impl Lab {
     async fn split() -> Result<(Self, Relay)> {
         use machine_link::Ledger;
         let mut lab = Self::with("claude-code").await?;
-        lab.s = lab.s.clone().with_execution(service::execution::Target {
-            service: "service".into(),
-            worker: "node".into(),
-            code: CODE.into(),
-            workspace: "project".into(),
-            source_path: "/source".into(),
-            executor_digest: format!("sha256:{}", "a".repeat(64)),
-            worker_service: None,
-        })?;
+        lab.s = lab.s.clone().with_execution(split_target())?;
         let store = Store::default();
         let adapter = account::adapter(lab.db.clone(), lab.s.clone(), store.clone());
         let relay = adapter.execution().unwrap();
@@ -381,6 +378,7 @@ async fn a_restart_before_the_start_sends_nothing_until_a_person_retries() -> Re
     let lab = Lab::new().await?;
     lab.person(create()).await.unwrap();
     let lab = lab.restart()?;
+    assert!(lab.s.reserve(SESSION)?.is_none());
     lab.work(1300).await;
     assert!(lab.sent().is_empty(), "{:?}", lab.sent());
     let issue = lab.issue().await?;
@@ -597,7 +595,24 @@ async fn unclear_work_is_never_given_back() -> Result<()> {
     lab.finish(2, &first).await;
     lab.work(300).await;
     exited(&lab)?;
+    assert!(
+        lab.s.unproven_work()?,
+        "a flag alone cannot end a live process"
+    );
+    let lab = Lab::new().await?;
+    let first = lab.running().await?;
+    lab.finish(2, &first).await;
+    lab.peer
+        .deliver(
+            &lab.link,
+            lab.line,
+            &event(3, json!({"event":"status","state":"exited"})),
+            7,
+        )
+        .unwrap();
+    lab.work(400).await;
     assert!(!lab.s.unproven_work()?, "a known end is no doubt");
+    claude_safety_tests::workspace_close(&lab)?;
     Ok(())
 }
 
@@ -661,3 +676,7 @@ async fn only_a_person_ends_the_worker() -> Result<()> {
     assert_eq!(lab.sent()[2..], ["hibernate_session"], "{:?}", lab.sent());
     Ok(())
 }
+
+#[path = "claude_safety_tests.rs"]
+mod claude_safety_tests;
+pub(crate) use claude_safety_tests::browser_command;

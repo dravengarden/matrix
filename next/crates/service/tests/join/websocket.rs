@@ -654,6 +654,11 @@ fn moved_account_config() -> Result<()> {
         Ok(Config::read(&path).is_ok())
     };
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
+    let mut open = cfg.clone();
+    open["account"]["admitted"] = json!(true);
+    assert!(!accepted(&open)?, "pre-lock open settings");
+    open["account"]["claude_handover"] = json!(1);
+    assert_eq!(accepted(&open)?, cfg!(feature = "claude-open"));
     cfg["execution"]["worker_service"] = json!(format!("svc-{}", "b".repeat(32)));
     assert_eq!(accepted(&cfg)?, cfg!(feature = "claude-open"));
     type Change = fn(&mut Value);

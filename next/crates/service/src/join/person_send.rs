@@ -13,11 +13,10 @@ pub(super) const PREFIX: &str = "unsent:";
 
 pub(super) struct Sent {
     at: Instant,
-    /// `None` after Resume, which names no command of its own.
-    source: Option<String>,
+    source: String,
     /// The lines of both Machines at that moment.
     lines: u64,
-    browser: Option<crate::http::Browser>,
+    browser: crate::http::Browser,
 }
 
 /// The command behind a start or a prompt, whatever input let it go.
@@ -30,6 +29,47 @@ pub(super) fn source(effect: &a::Effect, item: &str) -> Result<String> {
         .as_str()
         .context("missing prompt")?;
     Ok(command(prompt))
+}
+
+// An End receipt or a session flag alone is not process-exit evidence.
+// Refusal frames must reach the actor before the place can be reused.
+fn still_open(tx: &rusqlite::Transaction<'_>, name: &str) -> Result<bool> {
+    if tx.query_row(
+        "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=?1 AND exited=0)
+        OR EXISTS(SELECT 1 FROM attempts WHERE destination=?1 AND outcome IS NULL)",
+        [name],
+        |r| r.get::<_, bool>(0),
+    )? {
+        return Ok(true);
+    }
+    if let Some(v) = machine::view(tx, name)?
+        && let Some(worker) = v.binding.worker.as_deref()
+    {
+        if !v.exited {
+            return Ok(true);
+        }
+        let pos = transcript::Stream::new(name, worker)?.position(tx)?;
+        if pos.through != pos.received || pos.received != pos.observed {
+            return Ok(true);
+        }
+    }
+    use crate::execution::{Reason, State};
+    if tx
+        .prepare("SELECT 1 FROM sqlite_master WHERE name='execution_sessions'")?
+        .exists([])?
+    {
+        let mut q = tx.prepare("SELECT state FROM execution_sessions WHERE session=?")?;
+        if let Some(r) = q.query([name])?.next()? {
+            let state: State = serde_json::from_slice(&r.get::<_, Vec<u8>>(0)?)?;
+            if matches!(
+                state,
+                State::Closing | State::Held(Reason::UnconfirmedClose)
+            ) {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
 }
 
 impl Joined {
@@ -70,14 +110,14 @@ impl Joined {
                 other != session && now.duration_since(sent.at) < self.person_window
             });
         let running = self.db.read_with(|tx| {
-            let mut rows = tx.prepare(
-                "SELECT DISTINCT session FROM service_runs WHERE exited=0 AND session<>?",
-            )?;
+            let mut rows = tx.prepare("SELECT session FROM service_runs WHERE session<>?")?;
             let names = rows
                 .query_map([session], |r| r.get::<_, String>(0))?
                 .collect::<Result<Vec<_>, _>>()?;
             for name in names {
-                if Self::registration_in(tx, &name)?.is_some_and(|r| self.only_person(&r)) {
+                if Self::registration_in(tx, &name)?.is_some_and(|r| self.only_person(&r))
+                    && still_open(tx, &name)?
+                {
                     return Ok(true);
                 }
             }
@@ -106,13 +146,7 @@ impl Joined {
                 if !Self::registration_in(tx, &name)?.is_some_and(|r| self.only_person(&r)) {
                     continue;
                 }
-                open |= tx.query_row(
-                    "SELECT EXISTS(SELECT 1 FROM service_runs WHERE session=?1 AND exited=0)
-                     OR EXISTS(SELECT 1 FROM attempts a JOIN effects e ON e.effect_id=a.attempt_id
-                      JOIN log l USING(receipt) WHERE l.actor=?2 AND a.outcome IS NULL)",
-                    (&name, key(&name)),
-                    |r| r.get::<_, bool>(0),
-                )?;
+                open |= still_open(tx, &name)?;
                 names.push(name);
             }
             Ok((names, open))
@@ -171,20 +205,25 @@ impl Joined {
         reg: &Registration,
         request: &Request,
         id: &str,
-    ) {
-        let source = match request {
-            Request::Create(_) | Request::Prompt(_) => Some(id.to_owned()),
-            Request::Resume(_) => None,
-            _ => return,
-        };
-        if self.only_person(reg) {
-            self.mark_person_send(session, source);
+    ) -> Result<()> {
+        if self.only_person(reg)
+            && matches!(
+                request,
+                Request::Create(_) | Request::Prompt(_) | Request::Resume(_)
+            )
+        {
+            self.mark_person_send(session, id.to_owned(), Self::live_action(request)?);
         }
+        Ok(())
     }
 
-    fn mark_person_send(&self, session: &str, source: Option<String>) {
+    fn live_action(request: &Request) -> Result<crate::http::Browser> {
+        crate::http::action(request)
+            .context("not accepted: a fresh signed-in action for this command is required")
+    }
+
+    fn mark_person_send(&self, session: &str, source: String, browser: crate::http::Browser) {
         let lines = self.line_changes();
-        let browser = crate::http::BROWSER.try_with(Clone::clone).ok().flatten();
         self.runtime.lock().unwrap().person.insert(
             session.into(),
             Sent {
@@ -194,31 +233,40 @@ impl Joined {
                 browser: browser.clone(),
             },
         );
-        if let Some(browser) = browser {
-            let service = self.clone();
-            let session = session.to_owned();
-            tokio::spawn(async move {
-                // An idle browser need not have any stream left to close.
-                loop {
-                    tokio::time::sleep(Duration::from_secs(1)).await;
-                    let pending = service
-                        .runtime
-                        .lock()
-                        .unwrap()
-                        .person
-                        .get(&session)
-                        .is_some_and(|s| {
-                            s.at.elapsed() < service.person_window
-                                && s.browser
-                                    .as_ref()
-                                    .is_some_and(|b| Arc::ptr_eq(&b.0, &browser.0))
-                        });
-                    if !pending || !service.browser_present(Some(&browser)) {
-                        return;
-                    }
+        // Do not keep the journal locked after the last service owner exits.
+        let runtime = Arc::downgrade(&self.runtime);
+        let notices = self.notices.clone();
+        let window = self.person_window;
+        let session = session.to_owned();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(1)).await;
+                let Some(runtime) = runtime.upgrade() else {
+                    return;
+                };
+                let same = |s: &Sent| Arc::ptr_eq(&s.browser.0, &browser.0);
+                if !runtime
+                    .lock()
+                    .unwrap()
+                    .person
+                    .get(&session)
+                    .is_some_and(same)
+                {
+                    return;
                 }
-            });
-        }
+                let valid = (browser.0)();
+                let mut rt = runtime.lock().unwrap();
+                if rt
+                    .person
+                    .get(&session)
+                    .is_some_and(|s| same(s) && (!valid || s.at.elapsed() >= window))
+                {
+                    rt.person.remove(&session);
+                    let _ = notices.send(session);
+                    return;
+                }
+            }
+        });
     }
 
     pub(super) fn forget_send(&self, session: &str) {
@@ -241,8 +289,8 @@ impl Joined {
 
     // MachineJournal also reserves again at claim. Recheck synchronously,
     // including between polls, without holding the runtime lock during I/O.
-    fn browser_present(&self, browser: Option<&crate::http::Browser>) -> bool {
-        if browser.is_some_and(|b| !(b.0)()) {
+    fn browser_present(&self, browser: &crate::http::Browser) -> bool {
+        if !(browser.0)() {
             self.person_left();
             return false;
         }
@@ -260,7 +308,7 @@ impl Joined {
         else {
             return false;
         };
-        if !self.browser_present(browser.as_ref()) {
+        if !self.browser_present(&browser) {
             return false;
         }
         let lines = self.line_changes();
@@ -272,13 +320,38 @@ impl Joined {
             .is_some_and(|sent| {
                 sent.at.elapsed() < self.person_window
                     && sent.lines == lines
-                    && sent.source.as_deref().is_none_or(|s| s == source)
-                    && match (&sent.browser, &browser) {
-                        (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0),
-                        (None, None) => true,
-                        _ => false,
-                    }
+                    && sent.source == source
+                    && Arc::ptr_eq(&sent.browser.0, &browser.0)
             })
+    }
+
+    // Keep the identity of this grant across claim and socket backpressure.
+    // The account lease already owns the authority lock here.
+    pub(super) fn first_byte(&self, session: &str, source: &str) -> crate::http::Browser {
+        let service = self.clone();
+        let browser = self
+            .runtime
+            .lock()
+            .unwrap()
+            .person
+            .get(session)
+            .map(|s| s.browser.clone());
+        let session = session.to_owned();
+        let source = source.to_owned();
+        crate::http::Browser(Arc::new(move || {
+            service.fresh(&session, &source)
+                && service
+                    .runtime
+                    .lock()
+                    .unwrap()
+                    .person
+                    .get(&session)
+                    .is_some_and(|s| {
+                        browser
+                            .as_ref()
+                            .is_some_and(|b| Arc::ptr_eq(&s.browser.0, &b.0))
+                    })
+        }))
     }
 
     /// The last question before the writer. A closed gate also ends the send,
@@ -386,10 +459,13 @@ impl Joined {
         &self,
         session: &str,
         owner: &Principal,
-        input: &str,
+        q: &Reevaluate,
         record: impl FnOnce(&rusqlite::Transaction<'_>) -> Result<()>,
     ) -> Result<()> {
-        let source = input.strip_prefix(PREFIX).context("wrong held input")?;
+        let source = q
+            .input_id
+            .strip_prefix(PREFIX)
+            .context("wrong held input")?;
         ensure!(owner.signed_in(), "person required");
         let reg = self.registration(session)?;
         ensure!(
@@ -398,8 +474,9 @@ impl Joined {
         );
         self.sendable(session, &reg)?;
         ensure!(!self.blocked(session)?, "session held");
+        let browser = Self::live_action(&Request::Reevaluate(q.clone()))?;
         self.db.write_with(record)?;
-        self.mark_person_send(session, Some(source.to_owned()));
+        self.mark_person_send(session, source.to_owned(), browser);
         self.wake_dispatch();
         Ok(())
     }

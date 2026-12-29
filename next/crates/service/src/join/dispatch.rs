@@ -5,6 +5,7 @@ use machine_link::Action;
 /// A checked candidate. Only the link can claim it, after checking line,
 /// worker and account. A concurrent claim can invalidate the preview number.
 pub struct Reservation {
+    pub(super) first_byte: Option<crate::http::Browser>,
     pub(super) request: machine_link::Request,
     pub(super) by: account_authority::By,
     pub(super) actor: String,
@@ -598,14 +599,13 @@ impl Joined {
         } else {
             self.check(session, &turn, &reg, None)?
         };
-        if !self.person_send_open(
-            session,
-            &reg,
-            &checked.action,
-            checked.item.as_deref().unwrap_or(&turn.input_id),
-        ) {
+        let source = checked.item.as_deref().unwrap_or(&turn.input_id);
+        if !self.person_send_open(session, &reg, &checked.action, source) {
             return Ok(None);
         }
+        let first_byte = (self.only_person(&reg)
+            && matches!(checked.action, Action::Start | Action::Prompt(_)))
+        .then(|| self.first_byte(session, source));
         // Journal::claim_with allocates the authoritative number and rolls
         // back if the preview is stale.
         let number=self.db.read_with(|tx| Ok(tx.query_row(
@@ -618,6 +618,7 @@ impl Joined {
             number,
         };
         Ok(Some(Reservation {
+            first_byte,
             request: machine_link::Request {
                 attempt,
                 action: checked.action,

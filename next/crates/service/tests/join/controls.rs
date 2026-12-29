@@ -223,6 +223,10 @@ async fn cd_person_only_claude() -> Result<()> {
         let s = fixture_service(db.clone(), cat, "fixture".into())
             .with_provider_kinds([(digest, kind)]);
         let create = |session: &str| json!({"tag":"create","provider":id,"session":session,"operation":"one","first":"first"});
+        #[cfg(feature = "claude-open")]
+        let source =
+            crate::person_send::browser_command(root.path(), s.clone(), create("n-source")).await?;
+        #[cfg(not(feature = "claude-open"))]
         let source = s
             .execute(person(), serde_json::from_value(create("n-source"))?)
             .await;

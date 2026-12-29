@@ -362,6 +362,15 @@ pub struct Import {
     pub identity: String,
 }
 
+/// One opening per import. Closing it ends this handover's permission.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImportGate {
+    Prepared,
+    Open,
+    Sealed,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct State {
@@ -375,6 +384,9 @@ pub struct State {
     /// writes as before.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub imported: Option<Import>,
+    /// Absent on ordinary accounts and imports from before the runtime lock.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub import_gate: Option<ImportGate>,
     /// Counts the openings.
     pub run: u64,
     pub opened: Option<Stamp>,
@@ -448,6 +460,7 @@ impl Default for State {
             handover: 0,
             steps: Vec::new(),
             imported: None,
+            import_gate: None,
             run: 0,
             opened: None,
             closed: true,
@@ -504,6 +517,9 @@ impl State {
     }
 
     fn check(&self) -> Result<(), &'static str> {
+        if self.import_gate.is_some() && self.imported.is_none() {
+            return Err("gate without an import");
+        }
         let entered = matches!(
             self.steps.last(),
             Some(Step::Enabled | Step::OwnLogin { .. })

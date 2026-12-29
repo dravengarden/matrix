@@ -270,6 +270,10 @@ fn hold_only() {
     assert_eq!(imported.identity, format!("{:x}", Sha256::digest(who)));
     let mut diff = after.clone();
     diff.imported = None;
+    assert_eq!(
+        diff.import_gate.take(),
+        Some(account_authority::ImportGate::Prepared)
+    );
     diff.holds = before.holds.clone();
     diff.next_hold = before.next_hold;
     assert_eq!(diff, before);

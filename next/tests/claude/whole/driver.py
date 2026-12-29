@@ -832,6 +832,7 @@ def main():
         handover(world)
         closed(world, "not admitted by the operator")
         adopt(world)
+        world.config["account"]["claude_handover"] = 1
         world.config["account"]["admitted"] = True
         world.save()
         world.restart()

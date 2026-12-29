@@ -34,6 +34,8 @@ pub(super) struct Account {
     #[serde(skip)]
     native: Option<Arc<login::Login>>,
     admitted: bool,
+    /// The one handover this operator approval is for.
+    claude_handover: Option<u64>,
     provider: String,
     provider_account_id: machine_wire::ProviderAccountId,
     provider_version: String,
@@ -109,6 +111,10 @@ impl Account {
             ensure!(
                 super::config::anthropic_machine(&cfg.floors)? == Some(self.place.machine.as_str()),
                 "Anthropic Machine mismatch"
+            );
+            ensure!(
+                !self.admitted || self.claude_handover.is_some_and(|n| n > 0),
+                "missing approved handover"
             );
             protected::policy(&self.policy)?;
             ensure!(

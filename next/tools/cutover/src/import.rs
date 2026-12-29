@@ -104,6 +104,9 @@ pub fn holds(
     );
     // One save holds both, so the mark never stands without the restrictions.
     let mut after = add(&before, &policy, &doc.holds)?;
+    if before.imported.is_none() {
+        after.import_gate = Some(account_authority::ImportGate::Prepared);
+    }
     after.imported = Some(imported);
     if after != before {
         journal

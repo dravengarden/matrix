@@ -856,7 +856,7 @@ impl Joined {
             // never opens anything.
             let (reg, id) = (intake.registration.clone(), intake.id.clone());
             self.check_person_send(session, &reg, request)?;
-            self.person_sent(session, &reg, request, &id);
+            self.person_sent(session, &reg, request, &id)?;
             let result = self
                 .run_input(session, (self.now)(), None, Some(intake))
                 .await;

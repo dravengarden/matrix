@@ -17,7 +17,17 @@ use std::sync::Arc;
 pub(crate) struct Browser(pub Arc<dyn Fn() -> bool + Send + Sync>);
 
 tokio::task_local! {
-    pub(crate) static BROWSER: Option<Browser>;
+    pub(crate) static BROWSER: Option<(Browser, Request)>;
+}
+
+pub(crate) fn action(request: &Request) -> Option<Browser> {
+    BROWSER
+        .try_with(|entry| {
+            let (browser, original) = entry.as_ref()?;
+            (original == request && (browser.0)()).then(|| browser.clone())
+        })
+        .ok()
+        .flatten()
 }
 
 pub(crate) const COMMAND_LIMIT: usize = 2 * 1024 * 1024;
@@ -118,7 +128,7 @@ async fn command<B: Backend>(
             let _slot = slot;
             let outcome = BROWSER
                 .scope(
-                    browser.map(|Extension(b)| b),
+                    browser.map(|Extension(b)| (b, request.clone())),
                     backend.execute(caller, input),
                 )
                 .await;

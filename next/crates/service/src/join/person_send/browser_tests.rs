@@ -14,11 +14,12 @@ struct IntakeProbe(Joined);
 impl http::Backend for IntakeProbe {
     async fn execute(&self, caller: Caller, request: Request) -> Result<Response, Problem> {
         assert!(matches!(caller, Caller::Person { .. }));
+        let browser = http::action(&request).unwrap();
         let Request::Prompt(p) = request else {
             panic!("expected prompt")
         };
         self.0
-            .mark_person_send(&p.session, Some(command(&p.operation)));
+            .mark_person_send(&p.session, command(&p.operation), browser);
         Ok(Response::Accepted(Accepted {
             tag: AcceptedTag::Accepted,
             session: p.session,
@@ -59,7 +60,14 @@ impl Pending {
         let person = service.clone();
         let app = host::protect(
             auth,
-            http::router(IntakeProbe(service.clone())),
+            http::router(IntakeProbe(service.clone())).route(
+                "/v1/handoff",
+                axum::routing::post(
+                    |axum::Extension(browser): axum::Extension<http::Browser>| async move {
+                        assert!((browser.0)());
+                    },
+                ),
+            ),
             move || person.person_left(),
         );
         let fixture = Self {
@@ -159,5 +167,132 @@ async fn browser_expiry_without_an_open_stream_ends_the_send() -> Result<()> {
     })
     .await?;
     assert!(!p.fresh());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_safety_tests_no_background_authority_or_substitution() -> Result<()> {
+    let p = Pending::new().await?;
+    let mut service = p.service;
+    let reg = Registration {
+        scope: None,
+        owner: Principal::Person("person".into()),
+        provider: "claude-code".into(),
+        digest: "fake".into(),
+        creation: "one".into(),
+        idle_restart: true,
+    };
+    Arc::make_mut(&mut service.provider_kinds).insert(reg.digest.clone(), ProviderKind::Claude);
+    assert!(service.only_person(&reg));
+    assert!(!idle::permits_idle(&reg.provider));
+    assert!(!service.host_idle(&reg));
+    assert_eq!(service.held_epoch("n-a", &reg)?, None);
+    assert!(timers::permitted(&service, &reg).is_err());
+    let request: Request = serde_json::from_value(
+        json!({"tag":"prompt","session":"n-a","operation":"one","text":"wait"}),
+    )?;
+    let resume: Request =
+        serde_json::from_value(json!({"tag":"resume","session":"n-a","operation":"two"}))?;
+    let altered: Request = serde_json::from_value(
+        json!({"tag":"prompt","session":"n-a","operation":"one","text":"other"}),
+    )?;
+    let browser = crate::http::Browser(Arc::new(|| true));
+    service.person_left();
+    for r in [&resume, &request] {
+        assert!(service.person_sent("n-a", &reg, r, "command:one").is_err());
+    }
+    http::BROWSER
+        .scope(Some((browser, resume.clone())), async {
+            assert!(
+                service
+                    .person_sent("n-a", &reg, &request, "command:one")
+                    .is_err()
+            );
+            service
+                .person_sent("n-a", &reg, &resume, "command:two")
+                .unwrap();
+            assert!(!service.fresh("n-a", "command:one"));
+            assert!(service.fresh("n-a", "command:two"));
+        })
+        .await;
+    http::BROWSER
+        .scope(
+            Some((crate::http::Browser(Arc::new(|| true)), request)),
+            async {
+                assert!(
+                    service
+                        .person_sent("n-a", &reg, &altered, "command:one")
+                        .is_err()
+                );
+            },
+        )
+        .await;
+    let policy: Value = serde_json::from_str(include_str!(
+        "../../../../../host/accounts/claude-code.json"
+    ))?;
+    for key in [
+        "/alone/session/full",
+        "/alone/account/full",
+        "/alone/unasked_in_row",
+        "/alone/restarts",
+        "/aside/per_hour",
+    ] {
+        assert_eq!(policy.pointer(key), Some(&json!(0)), "{key}");
+    }
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_safety_tests_handoff_carries_its_grant() -> Result<()> {
+    let p = Pending::new().await?;
+    let reply = p
+        .app
+        .oneshot(Pending::post("/v1/handoff").body(Body::empty())?)
+        .await?;
+    assert!(reply.status().is_success());
+    Ok(())
+}
+
+#[tokio::test]
+async fn claude_safety_tests_preferences_and_background_pass_leave_a_notice_owed() -> Result<()> {
+    let p = Pending::new().await?;
+    let s = &p.service;
+    s.person_left();
+    Joined::install_events(&p.db)?;
+    p.db.write_with(|tx|{
+        for (id,provider) in [("n-a","claude-code"),("n-b","codex")] {
+            let reg=json!({"owner":{"Person":"person"},"provider":provider,"digest":"fake","creation":"one"});
+            tx.execute("INSERT INTO service_sessions VALUES(?,?)",(id,serde_json::to_vec(&reg)?))?;
+        }
+        tx.execute("INSERT INTO agent_calls(call,caller,operation,input_digest,purpose,account,child,prompt,text_digest,created_ms,state,ended_ms,notice_text,notice)
+          VALUES('c','n-a','op','d','task','fixture','n-b','q','t',1,'finished',2,'done','owed')",[])?;
+        for phase in ["running","writing","uncertain"] {
+            let err=s.check_rest(tx,"n-a",&json!({"phase":phase})).unwrap_err();
+            assert!(err.to_string().starts_with("not accepted:"),"{err}");
+        }
+        Ok(())
+    })?;
+    let app = s
+        .delivery_policy_routes(true)
+        .layer(axum::Extension(Caller::Person {
+            subject: "person".into(),
+        }));
+    let req = HttpRequest::post("/v1/delivery-policy")
+        .header("content-type", "application/json")
+        .body(Body::from(
+            json!({"session":"n-a","policy":{"mode":"next_turn","revision":0}}).to_string(),
+        ))?;
+    assert!(app.oneshot(req).await?.status().is_success());
+    s.call_notices(3).await?;
+    s.fire_due().await?;
+    s.wake_queues().await?;
+    s.reload_ready().await?;
+    assert!(p.gone());
+    assert!(p.db.unclaimed(0, 10)?.is_empty());
+    assert!(p.db.read_with(|tx| {
+        Ok(tx
+            .prepare("SELECT 1 FROM agent_calls WHERE notice='owed'")?
+            .exists([])?)
+    })?);
     Ok(())
 }

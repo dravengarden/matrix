@@ -1223,7 +1223,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         "policy":policy,"place":settings::place(),
         "plugin":serde_json::from_str::<Value>(include_str!("../../../../../plugins/claude-code/account.json"))?,
         "provider_policy":root.path().join("grant"),"provider_directory":root.path(),
-        "auth_contract_fingerprint":"native","admitted":true,"provider":"claude-code",
+        "auth_contract_fingerprint":"native","admitted":true,"claude_handover":1,"provider":"claude-code",
         "provider_account_id":UUID,"provider_version":version,"provider_generation_digest":digest,
         "generation":"build","cwd":"/"}))?;
     protected::policy(&a.policy)?;
@@ -1291,6 +1291,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         use ac::Store;
         let taken = db.take("scope").unwrap();
         let mut state = ac::State::read(&taken.state.unwrap()).unwrap();
+        state.import_gate = Some(ac::ImportGate::Prepared);
         state.imported = Some(ac::Import {
             evidence: "a".repeat(64),
             number: number.get(),
@@ -1508,6 +1509,7 @@ fn a_moved_account_opens_only_after_the_record_and_by_a_person() -> Result<()> {
         let asked = frames.borrow().len();
         assert_eq!(tell("local", adopt("old")).err(), Some(Code::CONFLICT));
         number.set(turn);
+        Arc::make_mut(route.borrow_mut().account.as_mut().unwrap()).claude_handover = Some(turn);
         generation.set(wanted);
         for step in [
             json!({"step":"disabled","proof":format!("cutover:{hash}")}),

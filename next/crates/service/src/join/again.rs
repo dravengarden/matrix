@@ -138,6 +138,10 @@ impl Joined {
             return Ok(true);
         }
         let Some(v) = view else { return Ok(false) };
+        ensure!(
+            !self.only_person(&self.registration(s)?),
+            "not accepted: end the crashed worker and press Resume after it exits"
+        );
         ensure!(!self.db.needs_review(), "review required");
         ensure!(
             !matches!((self.gate)(s), StartGate::AccountHold),
@@ -209,6 +213,10 @@ impl Joined {
         let Some(v) = view.filter(|_| !trashed) else {
             return Ok(false);
         };
+        // Retire wishes left by earlier versions without ending or starting anything.
+        if self.only_person(&self.registration(s)?) {
+            return Ok(false);
+        }
         let gate = (self.gate)(s);
         if matches!(gate, StartGate::AccountHold | StartGate::LoginPending) {
             return Ok(false);

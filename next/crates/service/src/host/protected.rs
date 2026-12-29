@@ -44,21 +44,24 @@ pub(super) fn imported<'a>(a: &Account, state: &'a ac::State) -> Option<&'a ac::
 pub(super) fn moved(a: &Account, state: &ac::State) -> bool {
     use ac::Step::*;
     !covers(&a.provider)
-        || (matches!(
-            state.steps.as_slice(),
-            [
-                Disabled { .. },
-                TurnsEnded { .. },
-                Uncertain { .. },
-                Recorded { .. },
-                Enabled
-            ]
-        ) && imported(a, state).is_some_and(|it| {
-            state
-                .logins
-                .get(&it.machine)
-                .is_none_or(|login| login.generation == it.generation)
-        }))
+        || (state.import_gate == Some(ac::ImportGate::Open)
+            && a.claude_handover == Some(state.handover)
+            && matches!(
+                state.steps.as_slice(),
+                [
+                    Disabled { .. },
+                    TurnsEnded { .. },
+                    Uncertain { .. },
+                    Recorded { .. },
+                    Enabled
+                ]
+            )
+            && imported(a, state).is_some_and(|it| {
+                state
+                    .logins
+                    .get(&it.machine)
+                    .is_none_or(|login| login.generation == it.generation)
+            }))
 }
 
 /// The first step names the reviewed evidence by its digest. What the first
@@ -106,7 +109,7 @@ mod tests {
         serde_json::from_value(serde_json::json!({
             "policy":settings::policy(),"place":settings::place(),"plugin":{},
             "provider_directory":"/test","provider_policy":"/policy",
-            "auth_contract_fingerprint":"contract","admitted":true,"provider":provider,
+            "auth_contract_fingerprint":"contract","admitted":true,"claude_handover":1,"provider":provider,
             "provider_account_id":"11111111-2222-3333-4444-555555555555",
             "provider_version":"1","provider_generation_digest":"digest",
             "generation":"build","cwd":"/"}))
@@ -132,6 +135,7 @@ mod tests {
         ac::State {
             handover: 1,
             steps,
+            import_gate: imported.as_ref().map(|_| ac::ImportGate::Open),
             imported,
             ..Default::default()
         }
@@ -170,6 +174,18 @@ mod tests {
             assert!(!moved(&a, &state(steps(), other.clone())), "{other:?}");
         }
         let mut signed = state(steps(), Some(good.clone()));
+        let mut restored = a.clone();
+        restored.claude_handover = Some(2);
+        assert!(!moved(&restored, &signed));
+        for gate in [
+            None,
+            Some(ac::ImportGate::Prepared),
+            Some(ac::ImportGate::Sealed),
+        ] {
+            let mut locked = signed.clone();
+            locked.import_gate = gate;
+            assert!(!moved(&a, &locked));
+        }
         for generation in [3, 4, 5] {
             signed.logins.insert(
                 a.place.machine.clone(),

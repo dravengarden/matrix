@@ -123,7 +123,7 @@ impl Joined {
         self.db.read_with(|tx|{
             let (epoch,worker,question,item)=tx.query_row("SELECT epoch,worker,question,operation FROM side_questions WHERE session=? AND scope=? AND effect=? AND state='waiting'",(s,&self.scope,id),|r|Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get::<_,String>(3)?)))?;
             let number=tx.query_row("SELECT max(coalesce(max(number),0),(SELECT coalesce(max(floor),0) FROM reviews))+1 FROM attempts WHERE scope=?",[&self.scope],|r|r.get(0))?;
-            Ok(Reservation{actor:format!("aside:{s}"),item:command(&item),target:None,by:By::Person,scope:self.scope.clone(),db:self.db.clone(),
+            Ok(Reservation{first_byte:None,actor:format!("aside:{s}"),item:command(&item),target:None,by:By::Person,scope:self.scope.clone(),db:self.db.clone(),
                 request:Delivery{attempt:a::Attempt{session:s.into(),epoch,attempt_id:id.into(),number},action:Action::Aside{worker,question}}})
         })
     }

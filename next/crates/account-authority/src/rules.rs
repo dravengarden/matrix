@@ -279,10 +279,22 @@ pub fn apply(state: &mut State, policy: &Policy, now: &Now, op: &Op) -> Result<A
                 .is_some_and(|it| it.machine == *machine)
             {
                 state.imported = None;
+                state.import_gate = None;
             }
             Ok(Answer::Done)
         }
         Op::Admission { granted } => {
+            // Opening the database clears transient admission. Only an explicit
+            // withdrawal seals the import, including across another restart.
+            use crate::ImportGate::{Open, Prepared, Sealed};
+            if state.imported.is_some() {
+                match (state.import_gate, *granted) {
+                    (Some(Prepared | Open), Some(true)) => state.import_gate = Some(Open),
+                    (Some(Open), _) => state.import_gate = Some(Sealed),
+                    (None | Some(Sealed), Some(true)) => return Err(Reason::Order.into()),
+                    _ => {}
+                }
+            }
             if *granted == Some(true) && state.admitted != Some(true) {
                 recover(state, now);
             }
@@ -422,6 +434,7 @@ fn lose(state: &mut State, now: &Now, number: u64) {
     state.owner = Owner::Unknown;
     state.steps.clear();
     state.imported = None;
+    state.import_gate = None;
     state.handover = state.handover.max(number);
     state.floor = state.floor.max(number);
     state.lost = state.lost.max(number);
@@ -1206,6 +1219,7 @@ fn handover(
             state.owner = Owner::Old;
             state.steps.clear();
             state.imported = None;
+            state.import_gate = None;
             // Two owners never use the same sign-in.
             for login in state.logins.values_mut() {
                 login.usable = false;

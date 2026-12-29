@@ -20,7 +20,33 @@ RULES = "crates/account-authority/src/rules.rs"
 AUTHORITY = ["--test", "rules", "--"]
 RUNTIME = "../plugins/claude-code/runtime/"
 SETTINGS = ["--test", "host", "--", "moved_account_config"]
+NEON = ["--test", "joined", "--", "--ignored", "person_send::claude_safety_tests::"]
 BREAKS = [
+    ("old file names another handover", HOST + "protected.rs",
+     "            && a.claude_handover == Some(state.handover)\n", "", OPEN, LIB, "only_the_whole_record"),
+    ("a process is gone on a flag alone", JOIN + "person_send.rs",
+     "if !v.exited {", "if false {", OPEN, LAB, "unclear_work_is_never_given_back"),
+    ("workspace close merely requested", JOIN + "person_send.rs",
+     "State::Closing | State::Held(Reason::UnconfirmedClose)", "State::Closing", OPEN, LAB, "unclear_work_is_never_given_back"),
+    ("scoped Create loses the browser", HOST + "access.rs",
+     "if person && method == axum::http::Method::POST", "if person && request.uri().path() == crate::PATH",
+     OPEN, NEON, "scoped_create_needs_its_browser"),
+    ("dead Resume leaves a wish", JOIN + "again.rs",
+     "!self.only_person(&self.registration(s)?),", "true,", OPEN, NEON, "dead_resume_cannot_leave_a_wish"),
+    ("worker exit feeds the lease queue", JOIN + "actor.rs",
+     "if !self\n                .service\n                .only_person(&self.service.registration(&self.session)?)",
+     "if true", OPEN, NEON, "exit_before_claim"),
+    ("a stored person can send", JOIN + "person_send.rs",
+     "crate::http::action(request)", "crate::http::action(request).or_else(||Some(crate::http::Browser(Arc::new(||true))))",
+     OPEN, NEON, "stored_person_never_authorizes_dispatch"),
+    ("expiry between claim and first byte", JOIN + "machine.rs",
+     "Ok(WriteGuard(guard, candidate.first_byte))", "Ok(WriteGuard(guard, None))",
+     OPEN, NEON, "revocation_after_claim"),
+    ("another message borrows Resume", JOIN + "person_send.rs",
+     "&& sent.source == source", "", OPEN, UNITS, "claude_safety_tests_no_background"),
+    ("restored settings undo the close", RULES,
+     "(Some(Open), _) => state.import_gate = Some(Sealed)", "(Some(Open), _) => {}",
+     [], AUTHORITY, "claude_safety_tests_restored"),
     ("a send stays open for ever", JOIN + "person_send.rs",
      "sent.at.elapsed() < self.person_window\n                    && ", "", OPEN, LAB, "an_old_send_expires"),
     ("a start needs no fresh send", JOIN + "person_send.rs",
@@ -53,10 +79,10 @@ BREAKS = [
      "    service.person_left();\n    clear_push(journal)", "    let _ = service;\n    clear_push(journal)",
      OPEN, UNITS, "browser_sign_out_all_clears"),
     ("revocation can dispatch before the next poll", JOIN + "person_send.rs",
-     "if !self.browser_present(browser.as_ref())", "if false",
+     "if !self.browser_present(&browser)", "if false",
      OPEN, UNITS, "browser_revocation_blocks"),
     ("expiry without a stream leaves a send", JOIN + "person_send.rs",
-     "if !pending || !service.browser_present(Some(&browser))", "if !pending",
+     "let valid = (browser.0)();", "let valid = true;",
      OPEN, UNITS, "browser_expiry_without"),
     ("the receipt of the handover before counts", HOST + "login.rs",
      ".filter(|row| row.open() || !over)", ".filter(|row| row.open() || over || true)", OPEN, LIB,
@@ -70,7 +96,7 @@ BREAKS = [
            "it.machine == login.machine"),
           ("of another Machine", "                    && it.machine == login.machine\n", ""),
           ("of another generation", "                    && it.generation == login.generation\n            })\n", "            })\n"),
-          ("after a log out", "                state.imported = None;\n            }\n            Ok(Answer::Done)",
+          ("after a log out", "                state.imported = None;\n                state.import_gate = None;\n            }\n            Ok(Answer::Done)",
            "            }\n            Ok(Answer::Done)"),
           ("made unknown", "            && !self.all_anew\n", ""),
           ("maybe lost", "            && login.generation > self.lost\n            && self.imported", "            && self.imported"),
@@ -92,19 +118,19 @@ BREAKS = [
      "!asked && !running,", "true || (!asked && !running),", OPEN, LAB, "a_second_session_waits"),
     ("an old receipt sends again", JOIN + "mod.rs",
      "        if !self.repeated(session, &intake)? {\n",
-     "        self.person_sent(session, &intake.registration, request, &intake.id);\n"
+     "        self.person_sent(session, &intake.registration, request, &intake.id)?;\n"
      "        if !self.repeated(session, &intake)? {\n",
      OPEN, LAB, "a_restart_before_the_start_sends_nothing"),
     ("no record of the first service", HOST + "protected.rs",
-     "    !covers(&a.provider)\n        || (matches!(", "    true\n        || (matches!(", OPEN, LIB, "only_the_whole_record"),
+     "    !covers(&a.provider)\n        || (state.import_gate == Some(ac::ImportGate::Open)", "    true\n        || (state.import_gate == Some(ac::ImportGate::Open)", OPEN, LIB, "only_the_whole_record"),
     ("the gate ignores the record", HOST + "protected.rs",
-     "                Recorded { .. },\n                Enabled\n            ]",
-     "                Recorded { .. },\n                Enabled\n            ] | [Disabled { .. }, ..]", OPEN, LIB, "only_the_whole_record"),
+     "                    Recorded { .. },\n                    Enabled\n                ]",
+     "                    Recorded { .. },\n                    Enabled\n                ] | [Disabled { .. }, ..]", OPEN, LIB, "only_the_whole_record"),
     ("a record without its import", HOST + "protected.rs",
      "*carried == ac::Carried::default() && imported(a, state).is_some()", "*carried == ac::Carried::default()",
      OPEN, LIB, "a_moved_account_opens_only"),
     ("an opened gate without the import", HOST + "protected.rs",
-     ") && imported(a, state).is_some_and(|it| {", ") && imported(a, state).is_none_or(|it| {",
+     ")\n            && imported(a, state).is_some_and(|it| {", ")\n            && imported(a, state).is_none_or(|it| {",
      OPEN, LIB, "only_the_whole_record"),
     ("the import of another review", HOST + "protected.rs",
      'proof.strip_prefix("cutover:") == Some(it.evidence.as_str())\n            && ', "", OPEN, LIB, "only_the_whole_record"),
@@ -198,7 +224,12 @@ def main(copy):
         build = ["cargo", "test", "--locked", "-p", crate, *features, *args[:cut]]
         built = subprocess.run([*build, "--no-run"], cwd=copy, capture_output=True, text=True)
         assert built.returncode == 0, (name, built.stderr[-3000:])
-        ran = subprocess.run([*build, *args[cut:]], cwd=copy, capture_output=True, text=True)
+        # Keep the original target and ignored-test mode. Run the named
+        # witness on its own instead of repeating the entire fixture suite.
+        witness = [*args[cut:]]
+        if args in (LAB, NEON, UNITS, LIB, AUTHORITY):
+            witness = ["--", *(["--ignored"] if "--ignored" in args else []), test]
+        ran = subprocess.run([*build, *witness], cwd=copy, capture_output=True, text=True)
         path.write_text(text)
         failed = [line for line in ran.stdout.splitlines() if line.endswith("FAILED") and test in line]
         print("CAUGHT" if failed else "MISSED", name, flush=True)
