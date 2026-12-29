@@ -207,11 +207,20 @@ impl TurnHost for Host {
                 CHANGED
             );
         }
+        let late = if let Some(i) = &self.intake {
+            db.read_with(|tx| {
+                i.order
+                    .check(tx, &self.session, self.mark.as_ref(), Some(&current))
+            })?;
+            i.order.late
+        } else {
+            false
+        };
         let edit_hold = pausing::Mark { next: None };
         if let Some(mark) = self
             .mark
             .as_ref()
-            .or(self.editing.as_ref().map(|_| &edit_hold))
+            .or((late || self.editing.is_some()).then_some(&edit_hold))
         {
             ensure!(
                 self.intake
@@ -221,7 +230,7 @@ impl TurnHost for Host {
             );
             let running = current["cursor"]["stopped"] != true;
             if mark.holds(&mut current, &input)? {
-                self.edit_stopped = running && self.mark.is_none();
+                self.edit_stopped = running && self.mark.is_none() && !late;
                 state = serde_json::to_string(&current)?;
             }
         }
@@ -364,6 +373,8 @@ impl Ledger for Host {
             self.slots.commit(tx, session)?;
             if let Some(i) = &self.intake {
                 pause_mark::check(tx, session, i.pause_mark.as_deref())?;
+                i.order
+                    .check(tx, session, pausing::mark(tx, session)?.as_ref(), None)?;
             }
             ensure!(pausing::mark(tx, session)? == *mark, CHANGED);
             decision.commit(

@@ -197,6 +197,7 @@ impl Joined {
         let i = Intake {
             retry_fence: None,
             pause_mark: None,
+            order: Default::default(),
             fingerprint: None,
             creation_title: None,
             sources: vec![],
