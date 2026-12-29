@@ -1443,9 +1443,9 @@ async function openWorkSession(context: BrowserContext, url: string, offered: re
   return page;
 }
 
-async function selection(context: BrowserContext, url: string, phone: boolean, deletion = false) {
+async function selection(context: BrowserContext, url: string, phone: boolean, deletion = false, marks = false) {
   const page = await openWorkSession(context, url, ["reviews", "repository", "tree", "changes", "fork", "drafts",
-    ...(deletion ? ["trash", "delete_permanently"] : [])]);
+    ...(marks ? ["holdMarks"] : []), ...(deletion ? ["trash", "delete_permanently"] : [])]);
   const button = (name: string | RegExp) => page.getByRole("button", { name }).filter({ visible: true }).first();
   await button(phone ? "Open code" : /^New work tab/).click();
   if (phone) await button("Git changes").click();
@@ -1461,10 +1461,10 @@ async function selection(context: BrowserContext, url: string, phone: boolean, d
 
 async function reviewPost(context: BrowserContext, url: string, phone: boolean,
   cut: NonNullable<typeof forkCut>, reload: boolean, changed?: "edited" | "deleted") {
-  const page = await selection(context, url, phone, changed === "deleted");
+  const page = await selection(context, url, phone, changed === "deleted", !changed);
   forkCut = cut;
-  // Keep the replacement watch healthy through both spaced lookups,
-  // as for ordinary Send. Only the POST connection is cut.
+  // Keep the replacement watch healthy between the copies, as for ordinary
+  // Send. Only the POST connection is cut.
   beats = setInterval(() => {
     for (const watcher of pages) watcher.write(JSON.stringify(later()) + "\n");
   }, 8000);
@@ -1487,8 +1487,8 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
     }
     await until("line back", () => !unreachable);
     if (reload) await page.reload();
-    await pause(1200);
     if (changed) {
+      await pause(1200);
       await until("retired fork question", async () => !await kept(), 25000);
       if (changed === "edited") assert(checks().length > 0);
       else assert(commands.some(q => q["tag"] === "gone" && Array.isArray(q["sessions"]) && q["sessions"].includes(id)));
@@ -1496,28 +1496,29 @@ async function reviewPost(context: BrowserContext, url: string, phone: boolean,
       assert(!commands.some(q => q["tag"] === "save_draft"));
       return;
     }
-    assert.equal(await kept(), true, "the POST mark is not a receipt");
-    assert.deepEqual(draftTexts(id), []);
-    if (cut !== "after") {
-      await until("first lookup", () => checks().length > 0, 30000);
-      assert.equal(await kept(), true);
-      assert.deepEqual(draftTexts(id), []);
-      // Replace just the watch between two clear lookup answers.
-      if (cut === "unknown") for (const watcher of pages) watcher.end();
-      await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:30000});
-      assert.equal(checks().length, 2);
-      assert.deepEqual(draftTexts(id), [question["text"]]);
-      assert.deepEqual(sessions.get(id), []);
+    const texts = (rows: readonly Json[]) => rows.map(q => [q["session"], q["operation"], q["text"]]);
+    const one = [[id, question["operation"], question["text"]]];
+    if (cut === "after") {
+      // Stored already. Until a receipt says so the question is kept.
+      assert(await kept() || prompts().length + checks().length > 1, "the POST mark is not a receipt");
     } else {
-      await until("confirmed by lookup", () => checks().length > 0, 30000);
-      assert.deepEqual(sessions.get(id), [{ operation: question["operation"], text: question["text"] }]);
+      // No answer proves anything. The same number goes again, and the
+      // question stays, also over a replaced watch.
+      await until("a second copy", () => prompts().length > 1, 30000);
+      if (cut === "unknown") for (const watcher of pages) watcher.end();
+      const copies = prompts().length;
+      await until("copies go on", () => prompts().length > copies + 1, 30000);
+      assert.equal(await kept(), true);
+      assert.deepEqual(sessions.get(id), []);
     }
-    await until("question resolved", async () => !await kept());
-    await pause(500);
+    forkCut = undefined;
+    await until("question resolved", async () => !await kept(), 30000);
+    await pause(1500);
+    assert.deepEqual(sessions.get(id), [{ operation: question["operation"], text: question["text"] }]);
     assert(checks().every(q => q["session"] === id));
-    assert.equal(prompts().length, 1);
-    assert.deepEqual(commands.filter(q => q["tag"] === "save_draft").map(q => q["session"]),
-      cut === "after" ? [] : [id]);
+    for (const copy of texts(prompts())) assert.deepEqual([copy], one);
+    assert.deepEqual(draftTexts(id), []);
+    assert(!commands.some(q => q["tag"] === "save_draft"));
   } finally {
     forkCut = undefined;
   }
@@ -1614,7 +1615,7 @@ async function askAboutSelection(context: BrowserContext, url: string, phone: bo
 async function commandOutcome(
   context: BrowserContext, url: string, phone: boolean, fault: NonNullable<typeof commandFailure>,
 ): Promise<void> {
-  const page = await opened(context, url, phone);
+  const page = await opened(context, url, phone, fault === "before" ? ["holdMarks"] : []);
   await page.goto(url + "?session=n-second");
   const seen = (text:string) => page.getByText(text).filter({visible:true}).first();
   await seen(history("n-second")).waitFor();
@@ -1626,18 +1627,35 @@ async function commandOutcome(
   const text = "command " + fault;
   await type(page, phone, text);
   await send(page, phone, 5000);
+  if (fault === "before") {
+    // The service cannot say what became of it. The page keeps the text in
+    // sight and repeats it under its one number until there is an answer.
+    for (const end = Date.now() + 12_000; Date.now() < end; await pause(500))
+      if (prompts().length > 0) assert(await seen(text).isVisible(), "gone");
+    await page.getByRole("button", {name:"Check message",exact:true}).filter({visible:true}).first().waitFor();
+    if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
+    assert.deepEqual(sessions.get("n-second"), []);
+    assert(prompts().length > 2, "it repeats");
+    commandFailure = undefined;
+    await until("stored", () => sessions.get("n-second")?.length === 1);
+    await page.reload();
+    await seen(text).waitFor();
+    await pause(6000);
+    assert.deepEqual(sessions.get("n-second"), [{ operation: prompts()[0]?.["operation"], text }]);
+    assert.equal(new Set(prompts().map(row => row["operation"])).size, 1, "one number");
+    assert(!commands.some(row => row["tag"] === "save_draft"));
+    return;
+  }
   if (fault === "refused") await seen("command not sent").waitFor();
   else {
     await seen("Delivery unconfirmed").waitFor();
-    if (fault === "before")
-      await seen("Your message did not arrive. Nothing was sent.").waitFor({timeout:35000});
-    else await until("receipt", () => commands.some(c => c["tag"] === "lookup"));
+    await until("receipt", () => commands.some(c => c["tag"] === "lookup"));
   }
   await seen(text).waitFor();
   const writes = prompts();
   assert.equal(writes.length,1);
   const reads = commands.filter(c => c["tag"] === "lookup");
-  assert.equal(reads.length, fault === "refused" ? 0 : fault === "after" ? 1 : 2);
+  assert.equal(reads.length, fault === "refused" ? 0 : 1);
   for (const r of reads) assert.equal(r["operation"],writes[0]?.["operation"]);
   assert.equal(sessions.get("n-second")?.length,fault === "after" ? 1 : 0);
   if (results) await page.screenshot({path: join(results, fault + (phone ? "-phone" : "-desktop") + ".png")});
@@ -7005,8 +7023,8 @@ async function opens(page: Page, phone: boolean): Promise<void> {
 }
 
 /** Sent while the page connects, on a line whose answers take their own time.
- *  The text arrives exactly once or is back in the editor, also when the page is
- *  loaded again or the app is closed in that moment, or when the line is cut. */
+ *  The text stays in sight and arrives exactly once by itself, also when the page
+ *  is loaded again or the app is closed in that moment, or when the line is cut. */
 async function early(
   context: BrowserContext,
   url: string,
@@ -7014,7 +7032,7 @@ async function early(
   then: "stay" | "reload" | "close",
   cut: boolean,
 ): Promise<void> {
-  let page = await opened(context, url, phone, cut ? ["drafts"] : []);
+  let page = await opened(context, url, phone, ["holdMarks", ...(cut ? ["drafts"] : [])]);
   let answers = 0;
   slow = () => (++answers % 3 === 0 ? 4000 : 300);
   dropped = cut;
@@ -7040,53 +7058,33 @@ async function early(
   }
   const seen = (what: string) => page.getByText(what).filter({ visible: true }).first();
   await seen(history("n-second")).waitFor({ timeout: 45_000 });
-  // Until the service has said twice that it never came, it stands in the conversation.
-  const refused = "Your message did not arrive. Nothing was sent.";
-  for (const end = Date.now() + 75_000; prompts().length === 0 && Date.now() < end; ) {
-    assert(await seen(text).isVisible(), "gone");
-    if (await seen(refused).isVisible()) break;
-    await pause(500);
-  }
-  slow = undefined;
   if (cut) {
-    // It stays, is not sent by itself, and goes out once when a person says so.
-    dropped = false;
-    await seen(refused).waitFor();
-    assert.equal(cuts.length, 1);
-    assert.equal(cuts[0]?.["session"], "n-second");
-    assert.equal(cuts[0]?.["text"], text);
-    const checks = commands.filter(row => row["tag"] === "lookup");
-    assert(checks.length >= 2 && checks.every(row =>
-      row["operation"] === cuts[0]?.["operation"] && row["session"] === "n-second"
-    ), "two negative lookups of the original operation");
-    await page.reload();
-    // The original page parks a restored held prompt, preserving its ID in
-    // the recovery draft. Use its own explicit delivery control after reload.
-    await seen("Message wasn't delivered. Saved to drafts.").waitFor();
-    await pause(12_000);
-    assert.deepEqual(prompts(), [], "sent by itself");
-    assert.deepEqual(commands.filter(row => row["tag"] === "save_draft"), [{
-      tag: "save_draft", session: "n-second", text, operation: "recovery-" + String(cuts[0]?.["operation"]),
-    }]);
-    if (!phone) {
-      await page.getByRole("button", { name: "Drafts · saved prompts" }).click();
-      await page.locator('[data-desktop-item="d-recovered"]').hover();
-    }
-    await seen(text).waitFor();
+    // Every copy is lost. It stands in the conversation all the time, and the
+    // page says that it is late.
+    await until("first copy", () => cuts.length > 0, 75_000);
+    // WebKit can take fifteen seconds to notice a lost answer.
+    const begun = Date.now();
+    for (; Date.now() < begun + 12_000 || (cuts.length < 2 && Date.now() < begun + 45_000); await pause(500))
+      assert(await seen(text).isVisible(), "gone");
+    await page.getByRole("button", { name: "Check message", exact: true }).filter({ visible: true }).first().waitFor();
     if (results !== undefined)
-      await page.screenshot({ path: join(results, `refused-${phone ? "phone" : "desktop"}.png`) });
-    const action = page.getByRole("button", { name: /^(Send|Deliver) draft/ }).filter({visible:true}).first();
-    const direct = await action.getAttribute("aria-label") === "Send draft";
-    await action.click();
-    if (!direct) await page.locator("[role=menuitem][data-delivery-command=next]").click();
-  }
+      await page.screenshot({ path: join(results, `late-${phone ? "phone" : "desktop"}.png`) });
+    assert.deepEqual(prompts(), []);
+    assert(cuts.length > 1, "it repeats");
+    dropped = false;
+  } else for (const end = Date.now() + 75_000; prompts().length === 0 && Date.now() < end; await pause(500))
+    assert(await seen(text).isVisible(), "gone");
+  slow = undefined;
   await until("one prompt", () => prompts().length > 0);
+  await seen(text).waitFor();
+  await page.reload();
+  await seen(text).waitFor();
   await pause(6000);
-  assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [["n-second", text]]);
-  if (cut) {
-    assert.deepEqual(prompts()[0]?.["draft"], { id: "d-recovered", revision: 1 });
-    assert.deepEqual(draftTexts("n-second"), []);
-  }
+  const copies = [...cuts, ...prompts()];
+  for (const copy of copies)
+    assert.deepEqual([copy["session"], copy["operation"], copy["text"]], ["n-second", copies[0]?.["operation"], text]);
+  assert.deepEqual(sessions.get("n-second"), [{ operation: copies[0]?.["operation"], text }]);
+  if (cut) assert(!commands.some(row => row["tag"] === "save_draft"));
   await seen(text).waitFor();
 }
 
