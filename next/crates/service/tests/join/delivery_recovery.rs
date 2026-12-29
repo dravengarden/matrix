@@ -465,3 +465,57 @@ async fn d4_lost_end_on_live_line() -> Result<()> {
     recovery_end(&mut l, id, 1).await?;
     prove_exit(l).await
 }
+
+// Delivery-5: a background task can outlive the conversation. A lost
+// handoff must still be visible and accept an End without killing it.
+async fn lost_with_background(cut: bool) -> Result<()> {
+    let (mut l, p) = lost().await?;
+    let id = p["command_id"].as_str().unwrap();
+    let mut w = worker(&l.start, 4);
+    w["background_tasks"] = json!(1);
+    if cut {
+        l.ws = line(&l.host, &l.key, &l.enc, vec![w.clone()]).await?;
+    }
+    for _ in 0..7 {
+        beat(&mut l, 5).await?;
+        send(&mut l.ws, json!({"type":"snapshot","worker":w})).await?;
+    }
+    let row = settled(&l.host, |r| {
+        r["issue"]["input_id"] == format!("worker:delivery:{id}")
+    })
+    .await?;
+    assert_eq!(row["worker"]["state"], "available", "{row}");
+    let reason = row["issue"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("Reload") && reason.contains("background"),
+        "{reason}"
+    );
+    let q =
+        json!({"tag":"end_worker","session":"n-a","operation":format!("end-{id}"),"attempt_id":id});
+    let accepted = api(&l.host, &q).await?;
+    assert_eq!(accepted, api(&l.host, &q).await?);
+    let row = settled(&l.host, |r| r["worker"]["state"] == "ending").await?;
+    let reason = row["issue"]["reason"].as_str().unwrap();
+    assert!(
+        reason.contains("queued") && reason.contains("background") && !reason.contains("Dismiss"),
+        "{reason}"
+    );
+    assert_ne!(row["again"], "offered");
+    send(&mut l.ws, json!({"type":"snapshot","worker":w})).await?;
+    quiet(&mut l.ws).await?;
+    idle(&mut l).await?;
+    let end = workers::next(&mut l.ws, "hibernate_session").await?;
+    assert_eq!(end["expected_worker_epoch"], "w");
+    quiet(&mut l.ws).await?;
+    prove_exit(l).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d5_lost_with_background_work() -> Result<()> {
+    lost_with_background(false).await
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn d5_lost_background_on_return() -> Result<()> {
+    lost_with_background(true).await
+}

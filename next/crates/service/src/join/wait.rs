@@ -2,6 +2,7 @@
 use super::*;
 use account_authority as ac;
 use std::time::{Duration, Instant};
+use tokio::time::Instant as DeliveryInstant;
 
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -13,15 +14,15 @@ const DELIVERY_STALL: Duration = Duration::from_secs(300);
 // must not restart the five-minute clock.
 pub(super) struct Flight {
     pub id: String,
-    sent: Instant,
-    until: Instant,
+    sent: DeliveryInstant,
+    until: DeliveryInstant,
     working: bool,
     notified: bool,
 }
 
 impl Flight {
     pub fn new(id: String) -> Self {
-        let sent = Instant::now();
+        let sent = DeliveryInstant::now();
         Self {
             id,
             sent,
@@ -31,9 +32,9 @@ impl Flight {
         }
     }
     pub fn quiet(&self, id: &str) -> bool {
-        self.id == id && Instant::now() < self.until
+        self.id == id && DeliveryInstant::now() < self.until
     }
-    pub fn snapshot(&mut self, working: bool, now: Instant) {
+    pub fn snapshot(&mut self, working: bool, now: DeliveryInstant) {
         if working {
             self.until = self.sent + DELIVERY_STALL;
         } else if self.working || now >= self.sent + DELIVERY_GRACE {
@@ -42,7 +43,7 @@ impl Flight {
         }
         self.working = working;
     }
-    pub fn changed(&mut self, now: Instant) -> bool {
+    pub fn changed(&mut self, now: DeliveryInstant) -> bool {
         let due = now >= self.until;
         std::mem::replace(&mut self.notified, due) != due
     }
@@ -78,17 +79,19 @@ impl Joined {
         v: &machine_link::View,
         id: &str,
     ) -> Result<bool> {
-        if v.turn.is_some()
-            || v.uncertain_effect
-            || !v.permissions.is_empty()
-            || !matches!(
-                v.end_refusal.as_deref(),
-                Some("session has queued prompts" | "session is busy")
-            )
-        {
+        if v.turn.is_some() || v.uncertain_effect || !v.permissions.is_empty() {
             return Ok(false);
         }
         let s = &v.binding.launch.session_id;
+        match v.end_refusal.as_deref() {
+            // A background task is independent of the pending turn. A
+            // matching late idle report can expose the offer as usual.
+            Some("session has background work in progress") => {
+                return Ok(!self.delivery_wait(s, id));
+            }
+            Some("session has queued prompts" | "session is busy" | "session is starting") => {}
+            _ => return Ok(false),
+        }
         let effect = {
             let rt = self.runtime.lock().unwrap();
             if rt
@@ -115,7 +118,7 @@ impl Joined {
             let old = std::mem::take(&mut *rt);
             rt.prompts = old.prompts;
             rt.ending = old.ending;
-            let grace = Instant::now() + DELIVERY_GRACE;
+            let grace = DeliveryInstant::now() + DELIVERY_GRACE;
             let rt = &mut *rt;
             for f in rt.prompts.values_mut().chain(rt.ending.values_mut()) {
                 if !f.notified {

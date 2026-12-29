@@ -30,6 +30,20 @@ pub(super) fn latest(tx: &Transaction<'_>, s: &str, v: &View) -> Result<Option<S
     Ok(None)
 }
 
+pub(super) fn delivery_reason(v: &View) -> &'static str {
+    match v.end_refusal.as_deref() {
+        Some("session has background work in progress") => {
+            "Prompt delivery unknown. Do not resend. Reload queues End without stopping background work. Let that work finish or stop it yourself. After the worker exits, Reload again to resume waiting messages."
+        }
+        Some("session has queued prompts" | "session is busy" | "session is starting") => {
+            "Prompt delivery unknown. Do not resend. Reload queues End until the worker is idle. If the worker stays stuck, ask the operator to check it. After exit, Reload again to resume waiting messages."
+        }
+        _ => {
+            "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Reload requests End when the worker is idle. After it exits, Reload again to resume waiting messages."
+        }
+    }
+}
+
 impl Joined {
     pub(super) fn check_end_provider(&self, reg: &Registration, v: &View) -> Result<()> {
         self.check_provider(reg)?;
@@ -193,9 +207,7 @@ impl Joined {
         Ok(Some(InputIssue {
             input_id: format!("worker:end:{id}:{rev}"),
             state: IssueState::Held,
-            reason: format!(
-                "{state} Prompt delivery unknown. Do not resend. Use Reload to request End. Waiting messages can resume only after confirmed exit."
-            ),
+            reason: format!("{state} {}", delivery_reason(v)),
         }))
     }
 
@@ -213,13 +225,19 @@ impl Joined {
                 let suspended=super::end::suspended(tx,&self.scope)?;
                 if !v.unreachable && let Some(n)=v.uncertain_sequence
                     && !v.drain_ack.as_ref().is_some_and(|(effect,seq)|effect==&id && *seq==n) {
-                    let option=if suspended {"Account suspension requires End."} else {"Dismiss to withdraw this End request."};
+                    let option=if suspended {"Account suspension requires End."} else {"Ask the operator for help if you cannot acknowledge this action."};
                     return Ok(held(id,&format!("Action {n} has an uncertain outcome. Check the workspace, then choose End to acknowledge it. {option}")));
                 }
                 return Ok(held(id,if suspended {
                     "Account suspended. Waiting for the worker to end."
                 }else{
-                    "End has not been sent. Dismiss it to withdraw the request and allow queued prompts."
+                    match v.end_refusal.as_deref() {
+                        Some("session has background work in progress") =>
+                            "End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.",
+                        Some("session is waiting for a permission decision") =>
+                            "End is queued. Check the open question before continuing. Do not resend the prompt.",
+                        _ => "End is queued until the worker is idle. Do not resend the prompt. If the worker stays stuck, ask the operator to check it. Waiting messages can resume only after confirmed exit.",
+                    }
                 }));
             }
             if let Some(v) = machine::view(tx,s)?.filter(|v| !v.exited) {

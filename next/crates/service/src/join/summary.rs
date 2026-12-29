@@ -230,21 +230,27 @@ impl Joined {
             && cursor["current"].is_string()
             && let Some(id) = cursor["attempt_id"].as_str()
             && !self.delivery_wait(session, id)
-            && !self.db.read_with(|tx| {
-                let Some(v) = machine::view(tx, session)? else {
-                    return Ok(false);
-                };
-                Ok(v.turn.is_some() || (v.end_refusal.is_some() && !self.defer_end(tx, &v, id)?))
-            })?
+            && let Some(v) = self.db.read_with(|tx| machine::view(tx, session))?
+            && v.turn.is_none()
             && matches!(
                 self.db.attempt(id)?,
                 Some((_, _, Some(a::Outcome::Unknown(_))))
             )
         {
+            let (kind, reason) = if v.end_refusal.is_some()
+                && !self.db.read_with(|tx| self.defer_end(tx, &v, id))?
+            {
+                (
+                    "check",
+                    "Prompt delivery unknown. Do not resend. Check for an open question or ask the operator to check the worker before continuing.",
+                )
+            } else {
+                ("delivery", anyway::delivery_reason(&v))
+            };
             row.issue = Some(InputIssue {
-                input_id: format!("worker:delivery:{id}"),
+                input_id: format!("worker:{kind}:{id}"),
                 state: IssueState::Held,
-                reason: "Prompt delivery unknown. Check the conversation and workspace. Do not resend. Reload requests End when the worker is idle. After it exits, Reload again to resume waiting messages.".into(),
+                reason: reason.into(),
             });
         }
         row.queued = cursor["queue"].as_array().map_or(0, |q| q.len() as u64);

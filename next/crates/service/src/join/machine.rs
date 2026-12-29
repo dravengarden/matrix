@@ -695,7 +695,7 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
     fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
         let s = &v.binding.launch.session_id;
         let mut rt = self.service.runtime.lock().unwrap();
-        let now = std::time::Instant::now();
+        let now = tokio::time::Instant::now();
         let rt = &mut *rt;
         for f in [rt.prompts.get_mut(s), rt.ending.get_mut(s)]
             .into_iter()
@@ -723,7 +723,10 @@ impl<R: MachineRoute> Ledger for MachineJournal<R> {
         for w in workers.iter().filter(|w| {
             w.current_turn_id.is_some()
                 || w.pending_prompt_count > 0
-                || w.state == machine_wire::WorkerState::Busy
+                || matches!(
+                    w.state,
+                    machine_wire::WorkerState::Busy | machine_wire::WorkerState::Starting
+                )
                 || w.native_cycle_active
                 || w.native_cycle_id.is_some()
         }) {

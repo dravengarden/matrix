@@ -37,7 +37,7 @@ impl Joined {
             runtime
                 .sent
                 .retain(|_, (_, t)| t.elapsed() < super::wait::START_TIMEOUT);
-            let now = Instant::now();
+            let now = tokio::time::Instant::now();
             let rt = &mut *runtime;
             for (session, flight) in rt.prompts.iter_mut().chain(&mut rt.ending) {
                 if flight.changed(now) {
