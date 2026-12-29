@@ -11,7 +11,7 @@ impl Joined {
         self.db.read_with(|tx| {
             let mut stmt = tx.prepare(
                 "SELECT p.rowid,p.session,p.metadata,p.id FROM message_pins p
-                 WHERE p.rowid < ? AND (? OR NOT EXISTS
+                 WHERE json_extract(p.metadata,'$.unpinned') IS NOT TRUE AND p.rowid < ? AND (? OR NOT EXISTS
                     (SELECT 1 FROM service_trash t WHERE t.session=p.session))
                  ORDER BY p.rowid DESC LIMIT 129",
             )?;

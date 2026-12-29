@@ -97,7 +97,7 @@ impl Joined {
         );
         Ok(self.reader(&reg))
     }
-    fn check_side(&self, s: &str) -> Result<()> {
+    pub(super) fn check_side(&self, s: &str) -> Result<()> {
         let reg = self.registration(s)?;
         self.check_provider(&reg)?;
         ensure!(

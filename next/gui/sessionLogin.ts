@@ -32,12 +32,15 @@ const refusal = () => new Response("Sign-in unconfirmed. Check the same request.
 const json = (data: unknown) => Response.json(data, { headers: { "cache-control": "no-store" } });
 const method = (p: Placement) => p.provider === "codex" ? "chatgpt-subscription" : "google-subscription";
 
-function observation(p: Placement, login: T_LoginView) {
+function observation(p: Placement, login: T_LoginView, cancelling = false) {
   const status = login.state === "sent" || login.state === "sending" ? "active" :
     login.state === "failed" ? "inactive" :
     login.state === "completed" || login.state === "cancelled" ? login.state : "unknown";
   return { account_id: account(p), provider_id: p.provider, machine_id: p.machine,
-    request_id: login.request_id, status, cancel_requested: login.state === "cancelled" };
+    request_id: login.request_id, status,
+    // DELETE on a failed (including expired) Machine receipt is a confirmed
+    // no-op. Release the page's pointer without relabelling the failure on GET.
+    cancel_requested: login.state === "cancelled" || (cancelling && login.state === "failed") };
 }
 
 async function send(call: Call, p: Placement, raw: unknown, snapshot = false): Promise<T_LoginView | undefined> {
@@ -52,6 +55,27 @@ async function send(call: Call, p: Placement, raw: unknown, snapshot = false): P
   const view = decodeAccountView(await reply.json());
   if (view instanceof Refusal) throw new Error("Unconfirmed");
   return view.login;
+}
+
+// The signed-in project list already names each immutable binding. The
+// original page can display that identity while waiting for account controls.
+// This is only a first read. Never replace an existing controls snapshot.
+const started = new WeakSet<Json>();
+export function initialInventory(raw: unknown, dataset: Json): Response | undefined {
+  if (!record(raw) || raw["settings_providers"] !== true || started.has(dataset)) return undefined;
+  started.add(dataset);
+  const rows = placements(raw);
+  if (!rows.length || !array(raw["accounts"]) || rows.length !== raw["accounts"].length) return undefined;
+  return json({
+    dataset,
+    session_admission: "enabled",
+    registry: {
+      revision: 0,
+      defaults: {},
+      accounts: rows.map(p => ({ id: account(p), label: p.scope, provider_id: p.provider, enabled: true })),
+    },
+    account_controls: { loaded: false, accounts: [] },
+  });
 }
 
 export async function sessionLogin(req: Request, raw: unknown, dataset: Json, call: Call,
@@ -121,10 +145,14 @@ export async function sessionLogin(req: Request, raw: unknown, dataset: Json, ca
     const login = await send(call,p,{ tag:req.method === "DELETE" ? "cancel_login" : "login_status", request_id:id }, Boolean(event));
     if (login?.request_id !== id) return refusal();
     bind(id);
-    if (!event) return json(observation(p,login));
+    if (!event) return json(observation(p,login,req.method === "DELETE"));
     const c = challenge(p.provider,login,Date.now());
+    // SubscriptionAuthorization renders user_code as text in the scoped
+    // challenge. Let the page own its lifetime, including unmount and expiry.
+    // Keep the device code on its own line. Never put the URL in recovery data.
+    const text = c?.code ? c.url + "\nDevice code " + c.code : c?.url;
     return json({ request_id:id, events:c ? [{ event:"login_challenge",request_id:id,provider:p.provider,
-      verification_url:c.url,user_code:c.code,input_required:login.input_required,expires_at_ms:c.until }] : [] });
+      verification_url:c.url,user_code:text,input_required:login.input_required,expires_at_ms:c.until }] : [] });
   } catch {
     return refusal();
   }

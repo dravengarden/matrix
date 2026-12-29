@@ -275,6 +275,9 @@ pub(super) const TABLES: &[(&str, Rule)] = &[
     ("service_tree_names", Not),
     ("service_workspace_upgrade", Not),
     ("settings_logout", Not),
+    ("settings_observed", Not),
+    ("settings_quota", Not),
+    ("settings_quota_worker", SESSION),
     ("settings_turn", Not),
 ];
 
@@ -342,7 +345,8 @@ pub(super) fn along(tx: &Transaction<'_>, s: &str, since: u64, root: u64) -> Res
     tx.execute("INSERT OR REPLACE INTO service_trash_children SELECT session,version,? FROM service_trash_moves WHERE session=?",(root,s))?;
     Ok(())
 }
-pub(super) fn back(tx: &Transaction<'_>, s: &str) -> Result<()> {
+pub(super) fn back(tx: &Transaction<'_>, s: &str, now: u64) -> Result<()> {
+    super::timers::restored(tx, s, now)?;
     tx.execute("DELETE FROM service_trash_children WHERE session=?1 OR root_version=(SELECT version FROM service_trash_moves WHERE session=?1)",[s])?;
     tx.execute("DELETE FROM service_trash_moves WHERE session=?", [s])?;
     Ok(())
@@ -1724,7 +1728,7 @@ pub(crate) mod tests {
         pub(crate) fn lift(&self, s: &str) -> Result<()> {
             self.joined.db.write_with(|tx| {
                 tx.execute("DELETE FROM service_trash WHERE session=?", [s])?;
-                back(tx, s)
+                back(tx, s, (self.joined.now)())
             })
         }
         fn call(&self, caller: &str, child: &str, notice: &str) -> Result<()> {
@@ -1766,7 +1770,7 @@ pub(crate) mod tests {
         /// Back and to the Trash again, at the same moment as before.
         fn replace(&self, s: &str) -> Result<()> {
             self.joined.db.write_with(|tx| {
-                back(tx, s)?;
+                back(tx, s, (self.joined.now)())?;
                 moved(tx, s, 1, "again")
             })
         }
@@ -2038,6 +2042,39 @@ pub(crate) mod tests {
             };
             assert!(reason(json!([]))?.contains("outside Trash"));
             assert!(reason(json!(["waiting"]))?.contains("prompts"));
+            Ok(())
+        })
+    }
+
+    #[test]
+    fn stale_restore_leaves_due_draft_active() -> Result<()> {
+        let shelf = Shelf::new()?;
+        shelf.add("a", &json!([]), &json!([]))?;
+        let who = Principal::Person("owner".into());
+        let button = |op: &str| {
+            let q = json!({"tag":"restore_shown","operation":op,"session":"a"});
+            shelf
+                .joined
+                .restore_shown(&who, &serde_json::from_value(q)?)
+        };
+        let prior = shelf.joined.db.read_with(|tx| version(tx, "a"))?.unwrap();
+        button("elsewhere")?;
+        // Between the due time and the dispatcher's next poll.
+        shelf.run(
+            "INSERT INTO service_drafts VALUES('a','d',1,x'01');
+            INSERT INTO draft_timers VALUES('a','d',1,1,x'01','schedule','demo')",
+        )?;
+        button("stale-button")?;
+        let q = json!({"tag":"restore","operation":"undo","session":"a","version":prior});
+        shelf.joined.restore(&who, &serde_json::from_value(q)?)?;
+        shelf.joined.db.read_with(|tx| {
+            let current: (i64, i64, i64) = tx.query_row(
+                "SELECT d.revision,t.revision,t.due FROM service_drafts d
+                 JOIN draft_timers t USING(session,id) WHERE d.session='a' AND d.id='d'",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            assert_eq!(current, (1, 1, 1));
             Ok(())
         })
     }

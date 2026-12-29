@@ -424,7 +424,7 @@ const answers = {
     revision,
   },
 };
-export function serve(dist, modern, earlier = false) {
+export function serve(dist, modern, earlier = false, delayMs = 0) {
   return Bun.serve({
     hostname: "127.0.0.1",
     port: 0,
@@ -460,6 +460,7 @@ export function serve(dist, modern, earlier = false) {
       },
     },
     async fetch(req, server) {
+      if (delayMs) await Bun.sleep(delayMs);
       const p = new URL(req.url).pathname,
         json = Response.json;
       if (!modern && p === "/device-proof.js")
@@ -524,6 +525,7 @@ export function serve(dist, modern, earlier = false) {
           }
           throw Error("Unexpected command " + b.tag);
         }
+        if (delayMs && p === "/v1/me") return json({ person: "demo", expires_ms: Date.now() + 3600000 });
         if (answers[p]) return json(answers[p]);
       }
       if (p.startsWith("/api/") && !modern) {
@@ -604,6 +606,8 @@ export function serve(dist, modern, earlier = false) {
             .replace(/cowboy-v(\d+)/g, (_, n) => "cowboy-v" + (Number(n) - 1)),
           { headers: { "Content-Type": asset.type } },
         );
+      if (delayMs && p.startsWith("/assets/") && await asset.exists())
+        return new Response(asset, { headers: { "Cache-Control": "public, max-age=31536000, immutable" } });
       return (await asset.exists()) ? new Response(asset) : json({}, { status: 404 });
     },
   });

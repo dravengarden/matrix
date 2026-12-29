@@ -206,6 +206,12 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
             })
             .await;
             assert_eq!(m.bytes(), partial);
+            let refusal = frame(
+                json!({"type":"command_ack","command_id":"prompt","session_id":"n-a",
+                "accepted":false,"reason":"worker is shutting down"}),
+            );
+            m.deliver(&link, c, &refusal, 5).unwrap();
+            unknown(link.lookup("prompt").await);
             let mut failed = None;
             for k in 0..n {
                 if let Err(e) = ask(&link, c, &g, &format!("q{k}")) {
@@ -218,6 +224,11 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
             assert!(failed.is_none(), "{failed:?}");
             assert!(m.attached());
             unknown(out.unwrap());
+            m.deliver(&link, c, &refusal, 6).unwrap();
+            assert!(matches!(
+                link.lookup("prompt").await,
+                Outcome::NotWritten(_)
+            ));
             assert_eq!(
                 m.commands()
                     .iter()

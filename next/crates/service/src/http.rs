@@ -233,6 +233,11 @@ fn readable(response: &mut Response, headers: &HeaderMap) {
         _ => return,
     };
     for row in rows {
+        if !reads("context_time")
+            && let Some(c) = row.context.as_mut()
+        {
+            c.observed_at_ms = None;
+        }
         if !reads("memory_notice") {
             row.memory_notice = None;
         }

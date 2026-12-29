@@ -403,7 +403,9 @@ test("a refused lookup is not proof that the queue operation failed", async () =
 test("edit_draft stores the visible revision only after every attachment has a receipt", async () => {
   const sent: Json[] = [];
   const row = { ...summary, drafts: 1 };
+  let blocked = 0;
   const line = new Matrix(new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/") && blocked) return new Response("private", { status: blocked });
     if (path.startsWith("/v1/uploads/")) return Response.json({
       digest: path.split("/").at(-1), media: "text/plain", bytes: 3,
     });
@@ -421,6 +423,17 @@ test("edit_draft stores the visible revision only after every attachment has a r
   }));
   const message = { type: "edit_draft", id: "d", cmid: "edit", text: "new", session_id: session,
     content: [{ type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } }] };
+  const messages: Json[] = [];
+  await line.connect(m => messages.push(m), { drafts: true, uploads: true });
+  await line.changed(session);
+  for (const [code, why] of [[403, "Attachment upload denied."], [413, "Attachment too large."],
+    [429, "Too many uploads. Try again later."], [503, "Attachment upload not confirmed."]] as const) {
+    blocked = code;
+    await line.receive(message);
+    expect(messages.at(-1)).toEqual({ type: "error", session_id: session, message: why + " Check Drafts before trying again." });
+    expect(sent).toEqual([]);
+  }
+  blocked = 0;
   for (const uploads of [false, true]) {
     await line.connect(() => {}, { drafts: true, uploads });
     await line.changed(session);
@@ -632,3 +645,138 @@ for (const loss of ["replace", "history", "wrong receipt"]) {
     }
   });
 }
+
+test("a restored draft says its scheduled time passed in Trash", async () => {
+  const messages: Json[] = [];
+  const schedule = { fire_at_ms: 1234567890000, delivery: "front" };
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("object");
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (q["tag"] === "history") return Response.json({ tag: "record", summary: { ...summary, drafts: 2 }, items: [] });
+    return Response.json({ tag: "drafts", session, items: [
+      { id: "d", revision: 2, text: "body", schedule, missed_in_trash: true },
+    ] });
+  }));
+  await line.connect(m => messages.push(m), { drafts: true });
+  const bootstrap = await line.bootstrap(session);
+  expect(bootstrap).toMatchObject({ messages: expect.arrayContaining([
+    { type: "error", message: "Scheduled draft not sent. Its time passed in Trash. Check Drafts." },
+  ]) });
+  const next = await line.bootstrap(session);
+  expect(JSON.stringify(next)).not.toContain("not sent");
+  expect(messages.filter(m => m["type"] === "error")).toEqual([]);
+});
+
+test("an older stopped queue shows Resume and waits for the person", async () => {
+  const queue = { prompts: ["a", "b", "c"] };
+  const { line, sent, messages, ready, history } = open(three, queue, accept, { queue_control: true });
+  Object.assign(history, { stopped_queue: queue });
+  await ready;
+  expect(sent).toHaveLength(0);
+  expect(messages.findLast(m => m["type"] === "session_updated")).toMatchObject({
+    session: { paused: true },
+  });
+  await line.receive({ type: "set_paused", session_id: session, paused: false });
+  expect(sent.map(q => q["tag"])).toEqual(["resume"]);
+  line.close();
+});
+
+test("only a definite busy refusal can retry Resume on the same stopped queue", async () => {
+  for (const mode of ["busy", "changed", "unknown"]) {
+    const queue = { prompts: ["a", "b", "c"] };
+    const { line, sent, ready, history } = open(three, queue, (body) => {
+      if (mode === "unknown") return new Response(null, { status: 500 });
+      if (sent.length > 1) return accept(body);
+      if (mode === "changed") Object.assign(history, { stopped_queue: { prompts: ["c"] } });
+      return Response.json({ tag: "error", field: "session", value: session,
+        rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
+    }, { queue_control: true });
+    Object.assign(history, { stopped_queue: queue });
+    await ready;
+    await line.receive({ type: "set_paused", session_id: session, paused: false });
+    expect(sent.map(q => q["tag"])).toEqual(mode === "busy" ? ["resume", "resume"] :
+      mode === "unknown" ? ["resume", "lookup"] : ["resume"]);
+    expect(new Set(sent.map(q => q["operation"])).size).toBe(1);
+    line.close();
+  }
+});
+
+test("completed queue withdrawals leave no live wait but preserve drafts and other warnings",async()=>{
+  const removed = "Removed from the queue by a person.";
+  const moved = "Moved to drafts by a person.";
+  const items = [
+    {...kept("a"),state:{tag:"kept",reason:removed}},
+    {...kept("b",{moved:true}),state:{tag:"kept",reason:moved}},
+  ];
+  const cases: Json[][] = [[],[kept("other")],[{...waiting("unknown"),state:{tag:"unknown",attempt_id:"attempt",link:"offline"}}]];
+  for(const extra of cases) {
+    const {messages,ready}=open([...items,...extra],{prompts:[]},accept);
+    await ready;
+    const latest=messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+    if(!record(latest)) throw new Error("missing update");
+    const wait=latest["resource_wait"];
+    if(!extra.length) expect(wait).toBeUndefined();
+    else expect(wait).toBe(extra[0]?.["prompt"]==="other" ? "Removed." :
+      "Delivery unconfirmed. Check before sending again. text unknown");
+    expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({
+      drafts:expect.arrayContaining([expect.objectContaining({id:"a",kept_reason:removed})])
+    });
+  }
+});
+
+test("only the cleanup of a withdrawn history copy is stale", async () => {
+  const removed = { ...kept("a"), state: { tag: "kept", reason: "Removed from the queue by a person." } };
+  const dropped = { ...removed, prompt: "dropped", moved: false };
+  const moved = { ...removed, prompt: "moved", moved: true };
+  const { line, messages, ready, sent } = open([removed, dropped, moved, kept("b")], { prompts: [] }, accept, { drafts: true });
+  await ready;
+  for (const id of ["a", "dropped", "moved", "b", "missing"])
+    await line.receive({ type: "remove_draft", id, cmid: id, session_id: session });
+  expect(messages.filter(m => m["type"] === "command_result").map(m => [m["cmid"], m["outcome"]]))
+    .toEqual([["a", "stale"], ["dropped", "stale"], ["moved", "rejected"], ["b", "rejected"], ["missing", "rejected"]]);
+  expect(sent).toEqual([]);
+});
+
+test("refused attachment saves and recovery copies explain the offer and never confirm", async () => {
+  const { line, messages, ready, sent } = open([], { prompts: [] }, accept, { drafts: true });
+  await ready;
+  messages.length = 0;
+  for (const cmid of ["save", "save", "recovery-save"]) {
+    await line.receive({ type: "add_draft", session_id: session, cmid, text: "keep", content: [
+      { type: "text", text: "keep" },
+      { type: "resource", resource: { uri: "attachment:///sample.txt", mimeType: "text/plain", text: "sample" } },
+    ] });
+    expect(messages.splice(0)).toMatchObject([
+      { type: "command_result", outcome: "rejected", cmid, message: expect.stringContaining("uploads are off") },
+      { type: "error", session_id: session, message: expect.stringContaining("uploads are off") },
+    ]);
+  }
+  expect(sent).toEqual([]);
+});
+
+test("a denied upload cannot disprove a draft save whose response was lost", async () => {
+  let saves = 0;
+  const out: Json[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/")) return saves ? new Response(null, { status: 403 }) :
+      Response.json({ digest: path.split("/").at(-1), bytes: 3, media: "text/plain" });
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("fixture");
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (q["tag"] === "history") return Response.json({ tag: "record", summary, items: [] });
+    if (q["tag"] === "save_draft") { saves++; throw new TypeError("lost response"); }
+    return Response.json({ events: [], first: 0, last: 0 });
+  }));
+  await line.connect(m => out.push(m), { drafts: true, uploads: true });
+  await line.changed(session);
+  const save = { type: "add_draft", session_id: session, cmid: "same", text: "keep", content: [
+    { type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } },
+  ] };
+  await line.receive(save);
+  await line.receive(save);
+  expect(saves).toBe(1);
+  expect(out.at(-1)?.["message"]).toContain("Attachment upload denied. Check Drafts");
+  expect(JSON.stringify(out)).not.toContain("was not saved");
+});

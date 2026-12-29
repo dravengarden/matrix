@@ -3,6 +3,7 @@ mod calls;
 mod delivery;
 mod evidence;
 mod floor;
+mod refusal;
 pub use floor::vendor;
 pub mod execution;
 mod silence;
@@ -74,6 +75,7 @@ pub(super) struct Inner<L> {
     calls: calls::Calls,
     tested_build: bool,
     starts: BTreeMap<String, SentStart>,
+    writes: refusal::Writes,
     starting: BTreeSet<String>,
     workers: BTreeMap<String, WorkerSnapshot>,
     pending: Option<String>,
@@ -133,6 +135,7 @@ impl<L: Ledger> Link<L> {
                 calls: Default::default(),
                 tested_build: false,
                 starts: BTreeMap::new(),
+                writes: refusal::Writes::default(),
                 starting: BTreeSet::new(),
                 workers: BTreeMap::new(),
                 pending: None,
@@ -276,6 +279,7 @@ impl<L: Ledger> Inner<L> {
         self.phase = Phase::Closed;
         self.socket = None;
         self.starts.clear();
+        self.writes = refusal::Writes::default();
         self.starting.clear();
         self.workers.clear();
         if authenticated {
@@ -713,6 +717,20 @@ impl<L: Ledger> Inner<L> {
                 conversation_id,
                 event,
             } => {
+                if conversation_id == "account-windows-v1" {
+                    if let machine_wire::SideEvent::Status { status } = event
+                        && status.len() <= 512
+                        && let Some(w) = self.workers.get(&session_id)
+                        && w.worker_epoch == worker_epoch
+                        && let Ok(Some(v)) = self.ledger.view(&session_id)
+                        && v.accepts(w)
+                        && !v.exited
+                        && !v.worker_fault
+                    {
+                        self.ledger.windows(&v.binding, &request_id, &status);
+                    }
+                    return Ok(());
+                }
                 if request_id == conversation_id
                     && request_id.starts_with("aside:")
                     && self
@@ -784,6 +802,7 @@ impl<L: Ledger> Inner<L> {
                     }
                     return Ok(());
                 }
+                let first = self.writes.answered(&session_id, &command_id);
                 if accepted {
                     return self.control_reply(&session_id, &command_id, false, text);
                 }
@@ -837,13 +856,8 @@ impl<L: Ledger> Inner<L> {
                 if reason.as_deref() == Some("session has no live worker") {
                     return self.control_reply(&session_id, &command_id, true, text);
                 }
-                if !reason
-                    .as_deref()
-                    .is_some_and(|r| r.starts_with("unhanded:"))
-                {
-                    return Ok(());
-                }
-                self.unhanded(&session_id, &command_id, text)
+                let Some(reason) = reason else { return Ok(()) };
+                self.unhanded(&session_id, &command_id, text, &reason, first)
             }
             Frame::WorkerEvent {
                 agent_no,
@@ -1040,3 +1054,59 @@ impl<L: Ledger> Link<L> {
 }
 
 mod activity;
+
+// Protocol 81 has an ephemeral, epoch-targeted control lane. Only workers
+// that advertised this reserved control can be selected. It has no replay,
+// no question payload, no turn, and no fallback to another worker.
+impl<L: Ledger> Link<L> {
+    pub fn read_windows(
+        &self,
+        scope: &str,
+        generation: u64,
+        reserve: impl Fn(&crate::Session) -> Result<Option<String>, Error>,
+    ) -> Result<bool, Error> {
+        self.with(|i| {
+            if i.phase != Phase::Online || i.pending.is_some() {
+                return Ok(false);
+            }
+            for (id, w) in &i.workers {
+                if !matches!(
+                    w.state,
+                    machine_wire::WorkerState::Running | machine_wire::WorkerState::Busy
+                ) || w.drain_requested
+                    || !w.btw.as_ref().is_some_and(|b| b.supported)
+                {
+                    continue;
+                }
+                let Some(v) = i.ledger.view(id)? else {
+                    continue;
+                };
+                if v.binding.account != scope
+                    || v.binding.launch.provider_auth_generation != Some(generation)
+                    || v.worker_fault
+                    || v.unreachable
+                    || v.exited
+                    || !v.accepts(w)
+                    || v.outruns(w)
+                {
+                    continue;
+                }
+                i.floor(i.required(&v.binding.launch)?)
+                    .map_err(|_| Error::Untrusted)?;
+                let Some(command_id) = reserve(&v.binding)? else {
+                    continue;
+                };
+                i.send(wire::runtime(Frame::CoreCommand {
+                    command: machine_wire::CoreCommand::BtwDiscard {
+                        session_id: id.clone(),
+                        worker_epoch: w.worker_epoch.clone(),
+                        command_id,
+                        conversation_id: "account-windows-v1".into(),
+                    },
+                }))?;
+                return Ok(true);
+            }
+            Ok(false)
+        })
+    }
+}

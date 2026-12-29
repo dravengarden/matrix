@@ -1,6 +1,6 @@
 // Generated from contract.tsp. Do not edit.
 export * from "./contract.part3.generated.ts";
-import { Refusal, record, refusal, newer, type T_ListTag, decodeListTag, type T_PageCursor, decodePageCursor, type T_Id, decodeId, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_RestoreShown, decodeRestoreShown, type T_Rename, decodeRename, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_EndWorker, decodeEndWorker, type T_Dismiss, decodeDismiss, type T_Reevaluate, decodeReevaluate, type T_ReadReply, decodeReadReply, type T_Resume, decodeResume, type T_Create, decodeCreate, type T_Prompt, decodePrompt, type T_Withdraw, decodeWithdraw, type T_Replace, decodeReplace, type T_Reorder, decodeReorder, type T_Stop, decodeStop, type T_Approve, decodeApprove, type T_Lookup, decodeLookup, type T_InfoTag, decodeInfoTag, type T_Body, decodeBody, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, array, type T_DraftsTag, decodeDraftsTag, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_CallFlag, decodeCallFlag, type T_DeliveryTarget, decodeDeliveryTarget, type T_HeldReason, decodeHeldReason, type T_AutoPolicy, decodeAutoPolicy, type T_AgentRef, decodeAgentRef, type T_CallView, decodeCallView, type T_FileName, decodeFileName, type T_Again, decodeAgain, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown } from "./contract.part3.generated.ts";
+import { Refusal, record, refusal, newer, type T_ListTag, decodeListTag, type T_PageCursor, decodePageCursor, type T_Id, decodeId, type T_Fork, decodeFork, type T_ClearConversation, decodeClearConversation, type T_SaveDraft, decodeSaveDraft, type T_DropDraft, decodeDropDraft, type T_Drafts, decodeDrafts, type T_SendNow, decodeSendNow, type T_Clear, decodeClear, type T_Pause, decodePause, type T_Mute, decodeMute, type T_Hibernate, decodeHibernate, type T_Info, decodeInfo, type T_Trash, decodeTrash, type T_Restore, decodeRestore, type T_RestoreShown, decodeRestoreShown, type T_Rename, decodeRename, type T_SetOption, decodeSetOption, type T_Steer, decodeSteer, type T_EndAnyway, decodeEndAnyway, type T_EndWorker, decodeEndWorker, type T_Dismiss, decodeDismiss, type T_Reevaluate, decodeReevaluate, type T_ReadReply, decodeReadReply, type T_Resume, decodeResume, type T_Create, decodeCreate, type T_Prompt, decodePrompt, type T_Withdraw, decodeWithdraw, type T_Replace, decodeReplace, type T_Reorder, decodeReorder, type T_Stop, decodeStop, type T_Approve, decodeApprove, type T_Lookup, decodeLookup, type T_InfoTag, decodeInfoTag, type T_Body, decodeBody, type T_Count, decodeCount, type T_PromptText, decodePromptText, type T_Attachments, decodeAttachments, type T_CallFlag, decodeCallFlag, array, type T_DraftsTag, decodeDraftsTag, type T_ReplyTag, decodeReplyTag, type T_Detail, decodeDetail, type T_DeliveryTarget, decodeDeliveryTarget, type T_HeldReason, decodeHeldReason, type T_AutoPolicy, decodeAutoPolicy, type T_AgentRef, decodeAgentRef, type T_CallView, decodeCallView, type T_FileName, decodeFileName, type T_Again, decodeAgain, type T_Activity, decodeActivity, type T_Start, decodeStart, type T_Approval, decodeApproval, type T_Unknown, decodeUnknown } from "./contract.part3.generated.ts";
 
 
 export type T_ListSessions = { readonly tag: T_ListTag; readonly after?: T_PageCursor };
@@ -151,11 +151,11 @@ export function decodeDraftSchedule(raw: unknown): T_DraftSchedule | Refusal {
   return { fire_at_ms: v_fire_at_ms, delivery: v_delivery };
 }
 
-export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
+export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule; readonly missed_in_trash?: T_CallFlag };
 
 export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule"];
+  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule", "missed_in_trash"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
@@ -170,7 +170,9 @@ export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (v_content instanceof Refusal) return v_content.at("content");
   const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
   if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
-  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
+  const v_missed_in_trash = Object.hasOwn(raw, "missed_in_trash") ? decodeCallFlag(raw["missed_in_trash"]) : undefined;
+  if (v_missed_in_trash instanceof Refusal) return v_missed_in_trash.at("missed_in_trash");
+  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }), ...(v_missed_in_trash === undefined ? {} : { missed_in_trash: v_missed_in_trash }) };
 }
 
 export type T_DraftRows = readonly T_Draft[];
@@ -370,11 +372,11 @@ export function decodeHoldReasons(raw: unknown): T_HoldReasons | Refusal {
   return values;
 }
 
-export type T_UsageContext = { readonly used: T_Count; readonly size: T_Count };
+export type T_UsageContext = { readonly used: T_Count; readonly size: T_Count; readonly observed_at_ms?: T_Count };
 
 export function decodeUsageContext(raw: unknown): T_UsageContext | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["used", "size"];
+  const keys: readonly string[] = ["used", "size", "observed_at_ms"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "used")) return new Refusal("used", "required");
   const v_used = decodeCount(raw["used"]);
@@ -382,7 +384,9 @@ export function decodeUsageContext(raw: unknown): T_UsageContext | Refusal {
   if (!Object.hasOwn(raw, "size")) return new Refusal("size", "required");
   const v_size = decodeCount(raw["size"]);
   if (v_size instanceof Refusal) return v_size.at("size");
-  return { used: v_used, size: v_size };
+  const v_observed_at_ms = Object.hasOwn(raw, "observed_at_ms") ? decodeCount(raw["observed_at_ms"]) : undefined;
+  if (v_observed_at_ms instanceof Refusal) return v_observed_at_ms.at("observed_at_ms");
+  return { used: v_used, size: v_size, ...(v_observed_at_ms === undefined ? {} : { observed_at_ms: v_observed_at_ms }) };
 }
 
 export type T_IssueState = "waiting" | "held";

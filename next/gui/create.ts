@@ -28,6 +28,7 @@ interface Ports {
   /** The original Create form sends its title as a separate rename after success. */
   title?: string;
   projects?: unknown;
+  settleMs?: number;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
   /** The session exists, but not confirmed in the folder it was made for. */
   unfiled?: () => void;
@@ -135,7 +136,10 @@ export class Creation {
       if (entry["side"] !== "new" || typeof session !== "string" || !session.startsWith("n-"))
         return pending();
       if (entry["done"] === true) return Response.json({ session_id: session });
-      if (typeof entry["refusal"] === "string") return refuse(entry["refusal"]);
+      // Older adapters cached a negative lookup as if the POST itself had failed.
+      if (typeof entry["refusal"] === "string" &&
+          entry["refusal"] !== "No creation was found for this request. Check Sessions before creating another.")
+        return refuse(entry["refusal"]);
       return this.#send(key, entry, session, operation, true, req.signal);
     }
     // A receipt from before the adapter was installed can only be
@@ -242,6 +246,8 @@ export class Creation {
       ...(mode === undefined ? {} : { mode }),
       ...(body["initial_prompt"] === undefined ? {} : { first: body["initial_prompt"] }),
     });
+    if (request instanceof Refusal && request.field === "title")
+      return refuse("Use a session title of at most 160 characters.");
     if (request instanceof Refusal || req.signal.aborted)
       return refuse("Check the first prompt and project.");
     const entry = {
@@ -276,19 +282,27 @@ export class Creation {
         !read && this.#ports.alone && typeof init.body === "string" && new Blob([init.body]).size <= 65536
           ? { ...init, keepalive: true } : init),
     );
-    const answer = await service.command(
-      read ? { tag: "lookup", session, operation } : entry["request"],
-    );
-    if (read && answer.tag === "refused" && answer.reason === "never accepted") {
-      const refusal =
-        "No creation was found for this request. Check Sessions before creating another.";
-      this.#ports.write(key, JSON.stringify({ ...entry, refusal }));
-      return refuse(refusal);
+    const lookup = { tag: "lookup", session, operation };
+    let answer = await service.command(read ? lookup : entry["request"]);
+    // A fast positive can resolve a reload immediately. A miss can overtake
+    // the keepalive POST. As for Send, require two spaced negative reads.
+    // Even then, only the person can abandon the check. Never cache a miss.
+    let misses = 0;
+    if (read) {
+      for (let i = 0; i < 2; i++) {
+        // Before registration the service can also give an inconclusive
+        // result. Retry only the read. Uncertainty breaks the sequence.
+        if (!(answer.tag === "refused" && answer.reason === "never accepted") &&
+            !(this.#ports.alone && answer.tag === "unknown")) break;
+        await new Promise((resolve) => setTimeout(resolve, this.#ports.settleMs ?? 10_000));
+        if (signal.aborted) return pending();
+        answer = await service.command(lookup);
+        misses = answer.tag === "refused" && answer.reason === "never accepted" ? misses + 1 : 0;
+      }
     }
     if (
       read &&
-      answer.tag === "unknown" &&
-      answer.canStopChecking === true &&
+      (misses === 2 || (answer.tag === "unknown" && answer.canStopChecking === true)) &&
       (await this.#ports.stopChecking?.(session, signal)) === true
     )
       return refuse("Creation still unconfirmed. Check Sessions before creating another.");
@@ -314,7 +328,7 @@ export class Creation {
       const folders = new Folders(new Service(this.#ports.call), () => undefined);
       if (!(await folders.file(operation, session, folder))) this.#ports.unfiled?.();
     }
-    this.#ports.write(key, JSON.stringify({ ...entry, request: undefined, done: true }));
+    this.#ports.write(key, JSON.stringify({ ...entry, request: undefined, refusal: undefined, done: true }));
     return Response.json({ session_id: session });
   }
 }

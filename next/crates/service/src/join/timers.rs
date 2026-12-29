@@ -156,6 +156,7 @@ impl Joined {
         let due=self.db.read_with(|tx|{
             let mut stmt=tx.prepare("SELECT session,id,revision,operation,schedule,body FROM draft_timers
                 JOIN service_drafts USING(session,id,revision) WHERE account=? AND due<=? AND body IS NOT NULL
+                AND NOT EXISTS(SELECT 1 FROM service_trash WHERE session=draft_timers.session)
                 ORDER BY due,draft_timers.rowid LIMIT 4")?;
             Ok(stmt.query_map((&self.scope,(self.now)()),|r|Ok((r.get::<_,String>(0)?,
                 DraftMark{id:r.get(1)?,revision:r.get(2)?},r.get::<_,String>(3)?,r.get::<_,Vec<u8>>(4)?,r.get::<_,Vec<u8>>(5)?)))?
@@ -188,7 +189,7 @@ impl Joined {
             }
             // No repeat after a refusal. Only park the exact revision we read.
             self.db.write_with(|tx| {
-                if timed(tx, &session, &mark)? {
+                if manage::trashed(tx, &session)?.is_none() && timed(tx, &session, &mark)? {
                     cancel(tx, &session, &mark)?;
                 }
                 Ok(())
@@ -197,6 +198,24 @@ impl Joined {
         }
         Ok(())
     }
+}
+
+/// An elapsed appointment stays on the draft, including its original time
+/// and delivery choice. Restore is never permission to send it late. Park
+/// the dispatch index even for a restart that slept through the deadline.
+pub(super) fn restored(tx: &Transaction<'_>, session: &str, now: u64) -> Result<()> {
+    // Invalidate a due revision already read before the Trash move.
+    let missed = tx.execute(
+        "UPDATE service_drafts SET revision=revision+1 WHERE session=? AND
+         (id,revision) IN (SELECT id,revision FROM draft_timers WHERE session=? AND due<=?)",
+        (session, session, now),
+    )?;
+    let parked = tx.execute(
+        "UPDATE draft_timers SET due=?,revision=revision+1 WHERE session=? AND due<=?",
+        (i64::MAX, session, now),
+    )?;
+    ensure!(missed == parked, "scheduled draft changed");
+    Ok(())
 }
 
 pub(super) fn timed(tx: &Transaction<'_>, s: &str, m: &DraftMark) -> Result<bool> {

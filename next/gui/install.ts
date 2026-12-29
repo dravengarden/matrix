@@ -1,3 +1,5 @@
+import { contextProviders } from "./contextDisplay.ts";
+import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
 import { pageRequest } from "./pages.ts";
@@ -23,7 +25,7 @@ import { agentRequest } from "./agentCatalog.ts";
 import { resources } from "./resources.ts";
 import { dashboard, dashboardPath, snapshot } from "./dashboard.ts";
 import { accountActionForPerson, settings, settingsOffers } from "./settings.ts";
-import { sessionLogin } from "./sessionLogin.ts";
+import { initialInventory, sessionLogin } from "./sessionLogin.ts";
 import { handoff } from "./handoff.ts";
 import { linksOffered, linked } from "./linked.ts";
 import { tasks, taskMethod } from "./tasks.ts";
@@ -148,6 +150,7 @@ function publish(next: Access, finishReply = false): void {
     uploads = new Attachments();
     offerRead(undefined);
     reviewState = new ReviewState();
+    promptChecks = new Map();
     origins = new Origins();
     extensionManager.clear();
     confirmed = 0;
@@ -304,8 +307,10 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
   }
   if (state !== "ready" || descriptor === undefined || Date.now() >= expires)
     return state === "away" ? no(away("new")) : no("Sign in to open sessions.", 401);
+  if (path === "/api/plugins" && req.method === "GET" && choice === undefined)
+    await readChoice(req.signal).catch(() => false);
   if (record(choice) && choice["settings_extension_management"] === true) {
-    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines })).catch(() => no("Extension status unavailable."));
+    const reply = await extensionManager.answer(req, call, extensionMachines => active?.connected()?.offer({ ...(record(choice) ? choice : {}), extensionMachines }), contextProviders(choice)).catch(() => no("Extension status unavailable."));
     if (reply !== undefined) return reply;
   }
   if (req.method === "GET")
@@ -319,14 +324,31 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
         return Response.json(descriptor);
       case "/api/plugins":
         return Response.json({
-          providers: [],
+          providers: contextProviders(choice),
           authentications: [],
           authentication_executors: [],
           platform: { hosts: [] },
         });
     }
   if (dashboardPath(path)) {
+    const principal = descriptor;
     if (choice === undefined) await readChoice(req.signal).catch(() => false);
+    if (descriptor !== principal || state !== "ready" || Date.now() >= expires) return no(away("new"));
+    if (path === "/api/provider-accounts" && req.method === "GET" && !migrating) {
+      const owner = descriptor;
+      const initial = initialInventory(choice, owner);
+      if (initial) {
+        // Ask the existing inventory reader for its normal full read.
+        // Its invalidation joins an in-flight load and runs once afterwards.
+        queueMicrotask(() => {
+          if (state === "ready" && descriptor === owner && Date.now() < expires)
+            globalThis.dispatchEvent(new CustomEvent("cowboy:preferences-changed", {
+              detail: { provider_accounts: 1 },
+            }));
+        });
+        return initial;
+      }
+    }
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
     if (response) return response;
   }
@@ -481,7 +503,12 @@ function recallCreation(): void {
 async function create(req: Request, text?: string): Promise<Response> {
   const scope = saved();
   const operation = req.headers.get("idempotency-key") ?? "";
-  const fresh = !req.headers.has("matrix-receipt-only") && (scope.load(OPEN) ?? "") === "";
+  const open = scope.load(OPEN) ?? "";
+  const submit = !req.headers.has("matrix-receipt-only");
+  // A form already open in a second tab may predate recallCreation().
+  if (!migrating && submit && open && open !== operation)
+    return refuse("Another creation is unconfirmed. Reload to check it before starting another.");
+  const fresh = submit && open === "";
   if (!migrating && operation !== "" && fresh) {
     try {
       scope.save(OPEN, operation);
@@ -589,6 +616,14 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
   // A stream read can be cancelled by the navigation immediately after Start.
   const formText = !migrating && url.pathname === "/api/sessions" && req.method === "POST" &&
     typeof init?.body === "string" && !(input instanceof Request) ? init.body : undefined;
+  // A saved document tab can open before the first offer list. Wait only
+  // for reads, never retain a pin or delete request across a reconnect.
+  if (!migrating && req.method === "GET" && choice === undefined &&
+      /^\/api\/(?:pinned-docs\/n-pin-[a-z0-9]+|sessions\/n-[\w.:-]+\/pinned-docs)$/.test(url.pathname)) {
+    const generation = signOutGeneration;
+    await waitForList(req.signal);
+    if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
+  }
   const document = await documentRequest(req,call,choice,active?.connected()?.replies);
   if (document) {
     if (translates()) await origins.observe(document);
@@ -628,7 +663,9 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
         return stopCall(call, path, req.signal);
       }
       const called = callRead(path);
-      if (req.method === "GET" && (called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
+      // A cached selection can ask for its snapshot before the first live list.
+      const bootstrap = /^\/api\/sessions\/n-[\w.:-]+\/bootstrap$/.test(path);
+      if (req.method === "GET" && (bootstrap || called || taskMethod(path) || path.split("/")[4] === "lineage" || pageRequest(path, url.searchParams))) {
         const generation = signOutGeneration;
         await waitForList(req.signal);
         if (req.signal.aborted || generation !== signOutGeneration) return no(away("new"));
@@ -639,9 +676,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
         if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
-        const report = await tasks(req, call, matrix.children, (id) => matrix.hasWorker(id));
+        const session = decodeURIComponent(url.pathname).split("/")[3] ?? "";
+        const reader = req.method === "GET" ? matrix.activityRead(session, call) : call;
+        const report = await tasks(req, reader, matrix.children, (id) => matrix.hasWorker(id));
         if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
-          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+          matrix.expireTasks(session);
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);
@@ -749,6 +788,7 @@ const BEAT_MS = 15_000;
 const WAKE_MS = 3000;
 
 let reviewState = new ReviewState();
+let promptChecks = new Map<string, { never: number; due: number }>();
 class Line extends EventTarget {
   static readonly CONNECTING = 0;
   static readonly OPEN = 1;
@@ -772,7 +812,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState,
+    undefined, undefined, undefined, reviewState, promptChecks,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */
@@ -794,7 +834,7 @@ class Line extends EventTarget {
     if (!migrating) this.#matrix.navigation = () => leaving;
     if (targetScreen) {
       this.#matrix.waitForSelection = (id, op) => targetScreen.waitForSelection(id, op);
-      this.#matrix.steerOnly = (id, op) => targetScreen.steerOnly(id, op);
+      this.#matrix.steerOnly = (id, op, text) => targetScreen.steerOnly(id, op, text);
       this.#matrix.canSubmit = (id, op) => active === this && targetScreen.permits(id, op);
     }
     this.url = url;
@@ -935,6 +975,7 @@ class Line extends EventTarget {
       const first = watchFirst && state === "ready" && Date.now() < expires
         ? await watch.next() : undefined;
       if (first?.done || this.#end.signal.aborted) return this.#lost("new");
+      if (first) this.#answered();
       // Normally both checks run in parallel. In either order the list
       // and the outbox still wait for both answers.
       const kept = !migrating && Date.now() < Math.min(expires, confirmed + KEPT_MS);
@@ -995,8 +1036,8 @@ class Line extends EventTarget {
       const current = choice;
       if (!migrating && record(current) && current["settings_machines"] === true) {
         void snapshot("machines", call, this.#end.signal).then(rows => {
-          if (choice !== current || this.#end.signal.aborted || state !== "ready") return;
-          this.#matrix.offer({ ...current, machine_rows: rows });
+          if (this.#end.signal.aborted || state !== "ready" || !record(choice) || choice["settings_machines"] !== true) return;
+          this.#matrix.offer({ ...choice, machine_rows: rows });
         }).catch(() => undefined);
       }
       const draftsChanged = () => library.announce((message) => this.#both.receive("new", message), this.#end.signal).catch(() => undefined);
@@ -1118,6 +1159,7 @@ if (!migrating) {
     phoneEdit(() => enabled("queue_control"));
     if (!ended) phonePin(() => enabled("message_pins"));
     openMain(main, integrity);
+    guardLoginBrowser();
     watchSessionMenus(() => record(choice) ? choice : undefined, LATER);
     // After the GUI's own handlers, which allow the next attempt to start at once.
     const back = (): void => {

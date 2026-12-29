@@ -180,7 +180,7 @@ pub(super) fn take(
     Ok(())
 }
 
-pub(super) fn back(tx: &Transaction<'_>, who: &Caller, q: &FolderRestore) -> Result<()> {
+pub(super) fn back(tx: &Transaction<'_>, who: &Caller, q: &FolderRestore, now: u64) -> Result<()> {
     let subject = person(who)?;
     let (batch, only): (String, bool) = tx
         .query_row(
@@ -230,7 +230,7 @@ pub(super) fn back(tx: &Transaction<'_>, who: &Caller, q: &FolderRestore) -> Res
                     tx.execute("DELETE FROM service_trash WHERE session=?", [&s])? == 1,
                     CHANGED
                 );
-                purge::back(tx, &s)?;
+                purge::back(tx, &s, now)?;
             }
             if implicit && undo && rebound {
                 tx.execute("DELETE FROM service_places WHERE session=?", [&s])?;

@@ -571,6 +571,7 @@ test("the waiting time is read and saved as the page knows it", async () => {
     () => Response.json({ reason: "changed on another device" }, { status: 409 }),
     () => state({}),
   ]);
+  await line.connect(() => {}, ON);
   const read = await line.trashWaits("d-1");
   expect(await read?.json()).toEqual({
     preferences: { revision: 2, values: { retention_days: 30 } },
@@ -652,4 +653,11 @@ test("a new folder move at the same time invalidates the entire open question", 
   const folders = [{ id: "f", expected_trashed_at_ms: 5, expected_sessions: [], expected_subfolders: [] }];
   expect((await it.yes({ ...it.plan("n-a"), folders })).status).toBe(409);
   expect(it.asked).toEqual([]);
+});
+
+test("ordinary Trash without deletion never polls the retention endpoint", async () => {
+  const { line, connect, asked } = world([], [], { trash: true });
+  await connect();
+  for (let i = 0; i < 2; i++) expect(await line.trashWaits("d")).toBeUndefined();
+  expect(asked).toEqual([]);
 });

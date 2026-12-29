@@ -126,6 +126,16 @@ async fn drafting_takes_a_queued_prompt() -> Result<()> {
             state(&l, "fourth").await?["reason"],
             "Removed from the queue by a person."
         );
+        let after = history(&l.host, "n-a").await?;
+        assert_eq!(
+            after["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["prompt"] == "fourth")
+                .unwrap()["moved"],
+            false
+        );
         finish(&mut l).await?;
         quiet(&mut l.ws).await?;
         l.host.stop().await?;
@@ -309,6 +319,36 @@ async fn timer_survives_restart_once_and_can_be_cancelled() -> Result<()> {
         json!([{"id":"park","revision":2,"text":"park"}])
     );
     assert_eq!(queue(&l).await?.as_array().unwrap().len(), 1);
+    l.host.stop().await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn timed_draft_in_trash_keeps_its_time_without_late_delivery() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    finish(&mut l).await?;
+    let due = Time.now().day_ms + 1500;
+    let plan = json!({"fire_at_ms":due,"delivery":"back"});
+    let q = json!({"session":"n-a","operation":"kept","text":"stay","schedule":plan});
+    let (status, _) = l
+        .host
+        .request(
+            "/v1/drafts/time",
+            Some(&q.to_string()),
+            &format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n"),
+        )
+        .await?;
+    assert_eq!(status, 200);
+    soon(&l.host, &trash::change("trash", "away")).await?;
+    tokio::time::sleep(Duration::from_millis(3000)).await;
+    soon(&l.host, &trash::change("restore_shown", "back")).await?;
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let kept = drafts(&l).await?;
+    assert_eq!(kept[0]["text"], "stay");
+    assert_eq!(kept[0]["schedule"], plan);
+    assert_eq!(kept[0]["missed_in_trash"], true);
+    assert_eq!(kept[0]["revision"], 2);
+    assert!(queue(&l).await?.as_array().unwrap().is_empty());
     l.host.stop().await
 }
 

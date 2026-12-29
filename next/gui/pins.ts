@@ -71,11 +71,11 @@ export function pins(call: Call) {
     },
     async get(
       id: string,
-      remove: boolean,
+      action: "read" | "remove" | "repin" | "unpin",
       signal?: AbortSignal,
     ): Promise<T_PinDetail> {
       const result = await detail(
-        remove ? "/remove" : "/read",
+        "/" + action,
         decodePinRead({ id }),
         signal,
       );

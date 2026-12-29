@@ -1,4 +1,4 @@
-//! The caller supplies no model or effort. Only a preset chosen in the
+//! The caller supplies no raw model or effort. Only a preset chosen in the
 //! person's session settings may override the child worker's initial values.
 use super::*;
 use crate::preferences::{SessionPolicy, SessionRules};
@@ -7,6 +7,8 @@ use rusqlite::Transaction;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Preset {
     Astra,
+    AstraLow,
+    LunaLow,
     Neon,
     Helium,
 }
@@ -14,13 +16,15 @@ pub(super) enum Preset {
 impl Preset {
     pub(super) fn kind(self) -> ProviderKind {
         match self {
-            Self::Astra => ProviderKind::Codex,
+            Self::Astra | Self::AstraLow | Self::LunaLow => ProviderKind::Codex,
             _ => ProviderKind::Antigravity,
         }
     }
     pub(super) fn apply(self, map: &mut serde_json::Map<String, Value>) {
         let (model, key, value) = match self {
             Self::Astra => ("gpt-6.3-astra", "reasoning_effort", "medium"),
+            Self::LunaLow => ("gpt-6-luna", "reasoning_effort", "low"),
+            Self::AstraLow => ("gpt-6.3-astra", "reasoning_effort", "low"),
             Self::Neon => ("gemini-4-neon", "thought_level", "high"),
             Self::Helium => ("gemini-helium", "thought_level", "high"),
         };
@@ -31,20 +35,101 @@ impl Preset {
 
 fn choice(r: Option<&SessionRules>, target: &str) -> Result<Option<Preset>> {
     let Some(r) = r else { return Ok(None) };
-    Ok(match target {
-        "codex" => match r.codex_preset.as_deref() {
-            Some("astra-6-3-medium") => Some(Preset::Astra),
-            None => None,
-            _ => bail!("unsupported Codex preset"),
-        },
-        "antigravity" => match r.antigravity_preset.as_deref() {
-            Some("gemini-neon-high") => Some(Preset::Neon),
-            Some("gemini-helium-high") => Some(Preset::Helium),
-            None => None,
-            _ => bail!("unsupported Antigravity preset"),
-        },
+    let id = match target {
+        "codex" => r.codex_preset.as_deref(),
+        "antigravity" => r.antigravity_preset.as_deref(),
         _ => None,
+    };
+    id.map(|id| named(target, id)).transpose()
+}
+
+fn named(target: &str, id: &str) -> Result<Preset> {
+    Ok(match (target, id) {
+        ("codex", "astra-6-3-medium") => Preset::Astra,
+        ("codex", "astra-6-3-low") => Preset::AstraLow,
+        ("codex", "luna-6-low") => Preset::LunaLow,
+        ("antigravity", "gemini-neon-high") => Preset::Neon,
+        ("antigravity", "gemini-helium-high") => Preset::Helium,
+        _ => bail!("unsupported task preset"),
     })
+}
+
+// An explicit task must match every applicable owner restriction. No
+// selection is permission to use the normal defaults only.
+fn permitted(
+    tx: &Transaction<'_>,
+    session: &str,
+    owner: &str,
+    provider: &str,
+    target: &str,
+) -> Result<Option<String>> {
+    let rules = session_tools::stored(tx, session)?.and_then(|r| r.rules);
+    let settings = agent_defaults::read(tx, owner, provider)?.settings;
+    let (local, global) = match target {
+        "codex" => (
+            rules.and_then(|r| r.codex_preset),
+            settings.and_then(|s| s.codex_preset),
+        ),
+        "antigravity" => (
+            rules.and_then(|r| r.antigravity_preset),
+            settings.and_then(|s| s.antigravity_preset),
+        ),
+        _ => return Ok(None),
+    };
+    if local.is_some() && global.is_some() && local != global {
+        return Ok(None);
+    }
+    Ok(local.or(global))
+}
+
+pub(super) fn requested(
+    tx: &Transaction<'_>,
+    session: &str,
+    owner: &str,
+    provider: &str,
+    target: &str,
+    request: Option<&str>,
+) -> Result<Option<Preset>> {
+    let Some(id) = request else {
+        return read(tx, session, target);
+    };
+    ensure!(
+        permitted(tx, session, owner, provider, target)?.as_deref() == Some(id),
+        "task preset outside owner settings"
+    );
+    Ok(Some(named(target, id)?))
+}
+
+impl Joined {
+    pub(crate) fn task_presets(&self, session: &str) -> Result<String> {
+        self.db.read_with(|tx| {
+            let reg = Self::registration_in(tx, session)?.context("session")?;
+            let Principal::Person(owner) = reg.owner else {
+                bail!("person required")
+            };
+            let mut settings = agent_defaults::effective(tx, &owner, &reg.provider, 1)?;
+            session_tools::narrow(tx, session, &reg.provider, &mut settings["calls"])?;
+            let calls = &settings["calls"];
+            let mut ids = vec![];
+            for target in ["codex", "antigravity"] {
+                if calls["enabled"] == true
+                    && !self.person_only_account(target)
+                    && calls["targets"]
+                        .as_array()
+                        .is_some_and(|ts| ts.iter().any(|t| t["agent"] == target))
+                    && let Some(id) = permitted(tx, session, &owner, &reg.provider, target)?
+                    && named(target, &id).is_ok()
+                {
+                    ids.push(format!("{target} {id}"));
+                }
+            }
+            Ok(if ids.is_empty() {
+                "none".into()
+            } else {
+                ids.join(", ")
+            })
+        })
+    }
 }
 
 pub(super) fn read(tx: &Transaction<'_>, session: &str, target: &str) -> Result<Option<Preset>> {
@@ -86,11 +171,49 @@ pub(super) fn validate(
 mod tests {
     use super::*;
     #[test]
+    fn explicit_tasks_recheck_owner_and_session_choices_together() -> Result<()> {
+        let mut db = rusqlite::Connection::open_in_memory()?;
+        let tx = db.transaction()?;
+        agent_defaults::install(&tx)?;
+        let pick = |name: &str| requested(&tx, "n-a", "owner", "codex", "codex", Some(name));
+        let medium = "astra-6-3-medium";
+        let low = "astra-6-3-low";
+        assert!(pick(low).is_err());
+        let mut row = agent_defaults::read(&tx, "owner", "codex")?;
+        row.settings = Some(crate::preferences::CallDefaults {
+            codex_preset: Some(low.into()),
+            antigravity_preset: None,
+            enabled: true,
+            targets: vec!["codex".into()],
+            preferred: "auto".into(),
+            concurrent: 1,
+            per_turn: 4,
+        });
+        assert!(agent_defaults::change(&tx, "owner", row, 2, &["codex"], true)?.is_some());
+        assert!(matches!(pick(low)?, Some(Preset::AstraLow)));
+        assert!(pick(medium).is_err());
+        // A conflicting session choice arriving before commit invalidates
+        // the selection. Neither policy can widen the other.
+        let rules = json!({"targets":["codex"],"codex_preset":medium});
+        let policy =
+            json!({"session":"n-a","provider":"codex","revision":1,"base":1,"rules":rules});
+        tx.execute(
+            "INSERT INTO service_session_tools VALUES('n-a',?)",
+            [policy.to_string()],
+        )?;
+        assert!(pick(low).is_err());
+        assert!(pick(medium).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn only_person_selected_provider_presets_and_fresh_resets() -> Result<()> {
         let before: SessionPolicy = serde_json::from_value(
             json!({"session":"n-x","provider":"codex","revision":0,"base":0}),
         )?;
         for (provider, preset, model) in [
+            ("codex", "luna-6-low", "gpt-6-luna"),
+            ("codex", "astra-6-3-low", "gpt-6.3-astra"),
             ("codex", "astra-6-3-medium", "gpt-6.3-astra"),
             ("antigravity", "gemini-neon-high", "gemini-4-neon"),
             ("antigravity", "gemini-helium-high", "gemini-helium"),

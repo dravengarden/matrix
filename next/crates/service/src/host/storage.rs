@@ -432,6 +432,9 @@ fn choices(
     }
     if cfg.settings_usage {
         list["settings_usage"] = json!(true);
+        if cfg.settings_quota {
+            list["settings_quota"] = json!(true);
+        }
     }
     if cfg.message_document {
         list["message_document"] = json!(true);
@@ -601,6 +604,15 @@ fn choices(
     }
     if cfg.compact && cfg.slash_commands {
         list["compact"] = json!(true);
+        if cfg.settings_usage
+            && cfg.settings_quota
+            && let Some(display) = routes
+                .values()
+                .filter_map(Route::login)
+                .find_map(login::Login::context_display)
+        {
+            list["context_display"] = display;
+        }
     }
     let options = cfg.session_options;
     axum::Router::new().route(

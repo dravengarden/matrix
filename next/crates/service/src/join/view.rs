@@ -291,9 +291,9 @@ impl Joined {
             Status::Recorded(attempt, Outcome::Unknown(_)) => {
                 Visible::Unknown(unknown(session, &attempt.attempt_id))
             }
-            Status::Recorded(_, Outcome::NotWritten(n)) => Visible::Kept(Kept {
+            Status::Recorded(attempt, Outcome::NotWritten(n)) => Visible::Kept(Kept {
                 tag: KeptTag::Kept,
-                reason: if n.proof == machine::UNDELIVERED {
+                reason: if n.proof == machine::UNDELIVERED || n.proof == attempt.attempt_id {
                     "The worker did not send this prompt. You can decide whether to send it again."
                         .into()
                 } else {
@@ -470,12 +470,9 @@ impl Joined {
                 {
                     continue;
                 }
-                let moved = self
-                    .db
-                    .read_with(|tx| drafts::holds(tx, session, op))?
-                    .then_some(true);
+                let moved = self.db.read_with(|tx| drafts::holds(tx, session, op))?;
                 items.push(Entry {
-                    moved,
+                    moved: Some(moved),
                     content,
                     origin,
                     steers: None,
@@ -483,7 +480,7 @@ impl Joined {
                     text,
                     state: Visible::Kept(Kept {
                         tag: KeptTag::Kept,
-                        reason: if moved.is_some() {
+                        reason: if moved {
                             "Moved to drafts by a person."
                         } else {
                             "Removed from the queue by a person."
