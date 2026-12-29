@@ -53,7 +53,7 @@ async fn run() -> Result<()> {
     }
     let [mode, file] = &args[..] else {
         bail!(
-            "usage: service --config FILE or --check-config FILE or --init FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
+            "usage: service --config|--check-config|--init|--restore|--release-restored FILE or credentials FILE issue|revoke host|session NAME or account FILE [--scope SCOPE] ACTION"
         )
     };
     match mode.as_str() {
@@ -76,9 +76,19 @@ async fn run() -> Result<()> {
             let cfg = Config::read(Path::new(file))?;
             service::host::initialize(&cfg).await
         }
+        "--restore" => {
+            let cfg = Config::read(Path::new(file))?;
+            println!("{}", service::host::restore(&cfg).await?);
+            Ok(())
+        }
+        "--release-restored" => {
+            let cfg = Config::read(Path::new(file))?;
+            println!("{}", service::host::release_restored(&cfg).await?);
+            Ok(())
+        }
         #[cfg(feature = "test-fixture")]
         "--fake" | "--fake-person" => fixture(file, mode == "--fake-person").await,
-        _ => bail!("expected --config or --init"),
+        _ => bail!("expected --config, --check-config, --init, --restore or --release-restored"),
     }
 }
 

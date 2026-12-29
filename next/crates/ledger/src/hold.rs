@@ -19,7 +19,23 @@ pub(crate) fn install(db: &rusqlite::Connection) -> Result<()> {
             SELECT 1 FROM deliveries h WHERE h.recipient=l.actor AND h.parked=1 AND h.critical=1
               AND NOT EXISTS (SELECT 1 FROM interruptions i
                               WHERE i.held_input=h.id AND i.effect_id=e.effect_id)
-        );",
+        );
+        -- Effects without a reservation. A sweep reads these few rows and not
+        -- every effect of the past. The set lives in this connection only.
+        -- A watcher that replaces its triggers leaves these alone, by their names.
+        CREATE TEMP TABLE unclaimed_effects(cursor INTEGER PRIMARY KEY);
+        INSERT INTO unclaimed_effects SELECT rowid FROM main.effects e
+          WHERE NOT EXISTS (SELECT 1 FROM attempts WHERE attempt_id=e.effect_id);
+        CREATE TEMP TRIGGER unclaimed_added AFTER INSERT ON main.effects BEGIN
+          INSERT OR IGNORE INTO unclaimed_effects VALUES(new.rowid); END;
+        CREATE TEMP TRIGGER unclaimed_gone AFTER DELETE ON main.effects BEGIN
+          DELETE FROM unclaimed_effects WHERE cursor=old.rowid; END;
+        CREATE TEMP TRIGGER unclaimed_claimed AFTER INSERT ON main.attempts BEGIN
+          DELETE FROM unclaimed_effects
+          WHERE cursor=(SELECT rowid FROM effects WHERE effect_id=new.attempt_id); END;
+        CREATE TEMP TRIGGER unclaimed_released AFTER DELETE ON main.attempts BEGIN
+          INSERT OR IGNORE INTO unclaimed_effects
+          SELECT rowid FROM effects WHERE effect_id=old.attempt_id; END;",
     )?;
     Ok(())
 }

@@ -67,6 +67,40 @@ pub(super) fn reference() -> Result<(tempfile::TempDir, Connection)> {
     Ok((tmp, expected))
 }
 
+/// Every table that the sources of this service create, also one that only
+/// some configurations or older releases install.
+#[cfg(test)]
+pub(super) fn written() -> Result<std::collections::BTreeSet<String>> {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
+    let mut left = ["ledger/src", "push/src", "service/src"]
+        .map(|dir| sources.join(dir))
+        .to_vec();
+    let mut written = std::collections::BTreeSet::new();
+    while let Some(path) = left.pop() {
+        let name = path
+            .file_name()
+            .context("name")?
+            .to_string_lossy()
+            .into_owned();
+        if ["tests", "tests.rs", "return_check", "purge.rs"].contains(&name.as_str()) {
+            continue;
+        }
+        if path.is_dir() {
+            for entry in fs::read_dir(&path)? {
+                left.push(entry?.path());
+            }
+        } else if name.ends_with(".rs") || name.ends_with(".sql") {
+            let text = fs::read_to_string(&path)?;
+            for part in text.split("CREATE TABLE ").skip(1) {
+                let part = part.strip_prefix("IF NOT EXISTS ").unwrap_or(part);
+                let end = part.find(|c: char| !c.is_ascii_alphanumeric() && c != '_');
+                written.insert(part[..end.unwrap_or(part.len())].to_owned());
+            }
+        }
+    }
+    Ok(written)
+}
+
 /// List recognized tables on a stopped copy. Unknown empty structures can
 /// be left behind on return, but they must not count as recognized.
 pub fn schema(db: &Connection) -> Result<std::collections::BTreeSet<String>> {

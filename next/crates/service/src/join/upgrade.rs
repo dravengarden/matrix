@@ -90,3 +90,83 @@ impl<R: MachineRoute> MachineJournal<R> {
         Ok(())
     }
 }
+
+/// Rows looked at in one commit.
+const TOGETHER: i64 = 2000;
+/// Only a whole frame is read. An expression does not stop at a false part.
+const LOAD: &str = "CASE WHEN instr(raw,'host_resources') AND json_valid(raw)
+    THEN json_extract(raw,'$.type') IS 'event'
+    AND json_extract(raw,'$.event.event') IS 'host_resources' ELSE 0 END";
+
+/// Earlier releases stored each reading of a Machine's load, one every 20
+/// seconds. No reader ever used them. Everything else in the table stays.
+pub(crate) fn forget_load_readings(db: &Journal) -> Result<()> {
+    let mut after = i64::MIN;
+    loop {
+        let next = db.read_with(|tx| {
+            Ok(tx.query_row(
+                &format!(
+                    "SELECT max(id),count(*) FILTER (WHERE mine) FROM (SELECT rowid AS id,
+                     {LOAD} AS mine FROM link_private WHERE rowid>?1 ORDER BY rowid LIMIT ?2)"
+                ),
+                (after, TOGETHER),
+                |r| Ok((r.get::<_, Option<i64>>(0)?, r.get::<_, i64>(1)?)),
+            )?)
+        })?;
+        let (Some(last), found) = next else {
+            return Ok(());
+        };
+        if found > 0 {
+            db.write_with(|tx| {
+                tx.execute(
+                    &format!("DELETE FROM link_private WHERE rowid>?1 AND rowid<=?2 AND {LOAD}"),
+                    (after, last),
+                )?;
+                Ok(())
+            })?;
+        }
+        after = last;
+    }
+}
+
+#[test]
+fn only_load_readings_are_forgotten() -> Result<()> {
+    let tmp = tempfile::tempdir()?;
+    let db = Journal::create(&tmp.path().join("ledger"), &tmp.path().join("witness"))?;
+    Joined::install_events(&db)?;
+    let load = |n: i64| {
+        serde_json::json!({"type":"event","event":{"event":"host_resources","observed_at_ms":n}})
+            .to_string()
+    };
+    let kept = [
+        "unknown frame".to_owned(),
+        // The words alone, in what an agent wrote or in a broken frame, are no reading.
+        serde_json::json!({"type":"runtime","frame":{"session_id":"n-a","text":"\"host_resources\""}})
+            .to_string(),
+        r#"{"type":"event","event":{"event":"host_resources""#.to_owned(),
+        serde_json::json!({"type":"event","event":{"event":"plugin_inventory"}}).to_string(),
+    ];
+    db.write_with(|tx| {
+        let mut add = tx.prepare("INSERT INTO link_private VALUES(?)")?;
+        for n in 0..TOGETHER * 2 + 7 {
+            add.execute([load(n)])?;
+            if n % 1100 == 0
+                && let Some(text) = kept.get(usize::try_from(n / 1100)?)
+            {
+                add.execute([text])?;
+            }
+        }
+        Ok(())
+    })?;
+    for _ in 0..2 {
+        forget_load_readings(&db)?;
+        let left = db.read_with(|tx| {
+            Ok(tx
+                .prepare("SELECT raw FROM link_private ORDER BY rowid")?
+                .query_map([], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<Vec<_>>>()?)
+        })?;
+        assert_eq!(left, kept);
+    }
+    Ok(())
+}

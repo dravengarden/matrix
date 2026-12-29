@@ -176,6 +176,28 @@ impl Store for Journal {
     }
 }
 
+/// The highest number that any account here remembers, and that of its holds.
+/// Those never leave the service.
+pub(crate) fn highest(db: &Connection) -> Result<(u64, u64)> {
+    let (mut last, mut hold) = (0, 0);
+    let mut stmt = db.prepare("SELECT state FROM snapshots")?;
+    let mut rows = stmt.query([])?;
+    while let Some(row) = rows.next()? {
+        let state = State::read(&row.get::<_, Vec<u8>>(0)?).map_err(anyhow::Error::msg)?;
+        hold = hold.max(state.next_hold.saturating_sub(1));
+        let import = state.imported.iter().map(|it| it.generation);
+        let logins = state.logins.values().map(|login| login.generation);
+        let sessions = state.sessions.values().map(|session| session.last);
+        last = [last, state.floor, state.lost, state.handover]
+            .into_iter()
+            .chain(import)
+            .chain(logins)
+            .chain(sessions)
+            .fold(0, u64::max);
+    }
+    Ok((last, hold))
+}
+
 pub(crate) fn restrict(tx: &rusqlite::Transaction<'_>) -> Result<()> {
     let mut stmt = tx.prepare("SELECT scope,state FROM snapshots ORDER BY scope")?;
     let mut rows = stmt.query([])?;
@@ -190,7 +212,9 @@ pub(crate) fn restrict(tx: &rusqlite::Transaction<'_>) -> Result<()> {
         state.admitted = None;
         state.owner = Owner::Unknown;
         state.steps.clear();
+        // Both or neither. A gate alone would make the account unreadable.
         state.imported = None;
+        state.import_gate = None;
         for slot in state.sessions.values_mut() {
             slot.used.spent = true;
         }

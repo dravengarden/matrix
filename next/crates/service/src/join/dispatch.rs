@@ -760,7 +760,7 @@ impl Joined {
         let Caller::Person { subject } = caller else {
             bail!("person required")
         };
-        self.db.release(subject, floor)?;
+        restored::release(&self.db, subject, floor, (self.now)())?;
         self.check_pending();
         Ok(())
     }

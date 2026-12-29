@@ -32,7 +32,7 @@ mod trust;
 mod updates;
 
 use crate::{http, join::Joined};
-use anyhow::{Result, ensure};
+use anyhow::{Context, Result, ensure};
 use axum::{
     Json, Router,
     extract::Request,
@@ -43,6 +43,8 @@ use axum::{
 };
 use ledger::Journal;
 use std::{
+    fs,
+    path::Path,
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -60,6 +62,83 @@ pub async fn initialize(cfg: &Config) -> Result<()> {
     cfg.catalog().await?;
     let _journal = Journal::create(&cfg.ledger, &cfg.witness)?;
     trust::Keys::initialize(cfg)
+}
+
+/// Numbers kept free above the newest one in a restored copy. The lost service
+/// issued some after that copy was made, at most a few thousand in an hour.
+const LOST_NUMBERS: u64 = 1_000_000;
+
+/// The first opening of a backup on a host without any earlier state. The
+/// ledger file already lies in its directory. It stays blocked, so nothing
+/// is sent. Sign-in starts empty and every Machine has to enrol again.
+pub async fn restore(cfg: &Config) -> Result<String> {
+    // The checks come first, so a refusal leaves nothing behind.
+    ensure!(
+        !holds_files(&cfg.signin.state_dir)?,
+        "the sign-in directory is not empty"
+    );
+    ensure!(
+        trust::Keys::absent(cfg)?,
+        "the registry of the Machines exists"
+    );
+    crate::join::restored::check(&cfg.ledger)?;
+    cfg.catalog().await?;
+    let db = Journal::restore(&cfg.ledger, &cfg.witness)?;
+    trust::Keys::initialize(cfg)?;
+    signin::SignIn::open(cfg.signin.clone())?;
+    newest(&db)
+}
+
+/// An old sign-in or the right of an agent could come back with a file there.
+fn holds_files(dir: &Path) -> Result<bool> {
+    let entries = match fs::read_dir(dir) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        entries => entries?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        if !entry.file_type()?.is_dir() || holds_files(&entry.path())? {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+/// After a person made sure that the lost service cannot come back. The old
+/// numbers are never issued again, and nothing that waited acts by itself.
+pub async fn release_restored(cfg: &Config) -> Result<String> {
+    let db = Journal::open(&cfg.ledger, &cfg.witness)?;
+    ensure!(db.needs_review(), "the ledger is not blocked");
+    let floor = crate::join::restored::highest(&db)?
+        .checked_add(LOST_NUMBERS)
+        .context("sequence exhausted")?;
+    crate::join::restored::release(&db, &cfg.signin.owner, floor, now())?;
+    newest(&db)
+}
+
+fn newest(db: &Journal) -> Result<String> {
+    let known = db.read_with(|tx| {
+        Ok(tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_schema WHERE name='service_activity')",
+            [],
+            |r| r.get::<_, bool>(0),
+        )?)
+    })?;
+    let (sessions, changed) = if known {
+        db.read_with(|tx| {
+            Ok(tx.query_row(
+                "SELECT count(*),coalesce(max(changed),0) FROM service_activity",
+                [],
+                |r| Ok((r.get::<_, u64>(0)?, r.get::<_, u64>(1)?)),
+            )?)
+        })?
+    } else {
+        (0, 0)
+    };
+    Ok(
+        serde_json::json!({"blocked":db.needs_review(),"sessions":sessions,"last_change_ms":changed})
+            .to_string(),
+    )
 }
 
 async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> Result<Router> {
