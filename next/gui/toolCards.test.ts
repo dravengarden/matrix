@@ -39,10 +39,74 @@ const lazy = (tool: string, args: unknown, server = "matrix"): Frame =>
 const start = (arguments_: unknown) => ({ action: "calls.start", arguments: arguments_, operation: "op-1" });
 
 test("the card of a Matrix tool shows its action and arguments", () => {
-  expect(card(lazy("matrix_execute", start({ provider: "codex", purpose: "task", text: "Run nothing." })))).toEqual({
-    subject: "matrix · matrix_execute · calls.start\nprovider: codex\npurpose: task\ntext: Run nothing.\noperation: op-1",
+  expect(card(lazy("matrix_execute", start({ provider: "codex", purpose: "task", text: "Run nothing.\nThen stop." })))).toEqual({
+    subject: [
+      "matrix · matrix_execute · calls.start",
+      'operation: "op-1"',
+      "arguments:",
+      '  provider: "codex"',
+      '  purpose: "task"',
+      "  text: 2 lines, 23 characters",
+      "  │ Run nothing.",
+      "  │ Then stop.",
+    ].join("\n"),
     risk: "write",
   });
+});
+
+test("two different calls never read the same", () => {
+  const same = [
+    // A text that imitates a field, a mark, a frame or a notice.
+    [{ text: "Check", title: "Note\ntitle: Review" }, { text: "Check\ntitle: Note", title: "Review" }],
+    [{ text: "a", title: "b" }, { text: 'a"\ntitle: "b' }],
+    [{ text: "a\n│ b" }, { text: "a\nb" }],
+    [{ text: "⟦tab⟧" }, { text: "\t" }],
+    [{ text: "7" }, { text: 7 }],
+    [{ text: "null" }, { text: null }],
+    [{ text: "" }, {}],
+    [{ list: ["a", "b"] }, { list: "[\"a\",\"b\"]" }],
+    [{ list: ["a\",\"b"] }, { list: ["a", "b"] }],
+    // The end of a long text, and of a long line.
+    [{ text: "x".repeat(2100) + "A" }, { text: "x".repeat(2100) + "B" }],
+    [{ text: "line\n".repeat(4000) + "A" }, { text: "line\n".repeat(4000) + "B" }],
+    [{ a: "x".repeat(9000), b: 1 }, { a: "x".repeat(9000), b: 2 }],
+    [{ text: "x".repeat(150) }, { text: "x".repeat(100) + "\n" + "x".repeat(50) }],
+    // What has no look of its own.
+    [{ text: "a b" }, { text: "a\u00a0b" }],
+    [{ text: "ab" }, { text: "a\u200bb" }],
+    [{ text: "ab" }, { text: "a\u202eb" }],
+    [{ text: "a" }, { text: "a  " }],
+    [{ text: "a\nb" }, { text: "a\r\nb" }],
+    // Only a secret differs.
+    [{ api_key: "One_1" }, { api_key: "Two_2" }],
+    [{ text: "--password DEMO_ONE" }, { text: "--password DEMO_TWO" }],
+    [{ operation: "a" }, { "operation ": "a" }],
+  ];
+  for (const [one, two] of same) {
+    const cards = [one, two].map((args) => card(lazy("matrix_execute", start(args))).subject);
+    expect(cards[0]).not.toBe(cards[1]);
+    // The same again from the generic form, and from arguments sent as text.
+    const plain = [one, two].map((args) => card(lazy("write", args, "docs")).subject);
+    expect(plain[0]).not.toBe(plain[1]);
+  }
+  expect(card(lazy("write", '{"a":1,"a":2}', "docs")).subject).toContain('"{"a":1,"a":2}"');
+  expect(card(lazy("write", '{ "a": 2 }', "docs")).subject).toBe("docs · write\narguments:\n  a: 2");
+});
+
+test("random texts always read differently", () => {
+  let seed = 7;
+  const next = (limit: number) => (seed = (seed * 48271) % 2147483647) % limit;
+  const signs = ["a", "b", " ", "  ", "\n", '"', "\\", ":", "│", "┆", "⟦", "⟧", "\t", "token=", "A1", "--secret ", "{", ",", "\u200b", "x".repeat(99)];
+  const seen = new Map<unknown, string>();
+  for (let round = 0; round < 6000; round++) {
+    const part = () => Array.from({ length: next(6) }, () => signs[next(signs.length)]).join("");
+    const args = next(2) ? { text: part(), title: part() } : { text: part() + part() };
+    const { subject } = card(lazy("matrix_execute", start(args)));
+    const source = JSON.stringify(args);
+    expect(seen.get(subject) ?? source).toBe(source);
+    seen.set(subject, source);
+  }
+  expect(seen.size).toBeGreaterThan(3000);
 });
 
 test("Codex names only the call, the arguments come from its announcement", () => {
@@ -54,10 +118,14 @@ test("Codex names only the call, the arguments come from its announcement", () =
     toolCallId: "t", kind: "execute", status: "pending", title: "Run MCP tool?",
   } });
   expect(card(announced("t", "matrix_execute", start({ purpose: "task" })), ask).subject)
-    .toBe("matrix · matrix_execute · calls.start\npurpose: task\noperation: op-1");
+    .toBe('matrix · matrix_execute · calls.start\noperation: "op-1"\narguments:\n  purpose: "task"');
   // Another call, or the same number in another worker, says nothing about this one.
-  expect(card(announced("u", "matrix_read", { help: "calls" }), ask)).toEqual({ subject: "Run MCP tool?", risk: undefined });
-  expect(card(announced("t", "matrix_read", { help: "calls" }, "old"), ask).subject).toBe("Run MCP tool?");
+  const unknown = 'Run MCP tool?\n⟦The arguments of call "t" are not known here.⟧';
+  expect(card(announced("u", "matrix_read", { help: "calls" }), ask)).toEqual({ subject: unknown, risk: undefined });
+  expect(card(announced("t", "matrix_read", { help: "calls" }, "old"), ask).subject).toBe(unknown);
+  // The last announcement counts, also when it no longer names a tool.
+  const later = frame(2, { event: "update", update: { sessionUpdate: "tool_call_update", toolCallId: "t", rawInput: { other: 1 } } });
+  expect(card(announced("t", "matrix_read", { help: "calls" }), later, ask).subject).toBe(unknown);
 });
 
 test("only the reading tools of Matrix are labelled as reading", () => {
@@ -74,34 +142,62 @@ test("only the reading tools of Matrix are labelled as reading", () => {
   ] as const) expect([tool, server, card(lazy(tool, args, server)).risk]).toEqual([tool, server, risk]);
 });
 
-test("secrets stay hidden and a cut is announced", () => {
-  const { subject } = card(lazy("matrix_execute", start({
-    title: "t",
-    api_key: "plain-value-1",
-    nested: { password: ["plain-value-2"], ok: "seen" },
-    text: "curl -H 'Authorization: Bearer abcdefghijkl-3' https://me:pw-4@host/ TOKEN=tail-5 sk-abcdefghijklmnopqrstuv " +
-      "x".repeat(300_000),
-  })));
-  for (const secret of ["plain-value", "abcdefghijkl", "pw-4", "tail-5"]) expect(subject).not.toContain(secret);
-  expect(subject).toContain("seen");
-  expect(subject).toMatch(/\[\d+ more characters not shown\]/u);
-  expect(String(subject).length).toBeLessThan(8200);
+test("a risk the request declares stays", () => {
+  const request = { title: "x", rawInput: { server: "matrix", tool: "matrix_read", arguments: {} } };
+  expect(describe(request)).toMatchObject({ risk: "read" });
+  expect(describe({ ...request, risk: "production" })).toMatchObject({ risk: "production" });
+  expect(describe({ ...request, _meta: { risk: "write" } })).toMatchObject({ risk: "write" });
 });
 
-test("a very long text does not hold up the page", () => {
-  for (const piece of ["x", "x.", "token-", "eyJ-", "a://"]) {
-    const { subject } = card(lazy("matrix_execute", start({ text: piece.repeat(60_000) })));
-    expect(subject).toMatch(/more characters not shown/u);
+test("a secret is replaced by a mark that says so", () => {
+  const { subject } = card(lazy("matrix_execute", start({
+    api_key: "Plain-value-1",
+    nested: { password: ["Plain-value-2"], ok: "seen" },
+    text: "curl -H 'Authorization: Bearer Abcdefghijkl-3' https://me:Pw-4@host/ TOKEN=Tail-5 --password DEMO_ONLY sk-abcdefghijklmnopqrstuv1",
+    ["ghp_" + "K3y".repeat(8)]: 1,
+  })));
+  for (const secret of ["Plain-value", "Abcdefghijkl", "Pw-4", "Tail-5", "DEMO_ONLY", "sk-abc", "K3y"])
+    expect(subject).not.toContain(secret);
+  expect(subject).toMatch(/api_key: "⟦secret \d+, 13 characters hidden⟧"/u);
+  expect(subject).toMatch(/--password ⟦secret \d+, 9 characters/u);
+  expect(subject).toContain("https://me:⟦secret");
+  expect(subject).toContain("seen");
+});
+
+test("what a command does is never masked", () => {
+  for (const command of [
+    "TOKEN=$(rm -rf /srv) ls", "TOKEN=`reboot` ls", "password=/etc/shadow", "token=evil.sh", "secret=x|sh",
+    "--token delete", "--password-file /etc/shadow", "max_tokens: 4096", "authorization: none", "token: rm -rf /",
+    "PASSWORD='a; rm -rf /'", "-----BEGIN PRIVATE KEY-----\nrm -rf /srv\nreboot", "https://user:$(reboot)@host/",
+    "cookie=production deploy", "secret=\nreboot",
+  ]) {
+    const { subject } = card(lazy("matrix_execute", start({ text: "run\n" + command, token: command })));
+    expect(subject).not.toContain("hidden⟧");
+    for (const line of command.split("\n")) expect(String(subject)).toContain(line);
+  }
+  // Around a masked value everything stays.
+  expect(card(lazy("matrix_execute", start({ text: "TOKEN=Abc_1; rm -rf /srv" }))).subject)
+    .toMatch(/TOKEN=⟦secret \d+, 5 characters hidden⟧; rm -rf \/srv/u);
+});
+
+test("a very long text is shown whole and does not hold up the page", () => {
+  for (const piece of ["x", "x.", "token-", "token=", "eyJ-", "a://", "--token ", "  x", "Bearer x"]) {
+    const { subject } = card(lazy("matrix_execute", start({ text: piece.repeat(60_000) + "END$" })));
+    expect(String(subject).replaceAll(/\n {2}┆ /gu, "")).toContain("END$");
   }
 });
 
-test("anything unclear keeps the request as it came", () => {
-  for (const tool of [
-    { title: "ls", rawInput: { command: "ls" } },
-    { title: "MCP Tool x", rawInput: { ServerName: "a", ToolName: "x", tool: "y", Arguments: {} } },
-    { title: "MCP Tool x", rawInput: { ServerName: "a", ToolName: "x", Arguments: "{broken" } },
-    { title: "MCP Tool x", rawInput: { ServerName: "a", ToolName: "x", Arguments: {}, arguments: { b: 1 } } },
-    { title: "MCP Tool x", rawInput: { ServerName: "a\nb", ToolName: "x", Arguments: {} } },
-    "text",
-  ]) expect(describe(tool)).toBe(tool);
+test("a call that cannot be summed up is shown as it came", () => {
+  for (const tool of [{ title: "ls", rawInput: { command: "ls" } }, "text"]) expect(describe(tool)).toBe(tool);
+  for (const [rawInput, wanted] of [
+    [{ ServerName: "a", ToolName: "x", tool: "y", Arguments: { b: 1 } }, ['ServerName: "a"', 'ToolName: "x"', 'tool: "y"', 'Arguments: {"b":1}']],
+    [{ ServerName: "a", ToolName: "x", Arguments: "{broken" }, ["a · x", 'arguments: "{broken"']],
+    [{ ServerName: "a", ToolName: "x", Arguments: {}, arguments: { b: 1 } }, ["Arguments: {}", 'arguments: {"b":1}']],
+    [{ ServerName: "a\nb", ToolName: "x", Arguments: {} }, ["ServerName: 2 lines, 3 characters", "│ a", "│ b"]],
+    [{ ServerName: "a", ToolName: "x", Arguments: {}, Cwd: "/srv" }, ["a · x", "arguments: {}", "also in the request:", 'Cwd: "/srv"']],
+  ] as const) {
+    const told = describe({ title: "MCP Tool x", rawInput });
+    const title = record(told) ? told["title"] : undefined;
+    for (const line of wanted) expect(title).toContain(line);
+  }
 });

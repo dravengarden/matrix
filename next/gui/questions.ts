@@ -64,14 +64,17 @@ export class QuestionReceipts {
     if (backwards) return this.#receipts(row, stored, backwards);
     const update = row.kind === "update" ? row.update : undefined;
     const call = row.kind === "permission_request" ? row.tool_call : update;
-    if (!record(call) || typeof call["toolCallId"] !== "string") return this.#receipts(row, stored);
-    if (update !== undefined && !explains(update["rawInput"])) return this.#receipts(row, stored);
+    if (!record(call)) return this.#receipts(row, stored);
+    if (update !== undefined &&
+        (typeof call["toolCallId"] !== "string" || !record(call["rawInput"]))) return this.#receipts(row, stored);
     const raw: unknown = JSON.parse(stored.frame);
     const worker = record(raw) && record(raw["frame"]) ? raw["frame"]["worker_epoch"] : undefined;
     const key = JSON.stringify([worker, call["toolCallId"]]);
     if (row.kind === "permission_request")
       return this.#receipts({ ...row, tool_call: describe(call, this.#inputs.get(key)) }, stored);
+    // A later input counts, also when it is no longer one that can be told.
     this.#inputs.delete(key);
+    if (!explains(call["rawInput"])) return this.#receipts(row, stored);
     this.#inputs.set(key, call["rawInput"]);
     if (this.#inputs.size > 64) for (const oldest of this.#inputs.keys()) {
       this.#inputs.delete(oldest);

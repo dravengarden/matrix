@@ -8,9 +8,14 @@ type Json = Readonly<Record<string, unknown>>;
 interface Asked {
   readonly name: string;
   readonly request: {
+    readonly event?: string;
     readonly request_id: string;
     readonly tool_call: unknown;
-    readonly options: readonly { readonly optionId: string; readonly name: string }[];
+    readonly options: readonly {
+      readonly optionId: string;
+      readonly name: string;
+      readonly kind?: string;
+    }[];
   };
   readonly content?: Readonly<Record<string, unknown>>;
   readonly secret?: boolean;
@@ -45,8 +50,12 @@ export class Questions {
   #at = 0;
   #stopped = false;
   readonly taken: Json[] = [];
+  readonly #steps: readonly Step[];
+  constructor(asked: readonly Step[] = steps) {
+    this.#steps = asked;
+  }
   get open(): Step | undefined {
-    return this.#stopped ? undefined : steps[this.#at];
+    return this.#stopped ? undefined : this.#steps[this.#at];
   }
   get counts(): Json {
     const question = this.open?.request.options.some(({ optionId }) => optionId === "accept");
@@ -77,7 +86,7 @@ export class Questions {
   }
   play(put: (event: unknown) => void): void {
     put({ event: "turn_started", turn_id: "ask", command_id: "ask" });
-    steps.slice(0, this.#at + 1).forEach(({ request }, at) => {
+    this.#steps.slice(0, this.#at + 1).forEach(({ request }, at) => {
       put(request);
       const answer = this.taken[at];
       if (answer !== undefined)
@@ -92,7 +101,7 @@ export class Questions {
     put({ event: "turn_ended", turn_id: "ask", stop_reason: "cancelled" });
   }
   #request(): string {
-    return steps[this.#at]?.request.request_id ?? "";
+    return this.#steps[this.#at]?.request.request_id ?? "";
   }
   approve(asked: Json): boolean {
     if (this.open === undefined || asked["request"] !== this.#request()) return false;
@@ -193,4 +202,80 @@ export async function answerAll(page: Page, phone: boolean, asks: Questions): Pr
     console.log("answered", phone ? "phone" : "desktop", step.name, step.option);
   }
   assert.equal(asks.taken.length, steps.length - 1);
+}
+
+const instruction = Array.from({ length: 300 }, (_, at) => `Step ${String(at)}: read the files.`);
+const start = (at: number, last: string): Step => ({
+  name: last,
+  option: "allow",
+  request: {
+    event: "permission_request",
+    request_id: "start-" + String(at),
+    tool_call: {
+      toolCallId: "start-" + String(at),
+      kind: "execute",
+      title: "MCP: matrix_execute",
+      rawInput: {
+        ServerName: "matrix",
+        ToolName: "matrix_execute",
+        Arguments: {
+          action: "sessions.create",
+          arguments: { prompt: [...instruction, last].join("\n") },
+          operation: "one",
+        },
+      },
+    },
+    options: [
+      { optionId: "allow", name: "Allow", kind: "allow_once" },
+      { optionId: "deny", name: "Deny", kind: "reject_once" },
+    ],
+  },
+});
+/** Two starts of a child session whose long instructions differ in the last line only. */
+export const starts: readonly Step[] = [start(0, "Then report."), start(1, "Then delete it all.")];
+
+/** The last line of a long instruction can be brought into view before a person allows it. */
+export async function readWhole(page: Page, asks: Questions): Promise<void> {
+  for (const [at, { name, request }] of starts.entries()) {
+    const card = page
+      .locator(`[data-approval-target="permission:${request.request_id}"]`)
+      .filter({ visible: true })
+      .first();
+    await card.waitFor();
+    await card.evaluate(() => new Promise<number>((resolve) => requestAnimationFrame(resolve)));
+    await page.waitForTimeout(900);
+    const seen = await card.evaluate((root, last) => {
+      const walk = document.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+      for (let node = walk.nextNode(); node !== null; node = walk.nextNode()) {
+        const from = (node.textContent ?? "").indexOf(last);
+        if (from < 0) continue;
+        const range = document.createRange();
+        range.setStart(node, from);
+        range.setEnd(node, from + last.length);
+        const inside = (): boolean => {
+          const line = range.getBoundingClientRect();
+          let shown = line.top >= 0 && line.bottom <= innerHeight;
+          for (let box = node?.parentElement; box; box = box.parentElement) {
+            const { top, bottom } = box.getBoundingClientRect();
+            if (getComputedStyle(box).overflowY !== "visible")
+              shown &&= line.top >= top - 1 && line.bottom <= bottom + 1;
+          }
+          return shown;
+        };
+        const before = inside();
+        for (let box = node.parentElement; box; box = box.parentElement)
+          if (/auto|scroll/.test(getComputedStyle(box).overflowY)) box.scrollTop = box.scrollHeight;
+        return { before, after: inside() };
+      }
+      return undefined;
+    }, name);
+    // The next card may keep the place the last one was scrolled to.
+    assert.deepEqual(seen, { before: at === 0 ? false : seen?.before, after: true }, name);
+    if (process.env["SHOTS"] !== undefined)
+      await page.screenshot({ path: `${process.env["SHOTS"]}/${String(page.viewportSize()?.width)}-${String(at)}.png` });
+    await card.getByRole("button", { name: "Allow" }).first().click();
+    for (const end = Date.now() + 12_000; asks.taken.length <= at; await page.waitForTimeout(50))
+      assert(Date.now() < end, "the answer arrives");
+  }
+  assert.deepEqual(asks.taken.map((row) => row["option"]), ["allow", "allow"]);
 }
