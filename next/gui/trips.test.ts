@@ -131,6 +131,7 @@ const kinds = (far: Far) => far.asked.map(({ path, body }) => path.slice(4) + (b
 
 test("list cursors leave the question page directory callable", async () => {
   const far = new Far();
+  far.length = 2;
   const line = new Matrix(new Service(far.call));
   await far.trips(line.connect(() => undefined));
   const directory = line.pages({
