@@ -451,7 +451,7 @@ if (targetScreen) guardPending((session,id) => {
 function enableDelivery(reply: Response): void {
   if (migrating || !reply.ok || !identity || state !== "ready") return;
   const mark = ledger(reply);
-  if (!mark || !navigator.locks) { outgoing = undefined; return; }
+  if (!mark || !navigator.locks) return;
   if (outgoing?.owner === identity && outgoing.mark !== mark) {
     active?.tell(restored);
     return;

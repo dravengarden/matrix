@@ -265,3 +265,54 @@ test("an offline burst leaves a slot for Stop and never runs more than four requ
   expect(initial).toEqual(["prompt","prompt","prompt","stop"]);
   expect(started).toHaveLength(9);
 });
+
+test("busy update pauses twice without blocking a prompt, then closes once", async()=>{
+  const busy="not accepted: session busy, retry with the same operation ID";
+  const journal=new Memory();
+  const gate=Promise.withResolvers<void>(), paused=Promise.withResolvers<void>();
+  const steps:string[]=[], delays:number[]=[];
+  const delivery=new Delivery("me",mark,journal,async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    steps.push(q.tag);
+    if(q.tag==="prompt") return reply(ok);
+    return q.tag==="close"?reply({tag:"closed",session,operation:q.operation}):fail(busy);
+  },()=>true,()=>undefined,locks(),async ms=>{delays.push(ms);paused.resolve();await gate.promise;});
+  const update=delivery.call(path,post({tag:"hibernate",session,operation:"update",reload:true}));
+  await paused.promise;
+  expect((await delivery.call(path,post(prompt))).ok).toBe(true);
+  gate.resolve();
+  expect((await update).status).toBe(409);
+  expect(delays).toEqual([125,250]);
+  expect(steps).toEqual(["hibernate","prompt","hibernate","hibernate","close"]);
+  expect(journal.rows).toEqual([]);
+});
+
+test("an unmarked answer is inconclusive, a refused write survives a lost close as close only",async()=>{
+  const journal=new Memory();
+  let live=true;
+  const steps:string[]=[];
+  const endpoint:Call=async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    steps.push(q.tag);
+    if(steps.length===1)return Response.json(ok);
+    if(steps.length===2)return fail("not accepted: session changed, retry with the same operation ID");
+    if(steps.length===3){live=false;throw new Error("cut");}
+    return reply({tag:"closed",...key});
+  };
+  await box(endpoint,journal,()=>live).call(path,post(prompt));
+  expect(journal.rows).toHaveLength(1);
+  await box(endpoint,journal).resume();
+  await Bun.sleep(30);
+  expect(steps).toEqual(["prompt","prompt","close","close"]);
+  expect(journal.rows).toHaveLength(0);
+});
+
+test("large uploads get the slow-line budget",async()=>{
+  const timeout=AbortSignal.timeout;
+  let ms=0;
+  try {
+    AbortSignal.timeout=n=>{ms=n;return timeout(n);};
+    await box(async()=>reply({})).call("/v1/uploads/"+"b".repeat(64),{method:"PUT",body:new Uint8Array(8_000_000)});
+    expect(ms).toBe(350000);
+  } finally { AbortSignal.timeout=timeout; }
+});

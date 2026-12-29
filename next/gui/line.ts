@@ -1490,7 +1490,7 @@ export class Matrix {
     const operation = "c-" + crypto.randomUUID();
     const resume = () => this.manage(session, { kind: "resume" }, operation);
     let result = await resume();
-    for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+    for (let i = 0; !this.ledger?.() && i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
       if (generation !== this.#generation) break;
       const current = await this.#history(session).catch(() => undefined);
@@ -1906,7 +1906,7 @@ export class Matrix {
     let answer = await this.#service.command(request);
     // The service stored nothing and names the way: the same operation again.
     // A worker that just started reports for a moment.
-    for (let i = 0; current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
+    for (let i = 0; !this.ledger?.() && current() && !already && answer.tag === "refused" && answer.reason === BUSY && i < 10; i++) {
       // A reload in this pause owns a definitely unposted operation.
       // Never clear a newer tab's marker when the old timer wakes.
       release();
