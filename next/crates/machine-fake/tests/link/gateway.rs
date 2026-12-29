@@ -181,11 +181,23 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
             let c = open(&link, &m, "a", vec![worker(0)]).unwrap();
             let g = ack(&link, c, &installed(&m, "n-a"), true);
             let a = commit(&store, "prompt", Action::Prompt("hello".into()));
-            m.stall_after(m.bytes() + 5);
+            let partial = m.bytes() + 5;
+            m.stall_after(partial);
             let mut write = Box::pin(link.write(&a, "hello"));
-            for _ in 0..5 {
-                let _ = tokio::time::timeout(Duration::from_millis(2), &mut write).await;
-            }
+            // Observe the partial write itself. Sleeping across the write
+            // deadline can complete the future before the next poll.
+            std::future::poll_fn(|cx| {
+                assert!(write.as_mut().poll(cx).is_pending());
+                std::task::Poll::Ready(())
+            })
+            .await;
+            assert_eq!(m.bytes(), partial);
+            let refusal = frame(
+                json!({"type":"command_ack","command_id":"prompt","session_id":"n-a",
+                "accepted":false,"reason":"worker is shutting down"}),
+            );
+            m.deliver(&link, c, &refusal, 5).unwrap();
+            unknown(link.lookup("prompt").await);
             let mut failed = None;
             for k in 0..n {
                 if let Err(e) = ask(&link, c, &g, &format!("q{k}")) {
@@ -198,6 +210,11 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
             assert!(failed.is_none(), "{failed:?}");
             assert!(m.attached());
             unknown(out.unwrap());
+            m.deliver(&link, c, &refusal, 6).unwrap();
+            assert!(matches!(
+                link.lookup("prompt").await,
+                Outcome::NotWritten(_)
+            ));
             assert_eq!(
                 m.commands()
                     .iter()
