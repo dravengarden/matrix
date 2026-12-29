@@ -355,13 +355,18 @@ test("the heartbeat recovers lost notices over 20,000 positions and two epochs",
       );
     }),
   );
-  const notices = line.watch(new AbortController().signal);
+  const { signal } = new AbortController();
+  const notices = line.watch(signal);
   await notices.next();
   await line.connect((m) => messages.push(m));
   await line.bootstrap(session);
   count = 20000;
-  await notices.next();
-  await notices.next();
+  // A service that cannot tell a sign of life from a change of the list.
+  for (let i = 0; i < 2; i++) {
+    const { value } = await notices.next();
+    expect(value).toBeNull();
+    await line.follow(null, signal);
+  }
   await notices.return(undefined);
   const seq = messages
     .filter((m) => m["type"] === "event")

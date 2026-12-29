@@ -443,6 +443,8 @@ mod tests {
         (Adds, "/v1/side", "join/side.rs"),
         (Reads, "/v1/side/read", "host/side.rs"),
         (Reads, "/v1/transcript", "join/reads.rs"),
+        (Reads, "/v1/transcript/follow", "join/reads.rs"),
+        (Reads, "/v1/transcript/search", "join/reads.rs"),
         // Copies of a text for reading. They belong to a person, not a session.
         (Else, "/v1/translation/documents", "host/translation.rs"),
         (

@@ -12,6 +12,7 @@ use futures_util::StreamExt;
 use std::sync::Arc;
 use tokio::sync::Semaphore;
 
+use super::pack;
 use signin::Who;
 use std::time::Duration;
 
@@ -77,6 +78,7 @@ pub(super) async fn read(
 
 pub(super) fn limit(
     router: Router,
+    pack: bool,
     identify: impl Fn(&Request) -> Option<Who> + Clone + Send + Sync + 'static,
 ) -> Router {
     let unsigned = Arc::new(Semaphore::new(2));
@@ -87,14 +89,17 @@ pub(super) fn limit(
     let objects = Arc::new(Semaphore::new(4));
     let pages = Arc::new(Semaphore::new(4));
     let watches = Arc::new(Semaphore::new(32));
+    let searches = Arc::new(Semaphore::new(2));
     let commands = Arc::new(Semaphore::new(16));
     let receipts = Arc::new(Semaphore::new(2));
     router.layer(middleware::from_fn(move |mut req: Request, next: Next| {
         let upload =
             req.method() == axum::http::Method::PUT && req.uri().path().starts_with("/v1/uploads/");
+        let mut signed_in = false;
         let pool = match req.uri().path() {
             "/v1/transcript" => Some(&pages),
-            "/v1/watch" => Some(&watches),
+            "/v1/watch" | "/v1/transcript/follow" => Some(&watches),
+            "/v1/transcript/search" => Some(&searches),
             crate::PATH | "/v1/commands/retry" => Some(&commands),
             _ if upload => Some(&uploads),
             path if path.starts_with("/v1/uploads/") => Some(&objects),
@@ -103,6 +108,7 @@ pub(super) fn limit(
         .map(|person| {
             // The ordinary guard checks again after buffering, including revocation.
             let identity = identify(&req);
+            signed_in = matches!(identity, Some(Who::Person { .. }));
             let (pool, total, reserve) = match identity {
                 Some(Who::Person { .. }) => (person, super::BODY, Some(receipts.clone())),
                 Some(Who::AgentSession { .. }) => (&agents, Duration::from_secs(3), None),
@@ -116,6 +122,7 @@ pub(super) fn limit(
             req.extensions_mut().insert(deadline);
             (pool.clone(), reserve)
         });
+        let pack = pack && signed_in && pack::wanted(req.method(), req.uri().path(), req.headers());
         async move {
             let Some((pool, receipts)) = pool else {
                 return next.run(req).await;
@@ -137,6 +144,9 @@ pub(super) fn limit(
             let slot = Arc::new(permit);
             req.extensions_mut().insert(slot.clone());
             let mut response = next.run(req).await;
+            if pack {
+                response = pack::pack(response).await;
+            }
             response.headers_mut().insert(
                 header::CACHE_CONTROL,
                 header::HeaderValue::from_static("private, no-store, no-transform"),
@@ -187,11 +197,12 @@ mod tests {
 
     #[tokio::test]
     async fn independent_limits_are_held_until_the_body_drops() {
-        let app = limit(Router::new().fallback(|| async { "body" }), person);
+        let app = limit(Router::new().fallback(|| async { "body" }), false, person);
         for (path, count) in [
             ("/v1/uploads/a", 4),
             ("/v1/transcript", 4),
             ("/v1/watch", 32),
+            ("/v1/transcript/search", 2),
             (crate::PATH, 16),
         ] {
             let call = |path: &str| {
@@ -214,8 +225,51 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn packs_only_the_reads_of_a_person_and_only_when_switched_on() {
+        let text = || async { axum::Json("external text ".repeat(200)) };
+        for (on, who, path, packed) in [
+            (true, "person", "/v1/transcript", true),
+            (true, "person", crate::PATH, true),
+            (true, "person", "/v1/watch", false),
+            (true, "person", "/v1/uploads/a", false),
+            (true, "person", "/v1/account", false),
+            (true, "agent", "/v1/transcript", false),
+            (true, "nobody", crate::PATH, false),
+            (false, "person", "/v1/transcript", false),
+        ] {
+            let app = limit(Router::new().fallback(text), on, move |req| match who {
+                "person" => person(req),
+                "agent" => Some(Who::AgentSession {
+                    session: "n-a".into(),
+                }),
+                _ => None,
+            });
+            let req = Request::post(path)
+                .header(header::ACCEPT_ENCODING, "gzip, br")
+                .body(Body::empty())
+                .unwrap();
+            let r = app.oneshot(req).await.unwrap();
+            assert_eq!(
+                r.headers().contains_key(header::CONTENT_ENCODING),
+                packed,
+                "{on} {who} {path}"
+            );
+            if path != "/v1/account" {
+                assert_eq!(
+                    r.headers()[header::CACHE_CONTROL],
+                    "private, no-store, no-transform"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn no_compression_or_shared_storage_even_when_requested() {
-        let app = limit(Router::new().fallback(|| async { "external text" }), person);
+        let app = limit(
+            Router::new().fallback(|| async { "external text" }),
+            false,
+            person,
+        );
         for path in ["/v1/uploads/a", "/v1/transcript", "/v1/watch", crate::PATH] {
             let req = Request::builder()
                 .uri(path)
@@ -236,7 +290,7 @@ mod tests {
     async fn partial_bodies_expire_and_leave_person_routes_available() {
         let router =
             super::super::requests(Router::new().fallback(|| async { "ok" }), true, |_| true);
-        let app = limit(router, |req| {
+        let app = limit(router, false, |req| {
             match req.headers()["role"].to_str().unwrap() {
                 "person" => person(req),
                 "agent" => Some(Who::AgentSession {
@@ -314,6 +368,7 @@ mod tests {
             crate::http::router(Read).layer(axum::Extension(Caller::Person {
                 subject: "reader".into(),
             })),
+            false,
             person,
         );
         let call = |body: &'static str| {
@@ -352,7 +407,7 @@ mod tests {
     async fn only_a_person_upload_gets_fifteen_seconds_between_chunks() {
         let router =
             super::super::requests(Router::new().fallback(|| async { "ok" }), true, |_| true);
-        let app = limit(router, |req| {
+        let app = limit(router, false, |req| {
             match req.headers()["role"].to_str().unwrap() {
                 "person" => person(req),
                 "agent" => Some(Who::AgentSession {
@@ -404,6 +459,7 @@ mod tests {
                 true,
                 |_| true,
             ),
+            false,
             person,
         );
         for declared in [true, false] {
@@ -429,7 +485,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_fifth_upload_is_refused_without_blocking_reads_or_commands() {
-        let app = limit(Router::new().fallback(|| async { "ok" }), person);
+        let app = limit(Router::new().fallback(|| async { "ok" }), false, person);
         let put = || {
             app.clone()
                 .oneshot(Request::put("/v1/uploads/a").body(Body::empty()).unwrap())

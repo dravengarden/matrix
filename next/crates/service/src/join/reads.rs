@@ -101,7 +101,11 @@ fn prompt(
     Ok(op.and_then(|id| id.strip_prefix("command:").map(str::to_owned)))
 }
 
-fn transcript_page(tx: &Transaction<'_>, q: &TranscriptAsk, answers: bool) -> Result<Transcript> {
+pub(super) fn transcript_page(
+    tx: &Transaction<'_>,
+    q: &TranscriptAsk,
+    answers: bool,
+) -> Result<Transcript> {
     let last: u64 = tx.query_row(
         "SELECT coalesce(max(position),0) FROM service_frames WHERE session=?",
         [&q.session],
@@ -162,10 +166,10 @@ fn page_limit_matches_the_decoder() {
     assert!(!within_page_limit((1 << 27) + 1));
 }
 
-fn refused(status: StatusCode, reason: &str) -> Reply {
+pub(super) fn refused(status: StatusCode, reason: &str) -> Reply {
     (status, Json(json!({"reason":reason}))).into_response()
 }
-fn person(identity: Option<Extension<Caller>>) -> bool {
+pub(super) fn person(identity: Option<Extension<Caller>>) -> bool {
     matches!(identity,Some(Extension(Caller::Person{subject})) if !subject.trim().is_empty() && subject.len()<=512)
 }
 
@@ -193,41 +197,13 @@ impl Joined {
         if q.before.is_some() && q.after.is_some() {
             return refused(StatusCode::UNPROCESSABLE_ENTITY, "choose before or after");
         }
+        let answers = self.offers.answer_history && crate::http::reads(&headers, "answers");
         let bounded = self.link_owner.is_some();
         let result = tokio::task::spawn_blocking(move || {
             let _slot = slot;
-            if self.link_owner.is_some() {
-                let Some(Extension(Caller::Person { subject })) = identity else {
-                    anyhow::bail!("person required")
-                };
-                // A copy that this person may read still shows the beginning
-                // of its deleted source. Without one nobody asks for it.
-                let named = self.db.read_with(|tx| purge::shown_by(tx, &q.session))?;
-                ensure!(
-                    named.iter().any(|s| self.transfer(&subject, s).is_ok()),
-                    "session unavailable"
-                );
-            }
-            self.db
-                .read_with(|tx| {
-                    if let Some(reg) = Self::registration_in(tx, &q.session)? {
-                        ensure!(
-                            self.selected.is_none() || self.member(&reg).is_some(),
-                            "wrong account"
-                        );
-                    } else {
-                        // What a copy still shows of its deleted source.
-                        purge::archive(tx, &q.session)?.context("unknown session")?;
-                    }
-                    let answers = self.offers.answer_history
-                        && headers
-                            .get(crate::http::READS)
-                            .and_then(|v| v.to_str().ok())
-                            .is_some_and(|v| v.split(',').any(|name| name == "answers"));
-                    let page = transcript_page(tx, &q, answers)?;
-                    Ok(page)
-                })
-                .and_then(|page| Ok(serde_json::to_vec(&page)?))
+            self.check_read(identity.as_deref(), &q.session)?;
+            let page = self.read_open(&q.session, |tx| transcript_page(tx, &q, answers))?;
+            Ok::<_, anyhow::Error>(serde_json::to_vec(&page)?)
         })
         .await;
         match result {
@@ -243,10 +219,50 @@ impl Joined {
         }
     }
 
+    /// Whether this person may read the session. Every read asks, also each
+    /// later part of a longer one.
+    pub(super) fn check_read(&self, identity: Option<&Caller>, session: &str) -> Result<()> {
+        if self.link_owner.is_none() {
+            return Ok(());
+        }
+        let Some(Caller::Person { subject }) = identity else {
+            anyhow::bail!("person required")
+        };
+        // A copy that this person may read still shows the beginning
+        // of its deleted source. Without one nobody asks for it.
+        let named = self.db.read_with(|tx| purge::shown_by(tx, session))?;
+        ensure!(
+            named.iter().any(|s| self.transfer(subject, s).is_ok()),
+            "session unavailable"
+        );
+        Ok(())
+    }
+
+    /// A read of a session that is here and belongs to this service.
+    pub(super) fn read_open<T>(
+        &self,
+        session: &str,
+        read: impl FnOnce(&Transaction<'_>) -> Result<T>,
+    ) -> Result<T> {
+        self.db.read_with(|tx| {
+            if let Some(reg) = Self::registration_in(tx, session)? {
+                ensure!(
+                    self.selected.is_none() || self.member(&reg).is_some(),
+                    "wrong account"
+                );
+            } else {
+                // What a copy still shows of its deleted source.
+                purge::archive(tx, session)?.context("unknown session")?;
+            }
+            read(tx)
+        })
+    }
+
     fn watch(
         &self,
         identity: Option<Extension<Caller>>,
         stop: Option<Extension<watch::Receiver<bool>>>,
+        headers: &axum::http::HeaderMap,
         body: Bytes,
     ) -> Reply {
         if !person(identity) {
@@ -263,18 +279,25 @@ impl Joined {
         let rx = self.notices.subscribe();
         let mut ticks = time::interval(Duration::from_secs(10));
         ticks.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
-        let lines = stream::unfold((rx, ticks), |(mut rx, mut ticks)| async move {
+        let beats = crate::http::reads(headers, "beat");
+        let lines = stream::unfold((rx, ticks), move |(mut rx, mut ticks)| async move {
             // A heartbeat never means "reload". End on lag so reconnect
             // forces a full list read instead of hiding missed updates.
-            let session = tokio::select! {
+            // A page that knows the word can tell it from a change of the list.
+            let (session, beat) = tokio::select! {
                 biased;
-                _ = ticks.tick() => None,
+                _ = ticks.tick() => (None, beats.then_some(true)),
                 // Without a name something beside the sessions changed.
-                change = rx.recv() => Some(change.ok()?).filter(|s| !s.is_empty()),
+                change = rx.recv() => (Some(change.ok()?).filter(|s| !s.is_empty()), None),
             };
             let library = (session.as_deref() == Some("library")).then_some(true);
             let session = session.filter(|_| library.is_none());
-            let line = serde_json::to_string(&Notice { session, library }).map(|s| s + "\n");
+            let line = serde_json::to_string(&Notice {
+                session,
+                library,
+                beat,
+            })
+            .map(|s| s + "\n");
             Some((line, (rx, ticks)))
         });
         (
@@ -295,14 +318,27 @@ impl Joined {
 
     pub(crate) fn read_routes(self) -> Router {
         let s = self.clone();
+        let (search, grow) = (self.clone(), self.clone());
         Router::new()
+            .route(
+                "/v1/transcript/search",
+                post(move |id, slot, body| search.search(id, slot, body)),
+            )
+            .route(
+                "/v1/transcript/follow",
+                post(move |id, stop, headers, body| grow.grow(id, stop, headers, body)),
+            )
             .route(
                 "/v1/transcript",
                 post(move |id, slot, headers, body| s.transcript(id, slot, headers, body)),
             )
             .route(
                 "/v1/watch",
-                post(move |id, stop, body| async move { self.watch(id, stop, body) }),
+                post(
+                    move |id, stop, headers: axum::http::HeaderMap, body| async move {
+                        self.watch(id, stop, &headers, body)
+                    },
+                ),
             )
     }
 }

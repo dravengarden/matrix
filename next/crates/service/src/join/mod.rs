@@ -92,11 +92,13 @@ mod reply;
 mod resume;
 mod steer_source;
 pub use dispatch::Reservation;
+mod growing;
 #[cfg(test)]
 mod gui_read;
 mod options;
 mod person_send;
 mod reads;
+mod search;
 mod steer;
 mod summary;
 mod transfer;

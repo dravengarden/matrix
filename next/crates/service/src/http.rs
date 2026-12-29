@@ -402,8 +402,19 @@ fn reply(
     }
 }
 
-fn readable(response: &mut Response, headers: &HeaderMap) {
+pub(crate) fn readable(response: &mut Response, headers: &HeaderMap) {
     let reads = |field| reads(headers, field);
+    // The page shows answers from the conversation. Their copies here are most
+    // of a history, and it is read again after each change.
+    if reads("brief")
+        && let Response::RecordPage(page) = response
+    {
+        for item in &mut page.items {
+            if let crate::generated::Visible::Delivered(done) = &mut item.state {
+                done.reply.clear();
+            }
+        }
+    }
     if !reads("pause_mark") {
         match response {
             Response::RecordPage(page) => page.pause_mark = None,

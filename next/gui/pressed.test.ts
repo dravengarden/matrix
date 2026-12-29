@@ -88,6 +88,8 @@ test("a repeat after a busy refusal carries what the first copy did", async () =
   });
   const page = await it.open();
   const sent = page.line.receive(it.submit("text", { ...page.presses.press(session), ledger }));
+  // The notice of that Stop follows it.
+  await settle(() => busy < 2);
   await page.line.changed(session);
   await sent;
   expect(it.prompts().map(q => q.pause_mark)).toEqual([mark(1), mark(1), mark(1)]);

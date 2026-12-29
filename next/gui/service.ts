@@ -17,6 +17,10 @@ import {
   decodeStored,
   decodeNotice,
   decodeTranscript,
+  decodeFollowAsk,
+  decodeFollowed,
+  decodeSearchResult,
+  decodeTranscriptSearch,
   decodeFiles,
   decodeFilesAsk,
   decodeFolders,
@@ -27,13 +31,19 @@ import {
   record,
   Refusal,
   type T_FolderAsk,
+  type T_Followed,
   type T_Folders,
   type T_DeliveryPolicy,
   type T_Response,
   type T_Summary,
   type T_TrashAsk,
 } from "../crates/service/contract.generated.ts";
+import type { Hits } from "../install/find-guard.ts";
 import type { Page } from "./wire.ts";
+
+/** One page of the session list. */
+export const listPage = (position: number): object =>
+  ({ tag: "list", ...(position === 0 ? {} : { after: { position } }) });
 
 export type Call = (path: string, init: RequestInit) => Promise<Response>;
 export type Answer =
@@ -68,10 +78,10 @@ const clear = (reason: string): string => (reason === IN_TRASH ? TRASHED : reaso
 
 /** The newer fields of a row this page can read. The service leaves out the others. */
 const READS = "files,commands,muted,paused,drafts,clear,tree,changes,repository,extensions,pulls,selection,calls,forked,answers,trash_kept,trash_family,login_scope,update,handoff,delivery,agent,automatic,memory_notice,queue_lease,policy_revision,context_time,pause_mark,call_notes";
-const post = (body: unknown, patience: number | AbortSignal = 15000): RequestInit => ({
+const post = (body: unknown, patience: number | AbortSignal = 15000, reads = READS): RequestInit => ({
   method: "POST",
   signal: typeof patience === "number" ? AbortSignal.timeout(patience) : patience,
-  headers: { "content-type": "application/json", "matrix-reads": READS },
+  headers: { "content-type": "application/json", "matrix-reads": reads },
   credentials: "same-origin",
   cache: "no-store",
   redirect: "error",
@@ -109,7 +119,8 @@ export class Service {
       : restore(this.#call, item, session);
   }
   readonly #call: Call;
-  constructor(call: Call, cache: Attachments = new Attachments()) {
+  constructor(call: Call, cache: Attachments = new Attachments(), belongs?: (reply: Response) => void) {
+    this.#belongs = belongs;
     this.#cache = cache;
     this.children = new Children(call);
     this.questions = new SideQuestions(call);
@@ -123,17 +134,102 @@ export class Service {
     return response.status === 204;
   }
 
+  /** Answers asked for before their question is due, each for one use. */
+  #early = new Map<string, Promise<{ reply: Response; text: string }>>();
+
+  /** Asks now for a read that is about to follow, so that the two do not wait
+   *  for each other. `call` may be the plain network before the sign-in is
+   *  known here: the service checks it for every request, and nobody takes the
+   *  answer before the page knows it too. */
+  early(path: "/v1/commands" | "/v1/transcript", raw: unknown, brief = false, call = this.#call): Promise<{ reply: Response; text: string }> | undefined {
+    const request = path === "/v1/transcript" ? decodeTranscriptAsk(raw) : decodeRequest(raw);
+    if (request instanceof Refusal) return undefined;
+    const key = path + JSON.stringify(request);
+    const known = this.#early.get(key);
+    if (known !== undefined) return known;
+    const read = () => this.#readBody(path, request, brief, call);
+    const answer = path === "/v1/transcript" ? this.#ahead(read) : read();
+    answer.catch(() => undefined);
+    this.#early.set(key, answer);
+    // Pages of a conversation can be large. Few wait, the oldest goes.
+    const pages = [...this.#early.keys()].filter((name) => name.startsWith("/v1/transcript"));
+    if (pages.length > 12 && pages[0] !== undefined) this.#early.delete(pages[0]);
+    return answer;
+  }
+  #reading = 0;
+  readonly #waiting: (() => void)[] = [];
+  /** The service reads four pages at once for a person. One place stays free
+   *  for what is wanted now. */
+  async #ahead<T>(read: () => Promise<T>): Promise<T> {
+    if (this.#reading < 3) this.#reading++;
+    else await new Promise<void>((resolve) => this.#waiting.push(resolve));
+    try {
+      return await read();
+    } finally {
+      const next = this.#waiting.shift();
+      if (next) next();
+      else this.#reading--;
+    }
+  }
+  #walked = new Set<number>();
+  /** The list beginning at `position`, page after page, before anyone asks. */
+  earlyList(position: number, call = this.#call): void {
+    if (this.#walked.has(position)) return;
+    this.#walked.add(position);
+    void this.early("/v1/commands", listPage(position), false, call)?.then(({ reply, text }) => {
+      const answer: unknown = reply.ok ? strictJson(text, 8_388_608) : undefined;
+      const next = record(answer) && record(answer["next"]) ? answer["next"]["position"] : undefined;
+      if (typeof next === "number" && next > position) this.earlyList(next, call);
+    }).catch(() => undefined);
+  }
+  /** What another one asked for before this one was there, and still asks. */
+  adopt(other: Service): void {
+    this.#early = other.#early;
+    this.#walked = other.#walked;
+  }
+  earlyFolders(call = this.#call): void {
+    if (this.#early.has("folders")) return;
+    const { method: _, body: __, ...init } = post({});
+    const answer = call("/v1/folders", init).then(async (reply) => ({ reply, text: await reply.text() }));
+    answer.catch(() => undefined);
+    this.#early.set("folders", answer);
+  }
+  /** Whether the newest frames of a session were asked for already. */
+  expects(session: string): boolean {
+    return this.#early.has("/v1/transcript" + JSON.stringify(decodeTranscriptAsk({ session, limit: 128 })));
+  }
+  /** How many of the newest frames the first read asks for. */
+  tail(session: string): number {
+    return this.expects(session) ? 128 : this.#link?.step.frames ?? 128;
+  }
+  /** What nobody has taken is too old for a later question. */
+  forget(): void {
+    this.#early.clear();
+    this.#walked.clear();
+  }
+  /** Throws if an answer is not of the ledger of the line that takes it. */
+  readonly #belongs: ((reply: Response) => void) | undefined;
+  async #take(key: string): Promise<{ reply: Response; text: string } | undefined> {
+    const answer = this.#early.get(key);
+    this.#early.delete(key);
+    const found = await answer?.catch(() => undefined);
+    // It may have been asked before there was a line, of another ledger even.
+    if (found) this.#belongs?.(found.reply);
+    return found?.reply.ok ? found : undefined;
+  }
+
   // Only reads feed the estimator. No command can be retried here.
-  async #readBody(path: string, request: unknown): Promise<{ reply: Response; text: string }> {
+  async #readBody(path: string, request: unknown, brief = false, call = this.#call): Promise<{ reply: Response; text: string }> {
     const link = this.#link;
+    const reads = brief ? READS + ",brief" : READS;
     const start = link ? performance.now() : 0;
     try {
       if (!link) {
-        const reply = await this.#call(path, post(request));
-        return { reply, text: reply.ok ? await reply.text() : "" };
+        const reply = await call(path, post(request, undefined, reads));
+        return { reply, text: await reply.text() };
       }
       const { reply, data } = await download(
-        (signal) => this.#call(path, post(request, signal)),
+        (signal) => call(path, post(request, signal, reads)),
         link.step.timeout_ms,
         path === "/v1/transcript" ? 2 ** 27 : 8_388_608,
         this.progress,
@@ -212,13 +308,16 @@ export class Service {
   readonly #holds = new Map<string, Promise<Hold | undefined>>();
   held(session: string): Promise<Hold | undefined> | undefined { return this.#holds.get(session); }
 
-  async command(raw: unknown, seen?:string): Promise<Answer> {
+  /** `brief` leaves out the answers of a history. The conversation has them. */
+  async command(raw: unknown, seen?:string, brief = false): Promise<Answer> {
     const request = decodeRequest(raw);
     if (request instanceof Refusal)
       return { tag: "refused", reason: `${request.field}: ${request.rule}` };
     try {
-      const measured = this.#link && (request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup")
-        ? await this.#readBody("/v1/commands", request) : undefined;
+      const reading = request.tag === "history" || request.tag === "list" || request.tag === "drafts" || request.tag === "lookup";
+      const measured = !reading ? undefined :
+        await this.#take("/v1/commands" + JSON.stringify(request)) ??
+        (this.#link || brief ? await this.#readBody("/v1/commands", request, brief) : undefined);
       const init:Observed = post(request);
       const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
       if (hold) this.onHold?.(request.session, request.operation);
@@ -313,12 +412,12 @@ export class Service {
     }
     return { tag: "refused", status: 503, reason: "The Machine did not answer" };
   }
-  async #folders(init: RequestInit): Promise<Arranged> {
+  async #folders(init: RequestInit, early?: { reply: Response; text: string }): Promise<Arranged> {
     try {
-      const reply = await this.#call("/v1/folders", init);
+      const reply = early?.reply ?? await this.#call("/v1/folders", init);
       if (reply.status === 401)
         return { tag: "refused", reason: "Sign in again. Nothing was changed." };
-      const raw = strictJson(await reply.text(), 8_388_608, 8);
+      const raw = strictJson(early?.text ?? await reply.text(), 8_388_608, 8);
       const folders = reply.ok ? fromService(() => decodeFolders(raw)) : undefined;
       if (folders !== undefined && !(folders instanceof Refusal)) return { tag: "ok", folders };
       if (reply.status === 409 && record(raw) && typeof raw["reason"] === "string")
@@ -331,7 +430,7 @@ export class Service {
   /** Folders and orders of the list, or undefined without a clear answer. */
   async folders(): Promise<T_Folders | undefined> {
     const { method: _, body: __, ...init } = post({});
-    const answer = await this.#folders(init);
+    const answer = await this.#folders(init, await this.#take("folders"));
     return answer.tag === "ok" ? answer.folders : undefined;
   }
   arrange(ask: T_FolderAsk): Promise<Arranged> {
@@ -362,7 +461,7 @@ export class Service {
     range: { readonly after?: number; readonly before?: number; readonly limit?: number },
   ): Promise<Page> {
     const first = range.before === undefined && range.after === undefined;
-    const limit = first ? this.#link?.step.frames ?? 128 : 128;
+    const limit = first ? this.tail(session) : 128;
     const ask = decodeTranscriptAsk({ session, limit, ...range });
     if (
       ask instanceof Refusal ||
@@ -370,7 +469,8 @@ export class Service {
       (ask.after !== undefined && ask.before !== undefined)
     )
       throw new Error("Invalid transcript request.");
-    const { reply, text } = await this.#readBody("/v1/transcript", ask);
+    const { reply, text } = await this.#take("/v1/transcript" + JSON.stringify(ask)) ??
+      await this.#readBody("/v1/transcript", ask);
     if (!reply.ok) throw new Error(`transcript ${String(reply.status)}`);
     const rawPage = strictJson(text, 2 ** 27, 8);
     const page = fromService(() => decodeTranscript(rawPage));
@@ -403,8 +503,50 @@ export class Service {
     return page;
   }
 
+  /** Words in a whole conversation, newest first. */
+  async search(session: string, text: string, before: number | undefined, signal: AbortSignal): Promise<Hits> {
+    const ask = decodeTranscriptSearch({ session, text, ...(before === undefined ? {} : { before }) });
+    if (ask instanceof Refusal) throw new Error("Invalid search.");
+    const reply = await this.#call("/v1/transcript/search", post(ask, AbortSignal.any([signal, AbortSignal.timeout(20_000)])));
+    if (!reply.ok) throw new Error(`search ${String(reply.status)}`);
+    const body = await reply.text();
+    const result = fromService(() => decodeSearchResult(strictJson(body, 1_048_576, 8)));
+    if (result instanceof Refusal) throw new Error("Invalid search result.");
+    return result;
+  }
+
+  /** A conversation as it grows, beginning behind `after`. It ends without a word when
+   *  the service cannot vouch for the next line: the caller then reads. */
+  async *follow(session: string, after: number, finished: number | undefined, signal: AbortSignal): AsyncGenerator<T_Followed> {
+    const ask = decodeFollowAsk({ session, after, ...(finished === undefined ? {} : { finished }) });
+    if (ask instanceof Refusal) throw new Error("Invalid request.");
+    const reply = await this.#call("/v1/transcript/follow", post(ask, signal, READS + ",brief"));
+    if (!reply.ok || reply.body === null) throw new Error(`follow ${String(reply.status)}`);
+    const reader = reply.body.getReader();
+    const decoder = new TextDecoder("utf-8", { fatal: true });
+    let parts: string[] = [];
+    try {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) return;
+        const [first = "", ...lines] = decoder.decode(value, { stream: true }).split("\n");
+        parts.push(first);
+        for (const next of lines) {
+          const line = parts.join("");
+          parts = [next];
+          const row = fromService(() => decodeFollowed(strictJson(line, 2 ** 27, 16)));
+          if (row instanceof Refusal) throw new Error("Invalid line.");
+          yield row;
+        }
+      }
+    } finally {
+      await reader.cancel();
+    }
+  }
+
+  /** Names of sessions, `library`, `beat` for a sign of life, null for the rest. */
   async *watch(signal: AbortSignal): AsyncGenerator<string | null> {
-    const reply = await this.#call("/v1/watch", { ...post({}), signal });
+    const reply = await this.#call("/v1/watch", post({}, signal, READS + ",beat"));
     if (!reply.ok || reply.body === null) throw new Error(`watch ${String(reply.status)}`);
     const reader = reply.body.getReader();
     const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -431,6 +573,10 @@ export class Service {
             throw new Error("Invalid notice.");
           if (this.#link && previous !== undefined && previous === row.session) continue;
           previous = row.session;
+          if (row.beat === true) {
+            yield "beat";
+            continue;
+          }
           if (row.library === true) {
             yield "library";
             continue;
