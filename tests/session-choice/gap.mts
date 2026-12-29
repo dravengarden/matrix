@@ -148,7 +148,7 @@ export async function gap(
   for (let i = 0; i < 450 && h.accepted().length < 2; i++) await pause(100);
   await pause(2000);
   assert.deepEqual(h.accepted(), original);
-  const expected = original.map((row) => ({ tag: "prompt", session: "n-second", ...row }));
+  const expected = original.map((row) => ({ tag: "prompt", session: "n-second", pause_mark: "0".repeat(64), ...row }));
   // Every request, even a late copy, must be exactly the original command.
   for (const { mark, ...q } of attempts) {
     assert.equal(mark, "a".repeat(24));
