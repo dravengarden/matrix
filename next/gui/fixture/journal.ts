@@ -11,6 +11,7 @@ export function locks(): LockManager {
   const held = new Set<string>();
   const request = async <T>(name: string, options: LockOptions | LockGrantedCallback<T>, run?: LockGrantedCallback<T>) => {
     if (held.has(name) && run) return run(null);
+    while (held.has(name)) await Bun.sleep(1);
     held.add(name);
     try { return await (typeof options === "function" ? options : run)?.({name,mode:"exclusive"}); }
     finally { held.delete(name); }

@@ -77,6 +77,9 @@ test("an open page and a reload never adopt a restored ledger or another account
   expect(result.status).toBe(409);
   for(const owner of ["other","me"])
     await new Delivery(owner,"b".repeat(24),journal,send,()=>true,m=>notices.push(m),locks(),wait).resume();
+  const fresh=new Delivery("me","b".repeat(24),journal,send,()=>true,()=>undefined,locks(),wait);
+  await fresh.resume();
+  expect((await fresh.call(path,post(prompt))).status).toBe(409);
   await Bun.sleep(20); // resume schedules the owner of each lane.
   expect(notices).toEqual([restored,restored]);
   expect(journal.rows[0]?.mark).toBe(mark);
@@ -199,4 +202,65 @@ test("a denied save cannot start a POST",async()=>{
   const delivery=box(async()=>{n++;return reply(ok);},journal);
   await expect(delivery.call(path,post(prompt))).rejects.toThrow("not stored");
   expect(n).toBe(0);
+});
+
+for (const action of ["move","time"]) test(action + " closes on the source before reporting a refusal", async () => {
+  const path = "/v1/drafts/" + action;
+  const steps:string[]=[];
+  const delivery=box(async (url,init)=>{
+    const q=JSON.parse(String(init.body));
+    steps.push(url + ":" + q.session + ":" + q.operation);
+    if (url === path) return new Response("conflict",{status:409,headers:{"Matrix-Ledger":mark}});
+    return reply({...key,tag:"closed"});
+  });
+  const answer=await delivery.call(path,post({...key,to_session:"n-other"}));
+  expect(steps).toEqual([path+":n-test:op","/v1/commands:n-test:op"]);
+  expect(await answer.text()).toBe("conflict");
+});
+
+test("a live second tab takes over on owner exit without a reload or overlapping POST", async () => {
+  const journal=new Memory(), lock=locks();
+  const first=Promise.withResolvers<void>(), disconnect=Promise.withResolvers<void>();
+  const calls:string[]=[];
+  let active=true;
+  const original=new Delivery("me",mark,journal,async ()=>{
+    calls.push("first");
+    first.resolve();
+    await disconnect.promise;
+    active=false;
+    return fail("away",503);
+  },()=>active,()=>undefined,lock,wait);
+  const done=original.call(path,post(prompt));
+  await first.promise;
+  const replacement=new Delivery("me",mark,journal,async ()=>{
+    calls.push(active?"overlap":"second");
+    return reply(ok);
+  },()=>true,()=>undefined,lock,wait);
+  await replacement.resume();
+  await Bun.sleep(10);
+  disconnect.resolve();
+  await done;
+  for(let i=0; i<100 && journal.rows.length; i++) await wait();
+  expect(calls).toEqual(["first","second"]);
+  expect(journal.rows).toEqual([]);
+});
+
+test("an offline burst leaves a slot for Stop and never runs more than four requests", async () => {
+  const release=Promise.withResolvers<void>();
+  const started:string[]=[];
+  const delivery=box(async (_,init)=>{
+    const q=JSON.parse(String(init.body));
+    started.push(q.tag);
+    await release.promise;
+    return reply({tag:"accepted",session:q.session,operation:q.operation});
+  });
+  const work=Array.from({length:8},(_,i)=>delivery.call(path,post({...prompt,session:"n-"+i})));
+  await Bun.sleep(20);
+  work.push(delivery.call(path,post({tag:"stop",session:"n-0",prompt:"op",operation:"stop"})));
+  await Bun.sleep(20);
+  const initial=started.slice();
+  release.resolve();
+  await Promise.all(work);
+  expect(initial).toEqual(["prompt","prompt","prompt","stop"]);
+  expect(started).toHaveLength(9);
 });

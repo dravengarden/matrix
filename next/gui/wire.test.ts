@@ -1235,3 +1235,24 @@ test("the desktop's exact form decline id survives projection across pages", asy
     [frame(2, { event: "permission_resolved", request_id: request.request_id, option_id: "decline" })], 2));
   expect((await line.older(session, 3))["events"]).toMatchObject([{ kind: "permission_resolved", option_id: "decline" }]);
 });
+
+test("legacy posted entries are looked up and stale waiting entries stay with the person", async () => {
+  for (const saved of ["1", "2", "waiting:" + "a".repeat(24)]) {
+    const sent: unknown[] = [];
+    const messages:Json[]=[];
+    const line=new Matrix(new Service(async (_,init)=>{
+      const q=parse(init.body);
+      if(q["tag"]==="list") return Response.json(listing);
+      if(q["tag"]==="history") return Response.json(history);
+      sent.push(q["tag"]);
+      return Response.json({tag:"error",field:"operation",rule:"never accepted",value:""},{status:409});
+    }),{getItem:()=>saved,setItem:()=>{throw new Error("relabelled");}});
+    line.ledger=()=>"b".repeat(24);
+    await line.connect(m=>messages.push(m));
+    await line.receive({type:"submit",session_id:session,cmid:"old",text:"original"});
+    line.close();
+    expect(sent).toEqual(saved.startsWith("waiting:")?[]:["lookup"]);
+    expect(messages.some(m=>m["outcome"]==="rejected")).toBe(false);
+    if(saved.startsWith("waiting:"))expect(JSON.stringify(messages)).toContain("restored");
+  }
+});

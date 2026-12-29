@@ -91,7 +91,11 @@ async function send(call: Call, row: Entry, closing = false): Promise<Response |
   // is just as inconclusive as a connection failure.
   const text = await response.clone().text();
   if (/review required|still in progress|not accepted: session (?:busy|changed), retry/u.test(text) && !response.ok) return;
-  if (!command(path)) return response;
+  if (!closing && !command(path)) {
+    if (response.status === 409 && (path === "/v1/drafts/time" || path === "/v1/drafts/move"))
+      return settleRefusal(call,row,response);
+    return response;
+  }
   const raw: unknown = JSON.parse(text);
   const close = closing || q["tag"] === "close";
   const result = close ? decodeCloseResult(raw) : decodeResponse(raw);
@@ -102,8 +106,11 @@ async function send(call: Call, row: Entry, closing = false): Promise<Response |
     return;
   }
   if (result.tag !== "error") return;
-  if (close) return response;
-  if (result.rule === "operation conflict" || result.rule === "operation closed") return response;
+  if (close || result.rule === "operation conflict" || result.rule === "operation closed") return response;
+  return settleRefusal(call,row,response);
+}
+
+async function settleRefusal(call: Call, row: Entry, response: Response): Promise<Response | undefined> {
   // A delayed first copy can beat a refusal. Only a closed number can
   // release the original text. Accepted means replay for its typed receipt.
   const fence: Response | undefined = await send(call, row, true);
@@ -118,6 +125,7 @@ export class Delivery {
   readonly #active: () => boolean;
   #sending = 0;
   #changed = false;
+  #previous?: Promise<Set<unknown>>;
   readonly #tell: (text: string) => void;
   readonly #lock: LockManager;
   readonly #wait: typeof sleep;
@@ -148,12 +156,12 @@ export class Delivery {
     const write: Write = {path, method, body: typeof body === "string" ? body : new Uint8Array(body),
       headers: [...new Headers(init.headers)].filter(([key]) => allowed.has(key))};
     const groupId = group(write);
-    if (this.#changed && (groupId || message(write.body)["tag"] === "lookup")) return problem(restored);
+    const q = message(write.body);
+    if (!groupId && !(command(path) && q["tag"] === "lookup")) return this.#call(path,init);
+    if (this.#changed || (q["operation"] && (await this.#previous)?.has(q["operation"]))) return problem(restored);
     if (!groupId) {
-      if (!command(path) || message(write.body)["tag"] !== "lookup") return this.#call(path,init);
       // A reload can ask for a receipt before the old tab or our recovery
       // loop finishes the POST. Never turn that gap into a fresh operation.
-      const q = message(write.body);
       while (!this.#changed && this.#active()) {
         const pending = (await this.#journal.pending(this.owner)).find(row => command(row.path) &&
           message(row.body)["session"] === q["session"] && message(row.body)["operation"] === q["operation"]);
@@ -172,63 +180,53 @@ export class Delivery {
     const row = {...write, id:crypto.randomUUID(), lane, owner, mark};
     return this.#lock.request(row.id, async () => {
       await this.#journal.add(row);
+      await this.#recover(lane, row.id);
       return this.#run(row);
     });
   }
 
   async resume(): Promise<void> {
-    const pending = await this.#journal.pending(this.owner);
-    if (pending.some(row => row.mark !== this.mark)) this.#tell(restored);
+    const reading = this.#journal.pending(this.owner);
+    this.#previous = reading.then(rows => new Set(rows.filter(row => row.mark !== this.mark)
+      .map(row => message(row.body)["operation"])));
+    if ((await this.#previous).size) this.#tell(restored);
+    const pending = await reading;
     for (const lane of new Set(pending.filter(row => row.mark === this.mark).map(row => row.lane)))
-      void this.#recover(lane, true).catch(() => this.#tell("Check device storage. Sending is waiting."));
+      void this.#recover(lane).catch(() => this.#tell("Check device storage. Sending is waiting."));
   }
 
-  async #recover(lane: string, waitForOwner = false): Promise<void> {
+  // Wait only for predecessors. If their tab goes away, this one owns
+  // the Web Lock next and checks the committed head before sending.
+  async #recover(lane: string, until?: string): Promise<void> {
     while (!this.#changed && this.#active()) {
       const first = await this.#journal.first(lane);
-      if (!first) return;
-      const ran = await this.#lock.request(first.id, {ifAvailable:!waitForOwner}, async lock => {
-        if (!lock) return false;
-        if ((await this.#journal.first(lane))?.id !== first.id) return true;
+      if (!first || first.id === until) return;
+      await this.#lock.request(first.id, async () => {
+        if ((await this.#journal.first(lane))?.id !== first.id) return;
         const answer = await this.#run(first);
-        if (this.#changed) return false;
-        if (!answer.ok && answer.status !== 401) this.#tell("Check the session. A waiting change was refused.");
-        return true;
+        if (!answer.ok && !this.#changed && this.#active()) this.#tell("Check the session. A waiting change was refused.");
       });
-      if (!ran) return;
     }
   }
 
   async #run(row: Entry): Promise<Response> {
-    let delay = 125;
-    while (!this.#changed && this.#active()) {
-      const first = await this.#journal.first(row.lane);
-      if (first?.id !== row.id) {
-        await this.#recover(row.lane);
-      } else {
-        if (!this.#active()) break;
-        // Reserve one place for Stop and closing a pending number.
-        const action = message(row.body)["tag"];
-        const priority = action === "stop" || action === "close" || row.path.endsWith("/stop");
-        let result: Response | undefined;
-        if (this.#sending < (priority ? 4 : 3)) {
-          this.#sending++;
-          try { result = await send(this.#call,row); } catch { /* Lost answer. */ }
-          finally { this.#sending--; }
-        }
-        if (result) {
-          if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {
-            this.#changed = true;
-            this.#tell(restored);
-            return result;
-          }
-          await this.#journal.remove(row.id);
-          return result;
-        }
+    const tag = message(row.body)["tag"];
+    const limit = tag === "stop" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
+    for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {
+      let result: Response | undefined;
+      if (this.#sending < limit) {
+        this.#sending++;
+        try { result = await send(this.#call,row); } catch { /* Lost answer. */ }
+        finally { this.#sending--; }
       }
-      if (!this.#active()) break;
-      await this.#wait(delay);
-      delay = Math.min(delay * 2, 5000);
+      if (result) {
+        if (result.status === 409 && (await result.clone().json().catch(() => undefined))?.rule === restored) {
+          this.#changed = true;
+          this.#tell(restored);
+        } else await this.#journal.remove(row.id);
+        return result;
+      }
+      if (this.#active()) await this.#wait(delay);
     }
     return new Response(null,{status:503});
   }
