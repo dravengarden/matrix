@@ -347,11 +347,19 @@ fn millis() -> u64 {
 }
 async fn ask(host: &Process, body: &Value) -> Result<Value> {
     let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
-    let (code, text) = host
-        .request(service::PATH, Some(&body.to_string()), &headers)
-        .await?;
-    ensure!(code == 200, "{code} {text}");
-    Ok(serde_json::from_str(&text)?)
+    for _ in 0..100 {
+        let (code, text) = host
+            .request(service::PATH, Some(&body.to_string()), &headers)
+            .await?;
+        // As the page does: the same command with the same number.
+        if code == 409 && text.contains("retry with the same operation ID") {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        }
+        ensure!(code == 200, "{code} {text}");
+        return Ok(serde_json::from_str(&text)?);
+    }
+    anyhow::bail!("busy {body}")
 }
 
 /// A small real ledger: SLOW_SESSIONS finished sessions of SLOW_PROMPTS prompts.
