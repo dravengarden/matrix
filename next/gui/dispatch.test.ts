@@ -480,3 +480,17 @@ test("taking back a hung write never claims success when acceptance won",async()
   expect((await sending).ok).toBe(true);
   expect(notices).toEqual(["It was already accepted."]);
 });
+
+test("only a matched Take back close lets the page return the composer text",async()=>{
+  const requested=Promise.withResolvers<()=>Promise<void>>();
+  const page=new Delivery("me",mark,new Memory(),async(_,init)=>{
+    const q=JSON.parse(String(init.body));
+    return q.tag==="close" ? reply({...key,tag:"closed"}) : reply({},507);
+  },()=>true,()=>{},locks(),wait,5);
+  page.onSlow=(_,item)=>{ if(item) requested.resolve(item.stop); };
+  const sending=new Service((path,init)=>page.call(path,init)).command(prompt);
+  await (await requested.promise)();
+  expect(await sending).toMatchObject({tag:"refused",takenBack:true});
+  const lookalike=new Service(async()=>fail("not accepted: Taken back. It can never run."));
+  expect(await lookalike.command(prompt)).not.toHaveProperty("takenBack");
+});

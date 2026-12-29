@@ -177,8 +177,15 @@ async function settleRefusal(call: Call, row: Entry, journal: Journal): Promise<
       return problem("Session deleted or unavailable. Check earlier delivery before sending again.");
     return fence;
   }
-  if ((await fence.json()).tag === "closed")
-    return new Response(refused.text,{status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
+  if ((await fence.json()).tag === "closed") {
+    const result = new Response(refused.text,{status:refused.status,headers:{"content-type":"application/json",[header]:row.mark}});
+    // send checked the ledger, session and operation on the close receipt.
+    // Only this response can return text. A refusal string alone cannot.
+    const q = message(row.body);
+    if (q["tag"] === "prompt" && refused.text === cancel)
+      closedPrompts.set(result, {session:q["session"], operation:q["operation"]});
+    return result;
+  }
   delete row.refusal;
   await journal.update(row);
   return;
@@ -201,6 +208,12 @@ export interface SlowMessage {
 }
 
 const takenBack = "not accepted: Taken back. It can never run.";
+const cancel = JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
+const closedPrompts = new WeakMap<Response, {session:unknown; operation:unknown}>();
+export function confirmedTakeBack(response: Response, session: string, operation: string): boolean {
+  const proof = closedPrompts.get(response);
+  return proof?.session === session && proof.operation === operation;
+}
 
 function delayReason(response: Response): string {
   if (response.status === 507) return "Storage is full. Sending will continue when there is room.";
@@ -447,7 +460,7 @@ export class Delivery {
         typeof operation!=="string" || typeof text!=="string") return this.#repeat(row,this.#call,pressed);
     let visible=false, finished=false;
     let reason="Waiting for a reply from the service.";
-    const cancel=JSON.stringify({tag:"error",field:"operation",rule:takenBack,value:""});
+
     let stopping=row.refusal?.text===cancel;
     const show=()=>{
       if (finished || this.#changed || !this.#active()) return;

@@ -2297,7 +2297,8 @@ export class Matrix {
     }
     if (!already && answer.tag === "refused") {
       release();
-      refuse(answer.reason);
+      if (answer.takenBack) reject(answer.reason);
+      else refuse(answer.reason);
       // A closed request leaves no delivery gap for the next prompt.
       if (this.ledger?.()) return async () => undefined;
       return;

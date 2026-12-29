@@ -2738,6 +2738,11 @@ const cases: Readonly<
     assert.equal(close["operation"],prompts()[0]?.["operation"]);
     assert.equal(close["session"],"n-second");
     assert.equal(sessions.get("n-second")?.length,0);
+    await until("taken back into the editor",async()=>await originalText(page,phone)==="keep this message",5000);
+    await pause(700);
+    assert.doesNotMatch(await page.locator("body").innerText(),/HOLD UNCONFIRMED|Retry send/i);
+    assert.equal(await page.locator('[data-transcript-session="n-second"]').getByText("keep this message").count(),0);
+    assert.equal(sessions.get("n-second")?.length,0);
   },
   async slowReceipt(context,url,phone) {
     const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
