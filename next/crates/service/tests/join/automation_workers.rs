@@ -327,3 +327,38 @@ async fn consecutive_expired_slots_end_before_an_ordinary_start() -> Result<()> 
     }
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_start_releases_only_its_idle_worker() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let root = dir.path();
+    let cfg = stage(root, 1, &["daily"]).await?;
+    let mut config: Value = serde_json::from_slice(&fs::read(&cfg)?)?;
+    config["account"]["policy"]["limits"]["sessions_at_once"] = json!(1);
+    fs::write(&cfg, config.to_string())?;
+    activate(root)?;
+    let mut host = Process::start(&cfg).await?;
+    let (key, enc) = enroll(&host, root).await?;
+    let mut ws = online(&host, &key, &enc).await?;
+    let start = command_or_prepare(&mut ws).await?;
+    host.child.kill().await?;
+    drop(ws);
+    let host = Process::start(&cfg).await?;
+    let mut ws = reconnect(&host, root, &[]).await?;
+    until(&host, "unknown").await?;
+    boot(&mut ws, id(&start), &start).await?;
+    send(&mut ws, json!({"type":"snapshot","worker":alive(&start)})).await?;
+    api(&host, &projects::create("n-ordinary")).await?;
+    let end = command_or_prepare(&mut ws).await?;
+    assert_eq!(end["command"], "hibernate_session");
+    assert_eq!(end["session_id"], id(&start));
+    let mut w = alive(&start);
+    w["state"] = json!("exited");
+    w["exit_detail"] = json!("hibernated");
+    send(&mut ws, json!({"type":"snapshot","worker":w})).await?;
+    assert_eq!(id(&command_or_prepare(&mut ws).await?), "n-ordinary");
+    let state = state_of(&host).await?;
+    assert_eq!(state["runs"][0]["state"], "unknown");
+    host.stop().await
+}

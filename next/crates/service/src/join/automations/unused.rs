@@ -20,7 +20,7 @@ fn eligible(tx: &Transaction<'_>, reg: &Registration, b: &Session) -> Result<Str
     ensure!(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM automation_runs r JOIN service_runs u USING(session)
          WHERE r.session=?1 AND r.owner=?2 AND r.account=?3
-         AND r.state IN ('cancelled','skipped','blocked')
+         AND r.state IN ('cancelled','skipped','blocked','launch_unknown')
          AND u.epoch=1 AND u.exited=0 AND (u.worker IS NULL OR u.worker=?4))
          AND NOT EXISTS(SELECT 1 FROM service_places WHERE session=?1)
          AND NOT EXISTS(SELECT 1 FROM service_cursor WHERE session=?1 AND active IS NOT NULL)
@@ -69,7 +69,7 @@ impl Joined {
         let Some(v) = self.db.read_with(|tx| {
             let terminal = tx.query_row(
                 "SELECT EXISTS(SELECT 1 FROM automation_runs WHERE session=? AND account=?
-                 AND state IN ('cancelled','skipped','blocked'))",
+                 AND state IN ('cancelled','skipped','blocked','launch_unknown'))",
                 (s, &self.scope),
                 |r| r.get::<_, bool>(0),
             )?;
