@@ -351,7 +351,7 @@ impl Joined {
         {
             return Ok(());
         }
-        let (_, state) = self.latest(parent)?;
+        let (revision, mut state) = self.latest(parent)?;
         let c = &state["cursor"];
         let notice = json!(format!("notice:{call}"));
         if c["phase"] != "cold"
@@ -362,8 +362,21 @@ impl Joined {
         {
             return Ok(());
         }
-        // Who writes to the caller meanwhile waits for none of this.
-        if !self.person_waits(parent)? {
+        // A person gets one wake for their own first turn. After another
+        // refusal the same queued text cannot sponsor more automatic starts.
+        let head = self.notice_head(parent, &mut state)?;
+        let person = self
+            .command_sender(parent, &command(&head), None)?
+            .signed_in()
+            && self.db.read_with(|tx| {
+                Ok(tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM log l JOIN service_runs r ON r.session=?
+                 WHERE l.actor=? AND l.input_id=? AND l.revision>r.revision)",
+                    (parent, key(parent), command(&head)),
+                    |r| r.get(0),
+                )?)
+            })?;
+        if !person {
             if self.notice_resting(parent, call)? {
                 self.say_why(parent, UNSENT);
                 return Ok(());
@@ -373,7 +386,17 @@ impl Joined {
                 return Ok(());
             }
         }
-        self.wake_again(parent, &mut reg).await
+        let epoch = state["cursor"]["epoch"].as_u64().context("missing epoch")?;
+        let Some(start) = self.next_start(parent, &mut reg)? else {
+            return Ok(());
+        };
+        if start["admission"]["held"] == true {
+            return Ok(());
+        }
+        let body = json!({"tag":"idle_wake","epoch":epoch,"head":head,"start":start});
+        let kind = if person { "/person" } else { "/notice" };
+        self.run_wake(parent, reg, &body, epoch, revision - 1, kind)
+            .await
     }
 
     fn say_why(&self, parent: &str, why: &'static str) {
