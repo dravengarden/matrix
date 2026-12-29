@@ -454,6 +454,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
         return [200, { tag: "stored", session: id, operation }];
       }
       assert.equal(id, "n-second");
+      if (offers.has("laterStop")) return [200, { tag: "stored", session: id, operation }];
       if (offers.has("priorPause")) {
         if (asked["paused"]) offers.add("newPause");
         else offers.delete("manualPause");
@@ -4117,6 +4118,25 @@ const cases: Readonly<
   offlineLateStopReload: (context, url, phone) => lateOffline(context, url, phone, "reload", true),
   offlineLateRestored: (context, url, phone) => lateOffline(context, url, phone, "open", false, "same"),
   offlineLateRestoredReload: (context, url, phone) => lateOffline(context, url, phone, "reload", false, "same"),
+  // This tab lost what it had seen. Resume first shows the present state.
+  async unseenResume(context, url, phone) {
+    const page = await opened(context, url, phone, ["holdMarks"]);
+    const id = "n-second";
+    await page.goto(url + "?session=" + id);
+    await page.getByText(history(id)).filter({ visible: true }).first().waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+    await pause(1500);
+    offers.add("laterStop");
+    await page.evaluate(() => sessionStorage.setItem("matrix:seen-holds", "[]"));
+    commands = [];
+    const resume = () => page.evaluate(session =>
+      (Reflect.get(globalThis, "matrixQueue") as (id: string, edit: object) => Promise<unknown>)(session, { kind: "pause", paused: false }), id);
+    const releases = () => commands.filter(row => row["tag"] === "resume" || row["tag"] === "pause").map(row => row["pause_mark"]);
+    assert.match(JSON.stringify(await resume()), /present state/);
+    assert.deepEqual(releases(), []);
+    await resume();
+    assert.deepEqual(releases(), ["b".repeat(64)]);
+  },
   offlineLateReplacedReload: (context, url, phone) => lateOffline(context, url, phone, "reload", false, "other"),
   // The details of a session fail after they read a Stop. The person saw
   // nothing of it, so the text carries what the page showed before. One Send

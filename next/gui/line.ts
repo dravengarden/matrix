@@ -444,8 +444,18 @@ export class Matrix {
   }
   /** What a read found is not yet what the person sees. */
   #seen(session: string, record: T_RecordPage): T_RecordPage {
-    const seen = this.#presses?.seen(session);
-    return seen && record.pause_mark ? { ...record, pause_mark: seen as typeof record.pause_mark } : record;
+    if (!this.#presses || !record.pause_mark) return record;
+    const { pause_mark: _hidden, ...shown } = record;
+    const seen = this.#presses.seen(session);
+    return seen ? { ...shown, pause_mark: seen as typeof record.pause_mark } : shown;
+  }
+  /** Resume lets go of what the person sees. If the page has shown no hold of
+   *  this session yet, it shows the present state first and nothing is sent. */
+  async #unseen(session: string, record: T_RecordPage): Promise<Changed | undefined> {
+    if (!record.pause_mark || !this.#presses || this.#presses.seen(session)) return;
+    await this.changed(session).catch(() => undefined);
+    if (!this.#presses.seen(session)) return { state: "refused", reason: LATER };
+    return { state: "refused", reason: "This is the present state of the session. Check it, then press Resume again." };
   }
   #meta(summary: T_Summary): Json {
     const prior = this.#actions.row(summary.session)?.worker;
@@ -1787,6 +1797,8 @@ export class Matrix {
     // The list can show a hold before history identifies which command releases it.
     const found = known.record ?? await this.#history(session).catch(() => undefined);
     if (!found || generation !== this.#generation) return { state: "refused", reason: LATER };
+    const first = await this.#unseen(session, found);
+    if (first) return first;
     const original = this.#seen(session, found);
     const local = !this.ledger?.() && original.pause_mark ? await this.#service.held(session) : undefined;
     const own = original.pause_mark && follows(local,original.pause_mark) ? local : undefined;
@@ -1837,6 +1849,8 @@ export class Matrix {
     if (move.kind === "resume") {
       const found = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
       if (!found) return {state:"refused", reason:LATER};
+      const first = await this.#unseen(session, found);
+      if (first) return first;
       const page = this.#seen(session, found);
       if (page.pause_mark) {
         const local = this.ledger?.() ? undefined : await this.#service.held(session);
