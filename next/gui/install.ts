@@ -48,7 +48,7 @@ import { inspect } from "./paths.ts";
 import { access, Saved, type Access } from "./shelf.ts";
 import { Matrix } from "./line.ts";
 import { Attachments } from "./uploads.ts";
-import { Service } from "./service.ts";
+import { newSession, Service } from "./service.ts";
 import type { Json } from "./wire.ts";
 
 import { agents, duplicateOptions, options, placement, supported } from "./placements.ts";
@@ -57,6 +57,7 @@ import { Subscription } from "./push.ts";
 import { creationTitle, watchSessionMenus } from "../install/session-menu-guard.ts";
 import { screen } from "../install/prompt-guard.ts";
 import { PromptTarget } from "./promptTarget.ts";
+import { Presses } from "./pressed.ts";
 import { Waiting } from "./waiting.ts";
 import { ReviewSubmit } from "./reviewSubmit.ts";
 import { EarlierText } from "./earlierText.ts";
@@ -95,6 +96,10 @@ if (!migrating) Object.assign(globalThis, {
     Reflect.deleteProperty(globalThis, "matrixPromptRecovery");
   },
 });
+// The page asks at each press and stores the answer with the text.
+const presses = new Presses();
+if (!migrating && main !== undefined)
+  Object.assign(globalThis, { matrixPress: (session: string) => newSession(session) ? presses.press(session) : undefined });
 const targetScreen = migrating || main === undefined ? undefined : new PromptTarget(() => descriptor?.["dataset_id"], () => outgoing?.mark);
 if (targetScreen) targetScreen.kept = () => {
   // Only the person this device can still open without a network.
@@ -169,6 +174,7 @@ function signedOut(): void {
   signOutGeneration++;
   targetScreen?.reset(true);
   earlier.signedOut();
+  presses.forget();
   clearTimeout(timer);
   expires = 0;
   descriptor = undefined;
@@ -533,6 +539,7 @@ function enableDelivery(reply: Response): void {
       () => outgoing === sender && state === "ready" && identity === sender.owner,
       text => active?.tell(text));
     sender.onSlow = (id,item) => { if (outgoing===sender) showSlow(id,item); };
+    sender.press = session => presses.press(session);
     sender.onDecision = decision => { if (outgoing === sender) present(decision); };
     sender.onRestore = () => {
       void direct("/v1/projects",{cache:"no-store",signal:AbortSignal.timeout(15000)}).then(fresh=>{
@@ -905,7 +912,7 @@ class Line extends EventTarget {
       if (reply.ok) this.#answered();
       return reply;
     }, uploads),
-    undefined, undefined, undefined, reviewState,
+    undefined, undefined, undefined, reviewState, undefined, presses,
   );
   #limit: ReturnType<typeof setTimeout> | undefined;
   /** The last sign of life of the watch. */

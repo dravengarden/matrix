@@ -1,3 +1,4 @@
+import type { Press } from "./pressed.ts";
 import { type Hold, type Observed, follows, receipt, validMark } from "./holds.ts";
 // A record is the request itself, never instructions to construct another.
 // Only the authenticated service supplies the ledger mark. No credentials,
@@ -59,6 +60,11 @@ function releasing(row:Entry) {
   const q=message(row.body), mark=q["pause_mark"];
   if (validMark(mark) && (q["tag"]==="resume" || (q["tag"]==="pause" && q["paused"]===false))) return mark;
   return;
+}
+/** Its author pressed these holds first. They settle before the text. */
+function afterOwn(row:Entry) {
+  const q=message(row.body), own=q["own_holds"];
+  return !row.check && command(row.path) && q["tag"]==="prompt" && Array.isArray(own) && own.length>0;
 }
 function bind(row:Entry,hold:Hold) {
   const q={...message(row.body)};
@@ -211,6 +217,8 @@ export class Delivery {
   onSlow?: (id:string, message?:SlowMessage) => void;
   onRestore?: () => void;
   onDecision?: (decision?: Decision) => void;
+  /** What the person knows of a session at this moment. */
+  press?: (session: string) => Press | undefined;
 
   // A navigation may have stopped the old page between saving the
   // composer row and committing its request to the delivery journal.
@@ -273,7 +281,9 @@ export class Delivery {
       }
       if (!this.#active() || this.#changed) throw new Error("Check sign-in first.");
       const lane = JSON.stringify([this.owner,this.mark,q["session"]]);
-      const body = JSON.stringify({...q,operation:"p-"+crypto.randomUUID()});
+      // A new press. What its author knew before belongs to the other service.
+      const { held: _held, pause_mark: _mark, own_holds: _own, ...text } = q;
+      const body = JSON.stringify({...text,...this.press?.(String(q["session"])),operation:"p-"+crypto.randomUUID()});
       const {id,owner,method,path,headers}=row;
       await this.#journal.update({id,owner,method,path,headers,mark:this.mark,body,lane,fromRestore:true});
       return lane;
@@ -400,7 +410,7 @@ export class Delivery {
       const rows=await this.#journal.pending(this.owner);
       const at=rows.findIndex(r=>r.id===row.id);
       const current=rows[at];
-      if (!current) throw Error("Missing Resume");
+      if (!current) throw Error("Missing change");
       const prior=rows.slice(0,at).find(r=>holding(r) && scope(r)===scope(row));
       if (!prior) return current;
       const earlier=rows.find(r=>r.lane===prior.lane)!;
@@ -486,7 +496,7 @@ export class Delivery {
   }
 
   async #repeat(row:Entry, call:Call):Promise<Response> {
-    if (releasing(row)) row=await this.#before(row);
+    if (releasing(row) || afterOwn(row)) row=await this.#before(row);
     const tag = message(row.body)["tag"];
     const limit = tag === "stop" || tag === "pause" || tag === "close" || row.path.endsWith("/stop") ? 4 : 3;
     for (let delay = 125; !this.#changed && this.#active(); delay = Math.min(delay * 2, 5000)) {

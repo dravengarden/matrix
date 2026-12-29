@@ -119,6 +119,7 @@ export async function editQueue(
   drafts: readonly T_Draft[] = [],
   operation: string = "c-" + crypto.randomUUID(),
   beforeWrite?: () => void,
+  press: Json = {},
 ): Promise<Edited> {
   if (edit.kind === "check") return check(service, session, edit.operation);
   if (isDraft(edit)) {
@@ -138,6 +139,7 @@ export async function editQueue(
   }
   beforeWrite?.();
   const answer = await service.command({ operation, session, ...request(edit, drafts),
+    ...(edit.kind === "send_draft" ? press : {}),
     ...(edit.kind === "pause" && !edit.paused && record?.pause_mark ? {pause_mark: record.pause_mark} : {}),
   }, edit.kind==="pause" && edit.paused ? record?.pause_mark : undefined);
   if (answer.tag === "refused") return refused(plain(answer.reason));

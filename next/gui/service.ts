@@ -206,6 +206,8 @@ export class Service {
       answer.response.operation === operation && answer.response.record.summary.session === session;
   }
 
+  /** A Pause or full Stop is about to leave. */
+  onHold?: (session: string, operation: string) => void;
   readonly #holds = new Map<string, Promise<Hold | undefined>>();
   held(session: string): Promise<Hold | undefined> | undefined { return this.#holds.get(session); }
 
@@ -218,6 +220,7 @@ export class Service {
         ? await this.#readBody("/v1/commands", request) : undefined;
       const init:Observed = post(request);
       const hold = (request.tag==="pause" && request.paused) || (request.tag==="stop" && !request.turn_only);
+      if (hold) this.onHold?.(request.session, request.operation);
       if (hold && seen) init.observedHold = seen;
       const sending = measured?.reply ?? this.#call("/v1/commands", init);
       if (hold && seen) {

@@ -1,0 +1,92 @@
+// What a person knew of the queue's holds when they pressed Send. The page
+// stores it with the text and its number before anything leaves the device.
+// Nobody asks again later: a repeat after a cut, a reload or a refusal carries
+// the same values, and the service alone compares them with its own order.
+import { array, record } from "../crates/service/contract.generated.ts";
+import { validMark } from "./holds.ts";
+import type { Json } from "./wire.ts";
+
+type Store = Pick<Storage, "getItem" | "setItem" | "removeItem">;
+const SEEN = "matrix:seen-holds";
+const OWN = "matrix:own-holds";
+/** Names no hold at all: whichever still stands is a later one. */
+export const NEVER: string = "0".repeat(64);
+
+export interface Press {
+  /** Send & pause: only for a paused queue. The page adds it. */
+  readonly held?: true;
+  /** The last hold this tab had read. */
+  readonly pause_mark: string;
+  /** The last ones pressed in this browser, answered or not. */
+  readonly own_holds?: readonly string[];
+}
+
+export class Presses {
+  readonly #tab: () => Store | undefined;
+  readonly #browser: () => Store | undefined;
+  constructor(
+    tab: () => Store | undefined = () => (typeof window === "undefined" ? undefined : window.sessionStorage),
+    browser: () => Store | undefined = () => (typeof window === "undefined" ? undefined : window.localStorage),
+  ) {
+    this.#tab = tab;
+    this.#browser = browser;
+  }
+
+  /** This tab read the session. */
+  see(session: string, mark: unknown): void {
+    if (validMark(mark)) this.#put(this.#tab, SEEN, session, [mark]);
+  }
+  /** A Pause or full Stop was pressed here. Its answer can come much later. */
+  hold(session: string, operation: string): void {
+    this.#put(this.#browser, OWN, session, [...this.#read(this.#browser, OWN).get(session) ?? [], operation].slice(-8));
+  }
+  press(session: string): Press {
+    const own = this.#read(this.#browser, OWN).get(session);
+    return {
+      pause_mark: this.#read(this.#tab, SEEN).get(session)?.[0] ?? NEVER,
+      ...(own ? { own_holds: own } : {}),
+    };
+  }
+  forget(): void {
+    try {
+      this.#tab()?.removeItem(SEEN);
+      this.#browser()?.removeItem(OWN);
+    } catch { /* No storage. */ }
+    this.#memory.clear();
+  }
+
+  // Another tab may have written meanwhile, so storage is read each time.
+  readonly #memory = new Map<string, Map<string, readonly string[]>>();
+  #read(store: () => Store | undefined, name: string): Map<string, readonly string[]> {
+    try {
+      const saved: unknown = JSON.parse(store()?.getItem(name) ?? "null");
+      if (array(saved)) {
+        const rows = new Map<string, readonly string[]>();
+        for (const row of saved)
+          if (array(row) && typeof row[0] === "string" && array(row[1]) && row[1].every(it => typeof it === "string"))
+            rows.set(row[0], row[1]);
+        return rows;
+      }
+    } catch { /* This page still knows. */ }
+    return new Map(this.#memory.get(name));
+  }
+  #put(store: () => Store | undefined, name: string, session: string, values: readonly string[]): void {
+    const rows = this.#read(store, name);
+    rows.delete(session);
+    rows.set(session, values);
+    for (const old of rows.keys()) if (rows.size > 500) rows.delete(old);
+    this.#memory.set(name, rows);
+    try { store()?.setItem(name, JSON.stringify([...rows])); } catch { /* This page still knows. */ }
+  }
+}
+
+/** The stored press as fields of the prompt, unchanged. */
+export function pressed(value: unknown): Json {
+  if (!record(value)) return {};
+  const own = value["own_holds"];
+  return {
+    ...(value["held"] === true ? { held: true } : {}),
+    pause_mark: validMark(value["pause_mark"]) ? value["pause_mark"] : NEVER,
+    ...(array(own) && own.length ? { own_holds: own } : {}),
+  };
+}

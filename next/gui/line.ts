@@ -1,4 +1,5 @@
 import { follows } from "./holds.ts";
+import { pressed, Presses } from "./pressed.ts";
 import { questionPages, type PageRequest } from "./pages.ts";
 import { ANSWER_LIMIT, decisionId } from "./questions.ts";
 import { fileLink } from "./fileLinks.ts";
@@ -277,6 +278,7 @@ export class Matrix {
   readonly sendingMs: number;
   readonly busyMs: number;
   readonly review: ReviewState;
+  readonly #presses: Presses | undefined;
 
   constructor(
     service: Service,
@@ -285,7 +287,10 @@ export class Matrix {
     busyMs = 300,
     review: ReviewState = new ReviewState(),
     sendingMs = 10_000,
+    presses?: Presses,
   ) {
+    this.#presses = presses;
+    if (presses) service.onHold = (session, operation) => presses.hold(session, operation);
     this.settleMs = settleMs;
     // A lookup tick is not a deadline for worker evidence.
     this.sendingMs = sendingMs;
@@ -411,6 +416,7 @@ export class Matrix {
         const known = this.#known(session);
         this.#observeDispatch(known, complete);
         known.record = complete;
+        this.#presses?.see(session, complete.pause_mark);
         for (const item of items)
           if (item.origin !== undefined) known.notices.set(item.prompt, item);
         return complete;
@@ -1668,8 +1674,15 @@ export class Matrix {
     }
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
+    const before = known.record?.pause_mark;
     const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
     const result = await (edit.kind === "pause" && !known.record?.pause_mark ? this.#control(known, run) : run());
+    // "Send & pause" waits ten seconds for this mark, then keeps the text.
+    // The answer proves the pause at that time. A slow read of the session
+    // must not cost the text, but a read which already came knows better.
+    const row = this.#actions.row(session);
+    if (edit.kind === "pause" && edit.paused && result.state === "done" && row && before && known.record?.pause_mark === before)
+      this.#send?.({ type: "session_updated", session: this.#meta({ ...row, paused: true }) });
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1991,7 +2004,7 @@ export class Matrix {
           storage?.setItem(key, "1");
           this.#posted.add(key);
         }
-      });
+      }, pressed(message["press"]));
       if (edit.kind === "replace" && result.state === "unclear") {
         // A matching row alone could be another device's edit. Ask only
         // for this operation's receipt, never repeat the replacement.
@@ -2125,7 +2138,7 @@ export class Matrix {
       if (!this.ledger?.()) return this.#error(session,"Check the connection before sending.");
       if (this.keepPrevious) {
         await this.keepPrevious(original.slice(8),{tag:"prompt",session,operation,text:message["text"],
-          ...(front?{front}:{}),...(wrap?{wrap}:{})},content??[]);
+          ...(front?{front}:{}),...(wrap?{wrap}:{}),...pressed(message["press"])},content??[]);
         return async()=>undefined;
       }
       return this.#error(session,"The service was restored. Check first.");
@@ -2229,6 +2242,7 @@ export class Matrix {
       ...(refs.length > 0 ? { content: refs } : {}),
       ...(front ? { front } : {}),
       ...(wrap ? { wrap } : {}),
+      ...pressed(message["press"]),
     };
     const request = already ? { tag: "lookup", operation, session } : prompt;
     let answer = await this.#service.command(request);
