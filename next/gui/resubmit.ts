@@ -56,7 +56,7 @@ export type Check = (dataset: string, session: string, operation: string) => Pro
 // Called under a cross-document lock. Spend before fetch, including on
 // page termination or an ambiguous result. Never reconstruct a missing mark.
 export async function claim(store: StoragePort, prompt: Prompt, provider: string | undefined,
-  check: Check, current: () => boolean, fresh: string | undefined): Promise<string | undefined> {
+  check: Check, current: () => boolean, fresh: string | undefined, busy = false): Promise<string | undefined> {
   if (prompt.tag !== "prompt" || prompt.front || prompt.wrap !== undefined ||
     !provider || !ordinary.has(provider)) return;
   const key = submitKey(prompt.session, prompt.operation);
@@ -69,8 +69,9 @@ export async function claim(store: StoragePort, prompt: Prompt, provider: string
     post["digest"] !== await fingerprint(prompt)) return;
   if (press["row"] !== await check(press["dataset"], prompt.session, prompt.operation)) return;
   const age = Date.now() - press["at"];
-  if (age < 0 || age > lifetime || !current() || store.getItem(key) !== "1") return;
-  store.setItem(key, "2");
+  if (age < 0 || age > lifetime || !current() || store.getItem(key) !== (busy ? "2" : "1")) return;
+  // A definite busy response continues under the same lock. Never release the mark.
+  if (!busy) store.setItem(key, "2");
   return press["fence"];
 }
 

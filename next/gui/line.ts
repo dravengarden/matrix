@@ -831,7 +831,9 @@ export class Matrix {
       // its history below. The service still checks the exact worker and turn.
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
-      return this.#meta(steer && !row.steer ? { ...row, steer } : row);
+      // List also omits the worker. Only a detail read can report its disappearance.
+      const worker = row.worker ?? this.#actions.row(row.session)?.worker;
+      return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#contexts(rows, this.#send);
     for (const row of rows) {
@@ -2045,10 +2047,16 @@ export class Matrix {
     const retry = this.retry;
     if (!retry) return;
     return retry.locked(key, async () => {
-      const row = this.#actions.row(prompt.session);
-      if (row?.holds?.length || row?.paused || row?.trashed_ms) return;
-      const fence = await claim(retry.storage, prompt, row?.provider, retry.unchanged, current, fresh);
-      return fence ? this.#service.command(prompt, fence) : undefined;
+      let answer: Answer | undefined;
+      for (let i = 0; ; i++) {
+        const row = this.#actions.row(prompt.session);
+        if (row?.holds?.length || row?.paused || row?.trashed_ms) return answer;
+        const fence = await claim(retry.storage, prompt, row?.provider, retry.unchanged, current, fresh, i > 0);
+        if (!fence) return answer;
+        answer = await this.#service.command(prompt, fence);
+        if (answer.tag !== "refused" || answer.reason !== BUSY || i >= 10) return answer;
+        await new Promise(resolve => setTimeout(resolve, this.busyMs));
+      }
     });
   }
 

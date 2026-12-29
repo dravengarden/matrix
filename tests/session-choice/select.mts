@@ -289,7 +289,13 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
   const operation = String(asked["operation"]);
   if (asked["tag"] === "list") {
     // Read before the wait: a held answer is also an old one.
-    const rows = [...sessions.keys()].map(summary);
+    const rows = [...sessions.keys()].map(id => {
+      const row = summary(id);
+      // Activity and occupancy must also work with the service's compact list.
+      if (!offers.has("retryTasks") && !offers.has("changing")) return row;
+      const { worker: _worker, ...compact } = row;
+      return compact;
+    });
     await Promise.all([listGate?.promise, pause(held)]);
     return [200, { tag: "listing", sessions: rows }];
   }
