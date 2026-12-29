@@ -1196,3 +1196,23 @@ test("short watches still settle a lost POST with two spaced negative answers", 
   expect(posts).toBe(1);
   expect(rejected).toEqual(["lost"]);
 });
+
+test("activity requires a project even with an available worker and respects a refusal for that attempt", async () => {
+  const row = (attempt_id: string, project?: string) => ({
+    ...summary, project, worker: { state: "available", attempt_id },
+  });
+  let current = row("first");
+  const line = client(() => ({ tag: "listing", sessions: [current] }));
+  await line.connect(() => {});
+  expect(line.hasWorker(session)).toBe(false);
+  current = row("second", "demo");
+  await line.connect(() => {});
+  expect(line.hasWorker(session)).toBe(true);
+  const read = line.activityRead(session, async () => new Response(null, { status: 403 }));
+  expect((await read("/v1/activity", {})).status).toBe(403);
+  expect(line.hasWorker(session)).toBe(false);
+  current = row("third", "demo");
+  await line.connect(() => {});
+  await read("/v1/activity", {});
+  expect(line.hasWorker(session)).toBe(true);
+});

@@ -158,7 +158,7 @@ function summary(id: string): Json {
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
-    project: "demo",
+    ...(offers.has("unplaced") && id === "n-first" ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
@@ -1796,7 +1796,7 @@ const cases: Readonly<
     assert.equal(await toggle.isChecked(), false);
   },
   async livePages(context, url, phone) {
-    const page = await openWorkSession(context, url, ["settings", "manageExtensions"]);
+    const page = await openWorkSession(context, url, ["settings", "manageExtensions", "activity", "unplaced"]);
     await until("Machine report", () => requests.includes("/v1/settings/machines"));
     const result = await page.evaluate(async () => {
       const account = "/api/provider-accounts/bound-fixture/";

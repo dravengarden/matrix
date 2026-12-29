@@ -636,9 +636,11 @@ async function intercepted(input: RequestInfo | URL, init?: RequestInit): Promis
       if (matrix === undefined) return no(away("new"));
       if (taskMethod(decodeURIComponent(url.pathname))) {
         if (!record(choice) || choice["activity"] !== true) return no("Activity unavailable", 409);
-        const report = await tasks(req, call, matrix.children, (id) => matrix.hasWorker(id));
+        const session = decodeURIComponent(url.pathname).split("/")[3] ?? "";
+        const reader = req.method === "GET" ? matrix.activityRead(session, call) : call;
+        const report = await tasks(req, reader, matrix.children, (id) => matrix.hasWorker(id));
         if (req.method === "GET" && !req.signal.aborted && active?.connected() === matrix)
-          matrix.expireTasks(decodeURIComponent(url.pathname).split("/")[3] ?? "");
+          matrix.expireTasks(session);
         return report;
       }
       if (childPath(decodeURIComponent(url.pathname))) return matrix.children.read(req);

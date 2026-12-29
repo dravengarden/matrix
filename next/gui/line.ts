@@ -37,7 +37,7 @@ import type {
   T_PageCursor,
   T_Summary,
 } from "../crates/service/contract.generated.ts";
-import { CallChildren, newSession, Service, TRASHED, type Found } from "./service.ts";
+import { CallChildren, newSession, Service, TRASHED, type Call, type Found } from "./service.ts";
 import {
   type Json,
   type Envelope,
@@ -611,6 +611,7 @@ export class Matrix {
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
     this.#send = send;
+    this.#activityDenied.clear();
     this.#machineRows = undefined;
     this.offer(offered);
     send({ type: "bootstrap_complete" });
@@ -695,9 +696,24 @@ export class Matrix {
   isCodex(session: string): boolean {
     return this.#actions.row(session)?.provider === "codex";
   }
+  // The activity reader resolves a Machine through service_projects. An
+  // available worker alone cannot establish that binding or ownership.
+  readonly #activityDenied = new Map<string, string>();
+  activityRead(session: string, call: Call): Call {
+    const attempt = this.#actions.row(session)?.worker?.attempt_id;
+    const generation = this.#generation;
+    return async (path, init) => {
+      const response = await call(path, init);
+      if (path === "/v1/activity" && response.status === 403 && attempt !== undefined &&
+          generation === this.#generation && this.#actions.row(session)?.worker?.attempt_id === attempt)
+        this.#activityDenied.set(session, attempt);
+      return response;
+    };
+  }
   hasWorker(session: string): boolean {
     const row = this.#actions.row(session);
-    return row?.start.tag === "ready" && row.worker?.state === "available";
+    return row?.project !== undefined && row.start.tag === "ready" && row.worker?.state === "available" &&
+      this.#activityDenied.get(session) !== row.worker.attempt_id;
   }
   reviewSessions(): readonly T_Summary[] {
     return this.#actions.rows;
