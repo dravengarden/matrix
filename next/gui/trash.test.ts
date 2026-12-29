@@ -836,3 +836,13 @@ test("ordinary Trash without deletion never polls the retention endpoint", async
   for (let i = 0; i < 2; i++) expect(await line.trashWaits("d")).toBeUndefined();
   expect(asked).toEqual([]);
 });
+
+test("a closed purge says so before checking the draft revision", async () => {
+  const library = new Library(() => { throw new Error("no purge"); });
+  await library.bind("person","set");
+  const answer = await library.request(new Request("https://fixture.invalid/api/drafts/purge", {
+    method:"POST",headers:{"x-cowboy-dataset":"set"},body:JSON.stringify({targets:[]}),
+  }), {draft_library:true});
+  expect(answer.status).toBe(409);
+  expect(await answer.text()).toContain("switched off");
+});

@@ -2262,6 +2262,25 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn disabled_purge_keeps_both_kinds_of_draft_and_explains_why() -> Result<()> {
+        let shelf = filed()?;
+        shelf.draft("loose", None, "alone")?;
+        let moved = shelf.mutate("loose", 1, json!({"type":"trash"}))?;
+        for (id, revision, at) in [
+            ("loose", 2, moved["trashed_at_ms"].clone()),
+            ("d-a", 1, shelf.all("whole")?["folders"]["items"][0]["trashed_ms"].clone()),
+        ] {
+            let target = serde_json::from_value(json!({"targets":[{"id":id,"expected_revision":revision,
+                "expected_trashed_at_ms":at}]}))?;
+            let (code, body) = shelf.joined.db.write_with(|tx|library::purge(tx,"owner",target,false))?;
+            assert_eq!(code.as_u16(),409);
+            assert!(body.to_string().contains("switched off"));
+        }
+        assert_eq!(shelf.there()?,(2,2,3));
+        Ok(())
+    }
+
+    #[test]
     fn a_draft_in_a_trashed_folder_can_go_alone() -> Result<()> {
         let mut shelf = filed()?;
         let plan = shelf.all("whole")?;
