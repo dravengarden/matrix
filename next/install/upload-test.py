@@ -268,7 +268,7 @@ def exercise():
     digest = hashlib.sha256(objects[name]).hexdigest()
     assert all(path.startswith("/fixture/hourly/") or path == daily for _, path in requests)
     assert name == f"/fixture/hourly/ledger-without-witness-{stamp}-{digest}.sqlite.age"
-    assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated])
+    assert set(backups.iterdir()) == set((copies + actual)[-48:] + [fresh, unrelated, backups / "room"])
     config.write_text(json.dumps({**valid, "prefix": "hourly/archive/"}))
     listing = run("systemd-run", "--pipe", "--wait", "--quiet", "--collect",
                   "-p", "User=matrix-next", "-p", f"Environment=CURL_CA_BUNDLE={scratch}/cert",
