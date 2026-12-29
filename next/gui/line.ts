@@ -80,6 +80,8 @@ interface Known {
   position: number;
   projection: Projection;
   pending: Promise<void>;
+  control: Promise<void>;
+  hold: number;
   savedEdits: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
@@ -312,6 +314,8 @@ export class Matrix {
       position: 0,
       projection: new Projection(),
       pending: Promise.resolve(),
+      control: Promise.resolve(),
+      hold: 0,
       savedEdits: new Set(),
       notices: new Map(),
       record: undefined,
@@ -1432,6 +1436,7 @@ export class Matrix {
         return;
       }
       case "cancel": {
+        this.#known(session).hold++;
         // An older page may still show an idle snapshot. Keep an explicit
         // running target pinned, even if the worker has since moved on.
         const cached = this.#known(session).record;
@@ -1456,9 +1461,7 @@ export class Matrix {
         const paused = message["paused"];
         if (!this.#actions.queueControl || typeof paused !== "boolean")
           return this.#error(session, "Queue control is unavailable.");
-        const { reason } = paused
-          ? await this.edit(session, { kind: "pause", paused })
-          : await this.#resumeQueue(session);
+        const { reason } = await this.edit(session, { kind: "pause", paused });
         if (reason !== undefined) this.#error(session, reason);
         return;
       }
@@ -1490,12 +1493,17 @@ export class Matrix {
     }
   }
   /** Reads the queue again whatever the answer was: it shows what is true. */
-  async edit(session: string, edit: Edit, operation?: string): Promise<Edited> {
+  async edit(session: string, edit: Edit): Promise<Edited> {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
-    const { record, drafts } = this.#known(session);
+    const known = this.#known(session);
+    if (edit.kind === "pause") {
+      if (!edit.paused) return this.#resumeQueue(session);
+      known.hold++;
+    }
     if ((edit.kind === "send_draft" || edit.kind === "send_now") && this.canSubmit?.(session) === false)
       return { state: "refused", reason: WRONG_TARGET };
-    const result = await editQueue(this.#service, session, record, edit, drafts.items, operation);
+    const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
+    const result = await (edit.kind === "pause" ? this.#control(known, run) : run());
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1533,7 +1541,10 @@ export class Matrix {
     if (method === "GET") return Response.json({ automatic_updates, current_version: "", upgrade_available: false });
     const running = this.#known(session).record?.items.filter(active);
     const prompt = running?.length === 1 ? running[0]?.prompt : undefined;
-    return reload(this.#service, session, confirm, prompt, () => this.#history(session))
+    const run = () => reload(this.#service, session, confirm, prompt, () => this.#history(session));
+    const known = this.#known(session);
+    if (confirm) known.hold++;
+    return (confirm ? this.#control(known, run) : run())
       .catch(() => new Response("Cannot confirm reload.", { status: 503 }));
   }
 
@@ -1547,24 +1558,44 @@ export class Matrix {
     return response;
   }
 
+  // Order a new hold after a Resume already on the wire. Never hold this
+  // place during the retry delay or the read that decides whether to retry.
+  #control<T>(known: Known, run: () => Promise<T>): Promise<T> {
+    const result = known.control.then(run);
+    known.control = result.then(() => {}, () => {});
+    return result;
+  }
+
   // A final worker report may still be ahead of Resume. Only a definite
   // pre-admission refusal permits another attempt, under the original ID.
   async #resumeQueue(session: string): Promise<Changed> {
     const generation = this.#generation;
+    const known = this.#known(session);
+    const hold = known.hold;
+    const superseded = () => generation !== this.#generation || hold !== known.hold;
     // The list can show a hold before history identifies which command releases it.
-    const original = this.#known(session).record ?? await this.#history(session).catch(() => undefined);
+    const original = known.record ?? await this.#history(session).catch(() => undefined);
     if (!original || generation !== this.#generation) return { state: "refused", reason: LATER };
     const stopped = this.#stopHold(session);
     const operation = "c-" + crypto.randomUUID();
-    const resume = () => stopped
-      ? this.manage(session, { kind: "resume" }, operation)
-      : this.edit(session, { kind: "pause", paused: false }, operation);
+    const resume = async () => {
+      const result = await this.#control<Changed>(known, async () => {
+        if (superseded()) return { state: "refused" };
+        return stopped
+          ? change(this.#service, session, { kind: "resume" }, operation)
+          : editQueue(this.#service, session, known.record, { kind: "pause", paused: false }, known.drafts.items, operation);
+      });
+      if (!superseded()) await this.changed(session).catch(() => undefined);
+      return result;
+    };
     let result = await resume();
     for (let i = 0; i < 10 && result.state === "refused" && result.reason === BUSY; i++) {
+      if (superseded()) break;
       await new Promise(resolve => setTimeout(resolve, this.busyMs));
-      if (generation !== this.#generation) break;
+      if (superseded()) break;
       const current = await this.#history(session).catch(() => undefined);
-      if (!current || generation !== this.#generation || this.#stopHold(session) !== stopped ||
+      if (!current || superseded() || this.#stopHold(session) !== stopped ||
+          current.summary.paused !== original.summary.paused ||
           (!stopped && (!original.summary.paused || !current.summary.paused ||
             JSON.stringify(current.queue?.prompts) !== JSON.stringify(original.queue?.prompts))) ||
           current.summary.last !== original.summary.last ||
@@ -1572,7 +1603,7 @@ export class Matrix {
           JSON.stringify(current.stopped_queue) !== JSON.stringify(original.stopped_queue)) break;
       result = await resume();
     }
-    return result;
+    return superseded() && result.reason === BUSY ? { state: "refused" } : result;
   }
 
   async manage(session: string, wish: Change, operation?: string): Promise<Changed> {

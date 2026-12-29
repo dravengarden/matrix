@@ -1,0 +1,79 @@
+import { expect, test } from "bun:test";
+import { Matrix } from "./line.ts";
+import { Service } from "./service.ts";
+
+const session = "n-1";
+const busy = "not accepted: session busy, retry with the same operation ID";
+type Race = "Pause" | "direct edit" | "Send & pause" | "other device" | "full Stop" | "in flight" | "reading";
+
+async function race(stop: boolean, mode: Race) {
+  let paused = !stop, stopped = stop, resumes = 0, stops = 0;
+  const prompts = ["a"];
+  const entered = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  let reads = 0;
+  const line = new Matrix(new Service(async (_, init) => {
+    const q = JSON.parse(String(init.body));
+    const summary = { session, title: "t", created_ms: 1, changed_ms: 1, last: 3, activity: "idle",
+      approvals: 0, questions: 0, queued: prompts.length, start: { tag: "ready" }, provider: "codex" };
+    const receipt = { session, operation: q.operation };
+    if (q.tag === "list") return Response.json({ tag: "listing", sessions: [{ ...summary, paused: true }] });
+    if (q.tag === "history") {
+      const items = prompts.map(prompt => ({ prompt, text: prompt, state: { tag: "waiting", reason: { tag: "queued" } } }));
+      const answer = Response.json({ tag: "record", summary: { ...summary, paused: paused || undefined },
+        items: mode === "full Stop" ? [...items, {prompt:"work",text:"work",state:{tag:"running"}}] : items, queue: { prompts }, ...(stopped ? { stopped_queue: { prompts: ["a"] } } : {}) });
+      if (++reads === 3 && mode === "reading") {
+        entered.resolve();
+        await release.promise;
+      }
+      return answer;
+    }
+    if (q.tag === "pause" && q.paused) {
+      paused = true;
+      return Response.json({ tag: "stored", ...receipt });
+    }
+    if (q.tag === "stop") {
+      stops++;
+      stopped = true;
+      return Response.json({ tag: "accepted", ...receipt });
+    }
+    if (q.tag !== (stop ? "resume" : "pause")) throw Error(q.tag);
+    resumes++;
+    if (mode !== "reading") entered.resolve();
+    if (mode === "in flight") await release.promise;
+    else if (resumes <= 2)
+      return Response.json({ tag: "error", field: "session", value: session, rule: busy }, { status: 409 });
+    paused = stopped = false;
+    return Response.json({ tag: stop ? "accepted" : "stored", ...receipt });
+  }), undefined, 10000, 10);
+  await line.connect(() => {}, { queue_control: true, session_reload: true });
+  await line.changed(session);
+  const press = (paused: boolean) => line.receive({ type: "set_paused", session_id: session, paused });
+  const resume = press(false);
+  await entered.promise;
+  if (mode === "other device") {
+    paused = false;
+    paused = true;
+  } else if (mode === "full Stop") {
+    await line.reload(session, "POST", true);
+  } else {
+    const pause = mode === "direct edit" ? line.edit(session, {kind: "pause", paused: true}) : press(true);
+    if (mode === "in flight") await Promise.resolve();
+    release.resolve();
+    await pause;
+    if (mode === "Send & pause") prompts.push("b");
+  }
+  await resume;
+  line.close();
+  expect(paused || stopped).toBe(true);
+  expect(resumes).toBe(1);
+  expect(stops).toBe(mode === "full Stop" ? 1 : 0);
+}
+
+for (const stop of [false, true]) {
+  for (const mode of ["Pause", "direct edit", "Send & pause", "reading", "in flight", "full Stop"] as const)
+    test(`${stop ? "Stop" : "Pause"} hold, Resume interrupted by ${mode}`, () => race(stop, mode));
+}
+// The other page can restore the exact same history between reads. Run with --todo
+// when the service accepts a conditional Resume naming the observed Pause.
+test.todo("another device resumes and pauses between reads", () => race(false, "other device"));
