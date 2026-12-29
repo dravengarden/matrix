@@ -303,86 +303,6 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     })
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use axum::{body::Body, http::Request};
-    use tower::ServiceExt;
-    #[test]
-    fn count_the_database_file_inside_the_ledger() -> Result<()> {
-        let root = tempfile::tempdir()?;
-        assert!(database_bytes(root.path()).is_err());
-        std::fs::write(root.path().join("ledger.sqlite"), [0; 8192])?;
-        assert_eq!(database_bytes(root.path())?, 8192);
-        Ok(())
-    }
-
-    #[test]
-    fn only_a_person_and_the_subscription_provider_can_reach_the_link() {
-        let person = Caller::Person {
-            subject: "person".into(),
-        };
-        let agent = Caller::AgentSession {
-            session: "n-test".into(),
-        };
-        for provider in [
-            "claude",
-            "claude-code",
-            "antigravity",
-            "matrix-pi-openai",
-            "matrix-pi-anthropic",
-            "codex-deepseek",
-            "grok",
-        ] {
-            assert_eq!(
-                refresh_target(&person, Some(provider)),
-                Err(StatusCode::NOT_FOUND)
-            );
-        }
-        assert_eq!(
-            refresh_target(&agent, Some("codex")),
-            Err(StatusCode::FORBIDDEN)
-        );
-        assert_eq!(refresh_target(&person, Some("codex")), Ok(()));
-    }
-
-    #[tokio::test]
-    async fn only_people_read_settings() {
-        for (caller, status) in [
-            (
-                Caller::AgentSession {
-                    session: "n-test".into(),
-                },
-                403,
-            ),
-            (
-                Caller::Person {
-                    subject: "owner".into(),
-                },
-                200,
-            ),
-        ] {
-            let response = read("/test", || {
-                Ok(SettingsSnapshot {
-                    about: None,
-                    capacity: None,
-                    machines: None,
-                    providers: None,
-                    usage: Some(Vec::new()),
-                })
-            })
-            .layer(Extension(caller))
-            .oneshot(Request::get("/test").body(Body::empty()).unwrap())
-            .await
-            .unwrap();
-            assert_eq!(response.status(), status);
-            if status == 200 {
-                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
-            }
-        }
-    }
-}
-
 fn refresh_target(caller: &Caller, provider: Option<&str>) -> Result<(), StatusCode> {
     if !matches!(caller, Caller::Person { .. }) {
         return Err(StatusCode::FORBIDDEN);
@@ -470,4 +390,84 @@ fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
             },
         ),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{body::Body, http::Request};
+    use tower::ServiceExt;
+    #[test]
+    fn count_the_database_file_inside_the_ledger() -> Result<()> {
+        let root = tempfile::tempdir()?;
+        assert!(database_bytes(root.path()).is_err());
+        std::fs::write(root.path().join("ledger.sqlite"), [0; 8192])?;
+        assert_eq!(database_bytes(root.path())?, 8192);
+        Ok(())
+    }
+
+    #[test]
+    fn only_a_person_and_the_subscription_provider_can_reach_the_link() {
+        let person = Caller::Person {
+            subject: "person".into(),
+        };
+        let agent = Caller::AgentSession {
+            session: "n-test".into(),
+        };
+        for provider in [
+            "claude",
+            "claude-code",
+            "antigravity",
+            "matrix-pi-openai",
+            "matrix-pi-anthropic",
+            "codex-deepseek",
+            "grok",
+        ] {
+            assert_eq!(
+                refresh_target(&person, Some(provider)),
+                Err(StatusCode::NOT_FOUND)
+            );
+        }
+        assert_eq!(
+            refresh_target(&agent, Some("codex")),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(refresh_target(&person, Some("codex")), Ok(()));
+    }
+
+    #[tokio::test]
+    async fn only_people_read_settings() {
+        for (caller, status) in [
+            (
+                Caller::AgentSession {
+                    session: "n-test".into(),
+                },
+                403,
+            ),
+            (
+                Caller::Person {
+                    subject: "owner".into(),
+                },
+                200,
+            ),
+        ] {
+            let response = read("/test", || {
+                Ok(SettingsSnapshot {
+                    about: None,
+                    capacity: None,
+                    machines: None,
+                    providers: None,
+                    usage: Some(Vec::new()),
+                })
+            })
+            .layer(Extension(caller))
+            .oneshot(Request::get("/test").body(Body::empty()).unwrap())
+            .await
+            .unwrap();
+            assert_eq!(response.status(), status);
+            if status == 200 {
+                assert_eq!(response.headers()[header::CACHE_CONTROL], "no-store");
+            }
+        }
+    }
 }
