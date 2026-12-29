@@ -1634,6 +1634,57 @@ async function lateOffline(context: BrowserContext, url: string, phone: boolean,
   await resume.waitFor({ timeout: 5000 });
 }
 
+/** A row of the list, or the row below it, as the person sees it now. */
+const topOf = (page: Page, id: string) => rowOf(page, id).evaluate(row => row.getBoundingClientRect().top);
+async function touchRow(page: Page, id: string, type: "pointerdown" | "pointerup"): Promise<void> {
+  await rowOf(page, id).evaluate((row, name) => {
+    const box = row.getBoundingClientRect();
+    row.dispatchEvent(new PointerEvent(name, { bubbles: true, pointerId: 7, pointerType: "touch",
+      clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }));
+  }, type);
+}
+/** A session comes back above the row which the person is about to press. */
+async function returnUnder(context: BrowserContext, url: string, phone: boolean, long: boolean): Promise<void> {
+  const page = await opened(context, url, phone, ["trash", "undo"]);
+  if (long) {
+    for (let i = 0; i < 40; i++) sessions.set("n-more-" + i, []);
+    await page.reload();
+    await editorOf(page, phone).waitFor();
+    await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+  }
+  const menu = await rowMenu(page, phone, "n-second");
+  const ids = await page.locator("[data-desktop-item]").filter({ visible: true })
+    .evaluateAll(rows => rows.map(row => (row as HTMLElement).dataset["desktopItem"] ?? ""));
+  const below = ids.slice(ids.indexOf("n-second") + 1).find(id => id.startsWith("n-"));
+  assert(below, ids.join(" "));
+  await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+  if (!phone) await page.locator("[data-session-trash-confirm]").click();
+  await rowOf(page, "n-second").waitFor({ state: "detached" });
+  await until("trash", () => trashed.has("n-second"));
+  const undo = await (phone ? page.locator(".MuiSnackbar-root") : page).getByRole("button", { name: /^Undo/ })
+    .filter({ visible: true }).first().elementHandle({ timeout: 5000 });
+  await pause(300);
+  if (phone) await touchRow(page, below, "pointerdown");
+  else {
+    const box = await rowOf(page, below).boundingBox();
+    assert(box);
+    await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+  }
+  const before = await topOf(page, below);
+  await undo?.evaluate(button => { (button as HTMLElement).click(); });
+  await until("restored", () => !trashed.has("n-second"));
+  for (let i = 0; i < 20; i++) {
+    const now = await topOf(page, below);
+    assert(Math.abs(now - before) < 1.5, `${below} moved from ${before} to ${now}`);
+    await pause(100);
+  }
+  const back = page.locator('[data-desktop-item="n-second"]');
+  if (long) assert.equal(await back.count(), 1);
+  if (phone) await touchRow(page, below, "pointerup");
+  else await page.mouse.move(900, 400);
+  await rowOf(page, "n-second").waitFor({ timeout: 4000 });
+}
+
 async function refusedSteer(context: BrowserContext, url: string, phone: boolean, how: "click" | "key" | "silent") {
   const silent = how === "silent";
   start(silent ? ["liveTurn", "lostPolicy"] : ["liveTurn"]);
@@ -5585,6 +5636,31 @@ const cases: Readonly<
       await page.getByRole("menuitemradio", { name: /^Workspaces/ }).click();
     }
     await rowOf(page, "n-second").waitFor({ timeout: 4000 });
+  },
+  returnUnderShort: (context, url, phone) => returnUnder(context, url, phone, false),
+  returnUnderLong: (context, url, phone) => returnUnder(context, url, phone, true),
+  // Taking one back does not let in what another device brought back.
+  async returnElsewhere(context, url, phone) {
+    const page = await opened(context, url, phone, ["trash", "undo"]);
+    trashed.set("n-third", Date.now());
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
+    const menu = await rowMenu(page, phone, "n-second");
+    await rowOf(page, "n-third").waitFor({ state: "detached" });
+    await menu.getByRole("menuitem", { name: /^Move to Trash/ }).click();
+    if (!phone) await page.locator("[data-session-trash-confirm]").click();
+    await rowOf(page, "n-second").waitFor({ state: "detached" });
+    await until("trash", () => trashed.has("n-second"));
+    await pause(800);
+    if (!phone) await rowOf(page, "n-first").hover();
+    trashed.delete("n-third");
+    for (const watcher of pages) watcher.write(JSON.stringify({ session: "n-third" }) + "\n");
+    await pause(800);
+    await (phone ? page.locator(".MuiSnackbar-root") : page).getByRole("button", { name: /^Undo/ }).filter({ visible: true }).first()
+      .evaluate((button: HTMLElement) => button.click());
+    await until("restored", () => !trashed.has("n-second"));
+    if (phone) await rowOf(page, "n-second").waitFor({ timeout: 4000 });
+    await pause(1500);
+    assert.equal(await rowOf(page, "n-third").count(), 0);
   },
   async arrivalReleased(context, url, phone) {
     const page = await opened(context, url, phone, ["trash", "undo"]);

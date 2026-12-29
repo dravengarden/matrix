@@ -1739,7 +1739,12 @@ export class Matrix {
         move = { ...move, pause_mark: local && follows(local,page.pause_mark) ? local.mark : page.pause_mark };
       }
     }
+    // The page's list shows at once what its own person takes back.
+    const back = (wanted: boolean) => typeof window === "undefined" ||
+      window.dispatchEvent(new CustomEvent("matrix-session-return", { detail: { id: session, wanted } }));
+    if (wish.kind === "restore" || wish.kind === "trash") back(wish.kind === "restore");
     const { trashed, ...result } = await change(this.#service, session, move, operation);
+    if (wish.kind === "restore" && result.state === "refused") back(false);
     if (known && result.state === "done") this.#trash.moved(session, trashed, known);
     if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
     await this.changed(session).catch(() => undefined);
