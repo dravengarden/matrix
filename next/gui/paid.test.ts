@@ -11,6 +11,8 @@ const item = entry();
 test("one decision number across tabs, even on a lost response", async () => {
   const requests: unknown[] = [];
   const service = {command: async (raw: unknown) => {
+    if (raw && typeof raw === "object" && "tag" in raw && raw.tag === "lookup")
+      return {tag:"refused" as const, reason:"never accepted"};
     requests.push(raw);
     return {tag: "unknown" as const};
   }};

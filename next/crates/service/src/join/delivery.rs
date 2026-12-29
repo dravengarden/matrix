@@ -97,7 +97,7 @@ pub(super) fn bind(
     Ok(())
 }
 
-fn closed(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
+pub(super) fn closed(tx: &Transaction<'_>, s: &str, op: &str) -> Result<bool> {
     Ok(tx.query_row(
         "SELECT EXISTS(SELECT 1 FROM service_closed WHERE session=? AND operation=?)",
         (s, op),

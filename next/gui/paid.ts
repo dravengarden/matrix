@@ -11,8 +11,20 @@ export async function decide(service: Pick<Service, "command">, session: string,
   send: boolean, visible: () => boolean): Promise<string> {
   const key = new TextEncoder().encode(JSON.stringify([session, item.prompt]));
   const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", key));
-  const operation = "paid-" + Array.from(hash, n => n.toString(16).padStart(2, "0")).join("");
+  const base = "paid-" + Array.from(hash, n => n.toString(16).padStart(2, "0")).join("");
   if (!paidReturn(item) || !visible()) return "Check the open session. Nothing changed.";
+  // A refusal closes the attempted number against late copies. Only a
+  // new press can walk past that fence. Never advance on a missing reply
+  // or in response to a write from this press.
+  let operation = base;
+  for (let n = 1; ; n++) {
+    const prior = await service.command({ tag: "lookup", session, operation });
+    if (!visible()) return "Check the open session. Nothing changed.";
+    if (prior.tag !== "refused") return "Check the conversation and Drafts before continuing.";
+    if (prior.reason === "never accepted") break;
+    if (prior.reason !== "operation closed") return prior.reason;
+    operation = base + "-" + n;
+  }
   const answer = await service.command({ tag: send ? "prompt" : "save_draft", session, operation,
     text: item.text, ...(item.content ? { content: item.content } : {}) });
   if (acknowledged(answer, send ? "accepted" : "stored", session, operation))

@@ -568,9 +568,21 @@ impl Joined {
             let mut moved = None;
             if paid_return {
                 let decision = format!("paid-{}", delivery::digest(&(session, op))?);
-                let done = self
-                    .db
-                    .read_with(|tx| delivery::received(tx, session, &decision))?;
+                // Each refused choice is fenced before the next number
+                // becomes available. A receipt wins over a later closure.
+                let done = self.db.read_with(|tx| {
+                    let mut key = decision.clone();
+                    for generation in 1_u64.. {
+                        if delivery::received(tx, session, &key)? {
+                            return Ok(true);
+                        }
+                        if !delivery::closed(tx, session, &key)? {
+                            return Ok(false);
+                        }
+                        key = format!("{decision}-{generation}");
+                    }
+                    unreachable!()
+                })?;
                 moved = done.then_some(true);
                 visible = Visible::Kept(Kept {
                     tag: KeptTag::Kept,

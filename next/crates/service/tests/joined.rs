@@ -24,6 +24,12 @@ mod staged;
 use staged::catalog_for;
 
 async fn post(service: &Joined, body: Value) -> Result<(axum::http::StatusCode, Response)> {
+    post_as(service, body).await
+}
+async fn post_as<T: serde::de::DeserializeOwned>(
+    service: &Joined,
+    body: Value,
+) -> Result<(axum::http::StatusCode, T)> {
     use tower::ServiceExt;
     let app = router(service.clone()).layer(axum::Extension(Caller::Person {
         subject: "reader".into(),
@@ -35,7 +41,7 @@ async fn post(service: &Joined, body: Value) -> Result<(axum::http::StatusCode, 
     let response = app.oneshot(http).await?;
     let status = response.status();
     let bytes = axum::body::to_bytes(response.into_body(), service::MAX_RESPONSE).await?;
-    let result: Response = serde_json::from_slice(&bytes)?;
+    let result: T = serde_json::from_slice(&bytes)?;
     Ok((status, result))
 }
 async fn call(service: &Joined, body: Value) -> Result<Value> {
@@ -335,6 +341,31 @@ async fn provider_story(
         assert_eq!(h["items"][1]["state"]["reason"], "Paid prompt not sent.");
         assert!(service.reserve("n-a")?.is_none());
         let choice = "paid-1fd00d2dbe8125da986655a8907b17b0abfdf61f9b413f213c3c3dcb30da9281";
+        let refused = json!({"tag":"prompt","operation":choice,"session":"n-a","text":"queued"});
+        assert_eq!(post(&service, refused.clone()).await?.0, 409);
+        assert_eq!(
+            post_as::<Value>(
+                &service,
+                json!({"tag":"close","operation":choice,"session":"n-a"})
+            )
+            .await?
+            .1["tag"],
+            "closed"
+        );
+        assert_eq!(
+            post_as::<Value>(
+                &service,
+                json!({"tag":"lookup","operation":choice,"session":"n-a"})
+            )
+            .await?
+            .1["rule"],
+            "operation closed"
+        );
+        assert_eq!(
+            history(&service).await?["items"][1]["state"]["reason"],
+            "Paid prompt not sent."
+        );
+        let choice = format!("{choice}-1");
         let take = json!({"tag":"save_draft","operation":choice,"session":"n-a","text":"queued"});
         let again = json!({"tag":"prompt","operation":choice,"session":"n-a","text":"queued"});
         let back = provider == "deepseek-harness";
@@ -384,6 +415,7 @@ async fn provider_story(
             send().await?;
             assert_eq!(peer.commands().len(), 4);
         }
+        assert_eq!(post(&service, refused).await?.0, 409);
         return Ok(());
     }
     feed(event(
