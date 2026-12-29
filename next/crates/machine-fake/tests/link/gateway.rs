@@ -173,6 +173,9 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
     for n in [8, 63, 66, 200] {
         let (store, link) = setup(Some("w"));
         run(async {
+            // CPU throttling must not spend the fake account's 40 ms
+            // deadline while the executor is descheduled.
+            tokio::time::pause();
             link.enable_calls("svc".into(), |_, _| async {
                 std::future::pending::<Value>().await
             })
@@ -184,10 +187,22 @@ fn reply_overflow_keeps_partial_prompt_on_the_line() {
             let partial = m.bytes() + 5;
             m.stall_after(partial);
             let mut write = std::pin::pin!(link.write(&a, "hello"));
-            // Observe the stalled frame directly, without racing the write deadline.
+            // Pending can also mean admission has not finished. Start
+            // pressure only at the exact byte boundary, never after Ready.
+            let started = std::time::Instant::now();
             std::future::poll_fn(|cx| {
-                assert!(write.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
+                if let std::task::Poll::Ready(outcome) = write.as_mut().poll(cx) {
+                    panic!("finished before the partial write: {outcome:?}");
+                }
+                if m.bytes() < partial {
+                    // The native silence timer can briefly hold the link.
+                    // Keep virtual time still until the writer gets the lock.
+                    assert!(started.elapsed() < Duration::from_secs(3));
+                    cx.waker().wake_by_ref();
+                    std::task::Poll::Pending
+                } else {
+                    std::task::Poll::Ready(())
+                }
             })
             .await;
             assert_eq!(m.bytes(), partial);
