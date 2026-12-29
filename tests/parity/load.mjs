@@ -21,6 +21,7 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
         viewport: phone ? { width: 402, height: 874 } : { width: 1440, height: 900 },
       });
       await context.addInitScript(() => {
+        performance.setResourceTimingBufferSize(3000);
         const active = new EventTarget();
         const workers = Object.assign(new EventTarget(), {
           controller: location.search.includes("hard") ? null : active,
@@ -29,7 +30,6 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
         Object.defineProperty(navigator, "serviceWorker", { value: workers });
       });
       const page = await context.newPage();
-      await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
       const unwanted = [];
       page.on("request", r => {
         if (["/v1/activity", "/v1/trash"].includes(new URL(r.url()).pathname)) unwanted.push(r.url());

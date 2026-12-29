@@ -525,6 +525,7 @@ export function serve(dist, modern, earlier = false, delayMs = 0) {
           }
           throw Error("Unexpected command " + b.tag);
         }
+        if (delayMs && p === "/v1/me") return json({ person: "demo", expires_ms: Date.now() + 3600000 });
         if (answers[p]) return json(answers[p]);
       }
       if (p.startsWith("/api/") && !modern) {
@@ -605,6 +606,8 @@ export function serve(dist, modern, earlier = false, delayMs = 0) {
             .replace(/cowboy-v(\d+)/g, (_, n) => "cowboy-v" + (Number(n) - 1)),
           { headers: { "Content-Type": asset.type } },
         );
+      if (delayMs && p.startsWith("/assets/") && await asset.exists())
+        return new Response(asset, { headers: { "Cache-Control": "public, max-age=31536000, immutable" } });
       return (await asset.exists()) ? new Response(asset) : json({}, { status: 404 });
     },
   });
