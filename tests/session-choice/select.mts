@@ -2218,7 +2218,9 @@ const cases: Readonly<
     const page=await opened(context,url,phone,["session_tools","session_memory"]);
     await settings(page,phone);
     const toggle=page.locator("[data-session-tools] input[aria-label='Memory tools']").filter({visible:true}).first();
-    await toggle.click({force:true});
+    await settledControl(toggle);
+    assert(await toggle.isChecked());
+    await toggle.click();
     await until("session policy",()=>commands.some(c=>record(c["change"])));
     assert.deepEqual(commands.filter(c=>record(c["change"])).map(c=>record(c["change"]) ? c["change"]["rules"]:null),[{memory_tools:false}]);
   },
