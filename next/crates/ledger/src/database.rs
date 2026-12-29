@@ -38,7 +38,7 @@ struct Witness {
 }
 
 impl Witness {
-    fn outside(root: &Path, path: &Path, create: bool) -> Result<Self> {
+    fn locations(root: &Path, path: &Path, create: bool) -> Result<(PathBuf, PathBuf, PathBuf)> {
         let dir = path
             .parent()
             .ok_or_else(|| anyhow::anyhow!("missing parent"))?;
@@ -61,12 +61,22 @@ impl Witness {
         let mut lock_name = name.to_os_string();
         lock_name.push(".lock");
         let counter = dir.join(lock_name);
-        if !create {
+        if create {
+            ensure!(
+                !counter.try_exists()? && !counter.is_symlink(),
+                "owner counter exists"
+            );
+        } else {
             ensure!(
                 counter.symlink_metadata()?.is_file(),
                 "invalid owner counter"
             );
         }
+        Ok((dir, path, counter))
+    }
+
+    fn outside(root: &Path, path: &Path, create: bool) -> Result<Self> {
+        let (dir, path, counter) = Self::locations(root, path, create)?;
         let lock = File::options()
             .write(true)
             .create_new(create)
@@ -126,7 +136,7 @@ impl Witness {
 enum Opening {
     Create,
     Open,
-    Restore,
+    Restore(fn(&Connection) -> Result<()>),
 }
 
 impl Journal {
@@ -144,26 +154,62 @@ impl Journal {
     /// First opening of a blocked backup in a fresh directory. Only the
     /// counter is initialized. Reopen with open() until a person releases it.
     pub fn restore(path: &Path, witness: &Path) -> Result<Self> {
-        Self::connect(&path.canonicalize()?, witness, Opening::Restore)
+        Self::restore_checked(path, witness, |_| Ok(()))
+    }
+
+    /// Check the inner schema before installing a verified image.
+    pub fn restore_checked(
+        path: &Path,
+        witness: &Path,
+        check: fn(&Connection) -> Result<()>,
+    ) -> Result<Self> {
+        Self::connect(&path.canonicalize()?, witness, Opening::Restore(check))
+    }
+
+    /// All prerequisites of restore that depend on the blocked image.
+    pub fn check_backup(path: &Path, check: fn(&Connection) -> Result<()>) -> Result<()> {
+        Self::check_image(path, check)
+    }
+
+    pub(super) fn check_image<T>(path: &Path, check: fn(&Connection) -> Result<T>) -> Result<T> {
+        let source = Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+        )?;
+        let reader = check(&source)?;
+        ensure!(is_blocked(&source)?, "restore requires a blocked copy");
+        generation(&source)?;
+        let found: String = source.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
+        ensure!(found == "ok", "damaged copy");
+        Ok(reader)
     }
 
     fn connect(path: &Path, witness: &Path, mode: Opening) -> Result<Self> {
         let dir = File::open(path)?;
         let dir = Held::take(dir)?;
         let create = matches!(mode, Opening::Create);
-        let restore = matches!(mode, Opening::Restore);
-        if restore {
+        let restore = matches!(mode, Opening::Restore(_));
+        if let Opening::Restore(check) = mode {
             // Check the on-disk marker before a missing witness can cause
             // normal startup to set it. Hold the directory lock throughout.
-            let source = Connection::open_with_flags(
-                path.join("ledger.sqlite"),
-                OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            let target = path.join("ledger.sqlite");
+            let staged = crate::packed::unpack(path)?;
+            Self::check_backup(
+                staged.as_ref().map_or(target.as_path(), |f| f.path()),
+                check,
             )?;
-            ensure!(is_blocked(&source)?, "restore requires a blocked copy");
-            generation(&source)?;
-            // Before anything is written. No opening looks at every page.
-            let found: String = source.query_row("PRAGMA integrity_check(1)", [], |r| r.get(0))?;
-            ensure!(found == "ok", "damaged copy");
+            if let Some(file) = staged {
+                Witness::locations(path, witness, true)?;
+                for entry in fs::read_dir(path)? {
+                    let name = entry?.path();
+                    ensure!(
+                        name == target || name == file.path(),
+                        "restore requires a clean directory"
+                    );
+                }
+                file.persist(target)?;
+                dir.0.sync_all()?;
+            }
         }
         let witness = Witness::outside(path, witness, create || restore)?;
         // Shared only with the source of a backup.

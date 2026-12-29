@@ -705,6 +705,14 @@ async fn a_lost_service_comes_back_from_its_copy_alone() -> Result<()> {
         Ok(())
     };
     fs::copy(&copy, &ledger)?;
+    if let Some(previous) = std::env::var_os("PREVIOUS_SERVICE_TEST_BIN") {
+        let out = Command::new(previous).arg("--restore").arg(&cfg).output()?;
+        let error = String::from_utf8_lossy(&out.stderr);
+        eprintln!("{error}");
+        ensure!(!out.status.success() && error.contains("use a newer Matrix release"));
+        ensure!(fs::read(&copy)? == fs::read(&ledger)?);
+        ensure!(!new.path().join("witness").exists());
+    }
     rusqlite::Connection::open(&ledger)?
         .execute_batch("PRAGMA journal_mode=DELETE; CREATE TABLE service_new_queue(id)")?;
     refused("service_new_queue")?;
@@ -751,6 +759,103 @@ async fn missing_registry_never_reopens_enrolment() -> Result<()> {
     );
     fs::remove_file(temp.path().join("witness.machines"))?;
     assert!(Process::start(&cfg).await.is_err());
+    Ok(())
+}
+
+#[tokio::test]
+async fn backup_after_return_preserves_empty_and_populated_unknown_tables() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let cfg = setup(root.path())?;
+    ensure!(
+        Command::new(BIN)
+            .arg("--init")
+            .arg(&cfg)
+            .status()?
+            .success()
+    );
+    let copies = root.path().join("backups");
+    let ledger = root.path().join("ledger");
+    let db = Journal::open(&ledger, &root.path().join("witness"))?;
+    let plain = db.backup(&copies)?;
+    drop(db);
+    let host = Process::start(&cfg).await?;
+    let result = copies.join("backup-result");
+    timeout(Duration::from_secs(5), async {
+        while !result.exists() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await?;
+    host.stop().await?;
+    assert_eq!(fs::read_to_string(&result)?.trim(), "ok");
+    let packed = fs::read_dir(&copies)?
+        .flatten()
+        .map(|e| e.path())
+        .find(|p| p.to_string_lossy().contains(".checked2-"))
+        .context("no checked backup")?;
+    let hash = format!("{:x}", Sha256::digest(fs::read(&packed)?));
+    assert!(packed.to_string_lossy().contains(&hash));
+
+    // An empty newer table survives a return. Once populated it changes
+    // which reader is required, without stopping publication.
+    for sql in [
+        "CREATE TABLE service_new_queue(id)",
+        "INSERT INTO service_new_queue VALUES(23)",
+    ] {
+        fs::remove_file(&result)?;
+        rusqlite::Connection::open(ledger.join("ledger.sqlite"))?.execute_batch(sql)?;
+        let host = Process::start(&cfg).await?;
+        timeout(Duration::from_secs(5), async {
+            while !result.exists() {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await?;
+        host.stop().await?;
+        assert_eq!(fs::read_to_string(&result)?.trim(), "ok");
+    }
+    let files: Vec<_> = fs::read_dir(&copies)?
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|v| v == "sqlite"))
+        .collect();
+    assert_eq!(files.len(), 4);
+    assert!(files.contains(&plain) && files.contains(&packed));
+    assert_eq!(
+        files
+            .iter()
+            .filter(|p| p.to_string_lossy().contains(".needs-newer."))
+            .count(),
+        1
+    );
+    for copy in files {
+        let fresh = tempfile::tempdir()?;
+        let target = setup(fresh.path())?;
+        let dir = fresh.path().join("ledger");
+        use std::os::unix::fs::DirBuilderExt;
+        fs::DirBuilder::new().mode(0o700).create(&dir)?;
+        fs::copy(&copy, dir.join("ledger.sqlite"))?;
+        let out = Command::new(BIN).arg("--restore").arg(target).output()?;
+        if copy.to_string_lossy().contains(".needs-newer.") {
+            assert!(!out.status.success());
+            assert!(String::from_utf8_lossy(&out.stderr).contains("newer Matrix release"));
+            let witness = fresh.path().join("witness");
+            assert!(!witness.exists());
+            let reader = Journal::restore_checked(&dir, &witness, |db| {
+                let id: i64 = db.query_row("SELECT id FROM service_new_queue", [], |r| r.get(0))?;
+                ensure!(id == 23);
+                Ok(())
+            })?;
+            assert!(reader.needs_review());
+            continue;
+        }
+        ensure!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(Journal::open(&dir, &fresh.path().join("witness"))?.needs_review());
+    }
     Ok(())
 }
 

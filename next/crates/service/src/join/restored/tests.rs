@@ -144,8 +144,7 @@ struct Copy {
 
 impl Copy {
     fn open(&self) -> Result<Journal> {
-        check(&self.ledger)?;
-        Journal::restore(&self.ledger, &self.dir.path().join("witness"))
+        Journal::restore_checked(&self.ledger, &self.dir.path().join("witness"), check)
     }
     fn change(&self, sql: &str) -> Result<()> {
         Ok(Connection::open(self.ledger.join("ledger.sqlite"))?.execute_batch(sql)?)
@@ -328,11 +327,20 @@ fn a_queue_and_an_unsent_prompt_wait_for_a_person() -> Result<()> {
 }
 
 #[test]
-fn an_unknown_table_refuses_the_copy() -> Result<()> {
+fn an_unknown_populated_table_refuses_the_copy() -> Result<()> {
     let lost = Lost::new()?;
     lost.fill("codex")?;
     let copy = lost.copy()?;
-    copy.change("CREATE TABLE service_new_queue(session TEXT)")?;
+    copy.change(
+        "CREATE TABLE service_new_queue(session TEXT); INSERT INTO service_new_queue VALUES(NULL)",
+    )?;
+    let image = Connection::open(copy.ledger.join("ledger.sqlite"))?;
+    assert!(super::super::return_check::schema(&image).is_err());
+    assert!(matches!(
+        backup_reader(&image)?,
+        ledger::BackupReader::NewerRelease
+    ));
+    drop(image);
     let error = copy.open().err().context("was accepted")?.to_string();
     assert!(error.contains("service_new_queue"), "{error}");
     // Nothing was written, so a newer version can take the same directory.
@@ -420,4 +428,19 @@ pub(crate) fn returned(
     let floor = highest(&db)? + 1_000;
     release(&db, "owner", floor, NOW)?;
     Ok((copy.dir, db))
+}
+
+#[test]
+fn unknown_empty_table_survives_return_restore_and_release() -> Result<()> {
+    let lost = Lost::new()?;
+    lost.run(r#"CREATE TABLE "future""state"(id INTEGER PRIMARY KEY)"#)?;
+    let copy = lost.copy()?;
+    let image = Connection::open(copy.ledger.join("ledger.sqlite"))?;
+    let known = super::super::return_check::schema(&image)?;
+    assert!(!known.contains("future\"state"));
+    drop(image);
+    let db = copy.open()?;
+    release(&db, "owner", 100, NOW)?;
+    assert!(!db.needs_review());
+    Ok(())
 }

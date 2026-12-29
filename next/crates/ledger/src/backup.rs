@@ -1,5 +1,6 @@
 //! Online copies contain a single database. Always require review on restore.
-use crate::Journal;
+use crate::packed;
+use crate::{BackupReader, Journal};
 use anyhow::{Result, ensure};
 use rusqlite::{
     Connection, OpenFlags,
@@ -48,6 +49,35 @@ impl Journal {
 
     /// Samples after each unfinished step. A copy that stops leaves no file.
     pub fn backup_while(&self, directory: &Path, go_on: impl FnMut() -> bool) -> Result<PathBuf> {
+        self.publish_copy(directory, go_on, false, None)
+    }
+
+    /// The service publishes only a packed, fully read-back copy.
+    pub fn backup_zstd_while(
+        &self,
+        directory: &Path,
+        go_on: impl FnMut() -> bool,
+    ) -> Result<PathBuf> {
+        self.publish_copy(directory, go_on, true, None)
+    }
+
+    /// Publish even when a newer service is needed to interpret some rows.
+    pub fn backup_checked(
+        &self,
+        directory: &Path,
+        go_on: impl FnMut() -> bool,
+        check: fn(&Connection) -> Result<BackupReader>,
+    ) -> Result<PathBuf> {
+        self.publish_copy(directory, go_on, true, Some(check))
+    }
+
+    fn publish_copy(
+        &self,
+        directory: &Path,
+        mut go_on: impl FnMut() -> bool,
+        packed: bool,
+        check: Option<fn(&Connection) -> Result<BackupReader>>,
+    ) -> Result<PathBuf> {
         let directory = directory.canonicalize()?;
         let (copying, path) = {
             let db = self.lock()?;
@@ -74,7 +104,7 @@ impl Journal {
         let mut target = Connection::open(file.path())?;
         // A cut copy keeps its temporary name. Only the whole one is synced and named.
         target.execute_batch("PRAGMA journal_mode=OFF; PRAGMA synchronous=OFF")?;
-        self.copy_pages(&source, &mut target, file.as_file(), go_on)?;
+        self.copy_pages(&source, &mut target, file.as_file(), &mut go_on)?;
         // Even the newest copy may replace the original before its next write.
         ensure!(
             target.execute(
@@ -86,9 +116,48 @@ impl Journal {
         target.execute_batch("DROP TABLE IF EXISTS backup_history")?;
         target.close().map_err(|(_, e)| e)?;
         file.as_file().sync_all()?;
+        let (file, format, proof) = if packed {
+            let (output, expected) = packed::pack(file.path(), &directory, &mut go_on)?;
+            // Reuse the raw snapshot's space for the private restore image.
+            file.close()?;
+            let before = packed::digest(output.path())?;
+            let expanded = packed::read_back(output.path(), &directory, expected, &mut go_on)?;
+            let reader = Self::check_image(
+                expanded.path(),
+                check.unwrap_or(|_| Ok(BackupReader::Current)),
+            )?;
+            ensure!(
+                expected == packed::digest(expanded.path())?,
+                "expanded ledger changed during check"
+            );
+            ensure!(
+                before == packed::digest(output.path())?,
+                "packed backup changed during check"
+            );
+            if crate::growth::record(&directory, expanded.path(), now_ms()? / 86_400_000).is_err() {
+                eprintln!("Could not record daily ledger sizes");
+            }
+            let proof = if check.is_some() {
+                use std::fmt::Write;
+                let mut name = String::from(match reader {
+                    BackupReader::Current => ".checked2-",
+                    BackupReader::NewerRelease => ".needs-newer.checked2-",
+                });
+                for byte in before {
+                    write!(name, "{byte:02x}")?;
+                }
+                name
+            } else {
+                String::new()
+            };
+            (output, ".zst1", proof)
+        } else {
+            Self::check_backup(file.path(), |_| Ok(()))?;
+            (file, "", String::new())
+        };
         let suffix = file.path().file_name().unwrap().to_string_lossy();
         let path = directory.join(format!(
-            "ledger-without-witness-{}-{suffix}P{:020}.sqlite",
+            "ledger-without-witness-{}-{suffix}{proof}{format}P{:020}.sqlite",
             now_ms()?,
             next_publication(&directory)?
         ));

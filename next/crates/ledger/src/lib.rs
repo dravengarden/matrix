@@ -3,10 +3,19 @@
 mod attached;
 mod attempts;
 mod backup;
+
+/// Minimum application support for the contents of a checked image.
+pub enum BackupReader {
+    Current,
+    NewerRelease,
+}
 mod database;
 mod erase;
+mod growth;
 mod hold;
+mod packed;
 mod pages;
+pub use packed::packed_bound;
 pub use pages::{Cause, Entry, Pending, Unresolved};
 mod snapshots;
 mod turns;
