@@ -1,5 +1,5 @@
 import { catalog } from "./providerMarks.ts";
-import { labelled, Names } from "./names.ts";
+import { labelled } from "./names.ts";
 import { guardLoginBrowser } from "../install/login-guard.ts";
 import { phoneEdit, phonePin } from "../install/phone-guard.ts";
 import { showMute, watchMute } from "./sessionMute.ts";
@@ -65,8 +65,7 @@ const integrity = document.currentScript?.dataset["integrity"];
 let descriptor: Json | undefined;
 if (!migrating) localTransport();
 else signedTransport(() => principal() !== undefined && saved().read("old") !== undefined);
-const names = new Names();
-const network = names.wrap(globalThis.fetch.bind(globalThis));
+const network = globalThis.fetch.bind(globalThis);
 const Native = globalThis.WebSocket;
 
 // Plain text, like the refusals of the old server. The page shows it as it is.
@@ -355,7 +354,7 @@ async function local(req: Request, path: string): Promise<Response | undefined> 
     const response = await dashboard(req, path, choice, descriptor, call).catch(() => no("Account status unavailable."));
     if (response) return response;
   }
-  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice)).catch(() => no("Settings could not be read."));
+  const report = await operationalRead(req, network, () => active?.connected() === undefined ? undefined : located(call, choice), choice).catch(() => no("Settings could not be read."));
   if (report !== undefined) return report;
   if (path === "/api/drafts" || path.startsWith("/api/drafts/")) {
     if (choice === undefined) await readChoice(req.signal);

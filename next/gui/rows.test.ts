@@ -31,7 +31,8 @@ const offer = {
   ],
   projects: [{ machine: "m-one", name: "demo" }],
 };
-async function line(sessions: Json[] = [parent, free, child]) {
+// A list row is a detail row without the facts which only a detail read tells.
+async function line(sessions: Json[] = [parent, free, child], detail: () => Json = () => child) {
   const it = new Matrix(
     new Service((path, init) => {
       if (path === "/v1/transcript")
@@ -41,7 +42,7 @@ async function line(sessions: Json[] = [parent, free, child]) {
         Response.json(
           record(asked) && asked["tag"] === "list"
             ? { tag: "listing", sessions }
-            : { tag: "record", summary: child, items: [] },
+            : { tag: "record", summary: detail(), items: [] },
         ),
       );
     }),
@@ -79,6 +80,19 @@ test("a call tells the Machine and the account of its child", async () => {
       },
     ],
   });
+});
+
+test("a row tells the name of its Machine beside the ID", async () => {
+  const { it, sent } = await line();
+  const named = { ...offer, display_names: { machines: { "m-one": "studio.one" } } };
+  await it.connect((message) => sent.push(message), named);
+  const rows = sent.findLast((message) => message["type"] === "sessions")?.["sessions"];
+  expect(rows).toMatchObject([
+    { id: "n-parent", machine_id: "m-one", machine_name: "studio.one" },
+    { id: "n-free", machine_id: "m-two" },
+    { id: "n-child", machine_id: "m-two" },
+  ]);
+  expect(array(rows) && record(rows[1]) && "machine_name" in rows[1]).toBe(false);
 });
 
 test("an ended worker rests without a wait until a message needs it", async () => {

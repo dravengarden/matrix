@@ -1,5 +1,7 @@
 import { expect, test } from "bun:test";
-import { accountName, labelled, Names } from "./names.ts";
+import { accountName, labelled, machineName } from "./names.ts";
+import { ExtensionManagement } from "./extensionManagement.ts";
+import { inventory } from "./placements.ts";
 
 const choice = {
   accounts: [
@@ -19,82 +21,54 @@ test("a label is the name from the settings, an unnamed account keeps its scope"
   ]);
 });
 
-/** A page side and a service side with one recorded answer per path. */
-function border(answers: Record<string, unknown>) {
-  const asked: { path: string; body: unknown }[] = [];
-  const names = new Names();
-  const fetch = names.wrap((input, init) => {
-    const path = typeof input === "string" ? input : "";
-    asked.push({
-      path,
-      body: typeof init?.body === "string" ? JSON.parse(init.body) : undefined,
-    });
-    return Promise.resolve(Response.json(answers[path] ?? {}));
-  });
-  const ask = async (path: string, body?: unknown): Promise<unknown> =>
-    (
-      await fetch(path, body === undefined ? undefined : { method: "POST", body: JSON.stringify(body) })
-    ).json();
-  return { ask, asked };
-}
-
-test("the page reads Machine names and the service still gets its IDs", async () => {
-  const { ask, asked } = border({
-    "/v1/projects": choice,
-    "/v1/settings/machines": { machines: [{ machine: "host-one" }, { machine: "host-two" }] },
-    "/v1/settings/capacity": { capacity: [{ label: "codex-main", machine: "host-one" }] },
-    "/v1/settings/layout": { preferences: { values: { machine_order: ["host-two", "host-one"] } } },
-    "/v1/extension-management": { machines: { "host-one": { targets: {} } } },
-    "/v1/handoff": { machine: "host-one" },
-    "/v1/commands": { tag: "info", machine: "host-one" },
-    "/v1/folders": { folders: [{ id: "f", defaults: [{ field: "machine", value: "host-one" }] }] },
-  });
-  expect(await ask("/v1/projects")).toMatchObject({
-    accounts: [{ machine: "studio", scope: "codex-main" }, { machine: "host-two" }],
-    projects: [{ machine: "studio", name: "demo" }],
-  });
-  expect(await ask("/v1/settings/machines")).toEqual({
-    machines: [{ machine: "studio" }, { machine: "host-two" }],
-  });
-  expect(await ask("/v1/settings/capacity")).toEqual({
-    capacity: [{ label: "codex-main", machine: "studio" }],
-  });
-  expect(await ask("/v1/extension-management")).toEqual({ machines: { studio: { targets: {} } } });
-  expect(await ask("/v1/commands", { tag: "info", session: "n-a" })).toMatchObject({
-    machine: "studio",
-  });
-
-  expect(
-    await ask("/v1/settings/layout", { changes: { machine_order: ["studio", "host-two"] } }),
-  ).toEqual({ preferences: { values: { machine_order: ["host-two", "studio"] } } });
-  expect(asked.at(-1)?.body).toEqual({ changes: { machine_order: ["host-one", "host-two"] } });
-  expect(await ask("/v1/handoff", { machine: "studio" })).toEqual({ machine: "studio" });
-  expect(asked.at(-1)?.body).toEqual({ machine: "host-one" });
-  const defaults = [{ field: "machine", value: "studio" }];
-  expect(await ask("/v1/folders", { change: { tag: "create", defaults } })).toEqual({
-    folders: [{ id: "f", defaults }],
-  });
-  expect(asked.at(-1)?.body).toEqual({
-    change: { tag: "create", defaults: [{ field: "machine", value: "host-one" }] },
-  });
-  await ask("/v1/extension-management/studio/tool/install", {});
-  expect(asked.at(-1)?.path).toBe("/v1/extension-management/host-one/tool/install");
-});
-
-test("a name which could stand for two Machines is not used", async () => {
-  for (const machines of [
-    { "host-one": "studio", "host-two": "studio" },
-    { "host-one": "host-two" },
-    { "host-one": "not an ID" },
-  ]) {
-    const { ask, asked } = border({ "/v1/projects": { ...choice, display_names: { machines } } });
-    expect(await ask("/v1/projects")).toMatchObject({ projects: [{ machine: "host-one" }] });
-    await ask("/v1/handoff", { machine: "host-two" });
-    expect(asked.at(-1)?.body).toEqual({ machine: "host-two" });
+test("a Machine keeps its ID beside a name of any form", () => {
+  for (const name of ["studio", "studio.one", "node:one", "Two words"]) {
+    const named = { ...choice, display_names: { machines: { "host-one": name } } };
+    expect(machineName(named, "host-one")).toBe(name);
+    expect(inventory(named, 1)["machines"]).toMatchObject([
+      { id: "host-one", display_name: name },
+      { id: "host-two", display_name: "host-two" },
+    ]);
   }
 });
 
-test("without the setting every answer passes unchanged", async () => {
-  const { ask } = border({ "/v1/projects": { ...choice, display_names: undefined } });
-  expect(await ask("/v1/projects")).toMatchObject({ projects: [{ machine: "host-one" }] });
+test("an extension of a named Machine can be removed", async () => {
+  const manager = new ExtensionManagement();
+  const asked: string[] = [];
+  const call = async (path: string): Promise<Response> => {
+    asked.push(path);
+    if (path === "/v1/extension-management")
+      return Response.json({ machines: { "host-one": { targets: { tools: "revision" }, plugins: [] } }, plugins: [] });
+    if (path.endsWith("/uninstall-plan"))
+      return Response.json({ machine_id: "host-one", plugin_id: "tools", plan_id: "plan-one" });
+    return Response.json({ state: "done" });
+  };
+  let shown: unknown;
+  const ask = (path: string, body?: unknown) =>
+    manager.answer(
+      new Request("https://example.test/api/" + path, {
+        method: path === "plugins" ? "GET" : "POST",
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      call,
+      (extensionMachines) => {
+        shown = inventory(
+          { ...choice, settings_extension_management: true, extensionMachines },
+          1,
+        )["machines"];
+      },
+    );
+  await ask("plugins");
+  expect(shown).toMatchObject([{ id: "host-one", display_name: "studio" }, {}]);
+  const plan: unknown = await (await ask("machines/host-one/plugins/tools/uninstall-plan"))?.json();
+  // The page confirms with the Machine of the plan.
+  expect(plan).toMatchObject({ machine_id: "host-one" });
+  const done = await ask("machines/host-one/plugins/tools/uninstall", {
+    plan_id: "plan-one",
+    confirm_active_sessions: false,
+  });
+  expect(done?.status).toBe(200);
+  expect(asked.filter((path) => path.endsWith("/uninstall"))).toEqual([
+    "/v1/extension-management/host-one/tools/uninstall",
+  ]);
 });

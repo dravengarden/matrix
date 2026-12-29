@@ -4,6 +4,7 @@ import { fileLink } from "./fileLinks.ts";
 import { ReplyRanges } from "./documents.ts";
 import { ReviewState } from "./reviewState.ts";
 import { branches } from "./branches.ts";
+import { machineName } from "./names.ts";
 import { updateMeta, updateProvider } from "./providerUpdate.ts";
 import { delivery } from "./delivery.ts";
 import { reload } from "./reload.ts";
@@ -257,6 +258,7 @@ export class Matrix {
   readonly #list = new SessionList();
   #generation = 0;
   #revision = 0;
+  #choice: unknown;
   #machineRows: unknown;
   #machineOffer: Json | undefined;
   refreshMachines: (() => void) | undefined;
@@ -407,6 +409,8 @@ export class Matrix {
     const reload =
       summary.again === "offered" && !summary.holds?.length && (!rests || summary.queued > 0);
     const needsPerson = call?.state === "unclear" || call?.state === "needs_person";
+    const machine = this.#machine(summary);
+    const label = machine === undefined ? undefined : machineName(this.#choice, machine);
     const title: string = summary.title.length > 0 ? summary.title : summary.session;
     let named: string | undefined;
     const reasons = new Set(
@@ -461,7 +465,8 @@ export class Matrix {
       ...(summary.login_scope === undefined ? {} : {
         provider_account_id: "bound-" + summary.login_scope, owner_user_id: this.loginOwner(),
       }),
-      machine_id: this.#machine(summary) ?? "local",
+      machine_id: machine ?? "local",
+      ...(machine === undefined || label === machine ? {} : { machine_name: label }),
       cwd: summary.worktree ?? summary.project ?? "",
       workspace_name: summary.project ?? summary.provider,
       ...(summary.project === undefined ? {} : { workspace_id: summary.project }),
@@ -633,6 +638,7 @@ export class Matrix {
     this.#reload = typeof offered === "object" && offered !== null && "session_reload" in offered && offered.session_reload === true;
     this.#updates=typeof offered === "object" && offered !== null && "session_provider_update" in offered && offered.session_provider_update===true;
     this.#automatic=this.#updates && record(offered) && offered["automatic_updates"]===true;
+    this.#choice = offered;
     this.#places = places(offered);
     this.#homes = homes(offered);
     this.#deletes = record(offered) && (offered["delete_permanently"] === true || offered["empty_trash"] === true);
@@ -716,6 +722,7 @@ export class Matrix {
   /** The Machines and projects a new session can have, whenever they are read. */
   offer(offers: unknown): void {
     this.#machineOffer = record(offers) && offers["settings_machines"] === true ? offers : undefined;
+    this.#choice = offers;
     this.#places = places(offers);
     this.#homes = homes(offers);
     this.#revision += 1;

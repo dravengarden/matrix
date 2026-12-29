@@ -259,29 +259,35 @@ pub(super) struct DisplayNames {
     accounts: BTreeMap<String, String>,
 }
 
+/// One short line without invisible characters or a change of direction.
+fn readable(name: &str) -> bool {
+    !name.trim().is_empty() && name.len() <= 64 && !name.chars().any(|c| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}'..='\u{200f}' | '\u{2028}'..='\u{202e}'
+                    | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    })
+}
+
 impl DisplayNames {
     pub(super) fn is_empty(&self) -> bool {
         self.machines.is_empty() && self.accounts.is_empty()
     }
 
-    /// The page uses a Machine name in place of the ID and sends it back as
-    /// the ID, so a name must stand for exactly one Machine.
+    /// Names are labels only. Two Machines with one name, or one with the ID of
+    /// another, would still mislead a person.
     fn check(&self, machines: &BTreeMap<String, String>, scopes: &BTreeSet<&str>) -> Result<()> {
         ensure!(
             self.machines.iter().all(|(id, name)| {
                 machines.contains_key(id)
-                    && crate::id("machine", name).is_ok()
+                    && readable(name)
                     && (name == id || !machines.contains_key(name))
             }) && self.machines.values().collect::<BTreeSet<_>>().len() == self.machines.len(),
-            "a Machine display name needs its own ID-like name and a configured Machine"
+            "a Machine display name needs its own name of at most 64 bytes and a configured Machine"
         );
         ensure!(
-            self.accounts.iter().all(|(scope, name)| {
-                scopes.contains(scope.as_str())
-                    && !name.trim().is_empty()
-                    && name.len() <= 64
-                    && !name.chars().any(char::is_control)
-            }),
+            self.accounts
+                .iter()
+                .all(|(scope, name)| scopes.contains(scope.as_str()) && readable(name)),
             "an account display name needs a configured account and at most 64 bytes"
         );
         Ok(())

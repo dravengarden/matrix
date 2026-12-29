@@ -12,7 +12,7 @@ import {
 import { accountActionForPerson } from "./settings.ts";
 import { limits, refreshWindows, emptyUsage } from "./quota.ts";
 import { accounts } from "./accounts.ts";
-import { accountName } from "./names.ts";
+import { accountName, machineName } from "./names.ts";
 import { NO_SERVICE_ACCOUNT } from "./providerMarks.ts";
 import type { Call } from "./service.ts";
 import type { Json } from "./wire.ts";
@@ -257,7 +257,7 @@ export async function dashboard(
     const usage_order = placed
       .filter((a) => a.provider === "codex")
       .map((a) => ({ id: id(a.scope), name: accountName(raw, a.scope) }));
-    const machine_order = machines.map((name) => ({ id: name, name }));
+    const machine_order = machines.map((id) => ({ id, name: machineName(raw, id) }));
     let preferences: unknown = {
       scope: "about",
       revision: 0,
@@ -364,7 +364,7 @@ export async function dashboard(
       providers: {},
       machines: inventory.map((m) => ({
         id: m.machine,
-        name: m.machine,
+        name: machineName(raw, m.machine),
         status: m.connected ? "online" : "offline",
       })),
     });

@@ -1,17 +1,18 @@
 import { newSession, Service, type Call } from "./service.ts";
+import { machineName } from "./names.ts";
 import { places } from "./placements.ts";
 import type { T_PageCursor } from "../crates/service/contract.generated.ts";
 import type { T_SettingsSnapshot } from "../crates/service/account/contract.generated.ts";
 import type { T_Summary } from "../crates/service/contract.generated.ts";
 
 export type Located = { readonly machine: string | undefined; readonly summary: T_Summary };
-export function maintenance(snapshot: T_SettingsSnapshot, sessions: readonly Located[]): Response {
+export function maintenance(snapshot: T_SettingsSnapshot, sessions: readonly Located[], choice?: unknown): Response {
   if (snapshot.machines === undefined) throw new Error("Missing fleet");
   const only = snapshot.machines.length === 1 ? snapshot.machines[0]?.machine : undefined;
   return Response.json(snapshot.machines.map(m => {
     const rows = sessions.filter(s => (s.machine ?? only) === m.machine).map(s => s.summary);
     const idle = rows.filter(s => s.activity === "idle");
-    const name = m.machine + (m.maximum === undefined ? " · capacity not reported" : "");
+    const name = machineName(choice, m.machine) + (m.maximum === undefined ? " · capacity not reported" : "");
     return {
       machine: { id: m.machine, display_name: name, connected: m.connected, local: false,
         capacity: { max_sessions: m.maximum ?? 0, draining: false }, active_sessions: m.used },

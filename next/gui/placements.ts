@@ -7,7 +7,7 @@ import {accountId, profiles, selectProfile} from "./profiles.ts";
 import { array, decodeId, record, Refusal } from "../crates/service/contract.generated.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import type { Json } from "./wire.ts";
-import { accountName } from "./names.ts";
+import { accountName, machineName } from "./names.ts";
 
 export interface Mode {
   readonly value: string;
@@ -197,7 +197,7 @@ export function machines(raw: unknown): Json[] {
     const connected = row?.connected ?? true;
     return ({
     id: name,
-    display_name: name,
+    display_name: machineName(raw, name),
     platform: "linux",
     architecture: "x86_64",
     status: connected ? "online" : "offline",

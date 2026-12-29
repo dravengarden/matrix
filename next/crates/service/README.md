@@ -24,9 +24,10 @@ FILE is a private JSON object with these required fields.
 
 The optional `display_names` object holds what the page shows a person:
 `machines` maps a Machine ID to a short name, `accounts` maps an account scope
-to a label. Without an entry the page shows the ID or the scope. A Machine name
-has the form of an ID and belongs to one Machine only. Commands, records and
-the ledger keep the IDs. A service from before this setting refuses to start
+to a label. Without an entry the page shows the ID or the scope. A name is one
+line of at most 64 bytes, and a Machine name belongs to one Machine only.
+Names are labels beside the IDs. Requests, replies, records and the ledger
+keep the IDs. A service from before this setting refuses to start
 with it, so remove it before a rollback to such a version.
 
 ```json
