@@ -1,6 +1,7 @@
 // One recording, two independent transports. Never use the adapter to generate
 // expected events. Synthetic turns extend the checked-in worker capture.
 import { readFileSync } from "node:fs";
+import { catalog, pinned } from "./catalog.mjs";
 const read = (name) => readFileSync("next/gui/fixture/" + name, "utf8");
 const recorded = read("recorded.jsonl")
   .trim()
@@ -22,17 +23,39 @@ const notice = (severity, title) => ({
   event: "update",
   update: { sessionUpdate: "notice", severity, title, description: "Check the working directory." },
 });
+// The new service knows internal IDs and tells the page the names beside them.
+// The original page knows only the names. The new page keeps the IDs in its data
+// and draws the names, so an ID which a person can read is a fault.
+const RAW = {
+  machines: { "host-one": "studio", "host-two": "office" },
+  accounts: { "codex-main": "personal", "codex-spare": "spare", "google-main": "research" },
+};
+export const INTERNAL = Object.values(RAW).flatMap((names) => Object.keys(names));
+const model = (now, ...others) => [
+  {
+    id: "model",
+    name: "Model",
+    type: "select",
+    currentValue: now,
+    options: [now, ...others].map((value) => ({ value, name: value })),
+  },
+];
 const sessions = new Map();
-function add(name, title, events, { busy = false, request, queue = [], child = false } = {}) {
+function add(name, title, events, {
+  busy = false, request, queue = [], child = false,
+  provider = "codex", account = "codex-main", machine = "host-one", project = "demo",
+  options, service = {}, page = {},
+} = {}) {
   const session = "n-" + name;
   const created = Date.UTC(2026, 11, 3, 6) - sessions.size * 60000;
   const approvals = Number(name === "approval"),
     questions = Number(name === "question");
   const summary = {
     session,
-    provider: "codex",
+    provider,
     title,
-    project: "demo",
+    ...(project ? { project } : {}),
+    ...(account ? { login_scope: account } : {}),
     created_ms: created,
     changed_ms: created,
     last: events.length,
@@ -47,23 +70,27 @@ function add(name, title, events, { busy = false, request, queue = [], child = f
     ...(child
       ? {
           parent: "n-recorded",
-          call: { id: "c-test", purpose: "task", state: "finished", notice: "none" },
+          call: { id: "c-" + name, purpose: "task", state: "finished", notice: "none" },
         }
       : {}),
+    ...(options ? { options } : {}),
+    ...service,
   };
   const row = {
     id: session,
-    provider: "codex",
+    provider,
     title,
-    cwd: "demo",
-    workspace_name: "demo",
-    workspace_id: "demo",
-    machine_id: "studio",
+    cwd: project,
+    workspace_name: project || provider,
+    ...(project ? { workspace_id: project } : {}),
+    ...(account ? { provider_account_id: "bound-" + account, owner_user_id: "demo" } : {}),
+    machine_id: RAW.machines[machine],
     created_at_ms: created,
     origin: "web",
     status: busy ? "busy" : "running",
     ...(child ? { parent_session_id: "n-recorded", parent_relation: "spawned" } : {}),
     ...(request ? { attention: { approvals, questions } } : {}),
+    ...page,
   };
   const transcript = [],
     envelopes = [],
@@ -142,6 +169,7 @@ function add(name, title, events, { busy = false, request, queue = [], child = f
   sessions.set(session, {
     summary,
     row,
+    options,
     transcript,
     record: {
       tag: "record",
@@ -167,6 +195,7 @@ function add(name, title, events, { busy = false, request, queue = [], child = f
           },
           confirmed: [],
         },
+        ...(options ? [{ type: "config_options", session_id: session, options }] : []),
         { type: "session_updated", session: row },
       ],
     },
@@ -205,18 +234,77 @@ add("notices", "Workspace notice", [
   notice("warning", "Workspace changed"),
   end,
 ]);
+// Every state and every provider a list can hold, on two Machines, with and
+// without a project. The page draws each from the provider catalog.
+const turn = [start, say("Do it", true), say("Done."), end];
+const agy = { provider: "antigravity", account: "google-main" };
+const wait = { resource_wait: "The agent stopped", resource_wait_action: "reload" };
+add("agy", "Compare layouts", turn, { ...agy, options: model("gemini-neon-high", "gemini-dawn") });
+add("claude", "Draft the notes", turn, {
+  provider: "claude-code", account: "", options: model("claude-opus-5-6", "claude-sonnet-5"),
+});
+add("free", "Plan without a project", turn, {
+  account: "codex-spare", machine: "host-two", project: "", options: model("gpt-6-sol", "gpt-6-luna"),
+});
+const release = { current: "1.2.3", source: "sha256:" + "a".repeat(64) };
+const target = { version: "9.0.0", digest: "sha256:" + "b".repeat(64), when_idle: false };
+add("pinned", "Update offered", turn, {
+  service: { update: { ...release, epoch: 1, version: target.version, target: target.digest, scheduled: false } },
+  page: { provider_version: release.current, provider_generation_digest: release.source, provider_update_available: target },
+});
+add("rested", "Ended worker", turn, { service: { again: "offered" }, page: { status: "exited" } });
+add("dead", "Dead worker in its place", turn, {
+  service: { again: "offered", worker: { attempt_id: "dead", state: "available" } }, page: wait,
+});
+add("reload", "Message waits for a reload", turn, {
+  queue: ["Go on"], service: { again: "offered" }, page: { status: "exited", ...wait },
+});
+add("starting", "Starting worker", turn, {
+  service: { activity: "starting" }, page: { status: "starting" },
+});
+add("crashed", "Refused start", turn, {
+  service: { start: { tag: "refused", reason: "Machine full" } },
+  page: { status: "crashed", resource_wait: "Machine full" },
+});
+add("child-agy", "Read the sources", turn, {
+  ...agy, child: true, busy: true, project: "", options: model("gemini-neon-high"),
+  service: { call: { id: "c-child-agy", purpose: "task", state: "open", notice: "none" } },
+});
+add("child-ask", "Pick a layout", turn, {
+  ...agy, child: true,
+  service: { call: { id: "c-child-ask", purpose: "task", state: "needs_person", notice: "owed" } },
+  page: {
+    attention: { approvals: 0, questions: 0, other: 1 },
+    resource_wait: "Call needs a person.",
+  },
+});
 const all = [...sessions.values()];
+/** The mark each row must have, by its session. */
+export const MARKED = Object.fromEntries(all.map(({ summary: { session, provider } }) =>
+  [session, catalog(provider)[0].manifest.display.name]));
 const expires = Date.UTC(2026, 11, 3, 7, 3);
 const who = { account: "Signed in", user_id: "demo", role: "operator", auth_enabled: true,
   primary_auth_method: "matrix", primary_reauth_due_at_ms: expires, session_reauth_kind: null };
+const card = (kind, id, name, state, rev, facts) => ({ ref: kind + ":" + id, name, state, rev, facts });
+const since = new Date(1796277000000).toISOString();
 const cards = {
-  account: { ref: "account:personal", name: "personal", state: "Signed in", rev: "1",
-    facts: { provider: "codex", machine: "studio", places: "1 of 4", sessions: "n-running" } },
-  machine: { ref: "machine:studio", name: "studio", state: "online", rev: "1796277000000",
-    facts: { since: new Date(1796277000000).toISOString(), used: 1, maximum: 4, version: "fixture" } },
-  workspace: { ref: "workspace:demo", name: "demo", state: "configured", rev: "studio", facts: { machine: "studio" } },
-  agent: { ref: "agent:service:codex:personal", name: "Codex", state: "ready", rev: "1",
-    facts: { runtime: "codex", account: "personal", model: "Default" } },
+  account: [
+    card("account", "personal", "personal", "Signed in", "1",
+      { provider: "codex", machine: "studio", places: "1 of 4", sessions: "n-running" }),
+    card("account", "spare", "spare", "Signed in", "1", { provider: "codex", machine: "office", places: "0 of 2" }),
+    card("account", "research", "research", "Signed in", "1",
+      { provider: "antigravity", machine: "studio", places: "0 of 2" }),
+  ],
+  machine: [
+    card("machine", "studio", "studio", "online", "1796277000000", { since, used: 1, maximum: 4, version: "fixture" }),
+    card("machine", "office", "office", "online", "1796277000000", { since, used: 0, maximum: 2, version: "fixture" }),
+  ],
+  workspace: [card("workspace", "demo", "demo", "configured", "studio", { machine: "studio" })],
+  agent: [
+    card("agent", "demo", "Codex", "ready", "1", { runtime: "codex", account: "personal", model: "Default" }),
+    card("agent", "research", "Antigravity", "ready", "1",
+      { runtime: "antigravity", account: "research", model: "Default" }),
+  ],
 };
 const path = "README.md",
   text = "# Read this\n\nThe result is **five**.\n",
@@ -241,6 +329,16 @@ const studio = {
   capacity: { max_sessions: 4, draining: false },
   active_sessions: 1,
 };
+const office = {
+  ...studio, id: "office", display_name: "office", workspaces: [], active_sessions: 0,
+  components: [{ ...studio.components[0], active_leases: 0 }],
+  capacity: { max_sessions: 2, draining: false },
+};
+const accounts = [
+  { id: "bound-codex-main", provider: "codex", label: "personal", machine: "studio" },
+  { id: "bound-codex-spare", provider: "codex", label: "spare", machine: "office" },
+  { id: "bound-google-main", provider: "antigravity", label: "research", machine: "studio" },
+];
 const dataset = { dataset_id: "dataset-" + "0".repeat(64), user_id: "demo" };
 const counters = {
   db_bytes: 0, events_rows: all.reduce((n, s) => n + s.transcript.length, 0),
@@ -257,40 +355,45 @@ const answers = {
   },
   "/api/preferences/about": {
     dataset,
-    choices: { usage_order: [{id:"bound-personal",name:"personal"}], machine_order: [{id:"studio",name:"studio"}] },
-    preferences: { scope:"about", revision:1, values:{usage_order:["bound-personal"],machine_order:["studio"],usage_top_bar_hidden:[]} },
+    choices: {
+      usage_order: [{ id: "bound-codex-main", name: "personal" }, { id: "bound-codex-spare", name: "spare" }],
+      machine_order: [{ id: "studio", name: "studio" }, { id: "office", name: "office" }],
+    },
+    preferences: { scope: "about", revision: 1, values: {
+      usage_order: ["bound-codex-main", "bound-codex-spare"], machine_order: ["studio", "office"], usage_top_bar_hidden: [],
+    } },
   },
   "/api/provider-accounts": {
     dataset, session_admission: "enabled",
-    account_controls: { loaded: true, accounts: [{ account_id: "bound-personal", provider_id: "codex",
-      admitted: true, requires_admission: false, supports_logout: false, state: "ok", revision: 1,
-      fences: [], stop_confirmed: false, uncertain_effects: [] }] },
-    registry: {revision:1, defaults:{codex:"bound-personal"}, accounts:[{id:"bound-personal",label:"personal",enabled:true,provider_id:"codex"}]},
+    // As the original service since every sign-in has a named account.
+    retired_default_providers: ["claude-code", "codex", "antigravity"],
+    account_controls: { loaded: true, accounts: accounts.map(({ id, provider }) => ({
+      account_id: id, provider_id: provider, admitted: true, requires_admission: false,
+      supports_logout: false, state: "ok", revision: 1, fences: [], stop_confirmed: false,
+      uncertain_effects: [],
+    })) },
+    registry: {
+      revision: 1,
+      defaults: { codex: "bound-codex-main", antigravity: "bound-google-main" },
+      accounts: accounts.map(({ id, provider, label }) => ({ id, label, enabled: true, provider_id: provider })),
+    },
   },
-  "/api/provider-accounts/usage": { accounts: [{ account_id: "bound-personal", provider_id: "codex",
-    machine_id: "studio", refreshing: false, signed_in: true }] },
+  "/api/provider-accounts/usage": { accounts: accounts.map(({ id, provider, machine }) => ({
+    account_id: id, provider_id: provider, machine_id: machine, refreshing: false, signed_in: true,
+  })) },
   "/api/usage": { refreshed_at_ms: 1796277000000, next_refresh_at_ms: 1796280600000, refresh_interval_ms: 3600000, providers: [] },
-  "/api/usage/executors": { providers: {}, machines:[{id:"studio",name:"studio",status:"online"}] },
+  "/api/usage/executors": { providers: {}, machines: [
+    { id: "studio", name: "studio", status: "online" }, { id: "office", name: "office", status: "online" },
+  ] },
   "/api/agents": {
-    agents: [
-      {
-        id: "demo",
-        name: "Codex",
-        runtime: "codex",
-        backend: "codex",
-        account_id: "personal",
-        account_label: "personal",
-        revision: 1,
-        model: null,
-        effort: null,
-        allow_session_override: true,
-        archived: false,
-        usable: true,
-      },
-    ],
+    agents: [["demo", "Codex", "codex", "personal"], ["research", "Antigravity", "antigravity", "research"]]
+      .map(([id, name, runtime, account]) => ({
+        id, name, runtime, backend: runtime, account_id: account, account_label: account,
+        revision: 1, model: null, effort: null, allow_session_override: true, archived: false, usable: true,
+      })),
   },
   "/api/agents/options": {
-    runtimes: [{ id: "codex", backends: [{ id: "codex", accounts: [], choices: [] }] }],
+    runtimes: ["codex", "antigravity"].map((id) => ({ id, backends: [{ id, accounts: [], choices: [] }] })),
   },
   "/api/agents/placement": {
     ready: true,
@@ -306,54 +409,63 @@ const answers = {
   "/v1/settings/machines": {
     machines: [
       {
-        machine: "studio",
+        machine: "host-one",
         connected: true,
         since_ms: 1796277000000,
         used: 1,
         maximum: 4,
         version: "fixture",
       },
-    ],
-  },
-  "/v1/settings/capacity": { capacity: [{ label: "personal", machine: "studio", maximum: 4, holders: ["n-running"] }] },
-  "/v1/settings/providers": {
-    providers: [
       {
-        label: "personal",
-        provider: "codex",
-        primary: true,
-        signed_in: true,
-        generation: 1,
-        holds: [],
-        pending: false,
-        can_login: false,
-        can_logout: false,
-        uncertain: false,
+        machine: "host-two",
+        connected: true,
+        since_ms: 1796277000000,
+        used: 0,
+        maximum: 2,
+        version: "fixture",
       },
     ],
   },
+  "/v1/settings/capacity": { capacity: [
+    { label: "codex-main", machine: "host-one", maximum: 4, holders: ["n-running"] },
+    { label: "codex-spare", machine: "host-two", maximum: 2, holders: [] },
+    { label: "google-main", machine: "host-one", maximum: 2, holders: [] },
+  ] },
+  "/v1/settings/providers": {
+    providers: [
+      ["codex-main", "codex", true],
+      ["codex-spare", "codex", false],
+      ["google-main", "antigravity", true],
+    ].map(([label, provider, primary]) => ({
+      label, provider, primary, signed_in: true, generation: 1, holds: [], pending: false,
+      can_login: false, can_logout: false, uncertain: false,
+    })),
+  },
   "/api/sessions/n-recorded/calls": {
-    calls: [
-      {
-        call_id: "c-test",
-        request_id: "c-test",
-        provider: "codex",
+    calls: ["child-ask", "child-agy", "child"].map((name) => {
+      const { row, summary } = sessions.get("n-" + name);
+      const machine = row.machine_id;
+      return {
+        call_id: "c-" + name,
+        request_id: "c-" + name,
+        provider: row.provider,
+        provider_account_id: row.provider_account_id,
         purpose: "task",
-        labels: { title: "Check tests" },
-        placement: { parent_session_id: "n-recorded", machine_id: "studio", workspace_id: "demo" },
-        child_session_id: "n-child",
-        state: "completed",
-        created_at_ms: sessions.get("n-child").row.created_at_ms,
-        updated_at_ms: sessions.get("n-child").row.created_at_ms,
-        configuration: null,
-        input_revision: "n-child",
-        has_result: true,
-        runtime_machine_id: null,
+        labels: { title: row.title },
+        placement: { parent_session_id: "n-recorded", machine_id: machine, workspace_id: summary.project ?? "" },
+        child_session_id: row.id,
+        state: { finished: "completed", open: "running", needs_person: "waiting_input" }[summary.call.state],
+        created_at_ms: row.created_at_ms,
+        updated_at_ms: row.created_at_ms,
+        configuration: summary.options ? { model: summary.options[0].currentValue } : null,
+        input_revision: row.id,
+        has_result: summary.call.state === "finished",
+        runtime_machine_id: machine,
         provider_version: null,
         cancel_requested: false,
         error: null,
-      },
-    ],
+      };
+    }),
   },
   "/api/project-policies": {
     schema: 1,
@@ -394,7 +506,7 @@ const answers = {
     outbox_contract: "atomic-delta-v1",
   },
   "/api/plugins": {
-    providers: [],
+    providers: catalog("codex", "antigravity", "claude-code").concat(pinned("codex", release)),
     authentications: [],
     authentication_executors: [],
     platform: { hosts: [] },
@@ -404,8 +516,15 @@ const answers = {
   },
   "/v1/me": { person: "demo", expires_ms: expires },
   "/v1/projects": {
-    accounts: [{ machine: "studio", provider: "codex", scope: "personal" }],
-    projects: [{ machine: "studio", name: "demo" }],
+    accounts: [
+      { machine: "host-one", provider: "codex", scope: "codex-main" },
+      { machine: "host-two", provider: "codex", scope: "codex-spare" },
+      { machine: "host-one", provider: "antigravity", scope: "google-main" },
+    ].map((account) => ({ ...account, version: "1.0.0", digest: "sha256:" + "0".repeat(64) })),
+    session_login: true,
+    session_provider_update: true,
+    projects: [{ machine: "host-one", name: "demo" }],
+    display_names: RAW,
     uploads: true,
     rename: true,
     settings_providers: true,
@@ -433,7 +552,7 @@ export function serve(dist, modern, earlier = false, delayMs = 0) {
       open(ws) {
         for (const msg of [
           { type: "sessions", sessions: all.map((s) => s.row) },
-          { type: "machines", revision: 1, machines: [studio], resync: true },
+          { type: "machines", revision: 1, machines: [studio, office], resync: true },
           ...["title", "order", "workspace-order", "folders"].map((state) => ({
             type: "sync_patch",
             state,
@@ -451,6 +570,9 @@ export function serve(dist, modern, earlier = false, delayMs = 0) {
             confirmed: [],
             value: { mode: "git", tabs: [], progress: {}, positions: {} },
           })),
+          ...all.flatMap(({ row, options }) =>
+            options ? [{ type: "config_options", session_id: row.id, options }] : [],
+          ),
           { type: "bootstrap_complete" },
         ])
           ws.send(JSON.stringify(msg));
@@ -533,9 +655,8 @@ export function serve(dist, modern, earlier = false, delayMs = 0) {
         if (p === "/api/cards/query") {
           const query = await req.json();
           if (query.describe) return json("agent workspace account machine");
-          if (query.ref) return json(Object.values(cards).find((c) => c.ref === query.ref) ?? { error: "not_found" });
-          const card = cards[query.from];
-          return json({ items: card ? [card] : [] });
+          if (query.ref) return json(Object.values(cards).flat().find((c) => c.ref === query.ref) ?? { error: "not_found" });
+          return json({ items: cards[query.from] ?? [] });
         }
         if (p.endsWith("/calls")) return json({ calls: [] });
         if (p.endsWith("/bootstrap")) return json(sessions.get(p.split("/")[3]).bootstrap);

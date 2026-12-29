@@ -16,6 +16,7 @@ import { setTimeout as pause } from "node:timers/promises";
 import { gzipSync } from "node:zlib";
 import { chromium, webkit, type BrowserContext, type Locator, type Page } from "playwright";
 import { answerAll, asking, Questions } from "./answers.mts";
+import { gaps, gap as deliveryGap } from "./gap.mts";
 import { Arrangement } from "./folders.mts";
 
 type Json = Readonly<Record<string, unknown>>;
@@ -177,7 +178,7 @@ function summary(id: string): Json {
     ...(offers.has("quota") ? { login_scope:"fixture", context:{used:29621,size:258400,observed_at_ms:at} } : {}),
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
-    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : "codex",
+    provider: unsent.has(id) ? "claude-code" : offers.has("google") ? "antigravity" : offers.has("pi") ? "matrix-pi-openai" : gapProvider(),
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
@@ -513,6 +514,10 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "accepted", session: id, operation }];
     case "prompt":
+      // The delivery service replays the receipt for an identical number.
+      // Keep all raw POSTs in commands so the gap test can check every copy.
+      if (offers.has("deliveryGap") && prompts.some(p => p.operation === operation))
+        return [200, { tag: "accepted", session: id, operation }];
       if (asked["draft"] !== undefined) {
         const mark = asked["draft"];
         const rows = drafted.get(id);
@@ -772,7 +777,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       accounts: [
         {
           machine: "fixture",
-          provider: offers.has("google") ? "antigravity" : "codex",
+          provider: offers.has("google") ? "antigravity" : gapProvider(),
           scope: "fixture",
           ...(offers.has("session_login") ? { version:"1",digest:"release" } : {}),
           ...(offers.has("mode") ? { access_modes: modes } : {}),
@@ -1833,6 +1838,12 @@ async function addFile(page: Page): Promise<void> {
   await picker.setFiles({ name:"sample.txt", mimeType:"text/plain", buffer:Buffer.from("sample text") });
   await pause(600);
 }
+function gapProvider(): string {
+  if (offers.has("antigravity")) return "antigravity";
+  if (offers.has("claude-code")) return "claude-code";
+  return "codex";
+}
+
 const cases: Readonly<
   Record<string, (context: BrowserContext, url: string, phone: boolean) => Promise<void>>
 > = {
@@ -1946,6 +1957,39 @@ const cases: Readonly<
     await title.waitFor({state:"hidden",timeout:5000});
     assert(!commands.some(row => row["tag"] === "stop"));
   },
+  ...Object.fromEntries(gaps.map(({ name, provider, lead, away, reload }) => [
+    name,
+    async (context: BrowserContext, url: string, phone: boolean) => {
+      let page: Page;
+      await deliveryGap(context, {
+        async open(provider) {
+          page = await opened(context, url, phone, ["slowReceipt", "deliveryGap", provider]);
+          await page.goto(url + "?session=n-second");
+          await destination(page, phone, "n-second");
+          await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+          await until("stored shell", () => page.evaluate(async () => !!await caches.match("/")));
+          return page;
+        },
+        async type(text) {
+          if (phone) await editorOf(page, true).fill(text);
+          else await type(page, false, text);
+          await until("text in composer", async () => await read(page, phone) === text, 4000);
+        },
+        async send() {
+          if (phone) {
+            await page.getByRole("button", { name: /^(send|choose delivery|enqueue message)$/i }).first().click({ timeout: 4000 });
+            const next = page.locator("[data-delivery-command=next]").filter({ visible: true }).first();
+            if (await next.isVisible()) await next.click();
+          } else await send(page, phone, 4000);
+          await until("composer cleared", async () => !(await read(page, phone))?.includes("gap"), 4000);
+        },
+        watching: () => pages.size > 0,
+        arrived: prompts,
+        accepted: () => sessions.get("n-second")!,
+        cut(value) { unreachable = value; },
+      }, provider, lead, away, reload);
+    },
+  ])),
   async phoneQueuedEdit(context, url, phone) {
     if (!phone) return;
     start(["pending"]);
@@ -6701,6 +6745,7 @@ try {
         const label = `${engine}-${phone ? "phone" : "desktop"} ${name}`;
         if (name.startsWith("update") && before === undefined) continue;
         dist = newest;
+        if (name.startsWith("gap-") && !chosen.some(part => part.includes("gap-"))) continue;
         if (chosen.length > 0 && !chosen.some((part) => label.includes(part))) continue;
         for (let round = 1; round <= rounds; round++) {
           const context = await browser.launchPersistentContext(join(dir, label + String(round)), {

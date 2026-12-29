@@ -226,8 +226,13 @@ impl Joined {
             tag: a::NotWrittenTag::NotWritten,
             proof,
         });
-        self.db.settle_with(&scope, &attempt, &result, |tx, _| {
+        let again = self.owed_again(&attempt, &result)?;
+        let result = again.as_ref().unwrap_or(&result);
+        self.db.settle_with(&scope, &attempt, result, |tx, _| {
             tx.execute("UPDATE service_retired SET pending=0 WHERE effect=?", [id])?;
+            if again.is_some() {
+                Self::owe_again(tx, &attempt, (self.now)())?;
+            }
             Ok(())
         })?;
         Ok(())

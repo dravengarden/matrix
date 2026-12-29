@@ -723,9 +723,13 @@ impl Joined {
                     summary.extensions = None;
                     summary.pulls = None;
                 }
-                // A sleeping session reads right before anybody opens it.
-                // Work which is still open is for the detail read to judge.
-                if summary.activity == Activity::Idle && summary.queued == 0 {
+                // Resume means something else for a dead worker which still
+                // holds its place than for one that has stopped.
+                if matches!(owner, Principal::Person(_)) && summary.again.is_some() {
+                    summary.worker = service.shown_worker(&session)?;
+                } else if summary.activity == Activity::Idle && summary.queued == 0 {
+                    // A sleeping session reads right before anybody opens it.
+                    // Work which is still open is for the detail read to judge.
                     summary.worker = asleep.remove(&session);
                 }
                 service.describe_handoff(owner, &reg, &mut summary)?;
@@ -856,16 +860,10 @@ impl Joined {
                     }
                 }
             }
-            page.summary.worker = self.worker_view(session)?;
+            page.summary.worker = self.shown_worker(session)?;
             if page.summary.activity == Activity::Busy {
                 page.summary.steer = self.steer_target(session, &reg)?;
                 page.summary.wrap = self.wrap_target(session, &reg)?;
-            }
-            if let Some(worker) = &mut page.summary.worker
-                && worker.state == WorkerState::Ended
-                && self.finishing_end(session)?
-            {
-                worker.state = WorkerState::Ending;
             }
         }
         if !reg.owner.managed_by(owner) {
@@ -943,6 +941,17 @@ impl Joined {
 
     // Use the same target check as End. A prompt ID from the page alone
     // cannot identify a worker. The command checks again inside its commit.
+    fn shown_worker(&self, s: &str) -> Result<Option<WorkerView>> {
+        let mut worker = self.worker_view(s)?;
+        if let Some(worker) = &mut worker
+            && worker.state == WorkerState::Ended
+            && self.finishing_end(s)?
+        {
+            worker.state = WorkerState::Ending;
+        }
+        Ok(worker)
+    }
+
     pub(super) fn worker_view(&self, s: &str) -> Result<Option<WorkerView>> {
         if self.db.needs_review() {
             return Ok(None);

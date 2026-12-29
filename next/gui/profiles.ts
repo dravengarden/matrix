@@ -1,6 +1,7 @@
 // The form uses the stable agent id. Only the service resolves and pins the
 // selected revision under the session creation lock.
 import { array, record, decodeAgentRef, Refusal } from "../crates/service/contract.generated.ts";
+import { accountName, labelled } from "./names.ts";
 import type { Json } from "./wire.ts";
 
 // The old page compares this ID with the provider account on the session
@@ -79,7 +80,7 @@ export async function profileRequest(
     verb = match?.[2];
   const source = rows.find((p) => p["id"] === id);
   if (match && !source) return error("Agent not found", 404);
-  if (req.method === "GET" && !verb) return Response.json(source);
+  if (req.method === "GET" && !verb) return Response.json(source && labelled(raw, [source])[0]);
   if ((match && !verb ? "PATCH" : "POST") !== req.method)
     return error("Unsupported agent change", 405);
   const input: unknown = await req.json().catch(() => null);
@@ -137,6 +138,6 @@ export async function profileRequest(
     backend: pageBackend(raw, String(saved["runtime"])),
     usable: !saved["archived"],
     account_id: accountId(raw, String(saved["account_id"])),
-    account_label: saved["account_id"],
+    account_label: accountName(raw, String(saved["account_id"])),
   });
 }

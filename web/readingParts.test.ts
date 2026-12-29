@@ -1,8 +1,8 @@
 import { test } from "bun:test";
-import { assert, assertEquals, assertThrows } from "../../tools/test-assert.ts";
-import { looseStylesheets, readingAssetPaths, repeatedReads } from "../bootAssets";
-import { lazyParts, ownPart, type Preload } from "../lazyParts";
-import { readingParts } from "./readingParts";
+import { assert, assertEquals, assertThrows } from "../tools/test-assert.ts";
+import { looseStylesheets, readingAssetPaths, repeatedReads } from "./bootAssets";
+import { lazyParts, ownPart, type Preload } from "./lazyParts";
+import { readingParts } from "./src/readingParts";
 
 test("a part that fails is read again with growing pauses, the others only once", async () => {
   const asked: string[] = [];

@@ -37,6 +37,25 @@ async fn prepared(
 }
 #[tokio::test]
 #[ignore = "staged Pack"]
+async fn display_names_reach_the_page_beside_the_ids() -> Result<()> {
+    let root = tempfile::tempdir()?;
+    let path = config(root.path())?;
+    let mut cfg: Value = serde_json::from_slice(&fs::read(&path)?)?;
+    let names = json!({"machines":{"fixture":"studio"},"accounts":{"fixture":"Main account"}});
+    cfg["display_names"] = names.clone();
+    fs::write(&path, cfg.to_string())?;
+    let host = Process::start(&path).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let (status, body) = host.request("/v1/projects", None, &headers).await?;
+    assert_eq!(status, 200, "{body}");
+    let body: Value = serde_json::from_str(&body)?;
+    assert_eq!(body["display_names"], names);
+    assert_eq!(body["projects"][0]["machine"], "fixture");
+    assert_eq!(body["accounts"][0]["scope"], "fixture");
+    Ok(())
+}
+#[tokio::test]
+#[ignore = "staged Pack"]
 async fn projects_bind_before_start() -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path())?;

@@ -125,6 +125,18 @@ impl TurnHost for Host {
                 "caller stopped"
             );
         }
+        // The caller slept before the start that did not happen, so it may be
+        // started again as if it still did.
+        if self
+            .intake
+            .as_ref()
+            .is_some_and(|i| i.id.starts_with("command:idle-wake/"))
+            && db.read_with(|tx| calls_notice::refused_start(tx, &self.session))?
+        {
+            let mut current: Value = serde_json::from_str(&state)?;
+            current["normal_idle"] = json!(true);
+            state = serde_json::to_string(&current)?;
+        }
         // An older host did not supply the opt-in. Project the grant for
         // the exact pinned digest on an idle exit, never on a new prompt.
         if self
@@ -480,7 +492,7 @@ if let Some(m)=&i.more {m.save(tx,session,&i.id)?;}
                 }
                 if let Some(epoch)=i.id.strip_prefix("command:idle-wake/") {
                     ensure!((start.is_some() || link.is_some()) && waking::unconfirmed(tx,session)?.is_none()
-                        && tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.split('/').next().context("missing wake epoch")?.parse::<u64>()?))?==1,CHANGED);
+                        && (calls_notice::refused_start(tx,session)? || tx.execute("DELETE FROM service_idle_queue WHERE session=? AND epoch=?", (session,epoch.split('/').next().context("missing wake epoch")?.parse::<u64>()?))?==1),CHANGED);
                 } else if start.is_some()
                     || emptied
                     || (matches!(i.edit, Some(Request::SendNow(_))) && link.is_some())
