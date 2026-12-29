@@ -29,6 +29,7 @@ for (const [engine, phone] of [[chromium, false], [webkit, true]]) {
         Object.defineProperty(navigator, "serviceWorker", { value: workers });
       });
       const page = await context.newPage();
+      await page.clock.setFixedTime(new Date("2026-12-03T06:03:00Z"));
       const unwanted = [];
       page.on("request", r => {
         if (["/v1/activity", "/v1/trash"].includes(new URL(r.url()).pathname)) unwanted.push(r.url());
