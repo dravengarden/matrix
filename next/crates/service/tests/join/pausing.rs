@@ -956,10 +956,12 @@ async fn the_order_of_presses_holds_for_every_text() -> Result<()> {
             }
         }
     }
-    ensure!(page.wait().await?.success(), "see the table in press-order.ts");
+    ensure!(
+        page.wait().await?.success(),
+        "see the table in press-order.ts"
+    );
     l.host.stop().await
 }
-
 
 // Exercise each installed predecessor against exactly the same stopped fixture.
 async fn check_previous(mut l: Lab) -> Result<()> {

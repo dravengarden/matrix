@@ -13,8 +13,8 @@
 // | Send, a Stop since, resumed since    | runs, or waits its turn             |
 // | a Stop the author knew, then Send    | goes on, unless others wait: refused|
 // | a Stop unseen by the author, Send    | waits, as if the Stop came later    |
-// A refused text stays with the person. A cut, a lost answer, a busy refusal, a reload, a second tab and a second
-// device change none of these.
+// A refused text stays with the person. A cut, a lost answer, a busy refusal,
+// a reload, a second tab and a second device change none of these.
 import assert from "node:assert/strict";
 import { Delivery, ledger } from "../dispatch.ts";
 import { Matrix } from "../line.ts";
@@ -222,6 +222,7 @@ class Tab {
     const wire = this.wire(life);
     const delivery = new Delivery("person", mark!, browser.journal, wire, () => life === this.life, () => undefined,
       browser.lock, async () => Bun.sleep(3 + rnd() * 8));
+    delivery.resends.session = () => "codex";
     this.service = new Service((path, init) => delivery.call(path, init));
     this.line = new Matrix(this.service, store(browser.local), 10_000, 5, undefined, 10_000, this.presses);
     const own = this.service.onHold;

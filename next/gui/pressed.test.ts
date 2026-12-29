@@ -42,6 +42,7 @@ function device(answer: (q: Asked) => Response | undefined) {
     const presses = new Presses(() => tab, () => browser);
     let live = true;
     const delivery = new Delivery("p", ledger, journal, call, () => live, () => undefined, lock, () => Bun.sleep(5));
+    delivery.resends.session = () => "codex";
     const service = new Service((path, init) => delivery.call(path, init));
     const line = new Matrix(service, receipts, 10_000, 5, undefined, 10_000, presses);
     line.ledger = () => ledger;
