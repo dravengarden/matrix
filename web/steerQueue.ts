@@ -21,6 +21,11 @@ if (typeof window !== "undefined") {
 export const qAdd: typeof save = (...args) => {
   if (newServiceOnly() && (!args[4]?.currentTurn || !navigator.onLine || !isConnected()))
     refuse();
+  if (newServiceOnly() && args[3].length > 0) {
+    const reason = "Steer accepts text only. Choose Next turn to send pictures or files.";
+    notify(reason, "warning", args[1]);
+    throw new Error(reason);
+  }
   return save(...args);
 };
 

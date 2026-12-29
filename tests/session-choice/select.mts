@@ -3368,6 +3368,24 @@ const cases: Readonly<
     assert.equal(await read(page, phone), text);
     await page.getByText(/Not delivered to the selected turn/i).first().waitFor({ timeout: 3000 });
   },
+  async attachmentSteer(context, url, phone) {
+    start(["liveTurn", "uploads"]);
+    const id = "n-first";
+    running = id;
+    const page = context.pages()[0] ?? await context.newPage();
+    await page.goto(url + "?session=" + id);
+    await destination(page, phone, id);
+    await type(page, phone, "keep my attachment");
+    await addFile(page);
+    const before = await originalText(page, phone);
+    await sendControl(page, phone).click();
+    await page.locator('[data-delivery-picker][aria-busy=false] [data-delivery-command=steer]').click();
+    await page.getByText(/Steer accepts text only/i).first().waitFor({timeout:5000});
+    assert.equal(await originalText(page, phone), before);
+    assert(await page.getByRole("button", {name:"remove sample.txt"}).first().isVisible());
+    assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
+    assert.doesNotMatch(await page.locator("body").innerText(), /already be running|HOLD UNCONFIRMED/i);
+  },
   async staleSteer(context, url, phone) {
     start(["liveTurn"]);
     const id = "n-first";
