@@ -572,6 +572,7 @@ test("the waiting time is read and saved as the page knows it", async () => {
     () => Response.json({ reason: "changed on another device" }, { status: 409 }),
     () => state({}),
   ]);
+  await line.connect(() => {}, ON);
   const read = await line.trashWaits("d-1");
   expect(await read?.json()).toEqual({
     preferences: { revision: 2, values: { retention_days: 30 } },
@@ -827,4 +828,11 @@ test("a folder can go after a session in it went alone", async () => {
   const reply = await it.yes({ ...body, folders: [{ ...folder, expected_sessions: ["n-a"] }], sessions: it.plan("n-a")["sessions"] });
   expect(reply.status).toBe(200);
   expect(it.asked).toHaveLength(2);
+});
+
+test("ordinary Trash without deletion never polls the retention endpoint", async () => {
+  const { line, connect, asked } = world([], [], { trash: true });
+  await connect();
+  for (let i = 0; i < 2; i++) expect(await line.trashWaits("d")).toBeUndefined();
+  expect(asked).toEqual([]);
 });

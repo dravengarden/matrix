@@ -560,11 +560,11 @@ export function decodeStopTag(raw: unknown): T_StopTag | Refusal {
   return raw === "stop" ? raw : refusal;
 }
 
-export type T_Stop = { readonly tag: T_StopTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id };
+export type T_Stop = { readonly tag: T_StopTag; readonly operation: T_Id; readonly session: T_Id; readonly prompt: T_Id; readonly turn_only?: T_CallFlag };
 
 export function decodeStop(raw: unknown): T_Stop | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "operation", "session", "prompt"];
+  const keys: readonly string[] = ["tag", "operation", "session", "prompt", "turn_only"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStopTag(raw["tag"]);
@@ -578,7 +578,9 @@ export function decodeStop(raw: unknown): T_Stop | Refusal {
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
   const v_prompt = decodeId(raw["prompt"]);
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
-  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt };
+  const v_turn_only = Object.hasOwn(raw, "turn_only") ? decodeCallFlag(raw["turn_only"]) : undefined;
+  if (v_turn_only instanceof Refusal) return v_turn_only.at("turn_only");
+  return { tag: v_tag, operation: v_operation, session: v_session, prompt: v_prompt, ...(v_turn_only === undefined ? {} : { turn_only: v_turn_only }) };
 }
 
 export type T_LookupTag = "lookup";
@@ -759,11 +761,11 @@ export function decodeDraftSchedule(raw: unknown): T_DraftSchedule | Refusal {
   return { fire_at_ms: v_fire_at_ms, delivery: v_delivery };
 }
 
-export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule };
+export type T_Draft = { readonly id: T_Id; readonly revision: T_Count; readonly text: T_PromptText; readonly content?: T_Attachments; readonly schedule?: T_DraftSchedule; readonly missed_in_trash?: T_CallFlag };
 
 export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule"];
+  const keys: readonly string[] = ["id", "revision", "text", "content", "schedule", "missed_in_trash"];
   if (!newer) for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "id")) return new Refusal("id", "required");
   const v_id = decodeId(raw["id"]);
@@ -778,5 +780,7 @@ export function decodeDraft(raw: unknown): T_Draft | Refusal {
   if (v_content instanceof Refusal) return v_content.at("content");
   const v_schedule = Object.hasOwn(raw, "schedule") ? decodeDraftSchedule(raw["schedule"]) : undefined;
   if (v_schedule instanceof Refusal) return v_schedule.at("schedule");
-  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }) };
+  const v_missed_in_trash = Object.hasOwn(raw, "missed_in_trash") ? decodeCallFlag(raw["missed_in_trash"]) : undefined;
+  if (v_missed_in_trash instanceof Refusal) return v_missed_in_trash.at("missed_in_trash");
+  return { id: v_id, revision: v_revision, text: v_text, ...(v_content === undefined ? {} : { content: v_content }), ...(v_schedule === undefined ? {} : { schedule: v_schedule }), ...(v_missed_in_trash === undefined ? {} : { missed_in_trash: v_missed_in_trash }) };
 }

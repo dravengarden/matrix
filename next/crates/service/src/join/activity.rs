@@ -225,13 +225,30 @@ fn read(tx: &Transaction<'_>, w: &WorkerSnapshot) -> Result<Option<Work>> {
 }
 impl Joined {
     pub(crate) fn worker_machine(&self, who: Caller, id: &str) -> Result<String> {
-        ensure!(self.owns_session(who, id), "person required");
+        self.activity_machine(who, id)?
+            .context("person and project required")
+    }
+
+    // Absence or refusal is final for this worker. A failed read proves neither.
+    pub(crate) fn activity_machine(&self, who: Caller, id: &str) -> Result<Option<String>> {
+        use rusqlite::OptionalExtension;
+        let Caller::Person { subject } = who else {
+            return Ok(None);
+        };
         self.db.read_with(|tx| {
-            Ok(tx.query_row(
-                "SELECT machine FROM service_projects WHERE session=?",
-                [id],
-                |r| r.get(0),
-            )?)
+            let Some(reg) = Self::registration_in(tx, id)? else {
+                return Ok(None);
+            };
+            if !Self::person_matches(&Principal::Person(subject), &reg) {
+                return Ok(None);
+            }
+            Ok(tx
+                .query_row(
+                    "SELECT machine FROM service_projects WHERE session=?",
+                    [id],
+                    |r| r.get(0),
+                )
+                .optional()?)
         })
     }
     pub(crate) fn work_list(&self, w: &WorkerSnapshot) -> Result<Option<WorkList>> {

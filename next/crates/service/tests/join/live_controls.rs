@@ -8,6 +8,7 @@ async fn start(root: &Path, feature: &str) -> Result<(Process, Socket, Value)> {
     }
     if feature == "message_pins" {
         v["documents"] = json!(true);
+        v["trash"] = json!(true);
     }
     fs::write(&cfg, v.to_string())?;
     let host = Process::start(&cfg).await?;
@@ -164,9 +165,16 @@ async fn pin_completed_reply_once() -> Result<()> {
     }
     let req = json!({"session":"n-a","first":3,"last":4});
     assert_eq!(post(&host, "/v1/pins", req.clone()).await?.0, 409);
+    // A completed conversation must be materialized before it can enter Trash.
     event(
         &mut ws,
         5,
+        json!({"event":"agent_session_id","agent_session_id":"thread","materialized":true}),
+    )
+    .await?;
+    event(
+        &mut ws,
+        6,
         json!({"event":"turn_ended","turn_id":id,"stop_reason":"EndTurn"}),
     )
     .await?;
@@ -181,7 +189,7 @@ async fn pin_completed_reply_once() -> Result<()> {
     })
     .await?;
     assert!(detail.contains("one two"));
-    assert_eq!(post(&host, "/v1/pins", req).await?.1, detail);
+    assert_eq!(post(&host, "/v1/pins", req.clone()).await?.1, detail);
     let key = json!({"id":serde_json::from_str::<Value>(&detail)?["doc"]["id"]});
     assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, detail);
     let (_, list) = post(&host, "/v1/documents", json!({"trashed":false})).await?;
@@ -189,6 +197,40 @@ async fn pin_completed_reply_once() -> Result<()> {
         serde_json::from_str::<Value>(&list)?["docs"][0]["id"],
         key["id"]
     );
+    let (code, hidden) = post(&host, "/v1/pins/unpin", key.clone()).await?;
+    assert_eq!(code, 200);
+    assert_eq!(
+        serde_json::from_str::<Value>(&hidden)?["doc"]["unpinned"],
+        true
+    );
+    assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, hidden);
+    for (path, body) in [
+        ("/v1/documents", json!({"trashed":false})),
+        ("/v1/pins/list", json!({"session":"n-a"})),
+    ] {
+        let (status, raw) = post(&host, path, body).await?;
+        assert_eq!(status, 200);
+        assert_eq!(serde_json::from_str::<Value>(&raw)?["docs"], json!([]));
+    }
+    super::super::waits::soon(
+        &host,
+        &json!({"tag":"trash","session":"n-a","operation":"bin"}),
+    )
+    .await?;
+    for path in ["/v1/pins/repin", "/v1/pins/unpin"] {
+        let (status, reason) = post(&host, path, key.clone()).await?;
+        assert_eq!(status, 409);
+        assert!(reason.contains("restore it first"), "{reason}");
+    }
+    api(
+        &host,
+        &json!({"tag":"restore_shown","session":"n-a","operation":"back"}),
+    )
+    .await?;
+    assert_eq!(post(&host, "/v1/pins/read", key.clone()).await?.1, hidden);
+    assert_eq!(post(&host, "/v1/pins/repin", key.clone()).await?.1, detail);
+    assert_eq!(post(&host, "/v1/pins/unpin", key.clone()).await?.1, hidden);
+    assert_eq!(post(&host, "/v1/pins", req).await?.1, detail);
     assert_eq!(post(&host, "/v1/pins/remove", key.clone()).await?.0, 200);
     assert_eq!(post(&host, "/v1/pins/read", key).await?.0, 409);
     host.stop().await

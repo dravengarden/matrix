@@ -283,6 +283,7 @@ mod tests {
         (Else, "/v1/chat/completions", "host/translation.rs"),
         // Runs only beside a live worker, which such a session has not.
         (Stays, "/v1/checks/{session}", "host/checks.rs"),
+        (Adds, "/v1/commands/retry", "join/actor.rs"),
         (Reads, "/v1/children/lookup", "join/observations.rs"),
         (Reads, "/v1/children/read", "join/observations.rs"),
         (Else, "/v1/context", "host/machine/memory.rs"),
@@ -327,6 +328,8 @@ mod tests {
         (Adds, "/v1/pins", "join/pins.rs"),
         (Reads, "/v1/pins/list", "join/pins.rs"),
         (Reads, "/v1/pins/read", "join/pins.rs"),
+        (Adds, "/v1/pins/unpin", "join/pins.rs"),
+        (Adds, "/v1/pins/repin", "join/pins.rs"),
         (Stays, "/v1/pins/remove", "join/pins.rs"),
         (Else, "/v1/projects", "host/storage.rs"),
         (Reads, "/v1/pulls", "host/checkout.rs"),
@@ -366,6 +369,11 @@ mod tests {
         (Else, "/v1/settings/translation", "host/translation.rs"),
         (Else, "/v1/settings/upgrades", "host/storage/fleet.rs"),
         (Else, "/v1/settings/usage", "host/storage/dashboard.rs"),
+        (
+            Else,
+            "/v1/settings/usage/{label}",
+            "host/storage/dashboard.rs",
+        ),
         (Adds, "/v1/side", "join/side.rs"),
         (Reads, "/v1/side/read", "host/side.rs"),
         (Reads, "/v1/transcript", "join/reads.rs"),

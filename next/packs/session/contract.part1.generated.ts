@@ -526,11 +526,11 @@ export function decodeStopTag(raw: unknown): T_StopTag | Refusal {
   return raw === "stop" ? raw : refusal;
 }
 
-export type T_Stop = { readonly tag: T_StopTag; readonly prompt: T_Key };
+export type T_Stop = { readonly tag: T_StopTag; readonly prompt: T_Key; readonly turn_only?: T_Flag };
 
 export function decodeStop(raw: unknown): T_Stop | Refusal {
   if (!record(raw)) return refusal;
-  const keys: readonly string[] = ["tag", "prompt"];
+  const keys: readonly string[] = ["tag", "prompt", "turn_only"];
   for (const k of Object.keys(raw)) if (!keys.includes(k)) return new Refusal(k,"unknown field",raw[k]);
   if (!Object.hasOwn(raw, "tag")) return new Refusal("tag", "required");
   const v_tag = decodeStopTag(raw["tag"]);
@@ -538,7 +538,9 @@ export function decodeStop(raw: unknown): T_Stop | Refusal {
   if (!Object.hasOwn(raw, "prompt")) return new Refusal("prompt", "required");
   const v_prompt = decodeKey(raw["prompt"]);
   if (v_prompt instanceof Refusal) return v_prompt.at("prompt");
-  return { tag: v_tag, prompt: v_prompt };
+  const v_turn_only = Object.hasOwn(raw, "turn_only") ? decodeFlag(raw["turn_only"]) : undefined;
+  if (v_turn_only instanceof Refusal) return v_turn_only.at("turn_only");
+  return { tag: v_tag, prompt: v_prompt, ...(v_turn_only === undefined ? {} : { turn_only: v_turn_only }) };
 }
 
 export type T_ResumeTag = "resume";

@@ -25,6 +25,8 @@ const row = (session: string) => ({
 });
 
 let delay = 0;
+let greeting = 0;
+let drop = () => {};
 let late: string | undefined;
 let silent: string | undefined;
 let pages = 1;
@@ -47,7 +49,10 @@ const network = async (input: RequestInfo | URL, init?: RequestInit): Promise<Re
     return new Response(
       new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(new TextEncoder().encode("{}\n"));
+          drop = () => controller.error(new Error("cut"));
+          const say = () => controller.enqueue(new TextEncoder().encode("{}\n"));
+          if (greeting) setTimeout(say, greeting);
+          else say();
         },
       }),
     );
@@ -210,7 +215,24 @@ test("a slow answer to each request still connects, a missing one does not", asy
     await new Promise((resolve) => wait(resolve, 100));
     expect(said.length).toBeGreaterThan(10);
     expect(said.join("\n")).not.toMatch(/old matrix|across services/i);
-    last.line.close();
+    drop();
+    expect(await last.closed).toBe(1012);
+    // After the unclean close the watch opens first. Headers, greeting
+    // and sign-in are individually within budget but together exceed it.
+    silent = undefined;
+    greeting = 10_000;
+    delay = 12_000;
+    const slow = open();
+    let ended = false;
+    void slow.closed.then(() => { ended = true; });
+    while (!has(slow, "bootstrap_complete")) {
+      expect(ended).toBe(false);
+      if (slow.line.readyState === 1) send(slow);
+      await new Promise(resolve => wait(resolve, 5));
+    }
+    expect(asked).toContain("/v1/me");
+    expect(sent()).toBe(false);
+    slow.line.close();
   } finally {
     AbortSignal.timeout = limit;
     for (const [key, value] of originals)

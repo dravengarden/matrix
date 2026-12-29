@@ -72,6 +72,9 @@ async fn outcomes(source: &str) -> Result<()> {
     for case in [
         "not_delivered",
         "middle",
+        "ack-end",
+        "ack-block",
+        "ack-unknown",
         "google-negative",
         "held",
         "end",
@@ -412,6 +415,38 @@ async fn scenario(whole: &str) -> Result<()> {
     assert_eq!(peer.commands()[2]["next_checkpoint"], false);
     assert_eq!(state().await?, "sending");
     assert!(blocks_return(&path)?);
+    if case.starts_with("ack-") {
+        let reason = match case {
+            "ack-end" => "current turn is unavailable",
+            "ack-block" => "invalid steering content",
+            _ => "delivery_ambiguous: original prompt handoff unconfirmed",
+        };
+        if case == "ack-end" {
+            feed(end("EndTurn"));
+        }
+        let raw = frame(json!({"type":"command_ack","session_id":"n-a",
+            "command_id":more.attempt_id,"accepted":false,"reason":reason}));
+        feed(raw.clone());
+        feed(raw);
+        if case == "ack-unknown" {
+            assert_eq!(state().await?, "sending");
+            feed(end("EndTurn"));
+            service.recover(u64::MAX / 2).await?;
+            assert_eq!(state().await?, "unclear");
+            verify(false).await?;
+        } else {
+            assert_eq!(state().await?, "not_delivered");
+            assert!(matches!(
+                link.lookup(&more.attempt_id).await,
+                Outcome::NotWritten(_)
+            ));
+            assert!(account::state(&db)?.sessions["n-a"].more.is_none());
+            verify(true).await?;
+        }
+        assert_eq!(receipt, call(&service, q.clone()).await?);
+        assert_eq!(peer.commands().len(), 3);
+        return Ok(());
+    }
     if case == "kill" {
         std::process::Command::new("kill")
             .args(["-KILL", &std::process::id().to_string()])

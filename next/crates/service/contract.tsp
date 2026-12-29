@@ -62,10 +62,10 @@ alias DropDraftTag = "drop_draft";
 model DropDraft { tag: DropDraftTag; operation: Id; session: Id; draft: DraftMark; }
 alias DraftsTag = "drafts";
 model Drafts { tag: DraftsTag; session: Id; after?: PageCursor; expected?: Count; }
-model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; }
+model Draft { id: Id; revision: Count; text: PromptText; content?: Attachments; schedule?: DraftSchedule; missed_in_trash?: CallFlag; }
 alias DraftRows = List<Draft, 32>;
 model DraftPage { tag: DraftsTag; session: Id; items: DraftRows; next?: PageCursor; }
-model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; }
+model Stop { tag: StopTag; operation: Id; session: Id; prompt: Id; turn_only?: CallFlag; }
 model Approve { tag: ApproveTag; operation: Id; session: Id; epoch: Count; sequence: Count; request: Id; option: Id; answer?: AnswerInput; }
 model Lookup { tag: LookupTag; session: Id; operation: Id; }
 model ListSessions { tag: ListTag; after?: PageCursor; }
@@ -266,7 +266,7 @@ model Retention { revision: Count; days: Count; }
 model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
 model Notice { session?: Id; library?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
-model UsageContext { used: Count; size: Count; }
+model UsageContext { used: Count; size: Count; observed_at_ms?: Count; }
 alias SessionOptions = Json<8192>;
 enum CallPurpose { task, review }
 enum CallState { open, finished, failed, stopped, unclear, needs_person }
@@ -370,7 +370,7 @@ union Response { SessionInfo, DraftPage, Stored, ReplyPage, Accepted, LookupResu
 model Contract { command: Request; state: Response; }
 model PinMessage { session: Id; first: Count; last: Count; }
 model PinRead { id: Id; }
-model PinMeta { id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
+model PinMeta { unpinned?: CallFlag; id: Id; session: Id; first: Count; last: Count; digest: UploadDigest; title: Detail; created: Count; }
 model PinDetail { doc: PinMeta; text: PromptText; }
 alias PinRows = List<PinMeta, 128>;
 model PinList { docs: PinRows; }

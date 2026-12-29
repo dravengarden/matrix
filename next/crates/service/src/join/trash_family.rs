@@ -82,7 +82,7 @@ impl Joined {
     }
 }
 
-pub(super) fn restore(tx: &Transaction<'_>, who: &Principal, parent: &str) -> Result<()> {
+pub(super) fn restore(tx: &Transaction<'_>, who: &Principal, parent: &str, now: u64) -> Result<()> {
     let Some(version) = purge::version(tx, parent)? else {
         return Ok(());
     };
@@ -99,7 +99,7 @@ pub(super) fn restore(tx: &Transaction<'_>, who: &Principal, parent: &str) -> Re
         owns(tx, &s, who)?;
         folder_trash::restore_one(tx, &s)?;
         tx.execute("DELETE FROM service_trash WHERE session=?", [&s])?;
-        purge::back(tx, &s)?;
+        purge::back(tx, &s, now)?;
     }
     Ok(())
 }

@@ -206,8 +206,8 @@ export function machines(raw: unknown): Json[] {
           ...(raw["hibernate"] === true ? { hibernation: true } : {}),
         } }
       : {}),
-    capacity: { max_sessions: row?.maximum ?? 0, draining: false },
-    active_sessions: row?.used ?? 0,
+    capacity: { max_sessions: row?.maximum ?? "—", draining: false },
+    active_sessions: row?.used ?? "—",
   });});
 }
 

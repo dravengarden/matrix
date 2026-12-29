@@ -2,7 +2,7 @@
 // paints. Keep a link in this tab until the page has selected its own row.
 // Neither the link nor a storage entry is evidence for sending.
 import { array, record } from "../crates/service/contract.generated.ts";
-import { authored, capture, forgetTargets, watchOutbox } from "./outboxTarget.ts";
+import { authored, capture, forgetTargets, matchesPrompt, watchOutbox } from "./outboxTarget.ts";
 import { guardSend, screen, watchPrompt } from "../install/prompt-guard.ts";
 import type { Json } from "./wire.ts";
 
@@ -25,7 +25,7 @@ export class PromptTarget {
   #received = false;
   #frame = 0;
   #picks = 0;
-  #steer: string | undefined;
+  #steer: { id: string; text: string | undefined } | undefined;
 
   readonly #dataset: () => unknown;
   constructor(dataset: () => unknown) { this.#dataset = dataset; }
@@ -54,22 +54,25 @@ export class PromptTarget {
       // A person choosing a row supersedes the initial navigation.
       this.#opening = undefined;
       this.#schedule();
-    }, (id, text, steer) => {
-      // The desktop editor renders only a window of the text. Bind the
-      // choice to this tab's delivery gesture, never to rendered text.
-      this.#steer = steer ? id : undefined;
-      if (steer || !text) return;
+    }, (id, text, steer, ordinary) => {
+      // A canceled choice may never reach the delivery endpoint. Guard
+      // only that message, never an unrelated Continue or session command.
+      this.#steer = steer ? { id, text } : undefined;
+      if (steer || text === undefined) return;
       const dataset = this.#dataset();
-      if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
-        void capture(dataset, id, text, () => this.#dataset() === dataset).catch(() => undefined);
-    });
+      if (typeof dataset === "string")
+        void capture(dataset, id, text, () => this.#dataset() === dataset, ordinary, !this.#received || !navigator.onLine).catch(() => undefined);
+    }, () => this.#received && navigator.onLine);
     this.#schedule();
   }
 
   reset(signedOut = false): void {
-    this.#expected.clear();
+    // Reading the fork response can outlive its line. Keep the receipt
+    // for the matching question, but revoke its permission to post.
+    for (const forks of this.#expected.values()) for (const fork of forks) fork.live = false;
     this.#bound.clear();
     if (signedOut) {
+      this.#expected.clear();
       this.#listed.clear();
       this.#steer = undefined;
       forgetTargets();
@@ -132,15 +135,16 @@ export class PromptTarget {
     });
   }
 
-  steerOnly(id: string, operation: string): boolean {
-    if (this.#steer !== id) return false;
+  steerOnly(id: string, operation: string, text: unknown): boolean {
+    if (this.#steer?.id !== id) return false;
+    if (this.#steer.text !== undefined && typeof text === "string" && !matchesPrompt(this.#steer.text, text)) return false;
     const dataset = this.#dataset();
     // Never obstruct a previously authored offline message.
     return typeof dataset !== "string" || !authored(dataset, id, operation);
   }
 
   postedSteer(id: string): void {
-    if (this.#steer === id) this.#steer = undefined;
+    if (this.#steer?.id === id) this.#steer = undefined;
   }
 
   permits(id: string, operation?: string): boolean {

@@ -14,7 +14,7 @@ export function upgrades(snapshot: T_SettingsSnapshot, now: number): Response {
     id: m.machine, display_name: m.machine, connected: m.connected, local: false,
     platform: "Not reported", architecture: "Not reported",
     status: m.connected ? "connected" : "offline", active_sessions: m.used,
-    plugin_lifecycle: "manual", active_acp_generation: null, plugin_sdk: null,
+    plugin_lifecycle: "manual", active_acp_generation: m.generation ?? null, plugin_sdk: null,
     summary: drift, plugins: [],
     components: m.version === undefined ? [] : [{
       id: { kind: "machine_host" }, version: m.version, active_leases: m.used,

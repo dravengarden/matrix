@@ -91,7 +91,8 @@ export function watchPrompt(
   refused: () => void,
   change: () => void,
   select: () => void,
-  author: (session: string, text: string, steer: boolean) => void,
+  author: (session: string, text: string | undefined, steer: boolean, ordinary: boolean) => void,
+  canSteer: () => boolean,
 ): void {
   watchNextTap();
   const relevant = [reader, mobile, desktop, send, "[data-desktop-stage-pane]", "[data-ui-tab]", "[data-inline-agent-tab]", "[data-cockpit-prompt-session]", "[data-desktop-prompt-session]"].join(",");
@@ -108,28 +109,48 @@ export function watchPrompt(
   window.addEventListener("pageshow", change);
   const action = (event: Event) => event.target instanceof Element &&
     event.target.closest(send + ",[data-delivery-command]") !== null;
-  function capture(id: string, target: EventTarget | null): void {
-    const editor = visible("textarea[data-mobile-native-textarea]") ??
+  // Without a live turn the old page can persist Steer as a normal
+  // offline queue entry. Leave the text in its editor before that happens.
+  const blocked = (event: Event) => event.target instanceof Element &&
+    event.target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]') !== null &&
+    !canSteer();
+  // An offline adapter line cannot emit a notice. Let the page that owns
+  // the queue show the same local refusal as the queue boundary.
+  function refuse(event: Event): void {
+    if (blocked(event) && !window.dispatchEvent(new Event("matrix-steer-refused", { cancelable: true }))) return;
+    refused();
+  }
+  function capture(id: string, event: Event): void {
+    const target = event.target;
+    const choice = target instanceof Element ? target.closest("[data-delivery-command]") : null;
+    const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]") ??
+      visible("[data-mobile-primary-composer] [data-mobile-editor-area] [contenteditable=true]") ??
       visible("[data-desktop-region='prompt.composer'] [contenteditable=true]");
-    const text = editor instanceof HTMLTextAreaElement ? editor.value : editor?.textContent;
-    author(id, text ?? "", target instanceof Element &&
-      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'));
+    // CodeMirror renders a window and replaces attachment tokens with widgets.
+    // Read the backing document via the same tile as EditorView.findFromDOM.
+    const content = editor as (HTMLElement & {
+      cmTile?: { root?: { view?: { state: { doc: { toString(): string } } } } };
+    }) | undefined;
+    const text = editor instanceof HTMLTextAreaElement ? editor.value : content?.cmTile?.root?.view?.state.doc.toString();
+    author(id, text?.trimEnd(), target instanceof Element &&
+      !!target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]'),
+      event.isTrusted && (!choice || choice.getAttribute("data-delivery-command") === "next"));
   }
   let starting: Element | null = null;
   let pressed: string | null | undefined;
   window.addEventListener("pointerdown", event => {
     starting = event.target instanceof Element ? event.target.closest('button[aria-label="Enqueue message"]') : null;
-    pressed = action(event) ? ready() ?? null : undefined;
-    if (pressed === null) { stop(event); refused(); }
-    else if (pressed !== undefined) capture(pressed, event.target);
+    pressed = blocked(event) ? null : action(event) ? ready() ?? null : undefined;
+    if (pressed === null) { stop(event); refuse(event); }
+    else if (pressed !== undefined) capture(pressed, event);
   }, true);
   // Mobile commits on pointerup, before a click is synthesized.
   window.addEventListener("pointerup", event => {
     // The phone replaces Enqueue with Send as startup finishes. WebKit
     // delivers the release to the new button and drops the click entirely.
-    if (pressed !== undefined && (pressed === null || pressed !== ready() || (starting && !starting.isConnected))) {
+    if (pressed !== undefined && (pressed === null || blocked(event) || pressed !== ready() || (starting && !starting.isConnected))) {
       stop(event);
-      if (pressed !== null) refused();
+      if (pressed !== null) refuse(event);
       pressed = null;
     }
   }, true);
@@ -139,24 +160,28 @@ export function watchPrompt(
     const before = pressed;
     pressed = undefined;
     if (!action(event)) return;
-    const now = ready();
-    if (now && event.detail === 0) capture(now, event.target);
+    const now = blocked(event) ? undefined : ready();
+    if (now && event.detail === 0) capture(now, event);
     if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) {
       stop(event);
-      if (before !== null) refused();
+      if (before !== null) refuse(event);
     }
   }, true);
   window.addEventListener("keydown", event => {
+    if (blocked(event) && ["Enter", " ", "l"].includes(event.key)) {
+      stop(event);
+      return refuse(event);
+    }
     if (((event.ctrlKey || event.metaKey) && event.key === "Enter") ||
         (action(event) && (event.key === "Enter" || event.key === "l"))) {
       const id = ready();
-      if (id) capture(id, event.target);
+      if (id) capture(id, event);
     }
     if ((event.ctrlKey || event.metaKey) && event.key === "Enter" &&
       ready() === undefined && document.querySelector(send) !== null &&
       !(event.target instanceof Element && event.target.closest('[role="dialog"]') !== null)) {
       stop(event);
-      refused();
+      refuse(event);
     }
   }, true);
 }

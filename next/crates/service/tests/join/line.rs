@@ -733,7 +733,10 @@ fn repeated_refusal_does_not_report_again() {
     let c = open(&link, &peer, "first", vec![worker(0)]);
     let a = lab.effect("a", Action::Prompt("t".into()));
     unknown(run(link.write(&a, "t")));
-    let raw = ack("a", false).replace("provider package missing", "unhanded: refused");
+    let raw = ack("a", false).replace(
+        "provider package missing",
+        "unhanded: machine floor refused",
+    );
     peer.deliver(&link, c, &raw, 3).unwrap();
     let outcome = lab.receipt("a").unwrap();
     assert!(matches!(outcome, Outcome::NotWritten(_)));

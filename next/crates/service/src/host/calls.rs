@@ -118,9 +118,7 @@ async fn selection(
     .await
     {
         Ok(v) => ok(v),
-        Err(_) => {
-            json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown"}})
-        }
+        Err(_) => uncertain(),
     }
 }
 
@@ -155,29 +153,56 @@ enum Action {
         request_id: String,
     },
 }
+fn uncertain() -> Value {
+    json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown","message":r#"Check matrix_receipt with the original operation and domain calls before retrying. See matrix_read({help:"actions"})."#}})
+}
 fn no(code: &str) -> Value {
-    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted"}})
+    json!({"schema":1,"state":"error","error":{"code":code,"admission":"not_submitted","message":r#"Check matrix_read({help:"actions"}) for the available operations and arguments."#}})
 }
 fn ok(value: Value) -> Value {
     json!({"schema":1,"state":"ok","value":value})
 }
 
-const HELP: &str = "Use matrix_execute with a stable operation ID and arguments. calls.list {after?}, calls.get {call}, calls.result {call,offset?}, calls.start {provider,account?,project?,purpose,title,text,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. Reviews require two full commit IDs. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID.";
+const HELP: &str = "Use matrix_execute with action, arguments and a stable operation ID for each invocation. calls.list {after?}, calls.get {call}, calls.result {call,offset?}, calls.start {provider,account?,project?,purpose,title,text,preset?,commit?,base?}, calls.continue {call,text}, calls.cancel {call}. For purpose task use codex or antigravity. Omit preset for automatic settings or name an owner-selected preset for that target. After an unclear answer use matrix_receipt with domain calls and the original operation. Never repeat with a new ID.";
 
+// Only the literal help request emitted by the worker shim. A batch describes
+// the same small surface once, without evaluating the submitted program.
 fn help(code: &str) -> bool {
-    [
-        "calls",
-        "index",
-        "calls.start",
-        "calls.list",
-        "calls.get",
-        "calls.result",
-        "calls.continue",
-        "calls.cancel",
-        "receipts.get",
-    ]
-    .iter()
-    .any(|topic| code == format!("return await cowboy.api.help(\"{topic}\");"))
+    let Some(encoded) = code
+        .strip_prefix("return await cowboy.api.help(")
+        .and_then(|v| v.strip_suffix(");"))
+    else {
+        return false;
+    };
+    let Ok(topics) = serde_json::from_str::<String>(encoded) else {
+        return false;
+    };
+    let mut seen = Vec::new();
+    topics.len() <= 96
+        && topics.split(',').map(str::trim).all(|topic| {
+            if seen.len() == 4 || seen.contains(&topic) {
+                return false;
+            }
+            seen.push(topic);
+            matches!(
+                topic,
+                "index"
+                    | "actions"
+                    | "skills"
+                    | "read"
+                    | "docs"
+                    | "review"
+                    | "review.start"
+                    | "calls"
+                    | "calls.start"
+                    | "calls.list"
+                    | "calls.get"
+                    | "calls.result"
+                    | "calls.continue"
+                    | "calls.cancel"
+                    | "receipts.get"
+            )
+        })
 }
 
 fn valid<T: serde::de::DeserializeOwned>(v: &Value) -> bool {
@@ -276,21 +301,39 @@ async fn handle(
                 && language.as_deref() == Some("js")
                 && timeout_ms.is_none_or(|n| (1..=60000).contains(&n))
             {
+                if policy.mode == Mode::List {
+                    return ok(json!(
+                        "Only matrix_status, help and matrix_execute with action calls.list and arguments {after?} are available."
+                    ));
+                }
+                let mut text = String::from(HELP);
                 if root.settings_agents
-                    && policy.mode != Mode::List
                     && let Caller::AgentSession { session } = &caller
-                    && let Ok(Some(provider)) = root.preferred_target(session)
                 {
-                    return ok(json!(format!(
-                        "{HELP} Preferred provider when unspecified: {provider}."
-                    )));
+                    if let Ok(Some(provider)) = root.preferred_target(session) {
+                        text.push_str(&format!(" Preferred provider is {provider}."));
+                    }
+                    if root.session_tiers
+                        && let Ok(pins) = root.task_presets(session)
+                    {
+                        text.push_str(&format!(" Owner-selected task presets are {pins}."));
+                    }
                 }
-                if root.review_routing {
-                    return ok(json!(format!(
-                        "{HELP} Reviews may choose provider auto, risk routine or high (reason required for high), and the preset selected by the owner."
-                    )));
+                let reviews = match policy.mode {
+                    Mode::Reviews if root.review_routing => {
+                        " For purpose review provide two full commit IDs. Routing supports provider auto and risk routine or high (give a reason for high). The owner selects the review tier."
+                    }
+                    Mode::Reviews => {
+                        " For purpose review provide two full commit IDs without a preset."
+                    }
+                    _ => " Reviews are disabled.",
+                };
+                text.push_str(reviews);
+                text.push_str(" General read programs and docs.present are unavailable. Use skills/list for enabled skills.");
+                if code == r#"return await cowboy.api.help("review.start");"# {
+                    text.push_str(" Selection review.start is unavailable here.");
                 }
-                ok(json!(HELP))
+                ok(json!(text))
             } else {
                 no("only_calls_help")
             };
@@ -367,7 +410,7 @@ async fn handle(
                 name.as_str(),
                 "calls.start" | "calls.continue" | "calls.cancel"
             ) {
-                json!({"schema":1,"state":"error","error":{"code":"check_original_receipt","admission":"unknown"}})
+                uncertain()
             } else {
                 no("call_unavailable")
             };

@@ -200,6 +200,8 @@ pub struct Config {
     pub(super) settings_logout: BTreeSet<String>,
     #[serde(default)]
     pub(super) settings_usage: bool,
+    #[serde(default)]
+    pub(super) settings_quota: bool,
     /// The calls of a session are shown beside it.
     #[serde(default)]
     pub(super) call_view: bool,
@@ -329,6 +331,7 @@ impl Config {
             clear: self.clear_conversation,
             commands: self.slash_commands,
             usage: self.settings_usage,
+            quota: self.settings_usage && self.settings_quota,
             calls: self.call_view,
             subagents: self.worker_subagents,
             answer_history: self.answer_history,

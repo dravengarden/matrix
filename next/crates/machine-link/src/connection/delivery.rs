@@ -31,7 +31,7 @@ struct Writer<'a, L: Ledger> {
     execution: Option<std::sync::Arc<dyn crate::Execution>>,
     floor: Option<crate::Vendor>,
     started: bool,
-    start: Option<&'a Attempt>,
+    request: &'a Request,
 }
 
 impl<L: Ledger> Stream for Writer<'_, L> {
@@ -77,9 +77,11 @@ impl<L: Ledger> Stream for Writer<'_, L> {
                 .clone();
             let socket = i.socket.as_mut().ok_or(io::ErrorKind::NotConnected)?;
             let mut poll = Poll::Pending;
-            if let Err(error) = router.first_byte(&session, self.start.is_some(), &mut || {
-                poll = socket.poll_write(cx, bytes)
-            }) {
+            if let Err(error) =
+                router.first_byte(&session, self.request.action == Action::Start, &mut || {
+                    poll = socket.poll_write(cx, bytes)
+                })
+            {
                 if error != Error::Busy {
                     i.changed = true;
                 }
@@ -102,9 +104,12 @@ impl<L: Ledger> Stream for Writer<'_, L> {
             && n > 0
         {
             self.started = true;
-            if n == bytes.len()
-                && let Some(a) = self.start
-            {
+            if n == bytes.len() {
+                let inner = &mut *i;
+                inner.writes.sent(self.request, &inner.workers);
+            }
+            if n == bytes.len() && self.request.action == Action::Start {
+                let a = &self.request.attempt;
                 i.starting.insert(a.session.clone());
                 i.starts.insert(
                     a.session.clone(),
@@ -165,7 +170,7 @@ impl<L: Ledger> Link<L> {
             finished: false,
             floor,
             started: false,
-            start: (req.action == Action::Start).then_some(attempt),
+            request: &req,
         };
         // A busy account keeps this one claim. Sleep outside the link
         // lock. Only admission is retried, never the send.

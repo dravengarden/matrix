@@ -346,6 +346,87 @@ impl TryFrom<String> for Code {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ColdResume {
+    pub tag: ResumeTag,
+    pub by: Person,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub now: Option<Key>,
+    pub start: Start,
+}
+impl<'de> serde::Deserialize<'de> for ColdResume {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ResumeTag,
+            by: Person,
+            #[serde(default, deserialize_with = "present")]
+            now: Option<Key>,
+            start: Start,
+        }
+        let wire: Wire = object(d)?;
+
+        for value in wire.now.as_slice() {
+            if value.len() > 256
+                || !value.starts_with(|c: char| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+                })
+                || !value.chars().skip(1).all(|c| {
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-"
+                        .contains(c)
+                })
+            {
+                return Err(serde::de::Error::custom(format!(
+                    "ColdResume.now: expected Key token up to 256, got {:?}",
+                    value
+                )));
+            }
+        }
+        Ok(Self {
+            tag: wire.tag,
+            by: wire.by,
+            now: wire.now,
+            start: wire.start,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ColdSubmit {
+    pub tag: SubmitTag,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub front: Option<Flag>,
+    pub prompt: Submission,
+    pub start: Start,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub after_stop: Option<QueueChoice>,
+}
+impl<'de> serde::Deserialize<'de> for ColdSubmit {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: SubmitTag,
+            #[serde(default, deserialize_with = "present")]
+            front: Option<Flag>,
+            prompt: Submission,
+            start: Start,
+            #[serde(default, deserialize_with = "present")]
+            after_stop: Option<QueueChoice>,
+        }
+        let wire: Wire = object(d)?;
+
+        Ok(Self {
+            tag: wire.tag,
+            front: wire.front,
+            prompt: wire.prompt,
+            start: wire.start,
+            after_stop: wire.after_stop,
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(untagged)]
 pub enum Command {
@@ -1023,6 +1104,14 @@ pub type Key = String;
 
 pub type Keys = Vec<Key>;
 
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(untagged)]
+pub enum NativeCommand {
+    ReserveSteer(ReserveSteer),
+    ColdResume(ColdResume),
+    ColdSubmit(ColdSubmit),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct NativeQuestion {
     pub source: Source,
@@ -1258,6 +1347,22 @@ impl TryFrom<String> for Operation {
 }
 
 pub type Options = Vec<Key>;
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum Person {
+    #[serde(rename = "person")]
+    Person,
+}
+impl TryFrom<String> for Person {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "person" => Ok(Self::Person),
+            _ => Err(format!("expected Person, got {:?}", value)),
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(try_from = "String")]
@@ -1885,6 +1990,60 @@ impl<'de> serde::Deserialize<'de> for ReplyRef {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ReserveSteer {
+    pub tag: ReserveSteerTag,
+    pub by: Person,
+    pub prompt: Key,
+}
+impl<'de> serde::Deserialize<'de> for ReserveSteer {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        #[derive(serde::Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Wire {
+            tag: ReserveSteerTag,
+            by: Person,
+            prompt: Key,
+        }
+        let wire: Wire = object(d)?;
+
+        if wire.prompt.len() > 256
+            || !wire.prompt.starts_with(|c: char| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789".contains(c)
+            })
+            || !wire.prompt.chars().skip(1).all(|c| {
+                "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_.:/-".contains(c)
+            })
+        {
+            return Err(serde::de::Error::custom(format!(
+                "ReserveSteer.prompt: expected Key token up to 256, got {:?}",
+                wire.prompt
+            )));
+        }
+        Ok(Self {
+            tag: wire.tag,
+            by: wire.by,
+            prompt: wire.prompt,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(try_from = "String")]
+pub enum ReserveSteerTag {
+    #[serde(rename = "reserve_steer")]
+    ReserveSteer,
+}
+impl TryFrom<String> for ReserveSteerTag {
+    type Error = String;
+    fn try_from(value: String) -> Result<Self, String> {
+        match value.as_str() {
+            "reserve_steer" => Ok(Self::ReserveSteer),
+            _ => Err(format!("expected ReserveSteerTag, got {:?}", value)),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Restart {
     pub tag: RestartTag,
     pub restored: Flag,
@@ -2477,6 +2636,8 @@ impl<'de> serde::Deserialize<'de> for Step {
 pub struct Stop {
     pub tag: StopTag,
     pub prompt: Key,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub turn_only: Option<Flag>,
 }
 impl<'de> serde::Deserialize<'de> for Stop {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -2485,6 +2646,8 @@ impl<'de> serde::Deserialize<'de> for Stop {
         struct Wire {
             tag: StopTag,
             prompt: Key,
+            #[serde(default, deserialize_with = "present")]
+            turn_only: Option<Flag>,
         }
         let wire: Wire = object(d)?;
 
@@ -2504,6 +2667,7 @@ impl<'de> serde::Deserialize<'de> for Stop {
         Ok(Self {
             tag: wire.tag,
             prompt: wire.prompt,
+            turn_only: wire.turn_only,
         })
     }
 }

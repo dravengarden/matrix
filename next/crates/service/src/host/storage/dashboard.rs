@@ -17,20 +17,29 @@ fn read<T: serde::Serialize + Send + 'static>(
     path: &str,
     snapshot: impl Fn() -> Result<T> + Send + Sync + 'static,
 ) -> Router {
+    read_with(path, move |_| snapshot())
+}
+
+fn read_with<T: serde::Serialize + Send + 'static>(
+    path: &str,
+    snapshot: impl Fn(axum::http::HeaderMap) -> Result<T> + Send + Sync + 'static,
+) -> Router {
     let snapshot = Arc::new(snapshot);
     Router::new().route(
         path,
-        get(move |Extension(caller): Extension<Caller>| async move {
-            if !matches!(caller, Caller::Person { .. }) {
-                return Err(StatusCode::FORBIDDEN);
-            }
-            let data = tokio::task::spawn_blocking(move || snapshot())
-                .await
-                .ok()
-                .and_then(Result::ok)
-                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-            Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
-        }),
+        get(
+            move |Extension(caller): Extension<Caller>, headers: axum::http::HeaderMap| async move {
+                if !matches!(caller, Caller::Person { .. }) {
+                    return Err(StatusCode::FORBIDDEN);
+                }
+                let data = tokio::task::spawn_blocking(move || snapshot(headers))
+                    .await
+                    .ok()
+                    .and_then(Result::ok)
+                    .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
+                Ok(([(header::CACHE_CONTROL, "no-store")], Json(data)))
+            },
+        ),
     )
 }
 
@@ -41,9 +50,18 @@ fn database_bytes(root: &std::path::Path) -> Result<u64> {
 pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Machines>) -> Router {
     let mut api = Router::new();
     if cfg.settings_usage {
+        let quota = cfg.settings_quota;
+        if quota {
+            api = api.merge(refresh(all.clone(), machines.clone()));
+        }
         let db = db.clone();
         let accounts = all.clone();
-        api = api.merge(read("/v1/settings/usage", move || {
+        api = api.merge(read_with("/v1/settings/usage", move |headers| {
+            let label_requested = headers
+                .get(crate::http::READS)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.strip_prefix("observed:"));
+            let at = now();
             let mut usage = Vec::new();
             for (label, route) in &accounts {
                 let Some(a) = route.account.as_ref().filter(|a| a.provider == "codex") else {
@@ -59,8 +77,34 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
                         )
                         .optional()?)
                 })?;
+                // A separate opt-in preserves both older strict decoders and
+                // the existing observed/window requests on an older service.
+                let since_ms = generation
+                    .filter(|_| headers.get("matrix-coverage").is_some_and(|v| v == "since"))
+                    .map(|g| db.read_with(|tx| crate::join::usage_totals::first(tx, label, g, at)))
+                    .transpose()?
+                    .flatten();
                 usage.push(AccountReading {
+                    since_ms,
+                    quota: if quota
+                        && headers
+                            .get(crate::http::READS)
+                            .is_some_and(|v| v == "windows")
+                    {
+                        generation
+                            .map(|g| db.read_with(|tx| crate::join::quota::latest(tx, label, g)))
+                            .transpose()?
+                            .flatten()
+                    } else {
+                        None
+                    },
                     label: label.clone(),
+                    observed: generation
+                        .filter(|_| label_requested == Some(label.as_str()))
+                        .map(|g| {
+                            db.read_with(|tx| crate::join::usage_totals::windows(tx, label, g, at))
+                        })
+                        .transpose()?,
                     turn: text.map(|s| serde_json::from_str(&s)).transpose()?,
                 });
             }
@@ -99,7 +143,7 @@ pub(super) fn routes(cfg: &Config, all: &Routes, db: Journal, machines: Arc<Mach
     if cfg.settings_machines {
         let accounts = all.clone();
         api = api.merge(read("/v1/settings/machines", move || {
-            let mut rows = machines.inventory();
+            let mut rows = machines.inventory(false);
             for account in accounts.values().filter(|r| r.account.is_some()) {
                 if let Some(row) = rows.iter_mut().find(|m| m.machine == account.machine) {
                     row.used += holders(account)?.len() as u64;
@@ -267,6 +311,95 @@ fn provider(r: &Route, primary: &str, sign_in: bool) -> Result<ProviderRow> {
     })
 }
 
+fn refresh_target(caller: &Caller, provider: Option<&str>) -> Result<(), StatusCode> {
+    if !matches!(caller, Caller::Person { .. }) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    if provider != Some("codex") {
+        return Err(StatusCode::NOT_FOUND);
+    }
+    Ok(())
+}
+
+fn refresh(routes: Routes, machines: Arc<Machines>) -> Router {
+    use axum::{extract::Path, routing::post};
+    Router::new().route(
+        "/v1/settings/usage/{label}",
+        post(
+            move |Extension(caller): Extension<Caller>, Path(label): Path<String>| async move {
+                let route = routes.get(&label);
+                if let Err(status) = refresh_target(
+                    &caller,
+                    route
+                        .and_then(|r| r.account.as_ref())
+                        .map(|a| a.provider.as_str()),
+                ) {
+                    return status;
+                }
+                let Some(route) = route.cloned() else {
+                    return StatusCode::NOT_FOUND;
+                };
+                let at = now();
+                let db = route.service.journal().clone();
+                let send = tokio::task::spawn_blocking(move || {
+                    let row = provider(&route, "", false).map_err(|_| Error::Account)?;
+                    if !row.signed_in || row.pending || row.uncertain || !row.holds.is_empty() {
+                        return Err(Error::Account);
+                    }
+                    machines
+                        .link(&route.machine)
+                        .read_windows(&route.scope, row.generation, |b| {
+                            if !route.guard.valid()
+                                || route.account.as_ref().and_then(|a| a.generation())
+                                    != Some(row.generation)
+                                || route
+                                    .authority
+                                    .state(&route.scope)
+                                    .map_err(|_| Error::Account)?
+                                    .hold_for(None)
+                                    .is_some()
+                            {
+                                return Err(Error::Account);
+                            }
+                            match route
+                                .service
+                                .claim_windows(b, at)
+                                .map_err(|_| Error::Storage)?
+                            {
+                                Some(true) => Ok(Some(format!("windows:{at}"))),
+                                Some(false) => Err(Error::Limit),
+                                None => Ok(None),
+                            }
+                        })
+                })
+                .await;
+                match send {
+                    Ok(Ok(true)) => {}
+                    Ok(Err(Error::Limit)) => return StatusCode::TOO_MANY_REQUESTS,
+                    Ok(Ok(false)) => return StatusCode::CONFLICT,
+                    _ => return StatusCode::SERVICE_UNAVAILABLE,
+                }
+                // Wait only for the answer to this click. Never resubmit on timeout.
+                for _ in 0..110 {
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                    match db.read_with(|tx| {
+                        Ok(tx.query_row(
+                            "SELECT reply FROM settings_quota WHERE scope=? AND attempted=?",
+                            (&label, at),
+                            |r| r.get::<_, Option<bool>>(0),
+                        )?)
+                    }) {
+                        Ok(Some(true)) => return StatusCode::NO_CONTENT,
+                        Ok(None) => {}
+                        _ => return StatusCode::BAD_GATEWAY,
+                    }
+                }
+                StatusCode::GATEWAY_TIMEOUT
+            },
+        ),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -279,6 +412,35 @@ mod tests {
         std::fs::write(root.path().join("ledger.sqlite"), [0; 8192])?;
         assert_eq!(database_bytes(root.path())?, 8192);
         Ok(())
+    }
+
+    #[test]
+    fn only_a_person_and_the_subscription_provider_can_reach_the_link() {
+        let person = Caller::Person {
+            subject: "person".into(),
+        };
+        let agent = Caller::AgentSession {
+            session: "n-test".into(),
+        };
+        for provider in [
+            "claude",
+            "claude-code",
+            "antigravity",
+            "matrix-pi-openai",
+            "matrix-pi-anthropic",
+            "codex-deepseek",
+            "grok",
+        ] {
+            assert_eq!(
+                refresh_target(&person, Some(provider)),
+                Err(StatusCode::NOT_FOUND)
+            );
+        }
+        assert_eq!(
+            refresh_target(&agent, Some("codex")),
+            Err(StatusCode::FORBIDDEN)
+        );
+        assert_eq!(refresh_target(&person, Some("codex")), Ok(()));
     }
 
     #[tokio::test]

@@ -175,7 +175,7 @@ impl Joined {
                   SELECT d.id,row_number() OVER (ORDER BY p.rank IS NULL,p.rank,d.rowid) AS position
                   FROM service_drafts d LEFT JOIN service_draft_positions p USING(session,id)
                   WHERE d.session=?1 AND d.body IS NOT NULL)
-                 SELECT r.position,d.id,d.revision,d.body,t.schedule FROM ranked r
+                 SELECT r.position,d.id,d.revision,d.body,t.schedule,t.due FROM ranked r
                  JOIN service_drafts d ON d.session=?1 AND d.id=r.id
                  LEFT JOIN draft_timers t ON t.session=d.session AND t.id=d.id AND t.revision=d.revision
                  WHERE r.position>?2 ORDER BY r.position LIMIT 33",
@@ -188,13 +188,14 @@ impl Joined {
                         r.get::<_, u64>(2)?,
                         r.get::<_, Vec<u8>>(3)?,
                         r.get::<_, Option<Vec<u8>>>(4)?,
+                        r.get::<_, Option<i64>>(5)?,
                     ))
                 })?
                 .collect::<rusqlite::Result<Vec<_>>>()?)
         })?;
         let mut budget = crate::MAX_RESPONSE / 2;
         let (mut items, mut next, mut last) = (Vec::new(), None, after);
-        for (position, id, revision, body, schedule) in rows {
+        for (position, id, revision, body, schedule, due) in rows {
             if items.len() == 32 || (body.len() > budget && !items.is_empty()) {
                 next = Some(PageCursor { position: last });
                 break;
@@ -203,6 +204,7 @@ impl Joined {
             last = position;
             let More { text, content } = serde_json::from_slice(&body)?;
             items.push(Draft {
+                missed_in_trash: (due == Some(i64::MAX)).then_some(true),
                 schedule: schedule.map(|v| serde_json::from_slice(&v)).transpose()?,
                 id,
                 revision,

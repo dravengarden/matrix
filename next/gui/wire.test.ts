@@ -3,6 +3,9 @@ import { expect, test } from "bun:test";
 import { record, decodeEvent, Refusal } from "../crates/service/contract.generated.ts";
 import forms from "./fixture/forms.json";
 import { Matrix, questionKey } from "./line.ts";
+import { claim, fingerprint } from "./resubmit.ts";
+import { submitKey } from "./reviewSubmit.ts";
+import { SideQuestions } from "./side.ts";
 import { Service } from "./service.ts";
 import { shown, type Json } from "./wire.ts";
 
@@ -136,7 +139,7 @@ test("worker errors are separate from envelopes, permission shapes survive and a
   });
   expect(project({ event: "permission_resolved", request_id: "r", option_id: null })).toEqual({
     tag: "envelope",
-    envelope: { ...base, kind: "permission_resolved", request_id: "r", option_id: null },
+    envelope: { ...base, kind: "permission_resolved", request_id: "r", option_id: "rejected (cancelled)" },
   });
   expect(project({ event: "turn_ended", stop_reason: "Cancelled", usage: null })).toStrictEqual({
     tag: "envelope",
@@ -295,41 +298,109 @@ test("an ambiguous submit only looks up its receipt and a mixed attachment never
   await line.receive({ ...msg, cmid: "img", content: [{ type: "image", data: "x" }] });
   expect(calls).toEqual(["list", "prompt", "lookup"]);
 });
-test("a prompt that never arrived goes back to its person after the service said so twice", async () => {
+async function proof(operation: string, text: string, age = 0, tag = "prompt", extra = {}) {
+  const values = new Map<string, string>();
+  const storage = { getItem: (k:string) => values.get(k) ?? null, setItem: (k:string,v:string) => { values.set(k,v); } };
+  const prompt = { tag, operation, session, text, ...extra };
+  const key = submitKey(session,operation);
+  const part = "matrix.send-proof." + key;
+  storage.setItem(part + "press", JSON.stringify({ at: Date.now()-age, dataset:"d", fence:"history",row:"original" }));
+  storage.setItem(part + "post", JSON.stringify({ digest:await fingerprint(prompt) }));
+  return { storage, prompt, key, retry: { storage,
+    locked: async <T>(_key:string, f:()=>Promise<T>) => f(),
+    unchanged: async () => "original",
+  }};
+}
+
+test("only a recent ordinary press in an unchanged composer may spend one retry",async()=>{
+  for(const [age,tag,provider,changed,allowed] of [
+    [0,"prompt","codex",false,true],[0,"prompt","antigravity",false,true],
+    [601000,"prompt","codex",false,false],[-60000,"prompt","codex",false,false],
+    [0,"steer","codex",false,false],[0,"prompt","claude",false,true],
+    [0,"prompt","matrix-pi-anthropic",false,true],[0,"prompt","unlisted",false,false],[0,"prompt","codex",true,false],
+  ] as const){
+    const {storage,prompt,key}=await proof("p","body",age,tag,{content:["file"]});
+    storage.setItem(key,"1");
+    expect(await claim(storage,prompt,provider,async()=>"original",()=>true,"other")).toBeUndefined();
+    const tryIt=(change:object)=>claim(storage,{...prompt,...change},provider,async()=>changed?"edited":"original",()=>true,"history");
+    for(const change of [{operation:"other"},{session:"n-else"},{text:"body "},{content:[]},{front:true},{wrap:{}}])
+      expect(await tryIt(change)).toBeUndefined();
+    expect(await tryIt({})).toBe(allowed?"history":undefined);
+    expect(await tryIt({})).toBeUndefined();
+  }
+});
+
+test("only two consecutive negatives permit the same prompt once, even if the second POST is lost", async () => {
   for (const [answers, tags, outcome] of [
-    [["never", "never"], ["prompt", "lookup", "lookup"], ["rejected"]],
-    [["never", "cut", "never", "never"], ["prompt", ...Array<string>(4).fill("lookup")], ["rejected"]],
-    [["never", "cut", "never"], ["prompt", "lookup", "lookup", "lookup"], []],
+    [["never","never","never"], ["prompt","lookup","lookup","prompt","lookup"], []],
+    [["never","cut","never","never","never"], ["prompt", ...Array<string>(4).fill("lookup"),"prompt","lookup"], []],
+    [["never","cut","never"], ["prompt","lookup","lookup","lookup"], []],
   ] as const) {
     const sent: unknown[] = [];
     const messages: Json[] = [];
     const left: string[] = [...answers];
+    const {storage,prompt,retry}=await proof("op","body");
     let last = (): void => undefined;
     const done = new Promise<void>((resolve) => (last = resolve));
+    const writes: unknown[]=[];
     const line = new Matrix(
-      new Service(async (_, init) => {
+      new Service(async (path, init) => {
         const request = parse(init.body);
         if (request["tag"] === "list") return Response.json(listing);
         sent.push(request["tag"]);
+        if (request["tag"] === "prompt") writes.push([path,request,new Headers(init.headers).get("matrix-prompt-fence")]);
         const answer = request["tag"] === "lookup" ? left.shift() : "cut";
         if (left.length === 0) setTimeout(last, 0);
         if (answer !== "never") throw new Error("cut");
-        return Response.json(
-          { tag: "error", field: "operation", rule: "never accepted", value: "" },
-          { status: 422 },
-        );
-      }),
-      { getItem: () => null, setItem: () => undefined },
-      1,
+        return Response.json({ tag:"error",field:"operation",rule:"never accepted",value:"" },{status:422,headers:{"matrix-prompt-fence":"history"}});
+      }), storage, 2,
     );
+    line.retry=retry;
     await line.connect((message) => messages.push(message));
-    await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
+    await line.receive({ type:"submit", session_id:session, cmid:"op",text:"body" });
     await done;
     line.close();
     expect(sent).toEqual([...tags]);
-    expect(
-      messages.filter((m) => m["type"] === "command_result").map((m) => m["outcome"]),
-    ).toEqual([...outcome]);
+    expect(writes).toEqual([["/v1/commands",prompt,null],...(tags.filter(t=>t==="prompt").length===2?[["/v1/commands/retry",prompt,"history"]]:[])]);
+    expect(messages.filter(m=>m["type"]==="command_result").map(m=>m["outcome"])).toEqual([...outcome]);
+  }
+});
+test("a refused automatic POST looks up its original ID and never releases it on absence", async()=>{
+  for(const found of [false,true]){
+    const {storage,key,retry}=await proof("op","body");
+    const calls:string[]=[];
+    const messages:Json[]=[];
+    const page={...history,items:[{prompt:"op",text:"body",state:{tag:"ended",reason:"done"}}]};
+    const service=new Service(async(path,init)=>{
+      const request=parse(init.body);
+      const tag=String(request["tag"]);
+      if(tag==="list")return Response.json(listing);
+      calls.push(tag);
+      if(tag==="history")return Response.json(page);
+      if(tag==="prompt"){
+        if(path==="/v1/commands")throw new Error("cut");
+        return Response.json({tag:"error",field:"operation",rule:"not accepted: session held",value:""},{status:409,headers:{"matrix-prompt-fence":"history"}});
+      }
+      if(found&&calls.length>=5)return Response.json({tag:"lookup_result",operation:"op",record:page});
+      return Response.json({tag:"error",field:"operation",rule:"never accepted",value:""},{status:409,headers:{"matrix-prompt-fence":"history"}});
+    });
+    const submit=async()=>{
+      const line=new Matrix(service,storage,1);
+      line.retry=retry;
+      await line.connect(m=>messages.push(m));
+      await line.receive({type:"submit",session_id:session,cmid:"op",text:"body"});
+      await Bun.sleep(40);
+      line.close();
+    };
+    await submit();
+    expect(calls.slice(0,5)).toEqual(["prompt","lookup","lookup","prompt","lookup"]);
+    expect(calls.includes("history")).toBe(found);
+    expect(messages.some(m=>JSON.stringify(m["confirmed"])==='["op"]')).toBe(found);
+    expect(messages.some(m=>String(m["message"]).includes("unconfirmed"))).toBe(true);
+    if(!found)await submit();
+    expect(calls.filter(t=>t==="prompt")).toHaveLength(2);
+    expect(storage.getItem(key)).toBe("2");
+    expect(messages.some(m=>m["outcome"]==="rejected")).toBe(false);
   }
 });
 test("only a definitive write refusal rejects an outbox item", async () => {
@@ -591,7 +662,7 @@ test("summary context, attention and start holds are projected with one call for
   const rows = Array.from({ length: 200 }, (_, i) => ({
     ...summary,
     session: "n-" + String(i),
-    context: { used: 1, size: 5 },
+    context: { used: 1, size: 5, observed_at_ms: 16 },
     approvals: 1,
     questions: 2,
     start: { tag: "held", reason: "please check" },
@@ -609,6 +680,7 @@ test("summary context, attention and start holds are projected with one call for
     attention: { approvals: 1, questions: 2 },
     resource_wait: "please check",
     context_used: 1,
+    usage: { used: 1, size: 5, observed_at_ms: 16 },
     context_size: 5,
     created_at_ms: 1,
   });
@@ -1086,7 +1158,7 @@ test("Stop on an old idle page reads the current prompt without an offer", async
   running = true;
   await line.receive({ type: "cancel", session_id: session });
   expect(stops).toHaveLength(1);
-  expect(stops[0]).toMatchObject({ session, prompt: "current" });
+  expect(stops[0]).toMatchObject({ session, turn_only: true, prompt: "current" });
   line.close();
 });
 
@@ -1135,9 +1207,246 @@ test("a fork question stays lookup-only across cuts and unrelated receipts", asy
     if (n === 1 || n === 3 || n === 5)
       return Response.json({ tag: "error", field: "operation", rule: "never accepted", value: "" }, { status: 422 });
     if (n === 2) throw new Error("cut");
-    const item = { prompt: operation, text: n === 4 ? "other" : "question", state: { tag: "ended", reason: "done" } };
+    const item = { prompt: n === 4 ? "another-operation" : operation, text: n === 4 ? "other" : "edited", state: { tag: "ended", reason: "done" } };
     return Response.json({ tag: "lookup_result", operation, record: { ...history, items: [item] } });
   }), undefined, 1);
-  expect(await line.reviewOutcome(session, operation, "question", { never: 0 })).toBe("confirmed");
+  expect(await line.reviewOutcome(session, operation, { never: 0 })).toBe("confirmed");
   expect(calls).toEqual(Array(6).fill({ tag: "lookup", session, operation }));
 });
+
+test("a reload during the busy pause may post the same operation, never an unknown one", async () => {
+  const marks = new Map<string, string>();
+  const calls: string[] = [];
+  const first = Promise.withResolvers<void>();
+  const open = async () => {
+    const line = new Matrix(new Service(async (_, init) => {
+      const req = parse(init.body);
+      if (req["tag"] === "list") return Response.json(listing);
+      calls.push(String(req["tag"]) + " " + String(req["operation"]));
+      if (calls.length === 1) {
+        first.resolve();
+        return Response.json({ tag: "error", field: "session", value: session,
+          rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
+      }
+      throw new Error("reply lost");
+    }), { getItem: k => marks.get(k) ?? null, setItem: (k,v) => { marks.set(k,v); } }, 100, 100);
+    await line.connect(() => {});
+    return line;
+  };
+  const message = { type: "submit", session_id: session, cmid: "busy", text: "hello" };
+  const one = await open();
+  const posting = one.receive(message);
+  await first.promise;
+  await Bun.sleep(10);
+  one.close();
+  for (let i = 0; i < 2; i++) {
+    const line = await open();
+    await line.receive(message);
+    line.close();
+  }
+  await posting;
+  expect(calls).toEqual(["prompt busy", "prompt busy", "lookup busy"]);
+});
+
+test("claude_safety_tests: losing a side answer permits only a receipt read", async () => {
+  const paths: string[] = [];
+  const side = new SideQuestions(async (path) => {
+    paths.push(path);
+    if (path === "/v1/side") throw new Error("lost answer");
+    return Response.json(paths.length === 1 ? { state: "ready", worker: "w" } :
+      { state: "unclear", operation: "side", question: "Why?" });
+  });
+  // Even when the test endpoint offers side questions, it gets just one ask.
+  side.reset(true, () => true);
+  await side.probe(session, () => {});
+  const events: Json[] = [];
+  await side.ask(session, { request_id: "side", conversation_id: "c", question: "Why?" }, m => events.push(m));
+  side.reset(false);
+  expect(paths).toEqual(["/v1/side/read", "/v1/side", "/v1/side/read"]);
+  expect(events[0]?.["event"]).toMatchObject({ kind: "error", message: expect.stringContaining("unknown") });
+});
+
+test("short watches share one ordinary retry across reload including Claude", async () => {
+  for(const provider of ["codex","claude","claude-code","claude-deepseek","matrix-pi-anthropic"]){
+  const {storage,retry}=await proof("lost","hello");
+  const checks = new Map<string, { never: number; due: number }>();
+  const rejected: unknown[] = [];
+  let posts = 0;
+  for (let i = 0; i < 10 && !rejected.length; i++) {
+    const line = new Matrix(new Service(async (_, init) => {
+      const req = parse(init.body);
+      if (req["tag"] === "list") return Response.json({tag:"listing",sessions:[{...summary,provider}]});
+      if (req["tag"] === "prompt") { posts++; throw new Error("cut"); }
+      return Response.json({ tag: "error", field: "operation", rule: "never accepted", value: "" }, { status: 422,headers:{"matrix-prompt-fence":"history"} });
+    }), storage, 50, 0, undefined, checks);
+    line.retry=retry;
+    await line.connect(m => { if (m["type"] === "command_result") rejected.push(m["cmid"]); });
+    await line.receive({ type: "submit", session_id: session, cmid: "lost", text: "hello" });
+    await Bun.sleep(22);
+    line.close();
+  }
+  expect(posts).toBe(2);
+  expect(rejected).toEqual([]);
+  }
+});
+
+test("command receipts distinguish No, change course, Stop and approval without changing the offered decision",async()=>{
+  const ids=["allow_once","decline","cancel"];
+  const request=shown(session,frame(1,{event:"permission_request",request_id:"r",tool_call:{title:"Run command?"},
+    options:ids.map(optionId=>({optionId,kind:optionId==="allow_once"?"allow_once":"reject_once"}))}));
+  if(request.tag!=="envelope" || request.envelope.kind!=="permission_request" || !Array.isArray(request.envelope.options))
+    throw new Error("missing request");
+  for(const [i,id] of [...ids,null].entries()){
+    const result=shown(session,frame(2,{event:"permission_resolved",request_id:"r",option_id:id}));
+    if(result.tag!=="envelope" || result.envelope.kind!=="permission_resolved") throw new Error("missing decision");
+    const receipt=result.envelope.option_id;
+    expect(receipt?.startsWith("reject")).toBe(id!=="allow_once");
+    if(id===null)continue;
+    const choice=request.envelope.options[i].optionId;
+    expect(receipt).toBe(choice);
+    const {sent,choose}=await asking("r",ids);
+    await choose(choice);
+    expect(sent.map(m=>m["option"])).toEqual([id]);
+  }
+  const unoffered=await asking("r",["allow_once"]);
+  await unoffered.choose("reject and cancel");
+  expect(unoffered.sent).toEqual([]);
+});
+
+test("only the matching completed child tool retires a question without a rejection", async () => {
+  const ask = (id: string, child: string, tool: string) => ({
+    event: "permission_request", request_id: id, options: [{ optionId: "decline", kind: "reject_once" }],
+    tool_call: { title: "Run", toolCallId: tool, _cowboy: { subagent: { sessionId: child } } },
+  });
+  const closed = (id: string, option: string | null = null) => ({
+    event: "permission_resolved", request_id: id, option_id: option,
+  });
+  const done = { event: "update", update: {
+    sessionUpdate: "cowboy_subagent", sessionId: "child",
+    activity: [{ kind: "tool", id: "t", title: "Run", status: "completed" }],
+  } };
+  const events = [
+    frame(1, ask("ran", "child", "t")), frame(2, ask("other", "sibling", "t")),
+    frame(3, ask("stopped", "child", "other")), frame(4, done),
+    frame(5, closed("ran")), frame(6, closed("other")), frame(7, closed("stopped")),
+    frame(8, ask("ran", "child", "t")), frame(9, closed("ran")),
+    frame(10, ask("old", "child", "t")), frame(11, done, session, "two"), frame(12, closed("old")),
+    frame(13, ask("decision", "child", "t")), frame(14, done), frame(15, closed("decision", "decline")),
+  ];
+  const updates: Json[] = [];
+  let last = 3;
+  const live = client(body => {
+    if (body["tag"] === "list") return listing;
+    if (body["tag"] === "history") return history;
+    return page(events.slice(Number(body["after"] ?? 0), last), last);
+  });
+  await live.connect(message => updates.push(message));
+  await live.bootstrap(session);
+  for (last of [4, 5]) await live.changed(session);
+  expect(updates.filter(m => m["type"] === "event").at(-1)?.["envelope"])
+    .toMatchObject({ kind: "permission_resolved", request_id: "ran", option_id: "child tool completed" });
+  live.close();
+
+  const read = (split: number) => client(body => {
+    if (body["tag"] === "history") return history;
+    return page(body["before"] === split + 1 ? events.slice(0, split) : events.slice(split), events.length);
+  });
+  for (const split of [0, 3, 4]) {
+    const previous = await read(split).older(session, 16);
+    const rows = previous["events"];
+    if (!Array.isArray(rows)) throw new Error("missing events");
+    expect(rows.map(object).filter(e => e["kind"] === "permission_resolved").map(e => e["option_id"]))
+      .toEqual(["child tool completed", ...Array<string>(4).fill("rejected (cancelled)"), "reject once"]);
+  }
+});
+
+test("the desktop's exact form decline id survives projection across pages", async () => {
+  const request = forms[0]?.request;
+  if (!request) throw new Error("missing recorded request");
+  const line = client(body => page(body["before"] === 2 ? [frame(1, request)] :
+    [frame(2, { event: "permission_resolved", request_id: request.request_id, option_id: "decline" })], 2));
+  expect((await line.older(session, 3))["events"]).toMatchObject([{ kind: "permission_resolved", option_id: "decline" }]);
+});
+
+test("activity requires a project even with an available worker and respects a refusal for that attempt", async () => {
+  const row = (attempt_id: string, project?: string) => ({
+    ...summary, project, worker: { state: "available", attempt_id },
+  });
+  let current = row("first");
+  const line = client(() => ({ tag: "listing", sessions: [current] }));
+  await line.connect(() => {});
+  expect(line.hasWorker(session)).toBe(false);
+  current = row("second", "demo");
+  await line.connect(() => {});
+  expect(line.hasWorker(session)).toBe(true);
+  const read = line.activityRead(session, async () => new Response(null, { status: 403 }));
+  expect((await read("/v1/activity", {})).status).toBe(403);
+  expect(line.hasWorker(session)).toBe(false);
+  current = row("third", "demo");
+  await line.connect(() => {});
+  await read("/v1/activity", {});
+  expect(line.hasWorker(session)).toBe(true);
+});
+
+test("a passing busy reply keeps the conditional prompt and its fence", async () => {
+  const { storage, key, retry, prompt } = await proof("op", "body");
+  const posts: unknown[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    const body = parse(init.body);
+    if (body["tag"] === "list") return Response.json(listing);
+    if (body["tag"] === "history") return Response.json(history);
+    if (body["tag"] === "lookup") return Response.json(
+      { tag: "error", field: "operation", rule: "never accepted", value: "" },
+      { status: 409, headers: { "matrix-prompt-fence": "history" } });
+    if (path === "/v1/commands") throw new Error("cut");
+    posts.push([path, body, new Headers(init.headers).get("matrix-prompt-fence"), storage.getItem(key)]);
+    if (posts.length === 1) return Response.json({ tag: "error", field: "operation", value: "",
+      rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
+    return Response.json({ tag: "accepted", operation: "op", session });
+  }), storage, 1, 1);
+  line.retry = retry;
+  const confirmed = Promise.withResolvers<void>();
+  await line.connect(message => {
+    if (JSON.stringify(message["confirmed"]) === '["op"]') confirmed.resolve();
+  });
+  await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
+  await confirmed.promise;
+  line.close();
+  const expected = ["/v1/commands/retry", prompt, "history", "2"];
+  expect(posts).toEqual([expected, expected]);
+  expect(storage.getItem(key)).toBe("2");
+});
+
+for (const status of [403, 503, 200]) {
+  test("a list without worker detail preserves activity pauses and idle Machines after " + status, async () => {
+    const row = { ...summary, project: "demo" };
+    const worker = { state: "available", attempt_id: "first" };
+    const line = new Matrix(new Service(async (_, init) => Response.json(
+      parse(init.body)["tag"] === "list" ? { ...listing, sessions: [row] }
+        : { ...history, summary: { ...row, worker }, queue: { prompts: [] } },
+    )));
+    await line.connect(() => {});
+    await line.changed(session);
+    let machines = 0;
+    line.refreshMachines = () => { machines++; };
+    let reads = 0;
+    const poll = () => line.activityRead(session, async () => {
+      reads++;
+      return new Response(null, { status });
+    })("/v1/activity", {});
+    await poll();
+    for (let i = 0; i < 3; i++) {
+      await line.refresh(new AbortController().signal);
+      await line.changed(session);
+      await poll();
+    }
+    expect(reads).toBe(status === 200 ? 4 : 1);
+    expect(machines).toBe(0);
+    worker.attempt_id = "second";
+    await line.changed(session);
+    expect(machines).toBe(1);
+    await poll();
+    expect(reads).toBe(status === 200 ? 5 : 2);
+    line.close();
+  });
+}

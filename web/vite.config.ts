@@ -14,6 +14,8 @@ const webRoot = dirname(fileURLToPath(import.meta.url));
 const devBackend = process.env.COWBOY_DEV_BACKEND ?? "http://127.0.0.1:3333";
 
 const groups = new Map<string, string>();
+const turnSend = resolve(webRoot, "src/store/currentTurnSend.ts");
+const steerQueue = resolve(webRoot, "steerQueue.ts");
 const workbenchEditor = "/ui/workbench/DraftEditor.tsx";
 const shellEntries = [
   ["auth/passkeyExternalPage.ts", "shared-auth"],
@@ -105,6 +107,23 @@ export default defineConfig({
     ],
   },
   plugins: [
+    {
+      name: "matrix-steer-queue",
+      enforce: "pre",
+      resolveId(source, importer) {
+        if (importer === turnSend && (source === "./queueActions" || source === "./queueRecovery"))
+          return steerQueue;
+        return null;
+      },
+      generateBundle() {
+        // A renamed import must not silently re-enable automatic queueing.
+        const imports = this.getModuleInfo(turnSend)?.importedIds;
+        if (!imports) return;
+        const bypass = imports.some((id) => /\/store\/queue(Actions|Recovery)\.ts$/.test(id));
+        if (bypass || !imports.includes(steerQueue))
+          this.error("Current-turn fallback bypasses the Steer queue guard");
+      },
+    },
     {
       name: "cowboy-splash-loading",
       transformIndexHtml: () => [{ tag: "style", children: splashLoadingCss, injectTo: "head" as const }],

@@ -967,3 +967,36 @@ async fn lost_machine_answer_preserves_receipt() -> Result<()> {
     assert!(lab.service.reserve(SESSION)?.is_none());
     Ok(())
 }
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn prompt_ack_returns_text_without_replaying_after_restart() -> Result<()> {
+    let (lab, link, peer, c, id) = prompt().await?;
+    let raw = frame(
+        json!({"type":"command_ack","session_id":SESSION,"command_id":id,
+        "accepted":false,"reason":"prompt has no valid content blocks"}),
+    );
+    peer.deliver(&link, c, &raw, 5).unwrap();
+    assert!(matches!(lab.receipt(&id), Some(Outcome::NotWritten(_))));
+    let check = async |lab: &Lab| -> Result<()> {
+        let page = history(&lab.service).await?;
+        let row = &page["items"][0];
+        assert_eq!(row["text"], "first");
+        assert_eq!(row["state"]["tag"], "kept");
+        assert!(
+            row["state"]["reason"]
+                .as_str()
+                .unwrap()
+                .contains("did not send")
+        );
+        assert!(lab.service.reserve(SESSION)?.is_none());
+        Ok(())
+    };
+    check(&lab).await?;
+    drop(link);
+    let lab = lab.reopen();
+    assert!(lab.service.recover(2).await?.is_empty());
+    check(&lab).await?;
+    assert_eq!(peer.commands().len(), 2);
+    Ok(())
+}

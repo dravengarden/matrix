@@ -144,6 +144,7 @@ async fn admin(cfg: &Path, action: &str, kind: &str, name: &str) -> Result<Strin
 }
 
 struct Process {
+    ledger: PathBuf,
     child: tokio::process::Child,
     addr: SocketAddr,
 }
@@ -170,7 +171,14 @@ impl Process {
         .await??
         .context("no listener")?
         .parse()?;
-        Ok(Self { child, addr })
+        let settings: Value = serde_json::from_slice(&fs::read(config)?)?;
+        let ledger = PathBuf::from(settings["ledger"].as_str().context("fixture ledger")?)
+            .join("ledger.sqlite");
+        Ok(Self {
+            child,
+            addr,
+            ledger,
+        })
     }
     async fn http(&self, path: &str, body: Option<&str>) -> Result<(u16, String)> {
         self.request(path, body, "").await
@@ -230,7 +238,13 @@ impl Process {
                 .success(),
             "unclean exit"
         );
-        Ok(())
+        // Exercise the real return reader on every cleanly stopped test
+        // service, including scenarios outside the all-offers fixture.
+        let db = rusqlite::Connection::open_with_flags(
+            self.ledger,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY,
+        )?;
+        service::join::return_check::actor_records(&db)
     }
 }
 type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
