@@ -158,7 +158,7 @@ function summary(id: string): Json {
     ...(offers.has("session_login") ? { login_scope:"fixture" } : {}),
     title: titles.get(id) ?? "Title " + id,
     provider: offers.has("pi") ? "matrix-pi-openai" : "codex",
-    ...(offers.has("unplaced") && id === "n-first" ? {} : { project: "demo" }),
+    ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
@@ -1805,7 +1805,7 @@ const cases: Readonly<
       const supply = await (await fetch("/api/supply/overview")).json();
       await fetch("/api/plugins");
       await fetch("/api/preferences/trash");
-      await fetch("/api/sessions/n-first/tasks");
+      await fetch("/api/sessions/n-second/tasks");
       return { totals, cache, supply };
     });
     assert.equal(result.totals.all.days_7.turns, 2);
