@@ -728,12 +728,14 @@ test("completed queue withdrawals leave no live wait but preserve drafts and oth
 
 test("only the cleanup of a withdrawn history copy is stale", async () => {
   const removed = { ...kept("a"), state: { tag: "kept", reason: "Removed from the queue by a person." } };
-  const { line, messages, ready, sent } = open([removed, kept("b")], { prompts: [] }, accept, { drafts: true });
+  const dropped = { ...removed, prompt: "dropped", moved: false };
+  const moved = { ...removed, prompt: "moved", moved: true };
+  const { line, messages, ready, sent } = open([removed, dropped, moved, kept("b")], { prompts: [] }, accept, { drafts: true });
   await ready;
-  for (const id of ["a", "b", "missing"])
+  for (const id of ["a", "dropped", "moved", "b", "missing"])
     await line.receive({ type: "remove_draft", id, cmid: id, session_id: session });
   expect(messages.filter(m => m["type"] === "command_result").map(m => [m["cmid"], m["outcome"]]))
-    .toEqual([["a", "stale"], ["b", "rejected"], ["missing", "rejected"]]);
+    .toEqual([["a", "stale"], ["dropped", "stale"], ["moved", "rejected"], ["b", "rejected"], ["missing", "rejected"]]);
   expect(sent).toEqual([]);
 });
 
