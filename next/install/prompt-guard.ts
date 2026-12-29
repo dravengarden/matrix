@@ -114,6 +114,12 @@ export function watchPrompt(
   const blocked = (event: Event) => event.target instanceof Element &&
     event.target.closest('[data-delivery-command="steer"],[data-delivery-command="checkpoint"]') !== null &&
     !canSteer();
+  // An offline adapter line cannot emit a notice. Let the page that owns
+  // the queue show the same local refusal as the queue boundary.
+  function refuse(event: Event): void {
+    if (blocked(event) && !window.dispatchEvent(new Event("matrix-steer-refused", { cancelable: true }))) return;
+    refused();
+  }
   function capture(id: string, target: EventTarget | null): void {
     const editor = visible("[data-mobile-primary-composer] textarea[data-mobile-native-textarea]") ??
       visible("[data-mobile-primary-composer] [data-mobile-editor-area] [contenteditable=true]") ??
@@ -132,7 +138,7 @@ export function watchPrompt(
   window.addEventListener("pointerdown", event => {
     starting = event.target instanceof Element ? event.target.closest('button[aria-label="Enqueue message"]') : null;
     pressed = blocked(event) ? null : action(event) ? ready() ?? null : undefined;
-    if (pressed === null) { stop(event); refused(); }
+    if (pressed === null) { stop(event); refuse(event); }
     else if (pressed !== undefined) capture(pressed, event.target);
   }, true);
   // Mobile commits on pointerup, before a click is synthesized.
@@ -141,7 +147,7 @@ export function watchPrompt(
     // delivers the release to the new button and drops the click entirely.
     if (pressed !== undefined && (pressed === null || blocked(event) || pressed !== ready() || (starting && !starting.isConnected))) {
       stop(event);
-      if (pressed !== null) refused();
+      if (pressed !== null) refuse(event);
       pressed = null;
     }
   }, true);
@@ -155,13 +161,13 @@ export function watchPrompt(
     if (now && event.detail === 0) capture(now, event.target);
     if (now === undefined || (event.detail !== 0 && before !== undefined && before !== now)) {
       stop(event);
-      if (before !== null) refused();
+      if (before !== null) refuse(event);
     }
   }, true);
   window.addEventListener("keydown", event => {
     if (blocked(event) && ["Enter", " ", "l"].includes(event.key)) {
       stop(event);
-      return refused();
+      return refuse(event);
     }
     if (((event.ctrlKey || event.metaKey) && event.key === "Enter") ||
         (action(event) && (event.key === "Enter" || event.key === "l"))) {
@@ -172,7 +178,7 @@ export function watchPrompt(
       ready() === undefined && document.querySelector(send) !== null &&
       !(event.target instanceof Element && event.target.closest('[role="dialog"]') !== null)) {
       stop(event);
-      refused();
+      refuse(event);
     }
   }, true);
 }

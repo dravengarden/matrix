@@ -2,7 +2,7 @@
 // paints. Keep a link in this tab until the page has selected its own row.
 // Neither the link nor a storage entry is evidence for sending.
 import { array, record } from "../crates/service/contract.generated.ts";
-import { authored, capture, forgetTargets, watchOutbox } from "./outboxTarget.ts";
+import { authored, capture, forgetTargets, matchesPrompt, watchOutbox } from "./outboxTarget.ts";
 import { guardSend, screen, watchPrompt } from "../install/prompt-guard.ts";
 import type { Json } from "./wire.ts";
 
@@ -25,6 +25,7 @@ export class PromptTarget {
   #received = false;
   #frame = 0;
   #picks = 0;
+  #steer: { id: string; text: string | undefined } | undefined;
 
   readonly #dataset: () => unknown;
   constructor(dataset: () => unknown) { this.#dataset = dataset; }
@@ -54,6 +55,9 @@ export class PromptTarget {
       this.#opening = undefined;
       this.#schedule();
     }, (id, text, steer) => {
+      // A canceled choice may never reach the delivery endpoint. Guard
+      // only that message, never an unrelated Continue or session command.
+      this.#steer = steer ? { id, text } : undefined;
       if (steer || text === undefined) return;
       const dataset = this.#dataset();
       if ((!this.#received || !navigator.onLine) && typeof dataset === "string")
@@ -70,6 +74,7 @@ export class PromptTarget {
     if (signedOut) {
       this.#expected.clear();
       this.#listed.clear();
+      this.#steer = undefined;
       forgetTargets();
     }
     this.#received = false;
@@ -128,6 +133,18 @@ export class PromptTarget {
       const limit = setTimeout(finish, review ? 8000 : 2000);
       frame = requestAnimationFrame(check);
     });
+  }
+
+  steerOnly(id: string, operation: string, text: unknown): boolean {
+    if (this.#steer?.id !== id) return false;
+    if (this.#steer.text !== undefined && typeof text === "string" && !matchesPrompt(this.#steer.text, text)) return false;
+    const dataset = this.#dataset();
+    // Never obstruct a previously authored offline message.
+    return typeof dataset !== "string" || !authored(dataset, id, operation);
+  }
+
+  postedSteer(id: string): void {
+    if (this.#steer?.id === id) this.#steer = undefined;
   }
 
   permits(id: string, operation?: string): boolean {

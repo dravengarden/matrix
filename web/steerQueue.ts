@@ -3,9 +3,18 @@
 import { newServiceOnly } from "./src/auth/probeLater";
 import * as queue from "./src/store/queueActions";
 import { qAdd as save } from "./src/store/queueRecovery";
-import { isConnected } from "./src/store/state";
+import { isConnected, notify } from "./src/store/state";
 
 export { contextSendError, continuedSends, continuedSendWaits, outgoingText } from "./src/store/queueActions";
+
+const refusal = "Not delivered to the selected turn. Choose Next turn to queue this message.";
+if (typeof window !== "undefined") {
+  window.addEventListener("matrix-steer-refused", (event) => {
+    if (!newServiceOnly()) return;
+    event.preventDefault();
+    notify(refusal);
+  });
+}
 
 // Even a fresh picker may have outlived the connection. Reject before
 // making a durable receipt row for a POST we already know cannot start.
@@ -18,7 +27,7 @@ export const qAdd: typeof save = (...args) => {
 function refuse(cmid?: string): never {
   // runAuthoredNext marks this before it calls the queue writer.
   if (cmid) queue.continuedSends.delete(cmid);
-  throw new Error("Not delivered to the selected turn. Choose Next turn to queue this message.");
+  throw new Error(refusal);
 }
 
 export const frontPrompt: typeof queue.frontPrompt = (...args) => {
