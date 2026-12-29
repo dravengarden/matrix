@@ -16,6 +16,7 @@ mod inheritance;
 mod library;
 mod linked;
 mod observations;
+pub(crate) mod order;
 mod paid_models;
 mod pins;
 mod placement;
@@ -178,7 +179,7 @@ pub struct Joined {
     recovered: Option<Arc<tokio::sync::Notify>>,
     pub(crate) floor: Arc<std::sync::OnceLock<machine_link::FloorCheck>>,
     absence: Arc<std::sync::Mutex<Option<machine_link::CheckGone>>>,
-    pub(crate) notices: tokio::sync::broadcast::Sender<String>,
+    pub(crate) notices: order::Notices,
     dispatch: Arc<tokio::sync::Notify>,
     active: Arc<Active>,
     full: Arc<dyn Fn() -> bool + Send + Sync>,
@@ -300,7 +301,7 @@ impl Joined {
             }),
             floor: Default::default(),
             absence: Default::default(),
-            notices: tokio::sync::broadcast::channel(256).0,
+            notices: order::Notices::new(),
             dispatch: Arc::default(),
             recovered: None,
             active: Arc::default(),
@@ -1057,6 +1058,10 @@ impl Backend for Joined {
         self.db
             .read_with(|tx| pause_mark::through(tx, session, Some(&op)))
             .ok()
+    }
+
+    fn order(&self) -> Option<u64> {
+        Some(self.notices.next())
     }
 
     fn ledger_mark(&self) -> Option<String> {

@@ -29,7 +29,7 @@ struct Growing {
     session: String,
     after: u64,
     finished: Option<u64>,
-    rx: broadcast::Receiver<String>,
+    rx: broadcast::Receiver<(String, u64)>,
     /// Whether something may be new without another notice.
     due: bool,
     last: Option<Instant>,
@@ -52,7 +52,7 @@ impl Growing {
             anyhow::bail!("no history")
         };
         let mut seen = serde_json::to_value(&page)?;
-        for moving in ["last", "changed_ms", "context"] {
+        for moving in ["last", "changed_ms", "context", "order"] {
             seen["summary"]
                 .as_object_mut()
                 .context("summary")?
@@ -69,7 +69,7 @@ impl Growing {
         loop {
             while !self.due {
                 // Lag ends the stream: a missed notice must not look like quiet.
-                self.due = self.rx.recv().await? == self.session;
+                self.due = self.rx.recv().await?.0 == self.session;
             }
             if let Some(last) = self.last {
                 tokio::time::sleep_until(last + TOGETHER).await;
@@ -82,6 +82,7 @@ impl Growing {
                     Err(e) => return Err(e.into()),
                 }
             }
+            let order = self.joined.notices.next();
             let (joined, who) = (self.joined.clone(), self.who.clone());
             let answers =
                 joined.offers.answer_history && crate::http::reads(&self.headers, "answers");
@@ -103,8 +104,16 @@ impl Growing {
             // A long way to catch up shows its frames first.
             let record = if self.due { None } else { self.record().await? };
             self.last = Some(Instant::now());
-            if !page.events.is_empty() || record.is_some() {
-                return Ok(Followed { page, record });
+            // The number says up to which change this line and the ones before
+            // it tell everything. A page that knows it waits for one after each
+            // notice, also when the notice was about nothing that is shown.
+            let order = (!self.due && crate::http::reads(&self.headers, "order")).then_some(order);
+            if !page.events.is_empty() || record.is_some() || order.is_some() {
+                return Ok(Followed {
+                    page,
+                    record,
+                    order,
+                });
             }
         }
     }

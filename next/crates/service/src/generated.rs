@@ -6434,6 +6434,8 @@ pub struct Followed {
     pub page: Transcript,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub record: Option<RecordPage>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for Followed {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -6443,12 +6445,23 @@ impl<'de> serde::Deserialize<'de> for Followed {
             page: Transcript,
             #[serde(default, deserialize_with = "present")]
             record: Option<RecordPage>,
+            #[serde(default, deserialize_with = "present")]
+            order: Option<Count>,
         }
         let wire: Wire = object(d)?;
 
+        for value in wire.order.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Followed.order: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             page: wire.page,
             record: wire.record,
+            order: wire.order,
         })
     }
 }
@@ -8445,6 +8458,8 @@ pub struct Notice {
     pub library: Option<CallFlag>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub beat: Option<CallFlag>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Count>,
 }
 impl<'de> serde::Deserialize<'de> for Notice {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
@@ -8457,6 +8472,8 @@ impl<'de> serde::Deserialize<'de> for Notice {
             library: Option<CallFlag>,
             #[serde(default, deserialize_with = "present")]
             beat: Option<CallFlag>,
+            #[serde(default, deserialize_with = "present")]
+            order: Option<Count>,
         }
         let wire: Wire = object(d)?;
         for value in wire.session.as_slice() {
@@ -8475,10 +8492,19 @@ impl<'de> serde::Deserialize<'de> for Notice {
             }
         }
 
+        for value in wire.order.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Notice.order: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         Ok(Self {
             session: wire.session,
             library: wire.library,
             beat: wire.beat,
+            order: wire.order,
         })
     }
 }
@@ -12671,6 +12697,8 @@ impl TryFrom<String> for StoredTag {
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Summary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<Count>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub automation: Option<Detail>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub automation_state: Option<Id>,
@@ -12782,6 +12810,8 @@ impl<'de> serde::Deserialize<'de> for Summary {
         #[serde(deny_unknown_fields)]
         struct Wire {
             #[serde(default, deserialize_with = "present")]
+            order: Option<Count>,
+            #[serde(default, deserialize_with = "present")]
             automation: Option<Detail>,
             #[serde(default, deserialize_with = "present")]
             automation_state: Option<Id>,
@@ -12888,6 +12918,14 @@ impl<'de> serde::Deserialize<'de> for Summary {
             worker: Option<WorkerView>,
         }
         let wire: Wire = object(d)?;
+        for value in wire.order.as_slice() {
+            if !(0..=9007199254740991).contains(value) {
+                return Err(serde::de::Error::custom(format!(
+                    "Summary.order: expected 0..=9007199254740991, got {:?}",
+                    value
+                )));
+            }
+        }
         for value in wire.automation.as_slice() {
             if value.chars().count() > 512 {
                 return Err(serde::de::Error::custom(format!(
@@ -13233,6 +13271,7 @@ impl<'de> serde::Deserialize<'de> for Summary {
         }
 
         Ok(Self {
+            order: wire.order,
             automation: wire.automation,
             automation_state: wire.automation_state,
             trash_root: wire.trash_root,

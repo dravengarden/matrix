@@ -262,7 +262,7 @@ impl Joined {
                     .is_some_and(|s| same(s) && (!valid || s.at.elapsed() >= window))
                 {
                     rt.person.remove(&session);
-                    let _ = notices.send(session);
+                    notices.send(session);
                     return;
                 }
             }
