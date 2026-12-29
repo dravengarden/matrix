@@ -358,11 +358,10 @@ impl Joined {
                 let elapsed: u64 = get.query_row((kind,&owner,&id,&mark),|r|r.get(0)).optional()?.unwrap_or(0);
                 if kind == FOLDER {
                     times.insert(id.clone(), (since(tx,&id)?,elapsed));
-                } else if let Some((rev, rest)) = mark.split_once(':')
+                } else if owner == subject
+                    && let Some((rev, rest)) = mark.split_once(':')
                     && let Some((at, "")) = rest.split_once(':') {
-                    if owner == subject {
-                        clocks.push(json!({"draft":id,"revision":rev.parse::<u64>()?,"at":at.parse::<u64>()?,"waited":elapsed}));
-                    }
+                    clocks.push(json!({"draft":id,"revision":rev.parse::<u64>()?,"at":at.parse::<u64>()?,"waited":elapsed}));
                 }
                 if !folder.is_empty() {
                     let value = bounds.entry(folder).or_insert(elapsed);
