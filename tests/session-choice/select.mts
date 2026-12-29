@@ -1076,7 +1076,7 @@ async function unkept(page: Page, secret: string): Promise<void> {
     };
     look("local", { ...localStorage });
     look("session", { ...sessionStorage });
-    look("history", history.state);
+    look("history", globalThis.history.state);
     look("address", decodeURIComponent(location.href));
     look("cookie", document.cookie);
     for (const name of await caches.keys())
