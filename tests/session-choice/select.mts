@@ -725,7 +725,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     }
     const since_ms = reply.req.headers["matrix-coverage"] === "since" ? at - 120000 : undefined;
     const settings: Json = {
-      providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
+      providers: [{ label, provider: "codex", primary: true, signed_in: true, generation: 1, holds: offers.has("admitted") ? [] : ["Usage limit"], pending: false, can_login: false, can_logout: false, uncertain: false }],
       machines: [{ machine, connected: true, since_ms: at, version: "1.2.3", maximum: changing ? 5 : 4, used: changing ? 3 - asleep.size : 1 }],
       capacity: [{ machine, label, maximum: 4, holders: ["n-first"] }],
       usage: [{ label, observed, quota, since_ms, turn: { read_ms: at, total: 125, input: 105, output: 20 } }, { label: "second", turn: { read_ms: at, total: 91, context_size: 500 } }],
@@ -3400,7 +3400,7 @@ const cases: Readonly<
     assert.deepEqual(commands.filter(q => q["tag"] === "steer" || q["tag"] === "prompt"), []);
   },
   async steerWait(context, url, phone) {
-    start(["steeringNow","settings","quota"]);
+    start(["steeringNow","settings","quota","admitted"]);
     running = "n-first";
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
@@ -3408,7 +3408,7 @@ const cases: Readonly<
     assert.doesNotMatch(await page.locator("body").innerText(), /Steer · taken/);
   },
   async holderTitle(context, url, phone) {
-    start(["settings","quota"]);
+    start(["settings","quota","admitted"]);
     titles.set("n-second","Build index");
     failedStart = {id:"n-first",start:{tag:"waiting",reason:"Waiting for a free start place. Occupied by n-second"}};
     const page = context.pages()[0] ?? await context.newPage();
