@@ -749,12 +749,16 @@ impl Machine {
     }
 
     pub(super) async fn wait_within(&self, count: usize, limit: Duration) -> bool {
-        let reached = tokio::time::timeout(limit, async {
-            while self.0.lock().delivered.len() < count {
-                tokio::time::sleep(Duration::from_millis(10)).await;
+        // Real time: a driven Tokio clock would end this limit within seconds,
+        // while SQLite and the socket of a busy host still work.
+        let start = Instant::now();
+        while self.0.lock().delivered.len() < count {
+            if start.elapsed() >= limit {
+                return false;
             }
-        });
-        reached.await.is_ok()
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        true
     }
 
     /// The latest frames the Controller sent, for a failure message.
