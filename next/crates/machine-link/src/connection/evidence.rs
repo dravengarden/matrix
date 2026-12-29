@@ -328,7 +328,14 @@ impl<L: Ledger> Inner<L> {
         Ok(())
     }
 
-    pub(super) fn unhanded(&mut self, session: &str, id: &str, text: &str) -> Result<(), Error> {
+    pub(super) fn unhanded(
+        &mut self,
+        session: &str,
+        id: &str,
+        text: &str,
+        reason: &str,
+        first: bool,
+    ) -> Result<(), Error> {
         let Some(view) = self.ledger.view(session)? else {
             return Ok(());
         };
@@ -340,6 +347,7 @@ impl<L: Ledger> Inner<L> {
             || r.request.action == Action::Start
             || r.worker != view.binding.worker
             || !matches!(r.outcome, Outcome::Unknown(_))
+            || !super::refusal::proved(&r.request.action, &view.binding, reason, first)
             || r.reviewed
         {
             return Ok(());
