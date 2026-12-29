@@ -44,6 +44,7 @@ let held = 0;
 // Release the list only after the attempted press, even on a slow browser.
 let createArrival: PromiseWithResolvers<void> | undefined;
 let createAnswer: PromiseWithResolvers<void> | undefined;
+let uploadRefusal: PromiseWithResolvers<void> | undefined;
 let unpinned = false;
 let listGate: PromiseWithResolvers<void> | undefined;
 let projectsGate: PromiseWithResolvers<void> | undefined;
@@ -879,7 +880,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
   if (path.startsWith("/v1/uploads/") && offers.has("uploads")) {
     assert.equal(body, "sample text");
     if (offers.has("failUpload")) {
-      await pause(1600);
+      await (uploadRefusal ? uploadRefusal.promise : pause(1600));
       reply.writeHead(413).end();
       return;
     }
@@ -1993,6 +1994,66 @@ async function reloadCreate(context: BrowserContext, url: string, phone: boolean
   assert.equal(titles.get(id), title);
 }
 
+/** The answer to a fork is read only after its line has gone. "down": there is
+ *  no new line yet when it is read. */
+async function forkAcross(context: BrowserContext, url: string, phone: boolean, down: boolean) {
+  const page = await selection(context, url, phone);
+  // Hold the page's read of the successful fork answer across a line replacement.
+  await page.evaluate(() => {
+    const original = window.fetch;
+    window.fetch = async (...args) => {
+      const response = await original(...args);
+      const request = args[0];
+      if (response.ok && String(request instanceof Request ? request.url : request).endsWith("/fork")) {
+        const text = response.text.bind(response);
+        response.text = async () => {
+          const answer = await text();
+          await new Promise<void>(resolve => window.addEventListener("release-answer", () => resolve(), {once:true}));
+          return answer;
+        };
+        Reflect.set(window, "forkAnswered", true);
+      }
+      return response;
+    };
+  });
+  await page.locator(phone ? "[data-review-explain]" : "[data-review-delegate]").filter({visible:true}).first().click();
+  await page.waitForFunction(() => "forkAnswered" in window, undefined, {timeout:6000});
+  assert.equal(copies.size, 1);
+  const id = String([...copies.keys()][0]);
+  commands = [];
+  if (down) unreachable = true;
+  for (const watcher of pages) watcher.end();
+  if (down) {
+    for (const line of lines) line.destroy();
+    await pause(1500);
+  } else {
+    // The first list is asked before the new line is up, the second behind it.
+    await until("replacement line", () => commands.filter(c => c["tag"] === "list").length > 1);
+    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
+  }
+  await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
+  if (down) {
+    // Without a line the question stands in the editor of the fork.
+    const asked = async () => String(await originalText(page, phone).catch(() => "")).includes("src/main.rs");
+    await until("question in the editor of the fork", asked, 9000);
+    unreachable = false;
+    await page.evaluate(() => dispatchEvent(new Event("online")));
+    await until("line back", () => pages.size > 0);
+    await pause(3000);
+    assert(await asked());
+    assert.deepEqual(prompts(), []);
+    assert.deepEqual(draftTexts(id), []);
+    return;
+  }
+  await until("question in the fork's drafts", () => draftTexts(id).length === 1, 9000);
+  await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:10000});
+  assert.deepEqual(prompts(), []);
+  assert.deepEqual(draftTexts("n-second"), []);
+  assert.equal(draftTexts(id).length, 1);
+  assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
+  assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
+}
+
 async function originalText(page: Page, phone: boolean): Promise<string> {
   const editor = phone ? page.locator("[data-mobile-primary-composer] :is(textarea[data-mobile-native-textarea], [contenteditable=true])").filter({visible:true}).first() : editorOf(page, false);
   return editor.evaluate(el => el instanceof HTMLTextAreaElement ? el.value :
@@ -2045,17 +2106,27 @@ const cases: Readonly<
   },
   async newerDraft(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads", "failUpload"]);
+    uploadRefusal = Promise.withResolvers<void>();
     await type(page, phone, "previous");
     await addFile(page);
     await send(page, phone, 4000);
     await until("clear", async () => (await originalText(page, phone)) === "");
-    await type(page, phone, "newer");
+    // Send on a phone puts the keyboard away a moment later. Keys pressed then
+    // reach no editor, and the refused text rightly returns to the empty one.
+    // This case is about text that is there before the refusal.
+    for (let n = 0; n < 5 && (await originalText(page, phone)) === ""; n++) {
+      await type(page, phone, "newer");
+      await pause(300);
+    }
+    assert.equal(await originalText(page, phone), "newer");
+    uploadRefusal.resolve();
     await page.getByText(/Attachment upload not confirmed/).first().waitFor({timeout:8000});
     await pause(600);
     assert.equal(await originalText(page, phone), "newer");
     assert.equal(prompts().length, 0);
     assert.match(await page.locator("body").innerText(), /previous/);
     assert.doesNotMatch(await page.locator("body").innerText(), /HOLD UNCONFIRMED/i);
+    uploadRefusal = undefined;
   },
   async uploadRefusal(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads", "failUpload"]);
@@ -3067,10 +3138,23 @@ const cases: Readonly<
       await click();
       await until("worker ended", () => recovering === "ended");
       await page.reload();
-      await warning("Reload to resume").waitFor();
+      await page.getByText(history("n-second")).filter({ visible: true }).first().waitFor();
+      await page.waitForFunction(() => Reflect.get(globalThis, "matrixNewAccess") === "ready");
+      await pause(1500);
+      // Nothing waits, so an ended worker is a session at rest and no alarm.
+      // queuedEnd covers the one with a waiting message.
+      assert.equal(await warning("Reload to resume").count(), 0);
+      assert.equal(await page.getByText(/Prompt delivery unknown|The agent stopped/).filter({ visible: true }).count(), 0);
       await click();
       await until("worker resumed", () => !recovering);
       assert.deepEqual(commands.map(c => c["tag"]).filter(t => ["end_worker","resume","prompt","hibernate"].includes(String(t))), ["end_worker","resume"]);
+      // The phone leaves its settings open.
+      if (phone) await page.reload();
+      await type(page, phone, "after the reload");
+      await send(page, phone, 5000);
+      await until("sent", () => prompts().length > 0);
+      await pause(1500);
+      assert.deepEqual(prompts().map(row => [row["session"], row["text"]]), [["n-second", "after the reload"]]);
     } finally {
       recovering = undefined;
     }
@@ -3519,43 +3603,8 @@ const cases: Readonly<
     await said(page, phone, text);
     assert.deepEqual(prompts().map(row => row["session"]), [id]);
   },
-  async forkReconnect(context, url, phone) {
-    const page = await selection(context, url, phone);
-    // Hold the page's read of the successful fork answer across a line replacement.
-    await page.evaluate(() => {
-      const original = window.fetch;
-      window.fetch = async (...args) => {
-        const response = await original(...args);
-        const request = args[0];
-        if (response.ok && String(request instanceof Request ? request.url : request).endsWith("/fork")) {
-          const text = response.text.bind(response);
-          response.text = async () => {
-            const answer = await text();
-            await new Promise<void>(resolve => window.addEventListener("release-answer", () => resolve(), {once:true}));
-            return answer;
-          };
-          Reflect.set(window, "forkAnswered", true);
-        }
-        return response;
-      };
-    });
-    await page.locator(phone ? "[data-review-explain]" : "[data-review-delegate]").filter({visible:true}).first().click();
-    await page.waitForFunction(() => "forkAnswered" in window, undefined, {timeout:6000});
-    assert.equal(copies.size, 1);
-    const id = String([...copies.keys()][0]);
-    commands = [];
-    for (const watcher of pages) watcher.end();
-    await until("replacement line", () => pages.size > 0 && commands.some(c => c["tag"] === "list"));
-    await page.waitForFunction(() => Reflect.get(window, "matrixNewAccess") === "ready");
-    await page.evaluate(() => window.dispatchEvent(new Event("release-answer")));
-    await until("question in the fork's drafts", () => draftTexts(id).length === 1, 9000);
-    await page.getByText(/saved to .*drafts/i).filter({visible:true}).first().waitFor({timeout:10000});
-    assert.deepEqual(prompts(), []);
-    assert.deepEqual(draftTexts("n-second"), []);
-    assert.equal(draftTexts(id).length, 1);
-    assert.match(draftTexts(id)[0]!, phone ? /Explain this code/ : /review\.start/);
-    assert.match(draftTexts(id)[0]!, /src\/main\.rs/);
-  },
+  forkReconnect: (context, url, phone) => forkAcross(context, url, phone, false),
+  forkReconnectDown: (context, url, phone) => forkAcross(context, url, phone, true),
   async offlineForms(context, url, phone) {
     const page = await opened(context, url, phone, ["uploads"]);
     const other = await open(page);
@@ -4623,6 +4672,8 @@ const cases: Readonly<
     const tail = page.getByText(history("n-second")).filter({ visible: true }).first();
     await tail.waitFor();
     await until("stored shell", () => page.evaluate(async () => !!await caches.match("/")));
+    // The page writes the history down a moment after it shows it.
+    await until("stored history", () => stored(page, "n-second", history("n-second")));
     await page.addInitScript(() => {
       const key = "cowboy:auth-status-cache";
       const cached = JSON.parse(localStorage.getItem(key) ?? "null");
@@ -7309,6 +7360,30 @@ async function opened(
   // The saved list is written after the live one. Later loads start from it.
   await until("saved list", async () => await saved(page));
   return page;
+}
+/** Whether the page has written this text of a session down on the device. */
+async function stored(page: Page, id: string, text: string): Promise<boolean> {
+  return page.evaluate(([id, text]) => new Promise<boolean>((resolve) => {
+    const request = indexedDB.open("shared-utils-sync");
+    request.onerror = () => resolve(false);
+    request.onsuccess = () => {
+      const db = request.result;
+      const names = [...db.objectStoreNames];
+      let left = names.length, found = false;
+      const done = () => { db.close(); resolve(found); };
+      if (left === 0) return done();
+      for (const name of names) {
+        const cursor = db.transaction(name).objectStore(name).openCursor();
+        cursor.onerror = () => { if (--left === 0) done(); };
+        cursor.onsuccess = () => {
+          const at = cursor.result;
+          if (!at) { if (--left === 0) done(); return; }
+          if (JSON.stringify([at.key, at.value]).includes(id!) && JSON.stringify(at.value).includes(text!)) found = true;
+          at.continue();
+        };
+      }
+    };
+  }), [id, text] as const);
 }
 /** What the service holds when a case begins. */
 function start(offered: readonly string[]): void {
