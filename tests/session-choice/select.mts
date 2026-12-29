@@ -407,6 +407,8 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     return [200, { tag: "listing", sessions: rows }];
   }
   if (asked["tag"] === "create") {
+    // The same number is the same session, whatever happened to it since.
+    if (sessions.has(id)) return [200, { tag: "accepted", session: id, operation }];
     sessions.set(id, []);
     if (typeof asked["title"] === "string") titles.set(id, asked["title"]);
     await createAnswer?.promise;
@@ -563,7 +565,7 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
     case "prompt":
       // The delivery service replays the receipt for an identical number.
       // Keep all raw POSTs in commands so the gap test can check every copy.
-      if (offers.has("deliveryGap") && prompts.some(p => p.operation === operation))
+      if (prompts.some(p => p.operation === operation))
         return [200, { tag: "accepted", session: id, operation }];
       if (asked["draft"] !== undefined) {
         const mark = asked["draft"];
@@ -626,7 +628,7 @@ const activityTimes: number[] = [];
 /** A restore gives the service another one. */
 let ledgerMark = "a".repeat(24);
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
-  if (["slowReceipt", "claudeJournal", "holdMarks"].some((name) => offers.has(name)) && path.startsWith("/v1/") && ledgerMark) reply.setHeader("matrix-ledger",ledgerMark);
+  if (["slowReceipt", "claudeJournal", "holdMarks"].some((name) => offers.has(name)) && !offers.has("noHolds") && /^(?:\/accounts\/[^/]+)?\/v1\//.test(path) && ledgerMark) reply.setHeader("matrix-ledger",ledgerMark);
   if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
