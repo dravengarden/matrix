@@ -86,6 +86,7 @@ interface Known {
   hold: number;
   resumed?: { mark:string; hold:number };
   savedEdits: Set<string>;
+  refusedSteers: Set<string>;
   notices: Map<string, T_Entry>;
   memoryNotice?: string;
   missedDrafts?: string;
@@ -335,6 +336,7 @@ export class Matrix {
       control: Promise.resolve(),
       hold: 0,
       savedEdits: new Set(),
+      refusedSteers: new Set(),
       notices: new Map(),
       record: undefined,
       awaiting: new Map(),
@@ -665,7 +667,19 @@ export class Matrix {
       record = await this.#history(record.summary.session);
       drafts = await this.#drafts(record.summary, opening);
     }
-    const saved = this.#known(record.summary.session).savedEdits;
+    const { savedEdits: saved, refusedSteers } = this.#known(record.summary.session);
+    // Recovery IDs preserve the original operation. Service evidence takes
+    // precedence over local refusals and works after reload on any device.
+    const steers = drafts.some(d => String(d["id"]).startsWith("recovery-"))
+      ? new Map(record.items.flatMap(item => item.steers ?? []).map(s => [s.operation, s])) : undefined;
+    const explained = drafts.map(draft => {
+      const id = draft["id"];
+      if (typeof id !== "string" || !id.startsWith("recovery-")) return draft;
+      const operation = id.slice("recovery-".length);
+      const steer = steers?.get(operation);
+      const refused = steer ? steer.state === "not_delivered" && steer.text === draft["text"] : refusedSteers.has(operation);
+      return refused ? { ...draft, refusedSteer: operation } : draft;
+    });
     this.#version += 1;
     const patch = {
       type: "sync_patch",
@@ -679,7 +693,7 @@ export class Matrix {
         ),
         drafts: [
           ...(await Promise.all(record.items.filter(kept).map((item) => row(item, this.#service, record.summary.session)))),
-          ...drafts,
+          ...explained,
         ],
       },
       confirmed: saved.size ? [...confirmed, ...saved] : confirmed,
@@ -1713,7 +1727,7 @@ export class Matrix {
     }
     return delivery(this.#service, this.#actions.row(session), path, operation, req, this.#posted, this.#receipts,
       this.#steerSource ? { history: known.record, drafts: known.drafts.items } : undefined,
-      known.record?.queue?.editing, this.#actions.deliveryPolicy, this.canSubmit);
+      known.record?.queue?.editing, this.#actions.deliveryPolicy, this.canSubmit, known.refusedSteers);
   }
 
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {

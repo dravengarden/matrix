@@ -316,6 +316,11 @@ function page(id: string): Json {
     items.push({prompt:"later",text:"third",state:{tag:"waiting",reason:{tag:"queued"}}});
     return {tag:"record",summary:{...summary(id),queued:1},items,queue:{prompts:["later"]}};
   }
+  if (offers.has("returnedSteers") && id==="n-first")
+    items.push({prompt:"p",text:"start",state:{tag:"ended",reason:"done"},steers:[
+      {operation:"no",text:"First",state:"not_delivered"},
+      {operation:"maybe",text:"Second",state:"unclear"},
+    ]});
   if (offers.has("withdrawnFixture")) {
     items.push({ prompt:"gone", moved:false, text:"Removed", state:{tag:"kept",reason:"Removed from the queue by a person."} });
     items.push({ prompt:"saved", text:"Recoverable", state:{tag:"kept",reason:"Machine full"} });
@@ -3414,6 +3419,18 @@ const cases: Readonly<
     const page = context.pages()[0] ?? await context.newPage();
     await page.goto(url + "?session=n-first");
     await page.getByText(/Occupied by Build index/).filter({visible:true}).first().waitFor({timeout:10000});
+  },
+  async returnedSteers(context, url, phone) {
+    start(["drafts","returnedSteers"]);
+    drafted.set("n-first",new Map([["recovery-no","First"],["recovery-maybe","Second"]]));
+    const page=context.pages()[0] ?? await context.newPage();
+    await page.goto(url+"?session=n-first");
+    await destination(page,phone,"n-first");
+    const openDrafts=page.getByRole("button",{name:phone ? /^Expand drafts/ : "Drafts · saved prompts"}).first();
+    if (!phone || await openDrafts.isVisible()) await openDrafts.click({timeout:5000});
+    await page.getByText(/original Steer was not delivered/i).filter({visible:true}).first().waitFor({timeout:5000});
+    assert.equal(await page.getByText(/This may already be running/i).filter({visible:true}).count(),1);
+    assert.deepEqual(commands.filter(q=>q["tag"]==="prompt" || q["tag"]==="steer"),[]);
   },
   async attachmentSteer(context, url, phone) {
     start(["liveTurn", "uploads"]);
