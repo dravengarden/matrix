@@ -467,3 +467,122 @@ test("the old Trash action requests an atomic family move only when offered", as
   expect(asked[1]).not.toHaveProperty("children");
   expect(offered({ trash: true, trash_children: true }, false)).not.toHaveProperty("trash_children");
 });
+
+test("Reload ends only the unresolved attempt shown, and a later Reload resumes", async () => {
+  const attempt = "a".repeat(64);
+  let row: Json = { ...summary, issue: {state:"held", input_id:"worker:delivery:"+attempt,reason:"Prompt delivery unknown. Reload."},
+    worker:{state:"available",attempt_id:attempt} };
+  const ok = (q:Json) => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+  const {it,asked} = service([ok,ok],()=>row);
+  const line=new Matrix(it);
+  await line.connect(()=>undefined,{session_reload:true});
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(202);
+  expect(asked[0]).toMatchObject({tag:"end_worker",session:SESSION,attempt_id:attempt});
+  row={...summary,again:"offered",worker:{state:"ended",attempt_id:attempt}};
+  await line.connect(()=>undefined,{session_reload:true});
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(202);
+  expect(asked.map(q=>q["tag"])).toEqual(["end_worker","resume"]);
+});
+
+test("a delayed Reload cannot end a different attempt", async () => {
+  const attempt="b".repeat(64);
+  let current=attempt;
+  const {it,asked}=service([stored],()=>({...summary,issue:{state:"held",input_id:"worker:delivery:"+current,reason:"Reload."},worker:{state:"available",attempt_id:current}}));
+  const line=new Matrix(it);
+  await line.connect(()=>undefined,{session_reload:true});
+  current="c".repeat(64);
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+  expect(asked).toHaveLength(0);
+});
+
+test("Reload only requests End for the current issue revision, including a lost previous End", async () => {
+  const attempt = "e".repeat(64);
+  for (const state of ["unknown", "ending", "available", "ended"]) {
+    for (const revision of ["0", "21", "01", "bad"]) {
+      const input = "worker:end:" + attempt + ":" + revision;
+      let latest = input;
+      const { it, asked } = service([
+        q => Response.json({tag:"accepted",session:SESSION,operation:q["operation"]}),
+      ], () => ({ ...summary, issue:{state:"held",input_id:latest,reason:"Reload."},
+        worker:{state,attempt_id:attempt} }));
+      const line = new Matrix(it);
+      await line.connect(() => undefined, {session_reload:true});
+      expect(asked).toHaveLength(0);
+      latest = "worker:end:" + attempt + ":22";
+      expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+      expect(asked).toHaveLength(0);
+      latest = input;
+      const valid = ["0","21"].includes(revision) && ["unknown","ending"].includes(state);
+      expect((await line.reload(SESSION,"POST",false)).status).toBe(valid ? 202 : 409);
+      expect(asked).toEqual(valid ? [{tag:"end_worker",session:SESSION,attempt_id:attempt,
+        operation:"end-"+attempt+(revision==="0" ? "" : "-"+revision)}] : []);
+    }
+  }
+});
+
+test("missing worker and an End in progress cannot become another Reload or Resume", async () => {
+  for (const state of ["unknown","ending"]) {
+    const attempt = "a".repeat(64);
+    const {it,asked}=service([stored],()=>({...summary,
+      issue:{state:"held",input_id:"worker:missing:"+attempt,reason:"Operator check."},
+      worker:{state,attempt_id:attempt},start:{tag:"refused",reason:"Missing."}}));
+    const line=new Matrix(it);
+    await line.connect(()=>undefined,{session_reload:true});
+    expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+    expect(asked).toHaveLength(0);
+  }
+});
+
+test("End acceptance refreshes the full wait reason without assuming exit or resuming",async()=>{
+  const attempt="f".repeat(64);
+  const pending="End is queued. Background work is still running. Check the session before continuing.";
+  let row:Json={...summary,worker:{state:"available",attempt_id:attempt},
+    issue:{state:"held",input_id:"worker:delivery:"+attempt,reason:"Prompt delivery unknown. Check before reloading."}};
+  const {it,asked}=service([q=>{
+    row={...summary,worker:{state:"ending",attempt_id:attempt},
+      issue:{state:"held",input_id:"worker:end:"+attempt+":1",reason:pending}};
+    return Response.json({tag:"accepted",session:SESSION,operation:q["operation"]});
+  }],()=>row);
+  const messages:Json[]=[];
+  const line=new Matrix(it);
+  await line.connect(m=>messages.push(m),{session_reload:true});
+  const answer=await line.reload(SESSION,"POST",false);
+  expect(answer.status).toBe(202);
+  expect(asked.map(q=>q["tag"])).toEqual(["end_worker"]);
+  expect(messages.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({resource_wait:pending});
+  line.close();
+});
+
+test("a worker check explains the hold and offers no End or automatic recovery",async()=>{
+  const attempt="a".repeat(64);
+  const reason="Prompt delivery unknown. Check for an open question.";
+  const {it,asked}=service([],()=>({...summary,worker:{state:"available",attempt_id:attempt},
+    issue:{state:"held",input_id:"worker:check:"+attempt,reason}}));
+  const messages:Json[]=[];
+  const line=new Matrix(it);
+  await line.connect(m=>messages.push(m),{session_reload:true});
+  await line.changed(SESSION);
+  const row=messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+  expect(row).not.toHaveProperty("resource_wait_action");
+  expect(row).toMatchObject({resource_wait:reason,next_delivery_check:true});
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+  expect(asked).toEqual([]);
+  line.close();
+});
+
+test("a queued End leaves task controls available and does not claim a turn is running",async()=>{
+  const reason="End is queued. Your background work is still running.";
+  const {it,asked}=service([],()=>({...summary,activity:"stopping",worker:{state:"ending",attempt_id:"a"},
+    issue:{state:"held",input_id:"end:"+SESSION+":8",reason}}));
+  const messages:Json[]=[];
+  const line=new Matrix(it);
+  await line.connect(m=>messages.push(m),{session_reload:true});
+  await line.changed(SESSION);
+  const row=messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+  expect(row).toMatchObject({resource_wait:reason,status:"running",next_delivery_check:true});
+  expect(row).not.toHaveProperty("resource_wait_action");
+  expect(line.hasWorker(SESSION)).toBe(true);
+  expect((await line.reload(SESSION,"POST",true)).status).toBe(409);
+  expect(asked).toEqual([]);
+  line.close();
+});

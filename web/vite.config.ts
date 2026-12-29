@@ -109,6 +109,17 @@ export default defineConfig({
   },
   plugins: [
     {
+      name: "matrix-waiting-decision",
+      enforce: "pre",
+      transform(code, id) {
+        if (id !== resolve(webRoot, "src/main.tsx")) return;
+        const host = "<SessionActionWaitDialog />";
+        if (!code.includes(host)) throw new Error("Missing session dialog host");
+        return 'import { WaitingDecision } from "../WaitingDecision";\n' +
+          code.replace(host, host + "<WaitingDecision />");
+      },
+    },
+    {
       name: "matrix-steer-queue",
       enforce: "pre",
       resolveId(source, importer) {

@@ -102,6 +102,9 @@ impl Ledger for Placed {
         }
         Ok(())
     }
+    fn worker_activity(&self, v: &View, working: bool) -> Result<(), Error> {
+        self.target(&v.binding)?.worker_activity(v, working)
+    }
     fn inventory(&self, workers: &[WorkerSnapshot]) -> Result<(), Error> {
         for r in self.routes.values() {
             r.journal().inventory(workers)?
@@ -279,6 +282,19 @@ impl Ledger for Placed {
         self.session(&a.session)?.confirm_review(a, p)
     }
     fn keep(&mut self, raw: &str) -> Result<(), Error> {
+        // The account journal also clears the matching in-flight indicator.
+        if let Ok(MachineFrame::Runtime {
+            frame:
+                Frame::CommandAck {
+                    session_id,
+                    accepted: false,
+                    ..
+                },
+        }) = machine_wire::decode_from(machine_wire::FromPeer::Machine, raw)
+            && let Some(mut lane) = self.lookup(&session_id)?
+        {
+            return lane.keep(raw);
+        }
         self.db
             .write_with(|tx| {
                 if Joined::forgotten(tx, raw)? {

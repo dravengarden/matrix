@@ -43,6 +43,18 @@ fn record(p: &Push, attempt: &str, request: Option<&str>) -> Result<()> {
     })
 }
 #[test]
+fn receipt_survives_a_change_of_allowed_push_origins() -> Result<()> {
+    let (_root, db, mut cfg) = fixture()?;
+    let receipt = edit(&Push::open(db.clone(), &cfg, "scope")?, subscription())?;
+    cfg.origins = vec!["https://other.invalid".into()];
+    let p = Push::open(db, &cfg, "scope")?;
+    assert_eq!(edit(&p, subscription())?, receipt);
+    let mut body = subscription();
+    body["operation"] = json!("fresh");
+    assert!(edit(&p, body).is_err());
+    Ok(())
+}
+#[test]
 fn subscription_replay_and_removal() -> Result<()> {
     let (_root, db, cfg) = fixture()?;
     let p = Push::open(db, &cfg, "scope")?;

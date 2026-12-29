@@ -5,12 +5,13 @@ use machine_link::{Action, View};
 use rusqlite::{OptionalExtension, Transaction};
 
 fn target(
+    service: &Joined,
     tx: &Transaction<'_>,
-    scope: &str,
     session: &str,
     id: &str,
     active: bool,
 ) -> Result<View> {
+    let scope = service.scope.as_str();
     let v = machine::view(tx, session)?.context("no matching worker")?;
     let r = machine::receipt(tx, scope, id)?.context("no matching worker")?;
     if !v.unreachable && !v.exited {
@@ -19,7 +20,13 @@ fn target(
         if !v.permissions.is_empty() && !awaiting && !v.crashed {
             anyhow::bail!("not accepted: session is waiting for a permission decision");
         }
+        // A person can queue End for a stalled handoff. The Machine link
+        // still requires a fresh idle worker before claiming Hibernate.
+        let deferred = matches!(r.request.action, Action::Prompt(_))
+            && matches!(r.outcome, a::Outcome::Unknown(_))
+            && service.defer_end(tx, &v, id)?;
         if let Some(reason) = &v.end_refusal
+            && !deferred
             && !(awaiting && reason == "session is waiting for a permission decision")
         {
             anyhow::bail!("not accepted: {reason}");
@@ -159,7 +166,7 @@ impl Joined {
             let Some(id) = super::anyway::latest(tx, s, &v)? else {
                 return Ok(None);
             };
-            if target(tx, &self.scope, s, &id, false).is_err() {
+            if target(self, tx, s, &id, false).is_err() {
                 return Ok(None);
             }
             Ok(Some(id))
@@ -191,9 +198,9 @@ impl Joined {
         let active = state["cursor"]["attempt_id"] == q.attempt_id;
         let v = self
             .db
-            .read_with(|tx| target(tx, &self.scope, s, &q.attempt_id, active))?;
+            .read_with(|tx| target(self, tx, s, &q.attempt_id, active))?;
         let record = |tx: &Transaction<'_>| {
-            let v = target(tx, &self.scope, s, &q.attempt_id, active)?;
+            let v = target(self, tx, s, &q.attempt_id, active)?;
             if v.unreachable || v.binding.worker.is_none() {
                 self.check_end_provider(&reg, &v)?;
             }

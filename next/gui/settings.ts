@@ -38,7 +38,7 @@ export async function settings(key: keyof T_SettingsSnapshot, signal: AbortSigna
 import { decodeAccountCommand, decodeAccountView, decodeProviderRow } from "../crates/service/account/contract.generated.ts";
 
 // Only direct gestures call this function. Never repeat a command after a cut.
-export async function accountActionForPerson(account: unknown, action: unknown): Promise<T_LoginView | undefined> {
+export async function accountActionForPerson(account: unknown, action: unknown, call: import("./service.ts").Call = fetch): Promise<T_LoginView | undefined> {
   const row = decodeProviderRow(account);
   const command = decodeAccountCommand(action);
   if (row instanceof Refusal || command instanceof Refusal) throw new Error("Unavailable");
@@ -64,7 +64,7 @@ export async function accountActionForPerson(account: unknown, action: unknown):
       throw new Error("Unavailable");
   }
   const path = row.primary ? "/v1/account" : "/v1/account/" + encodeURIComponent(row.label);
-  const reply = await fetch(path, { method: "POST", headers: { "content-type": "application/json", "x-matrix-account": row.label },
+  const reply = await call(path, { method: "POST", headers: { "content-type": "application/json", "x-matrix-account": row.label },
     body: JSON.stringify(command), cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000) });
   if (!reply.ok) throw new Error("Unconfirmed");
   const data = decodeAccountView(await reply.json());

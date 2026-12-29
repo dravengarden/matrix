@@ -20,8 +20,9 @@ test("a lost creation answer is only looked up even after the policy changes", a
   const store = new Map<string, string>();
   let policy: Side = "new";
   const sent: string[] = [];
-  const make = () =>
+  const make = (ledger?:string) =>
     new Creation({
+      ...(ledger ? {ledger} : {}),
       read: (k) => store.get(k) ?? null,
       write: (k, v) => {
         store.set(k, v);
@@ -88,6 +89,11 @@ test("a lost creation answer is only looked up even after the policy changes", a
   }));
   expect(await (await make().handle(post("", true))).json()).toEqual({ session_id: saved["session"] });
   expect(sent).toEqual(["create", "lookup", "lookup"]);
+  const ledger = "a".repeat(24);
+  store.set("create:operation", JSON.stringify({...saved,ledger}));
+  await make(ledger).handle(post("",true));
+  await make("b".repeat(24)).handle(post("",true));
+  expect(sent.slice(3)).toEqual(["create","lookup"]);
 });
 
 test("a refused placement and unavailable durable storage cannot send Create", async () => {
@@ -223,7 +229,6 @@ test("a missing create stays pending until explicit release, never resending", a
   const sent: unknown[] = [];
   let choices = 0;
   const c = new Creation({
-    settleMs: 1,
     stopChecking: async () => [2, 4].includes(++choices),
     read: (k) => store.get(k) ?? null,
     write: (k, v) => {
@@ -268,11 +273,11 @@ test("a missing create stays pending until explicit release, never resending", a
   expect(store.get("create:operation")).not.toContain("refusal");
   expect((await c.handle(post("", true))).status).toBe(503);
   expect(choices).toBe(3);
-  expect(sent).toEqual(["create", ...Array(6).fill("lookup")]);
+  expect(sent).toEqual(["create", ...Array(4).fill("lookup")]);
   expect((await c.handle(post("", true))).headers.get("matrix-creation-final")).toBe("1");
   expect((await c.handle(post(payload))).status).toBe(503);
   expect(choices).toBe(5);
-  expect(sent).toEqual(["create", ...Array(12).fill("lookup")]);
+  expect(sent).toEqual(["create", ...Array(6).fill("lookup")]);
   expect(store.get("create:operation")).not.toContain("refusal");
   expect(JSON.stringify([...store.values()])).toContain("first");
 });
@@ -455,7 +460,6 @@ test("the same form submitted together or after reload can only create once", as
   const writer = new Creation({
     alone: true,
     title: "Typed",
-    settleMs: 1,
     read: (key) => store.get(key) ?? null,
     write: (key, value) => { store.set(key, value); },
     side: () => "new",
@@ -476,7 +480,7 @@ test("the same form submitted together or after reload can only create once", as
   await writer.handle(post("", true));
   expect(sent.map((s) => JSON.parse(s))).toMatchObject([
     { tag: "create", session: "n-operation", operation: "operation", first: "first", title: "Typed" },
-    ...Array(3).fill({ tag: "lookup", session: "n-operation", operation: "operation" }),
+    ...Array(1).fill({ tag: "lookup", session: "n-operation", operation: "operation" }),
   ]);
 });
 

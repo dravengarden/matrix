@@ -1,7 +1,7 @@
 import { selectProfile } from "./profiles.ts";
 import { agents } from "./placements.ts";
-// A saved operation has exactly one destination. A lost answer permits
-// receipt reads only, even if the provider policy changes before restart.
+// A saved operation has exactly one destination. Without a ledger mark
+// a lost answer permits receipt reads only.
 import {
   array,
   decodeId,
@@ -12,12 +12,13 @@ import {
 import { linkedIds, linksOffered } from "./linked.ts";
 import { strictJson } from "../contract/strict-json.ts";
 import { choices, wanted } from "./placements.ts";
-import { Service, type Call } from "./service.ts";
+import { acknowledged, Service, type Call } from "./service.ts";
 import { Folders } from "./folders.ts";
 import type { Side } from "./both.ts";
 import type { Json } from "./wire.ts";
 
 interface Ports {
+  ledger?: string;
   read(key: string): string | null;
   write(key: string, value: string): void;
   side(provider: string): Side;
@@ -28,7 +29,6 @@ interface Ports {
   /** The original Create form sends its title as a separate rename after success. */
   title?: string;
   projects?: unknown;
-  settleMs?: number;
   stopChecking?: (session: string, signal: AbortSignal) => Promise<boolean>;
   /** The session exists, but not confirmed in the folder it was made for. */
   unfiled?: () => void;
@@ -140,7 +140,10 @@ export class Creation {
       if (typeof entry["refusal"] === "string" &&
           entry["refusal"] !== "No creation was found for this request. Check Sessions before creating another.")
         return refuse(entry["refusal"]);
-      return this.#send(key, entry, session, operation, true, req.signal);
+      const request = decodeRequest(entry["request"]);
+      const resume = !!this.#ports.ledger && entry["ledger"] === this.#ports.ledger &&
+        !(request instanceof Refusal) && request.tag === "create" && request.operation === operation && request.session === session;
+      return this.#send(key, entry, session, operation, !resume, req.signal);
     }
     // A receipt from before the adapter was installed can only be
     // checked on the old side, never reconstituted from a payload.
@@ -178,17 +181,9 @@ export class Creation {
     // A navigation to sign in may interrupt even the placement read.
     // This phase proves no Create was attempted. A receipt read cannot advance it.
     try {
-      this.#ports.write(
-        key,
-        JSON.stringify({
-          operation,
-          hash,
-          side,
-          provider,
-          prepared: true,
-          first: body["initial_prompt"],
-        }),
-      );
+      this.#ports.write(key, JSON.stringify({
+        operation, hash, side, provider, prepared: true, first: body["initial_prompt"],
+      }));
     } catch {
       return refuse("Cannot save the operation. Nothing was sent.");
     }
@@ -255,6 +250,7 @@ export class Creation {
       hash,
       side: "new",
       session,
+      ledger: this.#ports.ledger,
       account: placement.account,
       request,
       ...(inside ? { folder } : {}),
@@ -267,14 +263,8 @@ export class Creation {
     return this.#send(key, entry, session, operation, false, req.signal);
   }
 
-  async #send(
-    key: string,
-    entry: Json,
-    session: string,
-    operation: string,
-    read: boolean,
-    signal: AbortSignal,
-  ): Promise<Response> {
+  async #send(key: string, entry: Json, session: string, operation: string,
+    read: boolean, signal: AbortSignal): Promise<Response> {
     const account = entry["account"];
     if (typeof account !== "string" || !/^[A-Za-z0-9_-]{1,48}$/.test(account)) return pending();
     const service = new Service((path, init) =>
@@ -283,26 +273,11 @@ export class Creation {
           ? { ...init, keepalive: true } : init),
     );
     const lookup = { tag: "lookup", session, operation };
-    let answer = await service.command(read ? lookup : entry["request"]);
-    // A fast positive can resolve a reload immediately. A miss can overtake
-    // the keepalive POST. As for Send, require two spaced negative reads.
-    // Even then, only the person can abandon the check. Never cache a miss.
-    let misses = 0;
-    if (read) {
-      for (let i = 0; i < 2; i++) {
-        // Before registration the service can also give an inconclusive
-        // result. Retry only the read. Uncertainty breaks the sequence.
-        if (!(answer.tag === "refused" && answer.reason === "never accepted") &&
-            !(this.#ports.alone && answer.tag === "unknown")) break;
-        await new Promise((resolve) => setTimeout(resolve, this.#ports.settleMs ?? 10_000));
-        if (signal.aborted) return pending();
-        answer = await service.command(lookup);
-        misses = answer.tag === "refused" && answer.reason === "never accepted" ? misses + 1 : 0;
-      }
-    }
-    if (
-      read &&
-      (misses === 2 || (answer.tag === "unknown" && answer.canStopChecking === true)) &&
+    const answer = await service.command(read ? lookup : entry["request"]);
+    if (read && answer.tag === "refused" && answer.reason === "operation closed")
+      return refuse("Taken back. It can never run.");
+    if (read && ((answer.tag === "refused" && answer.reason === "never accepted") ||
+      (answer.tag === "unknown" && answer.canStopChecking === true)) &&
       (await this.#ports.stopChecking?.(session, signal)) === true
     )
       return refuse("Creation still unconfirmed. Check Sessions before creating another.");
@@ -312,16 +287,11 @@ export class Creation {
       this.#ports.write(key, JSON.stringify({ ...entry, refusal }));
       return refuse(refusal);
     }
-    if (answer.tag !== "ok") return pending();
-    const reply = answer.response;
-    if (
-      !(read
-        ? reply.tag === "lookup_result" &&
-          reply.record.summary.session === session &&
-          reply.operation === operation
-        : reply.tag === "accepted" && reply.session === session && reply.operation === operation)
-    )
-      return pending();
+    const confirmed = read
+      ? answer.tag === "ok" && answer.response.tag === "lookup_result" &&
+        answer.response.record.summary.session === session && answer.response.operation === operation
+      : acknowledged(answer, "accepted", session, operation);
+    if (!confirmed) return pending();
     // Before the entry is done: a page closed here files it when it checks again.
     const folder = entry["folder"];
     if (typeof folder === "string") {

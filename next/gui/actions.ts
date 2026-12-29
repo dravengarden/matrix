@@ -1,7 +1,7 @@
 import { array, record, type T_Summary } from "../crates/service/contract.generated.ts";
 import type { Offered } from "./checkout.ts";
 import { notForkable } from "./fork.ts";
-import type { Service } from "./service.ts";
+import { acknowledged, type Service } from "./service.ts";
 import { agentId, type Told } from "./placements.ts";
 import { Retry } from "../install/claude-guard.ts";
 import type { Json } from "./wire.ts";
@@ -176,14 +176,7 @@ export class Actions {
       value,
     });
     if (result.tag === "refused") return result.reason;
-    if (
-      result.tag === "ok" &&
-      result.response.tag === "stored" &&
-      result.response.operation === operation &&
-      result.response.session === session
-    )
-      return undefined;
-    return "Setting unconfirmed. Check the conversation.";
+    return acknowledged(result, "stored", session, operation) ? undefined : "Setting unconfirmed. Check the conversation.";
   }
   async steer(
     session: string,
@@ -256,6 +249,10 @@ function offered(option: Json, value: unknown): boolean {
   );
 }
 
+export function queuedEnd(summary: T_Summary): boolean {
+  return summary.issue?.input_id.startsWith("end:" + summary.session + ":") === true;
+}
+
 export function status(summary: T_Summary): string {
   switch (summary.start.tag) {
     case "refused":
@@ -266,7 +263,7 @@ export function status(summary: T_Summary): string {
     case "starting":
       return "starting";
     case "ready":
-      if (summary.activity === "busy" || summary.activity === "stopping") return "busy";
+      if (summary.activity === "busy" || (summary.activity === "stopping" && !queuedEnd(summary))) return "busy";
       if (summary.activity === "starting") return "starting";
       return summary.worker?.state === "ended" ? "exited" : "running";
   }

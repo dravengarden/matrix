@@ -395,20 +395,24 @@ impl Joined {
         // attaching steer receipts. Never publish halves of different commits.
         let version = || {
             self.db.read_with(|tx| {
-                Ok(tx.query_row(
-                    "SELECT coalesce(max(rowid),0),
+                Ok((
+                    pause_mark::read(tx, session)?,
+                    tx.query_row(
+                        "SELECT coalesce(max(rowid),0),
                     (SELECT count(*) FROM steer_reservations WHERE session=?1)
                     FROM steer_sources WHERE session=?1",
-                    [session],
-                    |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
-                )?)
+                        [session],
+                        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+                    )?,
+                ))
             })
         };
         let mut before = version()?;
         for _ in 0..3 {
-            let page = self.read_page(session, reg, after)?;
+            let mut page = self.read_page(session, reg, after)?;
             let now = version()?;
             if before == now {
+                page.pause_mark = Some(now.0);
                 return Ok(page);
             }
             before = now;
@@ -573,6 +577,7 @@ impl Joined {
             None
         };
         Ok(RecordPage {
+            pause_mark: None,
             queue: serde_json::from_value(state["cursor"]["queue"].clone())
                 .ok()
                 .map(|prompts| QueueView {
@@ -808,6 +813,9 @@ impl Joined {
             _ => 0,
         };
         let mut page = self.page(session, &reg, after)?;
+        if !owner.signed_in() || !matches!(r, Request::History(_)) {
+            page.pause_mark = None;
+        }
         if matches!(owner, Principal::Person(_)) && matches!(r, Request::History(_)) {
             if self.offers.queue_lease
                 && let Some(queue) = page.queue.as_mut()

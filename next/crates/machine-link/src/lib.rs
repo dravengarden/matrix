@@ -126,6 +126,10 @@ pub trait Ledger: Send {
     }
     /// Positive evidence for every stale request in a caught-up worker snapshot.
     fn questions_ended(&self, view: &View, requests: &[String]) -> Result<bool, Error>;
+    /// Diagnostic only. Includes repeated, unchanged, caught-up snapshots.
+    fn worker_activity(&self, _view: &View, _working: bool) -> Result<(), Error> {
+        Ok(())
+    }
     fn inventory(&self, _workers: &[machine_wire::WorkerSnapshot]) -> Result<(), Error> {
         Ok(())
     }

@@ -12,6 +12,7 @@ pub(super) struct Mark {
 
 pub(super) fn install(tx: &Transaction<'_>) -> Result<()> {
     queue_lease::install(tx)?;
+    pause_mark::install(tx)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS service_paused(session TEXT PRIMARY KEY,since INTEGER NOT NULL,next TEXT) STRICT;",
     )?;
@@ -121,7 +122,8 @@ impl Intake {
         let body = self.body();
         let sent = match body["tag"].as_str() {
             Some("send_now") => body["prompt"].as_str(),
-            Some("resume") => match body["now"].as_str() {
+            Some("resume") if !self.id.starts_with("command:reload/") => match body["now"].as_str()
+            {
                 None => {
                     tx.execute("DELETE FROM service_paused WHERE session=?", [session])?;
                     if let Some(op) = self.id.strip_prefix("command:unpause/") {
@@ -146,6 +148,7 @@ impl Intake {
 
 fn unpause(session: &str, operation: &str) -> Pause {
     Pause {
+        pause_mark: None,
         tag: PauseTag::Pause,
         operation: operation.into(),
         session: session.into(),
@@ -198,13 +201,18 @@ impl Joined {
             // Its commit also ends the pause and stores this receipt.
             let resume = Request::Resume(Resume {
                 tag: ResumeTag::Resume,
+                pause_mark: q.pause_mark.clone(),
                 operation: format!("unpause/{}", q.operation),
                 session: q.session.clone(),
             });
             self.accept(caller.clone(), &resume).await?;
         }
         let (revision, state) = self.latest(&q.session)?;
-        self.store_once(caller, (KIND, &q.operation, &q.session), q, |tx| {
+        let receipt = Pause {
+            pause_mark: None,
+            ..q.clone()
+        };
+        self.store_once(caller, (KIND, &q.operation, &q.session), &receipt, |tx| {
             if q.paused {
                 tx.execute(
                     "INSERT OR IGNORE INTO service_paused VALUES(?,?,NULL)",
@@ -212,6 +220,7 @@ impl Joined {
                 )?;
                 return Ok(());
             }
+            pause_mark::check(tx, &q.session, q.pause_mark.as_deref())?;
             if released(&state) {
                 ensure!(
                     queue_lease::current(tx, &q.session, (self.now)())?.is_some(),

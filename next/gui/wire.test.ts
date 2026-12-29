@@ -3,8 +3,6 @@ import { expect, test } from "bun:test";
 import { record, decodeEvent, Refusal } from "../crates/service/contract.generated.ts";
 import forms from "./fixture/forms.json";
 import { Matrix, questionKey } from "./line.ts";
-import { claim, fingerprint } from "./resubmit.ts";
-import { submitKey } from "./reviewSubmit.ts";
 import { SideQuestions } from "./side.ts";
 import { Service } from "./service.ts";
 import { shown, type Json } from "./wire.ts";
@@ -297,111 +295,6 @@ test("an ambiguous submit only looks up its receipt and a mixed attachment never
   await line.receive(msg);
   await line.receive({ ...msg, cmid: "img", content: [{ type: "image", data: "x" }] });
   expect(calls).toEqual(["list", "prompt", "lookup"]);
-});
-async function proof(operation: string, text: string, age = 0, tag = "prompt", extra = {}) {
-  const values = new Map<string, string>();
-  const storage = { getItem: (k:string) => values.get(k) ?? null, setItem: (k:string,v:string) => { values.set(k,v); } };
-  const prompt = { tag, operation, session, text, ...extra };
-  const key = submitKey(session,operation);
-  const part = "matrix.send-proof." + key;
-  storage.setItem(part + "press", JSON.stringify({ at: Date.now()-age, dataset:"d", fence:"history",row:"original" }));
-  storage.setItem(part + "post", JSON.stringify({ digest:await fingerprint(prompt) }));
-  return { storage, prompt, key, retry: { storage,
-    locked: async <T>(_key:string, f:()=>Promise<T>) => f(),
-    unchanged: async () => "original",
-  }};
-}
-
-test("only a recent ordinary press in an unchanged composer may spend one retry",async()=>{
-  for(const [age,tag,provider,changed,allowed] of [
-    [0,"prompt","codex",false,true],[0,"prompt","antigravity",false,true],
-    [601000,"prompt","codex",false,false],[-60000,"prompt","codex",false,false],
-    [0,"steer","codex",false,false],[0,"prompt","claude",false,true],
-    [0,"prompt","matrix-pi-anthropic",false,true],[0,"prompt","unlisted",false,false],[0,"prompt","codex",true,false],
-  ] as const){
-    const {storage,prompt,key}=await proof("p","body",age,tag,{content:["file"]});
-    storage.setItem(key,"1");
-    expect(await claim(storage,prompt,provider,async()=>"original",()=>true,"other")).toBeUndefined();
-    const tryIt=(change:object)=>claim(storage,{...prompt,...change},provider,async()=>changed?"edited":"original",()=>true,"history");
-    for(const change of [{operation:"other"},{session:"n-else"},{text:"body "},{content:[]},{front:true},{wrap:{}}])
-      expect(await tryIt(change)).toBeUndefined();
-    expect(await tryIt({})).toBe(allowed?"history":undefined);
-    expect(await tryIt({})).toBeUndefined();
-  }
-});
-
-test("only two consecutive negatives permit the same prompt once, even if the second POST is lost", async () => {
-  for (const [answers, tags, outcome] of [
-    [["never","never","never"], ["prompt","lookup","lookup","prompt","lookup"], []],
-    [["never","cut","never","never","never"], ["prompt", ...Array<string>(4).fill("lookup"),"prompt","lookup"], []],
-    [["never","cut","never"], ["prompt","lookup","lookup","lookup"], []],
-  ] as const) {
-    const sent: unknown[] = [];
-    const messages: Json[] = [];
-    const left: string[] = [...answers];
-    const {storage,prompt,retry}=await proof("op","body");
-    let last = (): void => undefined;
-    const done = new Promise<void>((resolve) => (last = resolve));
-    const writes: unknown[]=[];
-    const line = new Matrix(
-      new Service(async (path, init) => {
-        const request = parse(init.body);
-        if (request["tag"] === "list") return Response.json(listing);
-        sent.push(request["tag"]);
-        if (request["tag"] === "prompt") writes.push([path,request,new Headers(init.headers).get("matrix-prompt-fence")]);
-        const answer = request["tag"] === "lookup" ? left.shift() : "cut";
-        if (left.length === 0) setTimeout(last, 0);
-        if (answer !== "never") throw new Error("cut");
-        return Response.json({ tag:"error",field:"operation",rule:"never accepted",value:"" },{status:422,headers:{"matrix-prompt-fence":"history"}});
-      }), storage, 2,
-    );
-    line.retry=retry;
-    await line.connect((message) => messages.push(message));
-    await line.receive({ type:"submit", session_id:session, cmid:"op",text:"body" });
-    await done;
-    line.close();
-    expect(sent).toEqual([...tags]);
-    expect(writes).toEqual([["/v1/commands",prompt,null],...(tags.filter(t=>t==="prompt").length===2?[["/v1/commands/retry",prompt,"history"]]:[])]);
-    expect(messages.filter(m=>m["type"]==="command_result").map(m=>m["outcome"])).toEqual([...outcome]);
-  }
-});
-test("a refused automatic POST looks up its original ID and never releases it on absence", async()=>{
-  for(const found of [false,true]){
-    const {storage,key,retry}=await proof("op","body");
-    const calls:string[]=[];
-    const messages:Json[]=[];
-    const page={...history,items:[{prompt:"op",text:"body",state:{tag:"ended",reason:"done"}}]};
-    const service=new Service(async(path,init)=>{
-      const request=parse(init.body);
-      const tag=String(request["tag"]);
-      if(tag==="list")return Response.json(listing);
-      calls.push(tag);
-      if(tag==="history")return Response.json(page);
-      if(tag==="prompt"){
-        if(path==="/v1/commands")throw new Error("cut");
-        return Response.json({tag:"error",field:"operation",rule:"not accepted: session held",value:""},{status:409,headers:{"matrix-prompt-fence":"history"}});
-      }
-      if(found&&calls.length>=5)return Response.json({tag:"lookup_result",operation:"op",record:page});
-      return Response.json({tag:"error",field:"operation",rule:"never accepted",value:""},{status:409,headers:{"matrix-prompt-fence":"history"}});
-    });
-    const submit=async()=>{
-      const line=new Matrix(service,storage,1);
-      line.retry=retry;
-      await line.connect(m=>messages.push(m));
-      await line.receive({type:"submit",session_id:session,cmid:"op",text:"body"});
-      await Bun.sleep(40);
-      line.close();
-    };
-    await submit();
-    expect(calls.slice(0,5)).toEqual(["prompt","lookup","lookup","prompt","lookup"]);
-    expect(calls.includes("history")).toBe(found);
-    expect(messages.some(m=>JSON.stringify(m["confirmed"])==='["op"]')).toBe(found);
-    expect(messages.some(m=>String(m["message"]).includes("unconfirmed"))).toBe(true);
-    if(!found)await submit();
-    expect(calls.filter(t=>t==="prompt")).toHaveLength(2);
-    expect(storage.getItem(key)).toBe("2");
-    expect(messages.some(m=>m["outcome"]==="rejected")).toBe(false);
-  }
 });
 test("only a definitive write refusal rejects an outbox item", async () => {
   for (const rule of [
@@ -1210,7 +1103,7 @@ test("a fork question stays lookup-only across cuts and unrelated receipts", asy
     const item = { prompt: n === 4 ? "another-operation" : operation, text: n === 4 ? "other" : "edited", state: { tag: "ended", reason: "done" } };
     return Response.json({ tag: "lookup_result", operation, record: { ...history, items: [item] } });
   }), undefined, 1);
-  expect(await line.reviewOutcome(session, operation, { never: 0 })).toBe("confirmed");
+  expect(await line.reviewOutcome(session, operation)).toBe("confirmed");
   expect(calls).toEqual(Array(6).fill({ tag: "lookup", session, operation }));
 });
 
@@ -1264,30 +1157,6 @@ test("claude_safety_tests: losing a side answer permits only a receipt read", as
   side.reset(false);
   expect(paths).toEqual(["/v1/side/read", "/v1/side", "/v1/side/read"]);
   expect(events[0]?.["event"]).toMatchObject({ kind: "error", message: expect.stringContaining("unknown") });
-});
-
-test("short watches share one ordinary retry across reload including Claude", async () => {
-  for(const provider of ["codex","claude","claude-code","claude-deepseek","matrix-pi-anthropic"]){
-  const {storage,retry}=await proof("lost","hello");
-  const checks = new Map<string, { never: number; due: number }>();
-  const rejected: unknown[] = [];
-  let posts = 0;
-  for (let i = 0; i < 10 && !rejected.length; i++) {
-    const line = new Matrix(new Service(async (_, init) => {
-      const req = parse(init.body);
-      if (req["tag"] === "list") return Response.json({tag:"listing",sessions:[{...summary,provider}]});
-      if (req["tag"] === "prompt") { posts++; throw new Error("cut"); }
-      return Response.json({ tag: "error", field: "operation", rule: "never accepted", value: "" }, { status: 422,headers:{"matrix-prompt-fence":"history"} });
-    }), storage, 50, 0, undefined, checks);
-    line.retry=retry;
-    await line.connect(m => { if (m["type"] === "command_result") rejected.push(m["cmid"]); });
-    await line.receive({ type: "submit", session_id: session, cmid: "lost", text: "hello" });
-    await Bun.sleep(22);
-    line.close();
-  }
-  expect(posts).toBe(2);
-  expect(rejected).toEqual([]);
-  }
 });
 
 test("command receipts distinguish No, change course, Stop and approval without changing the offered decision",async()=>{
@@ -1368,6 +1237,27 @@ test("the desktop's exact form decline id survives projection across pages", asy
   expect((await line.older(session, 3))["events"]).toMatchObject([{ kind: "permission_resolved", option_id: "decline" }]);
 });
 
+test("legacy posted entries are looked up and stale waiting entries stay with the person", async () => {
+  for (const saved of ["1", "2", "waiting:" + "a".repeat(24)]) {
+    const sent: unknown[] = [];
+    const messages:Json[]=[];
+    const line=new Matrix(new Service(async (_,init)=>{
+      const q=parse(init.body);
+      if(q["tag"]==="list") return Response.json(listing);
+      if(q["tag"]==="history") return Response.json(history);
+      sent.push(q["tag"]);
+      return Response.json({tag:"error",field:"operation",rule:"never accepted",value:""},{status:409});
+    }),{getItem:()=>saved,setItem:()=>{throw new Error("relabelled");}});
+    line.ledger=()=>"b".repeat(24);
+    await line.connect(m=>messages.push(m));
+    await line.receive({type:"submit",session_id:session,cmid:"old",text:"original"});
+    line.close();
+    expect(sent).toEqual(saved.startsWith("waiting:")?[]:["lookup"]);
+    expect(messages.some(m=>m["outcome"]==="rejected")).toBe(false);
+    if(saved.startsWith("waiting:"))expect(JSON.stringify(messages)).toContain("restored");
+  }
+});
+
 test("activity requires a project even with an available worker and respects a refusal for that attempt", async () => {
   const row = (attempt_id: string, project?: string) => ({
     ...summary, project, worker: { state: "available", attempt_id },
@@ -1386,35 +1276,6 @@ test("activity requires a project even with an available worker and respects a r
   await line.connect(() => {});
   await read("/v1/activity", {});
   expect(line.hasWorker(session)).toBe(true);
-});
-
-test("a passing busy reply keeps the conditional prompt and its fence", async () => {
-  const { storage, key, retry, prompt } = await proof("op", "body");
-  const posts: unknown[] = [];
-  const line = new Matrix(new Service(async (path, init) => {
-    const body = parse(init.body);
-    if (body["tag"] === "list") return Response.json(listing);
-    if (body["tag"] === "history") return Response.json(history);
-    if (body["tag"] === "lookup") return Response.json(
-      { tag: "error", field: "operation", rule: "never accepted", value: "" },
-      { status: 409, headers: { "matrix-prompt-fence": "history" } });
-    if (path === "/v1/commands") throw new Error("cut");
-    posts.push([path, body, new Headers(init.headers).get("matrix-prompt-fence"), storage.getItem(key)]);
-    if (posts.length === 1) return Response.json({ tag: "error", field: "operation", value: "",
-      rule: "not accepted: session busy, retry with the same operation ID" }, { status: 409 });
-    return Response.json({ tag: "accepted", operation: "op", session });
-  }), storage, 1, 1);
-  line.retry = retry;
-  const confirmed = Promise.withResolvers<void>();
-  await line.connect(message => {
-    if (JSON.stringify(message["confirmed"]) === '["op"]') confirmed.resolve();
-  });
-  await line.receive({ type: "submit", session_id: session, cmid: "op", text: "body" });
-  await confirmed.promise;
-  line.close();
-  const expected = ["/v1/commands/retry", prompt, "history", "2"];
-  expect(posts).toEqual([expected, expected]);
-  expect(storage.getItem(key)).toBe("2");
 });
 
 for (const status of [403, 503, 200]) {

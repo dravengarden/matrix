@@ -2,14 +2,61 @@
 use super::*;
 use account_authority as ac;
 use std::time::{Duration, Instant};
+use tokio::time::Instant as DeliveryInstant;
 
 pub(super) const START_TIMEOUT: Duration = Duration::from_secs(30);
+
+const DELIVERY_GRACE: Duration = Duration::from_secs(30);
+const DELIVERY_STALL: Duration = Duration::from_secs(300);
+
+// The deadline is only for offering a person End. It cannot change an
+// outcome, retry a write, or release the worker. Repeated busy reports
+// must not restart the five-minute clock.
+pub(super) struct Flight {
+    pub id: String,
+    sent: DeliveryInstant,
+    until: DeliveryInstant,
+    working: bool,
+    notified: bool,
+}
+
+impl Flight {
+    pub fn new(id: String) -> Self {
+        let sent = DeliveryInstant::now();
+        Self {
+            id,
+            sent,
+            until: sent + DELIVERY_STALL,
+            working: false,
+            notified: false,
+        }
+    }
+    pub fn quiet(&self, id: &str) -> bool {
+        self.id == id && DeliveryInstant::now() < self.until
+    }
+    pub fn snapshot(&mut self, working: bool, now: DeliveryInstant) {
+        if working {
+            self.until = self.sent + DELIVERY_STALL;
+        } else if self.working || now >= self.sent + DELIVERY_GRACE {
+            // Early idle frames may already have been on the wire at send.
+            self.until = self.sent + DELIVERY_GRACE;
+        }
+        self.working = working;
+    }
+    pub fn changed(&mut self, now: DeliveryInstant) -> bool {
+        let due = now >= self.until;
+        std::mem::replace(&mut self.notified, due) != due
+    }
+}
 
 #[derive(Default)]
 pub(super) struct Runtime {
     pub(super) direct: Option<super::direct::Permit>,
     pub(super) automation_wait: BTreeMap<String, automations::StartWait>,
     pub(super) waiting: BTreeMap<String, (String, String, Vec<String>)>,
+    // Only diagnostic suppression, never proof that a command took effect.
+    pub(super) prompts: BTreeMap<String, Flight>,
+    pub(super) ending: BTreeMap<String, Flight>,
     pub(super) sent: BTreeMap<String, (String, Instant)>,
     pub(super) gates: BTreeMap<String, std::mem::Discriminant<StartGate>>,
     pub(super) retry_idle: BTreeMap<String, Instant>,
@@ -18,10 +65,71 @@ pub(super) struct Runtime {
 }
 
 impl Joined {
-    /// The Machine line is gone. Nothing waits for the next one.
+    pub(super) fn delivery_wait(&self, s: &str, id: &str) -> bool {
+        self.runtime
+            .lock()
+            .unwrap()
+            .prompts
+            .get(s)
+            .is_some_and(|f| f.quiet(id))
+    }
+    // Only for an unresolved prompt pinned to this worker. An End can
+    // be requested while work is stalled, but the wire still waits for idle.
+    pub(super) fn defer_end(
+        &self,
+        tx: &rusqlite::Transaction<'_>,
+        v: &machine_link::View,
+        id: &str,
+    ) -> Result<bool> {
+        if v.turn.is_some() || v.uncertain_effect || !v.permissions.is_empty() {
+            return Ok(false);
+        }
+        let s = &v.binding.launch.session_id;
+        match v.end_refusal.as_deref() {
+            // A background task is independent of the pending turn. A
+            // matching late idle report can expose the offer as usual.
+            Some("session has background work in progress") => {
+                return Ok(!self.delivery_wait(s, id));
+            }
+            Some("session has queued prompts" | "session is busy" | "session is starting") => {}
+            _ => return Ok(false),
+        }
+        let effect = {
+            let rt = self.runtime.lock().unwrap();
+            if rt
+                .prompts
+                .get(s)
+                .is_some_and(|f| f.id == id && f.sent.elapsed() >= DELIVERY_STALL)
+            {
+                return Ok(true);
+            }
+            rt.ending
+                .get(s)
+                .filter(|f| f.sent.elapsed() >= DELIVERY_STALL)
+                .map(|f| f.id.clone())
+        };
+        let Some(effect) = effect else {
+            return Ok(false);
+        };
+        Ok(tx.query_row("SELECT EXISTS(SELECT 1 FROM service_ends WHERE session=? AND epoch=? AND worker=? AND target=? AND effect=?)",
+            (s,v.binding.epoch,v.end_epoch(),id,effect),|r|r.get(0))?)
+    }
     pub fn disconnected(&self) {
-        let ended = std::mem::take(&mut *self.runtime.lock().unwrap());
-        for session in ended.person.keys() {
+        let person = {
+            let mut rt = self.runtime.lock().unwrap();
+            let old = std::mem::take(&mut *rt);
+            rt.prompts = old.prompts;
+            rt.ending = old.ending;
+            let grace = DeliveryInstant::now() + DELIVERY_GRACE;
+            let rt = &mut *rt;
+            for f in rt.prompts.values_mut().chain(rt.ending.values_mut()) {
+                if !f.notified {
+                    f.until = grace.min(f.sent + DELIVERY_STALL);
+                }
+            }
+            old.person
+        };
+        for session in person.keys() {
             self.changed(session);
         }
         if self.notices.receiver_count() == 0 {
@@ -208,4 +316,24 @@ async fn prompt_waits_for_a_result_that_won_the_lane() -> Result<()> {
     assert_eq!(denied.unwrap_err().to_string(), BUSY);
     assert_eq!(evaluations.get(), 2);
     Ok(())
+}
+
+#[test]
+fn delivery_deadline_needs_late_idle_or_a_long_stall() {
+    let mut f = Flight::new("attempt".into());
+    let start = f.sent;
+    let at = |s| start + Duration::from_secs(s);
+    f.snapshot(false, at(1));
+    assert!(!f.changed(at(31)));
+    f.snapshot(false, at(32));
+    assert!(f.changed(at(32)));
+    assert!(!f.changed(at(33)));
+    f.snapshot(true, at(34));
+    assert!(f.changed(at(34)));
+    for s in 35..300 {
+        f.snapshot(true, at(s));
+        assert!(!f.changed(at(s)));
+    }
+    assert!(f.changed(at(300)));
+    assert!(!f.changed(at(301)));
 }

@@ -1,7 +1,7 @@
 //! One request path for all clients. No retry on a lost answer.
 use crate::{
     PATH,
-    generated::{Problem, Request, Response},
+    generated::{Close, CloseResult, Problem, Request, Response},
     problem,
 };
 use axum::{
@@ -83,6 +83,15 @@ pub trait Backend: Send + Sync + 'static {
     fn retry_fence(&self, _: &Request) -> Option<String> {
         None
     }
+    fn hold_mark(&self, _request: &Request) -> Option<String> {
+        None
+    }
+    fn ledger_mark(&self) -> Option<String> {
+        None
+    }
+    fn close(&self, _caller: Caller, _request: Close) -> Result<CloseResult, Problem> {
+        Err(problem("operation", "close unavailable", ""))
+    }
     fn execute(
         &self,
         caller: Caller,
@@ -91,6 +100,15 @@ pub trait Backend: Send + Sync + 'static {
 }
 
 pub fn router<B: Backend>(backend: B) -> Router {
+    let mark = backend.ledger_mark();
+    let routes = commands(backend);
+    match mark {
+        Some(value) => marked(routes, value),
+        None => routes,
+    }
+}
+
+pub(crate) fn commands<B: Backend>(backend: B) -> Router {
     Router::new()
         .route(PATH, post(command::<B>))
         // A predecessor must never mistake a conditional send for a plain one.
@@ -107,6 +125,53 @@ type CommandCapacity = (
     Option<Extension<ReceiptOnly>>,
 );
 
+// The installed clients exhaustively match Request and Response. Dispatch
+// the separate TypeSpec Close exchange here without extending those unions.
+#[derive(serde::Deserialize)]
+#[serde(untagged)]
+enum Exchange {
+    Close(Close),
+    Command(Box<Request>),
+}
+
+// Installed inside the sign-in boundary. A release runs offline, so the
+// mark cannot change for the lifetime of the router. Old clients omit it.
+pub(crate) fn marked(routes: Router, mark: String) -> Router {
+    use axum::{
+        extract::Request as HttpRequest,
+        middleware::{self, Next},
+    };
+    const NAME: &str = "matrix-ledger";
+    routes.layer(middleware::from_fn(move |req: HttpRequest, next: Next| {
+        let mark = mark.clone();
+        async move {
+            let mut response = if !req.method().is_safe()
+                && req
+                    .headers()
+                    .get_all(NAME)
+                    .iter()
+                    .any(|v| v != mark.as_str())
+            {
+                (
+                    StatusCode::CONFLICT,
+                    Json(Response::Problem(problem(
+                        "ledger",
+                        "restored, check first",
+                        "",
+                    ))),
+                )
+                    .into_response()
+            } else {
+                next.run(req).await
+            };
+            response
+                .headers_mut()
+                .insert(NAME, mark.parse().expect("ledger digest"));
+            response
+        }
+    }))
+}
+
 async fn command<B: Backend>(
     State(backend): State<Arc<B>>,
     identity: Option<Extension<Caller>>,
@@ -114,7 +179,7 @@ async fn command<B: Backend>(
     browser: Option<Extension<Browser>>,
     (slot, reserve): CommandCapacity,
     headers: HeaderMap,
-    body: Result<Json<Request>, JsonRejection>,
+    body: Result<Json<Exchange>, JsonRejection>,
 ) -> axum::response::Response {
     let Some(Extension(caller)) = identity.filter(|c| c.valid()) else {
         return (
@@ -128,7 +193,23 @@ async fn command<B: Backend>(
             .into_response();
     };
     let request = match body {
-        Ok(Json(request)) => request,
+        Ok(Json(Exchange::Command(request))) => *request,
+        Ok(Json(Exchange::Close(q))) => {
+            if retry.is_some() {
+                return StatusCode::PRECONDITION_FAILED.into_response();
+            }
+            if reserve.is_some() {
+                return StatusCode::TOO_MANY_REQUESTS.into_response();
+            }
+            let response = match backend.close(caller, q) {
+                Ok(body) => (StatusCode::OK, body),
+                Err(e) if e.rule.starts_with("not accepted: ") => {
+                    (StatusCode::CONFLICT, CloseResult::Problem(e))
+                }
+                Err(e) => (StatusCode::SERVICE_UNAVAILABLE, CloseResult::Problem(e)),
+            };
+            return (response.0, Json(response.1)).into_response();
+        }
         Err(err) => {
             return (
                 err.status(),
@@ -191,6 +272,16 @@ async fn command<B: Backend>(
                 .await;
             let absent =
                 kind == "lookup" && matches!(&outcome, Err(p) if p.rule == "never accepted");
+            let pause_mark = if outcome.is_ok()
+                && headers
+                    .get(READS)
+                    .and_then(|v| v.to_str().ok())
+                    .is_some_and(|v| v.split(',').any(|f| f == "pause_mark"))
+            {
+                backend.hold_mark(&request)
+            } else {
+                None
+            };
             let reply = reply(request, headers, outcome);
             let reason = if reply.0 == StatusCode::INTERNAL_SERVER_ERROR {
                 REASON.with(std::cell::Cell::get)
@@ -202,6 +293,11 @@ async fn command<B: Backend>(
                 && let Some(value) = mark.and_then(|v| v.parse().ok())
             {
                 response.headers_mut().insert(MARK, value);
+            }
+            if response.status().is_success()
+                && let Some(mark) = pause_mark.and_then(|m| m.parse().ok())
+            {
+                response.headers_mut().insert("matrix-pause-mark", mark);
             }
             (response, reason)
         }),
@@ -250,7 +346,12 @@ fn reply(
         {
             (StatusCode::OK, Json(response))
         }
-        Err(error) if error.rule == IN_PROGRESS => {
+        Err(error)
+            if matches!(
+                error.rule.as_str(),
+                IN_PROGRESS | "operation closed" | "operation conflict"
+            ) =>
+        {
             (StatusCode::CONFLICT, Json(Response::Problem(error)))
         }
         Err(error) if request.key().is_some() && !error.rule.starts_with("not accepted: ") => {
@@ -289,6 +390,13 @@ fn reply(
 fn readable(response: &mut Response, headers: &HeaderMap) {
     let named = headers.get(READS).and_then(|v| v.to_str().ok());
     let reads = |field| named.is_some_and(|v| v.split(',').any(|name| name == field));
+    if !reads("pause_mark") {
+        match response {
+            Response::RecordPage(page) => page.pause_mark = None,
+            Response::LookupResult(found) => found.record.pause_mark = None,
+            _ => {}
+        }
+    }
     if !reads("queue_lease") {
         let page = match response {
             Response::RecordPage(page) => Some(page),

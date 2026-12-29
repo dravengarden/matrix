@@ -127,6 +127,8 @@ async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
     request["reload"] = json!(true);
     refused(&l.host, &request, "a turn is running").await?;
     finish(&mut l).await?;
+    api(&l.host, &pausing::pause("empty", true)).await?;
+    let mark = pausing::pause_mark(&l).await?;
     let receipt = soon(&l.host, &request).await?;
     let sleep = workers::next(&mut l.ws, "hibernate_session").await?;
     assert_eq!(sleep["expected_worker_epoch"], "w");
@@ -137,6 +139,8 @@ async fn reload_resumes_the_same_thread_once_after_proven_exit() -> Result<()> {
     assert_eq!(next["session"]["agent_session_id"], "thread");
     assert_eq!(api(&l.host, &request).await?, receipt);
     quiet(&mut l.ws).await?;
+    assert_eq!(history(&l.host, "n-a").await?["summary"]["paused"], true);
+    assert_eq!(pausing::pause_mark(&l).await?, mark);
     l.host.stop().await
 }
 
@@ -210,6 +214,8 @@ async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> 
         api_reading(&l.host, &q, "update").await?["summary"]["update"]["scheduled"],
         false
     );
+    api(&l.host, &pausing::pause("empty", true)).await?;
+    let mark = pausing::pause_mark(&l).await?;
     api(&l.host, &ask("next", true)).await?;
     quiet(&mut l.ws).await?;
     finish(&mut l).await?;
@@ -220,6 +226,8 @@ async fn provider_update_after_a_turn_is_pinned_and_cancellable() -> Result<()> 
     assert_eq!(next["session"]["agent_session_id"], "thread");
     assert_eq!(next["session"]["provider_generation_digest"], target);
     quiet(&mut l.ws).await?;
+    assert_eq!(history(&l.host, "n-a").await?["summary"]["paused"], true);
+    assert_eq!(pausing::pause_mark(&l).await?, mark);
     l.host.stop().await
 }
 
@@ -601,3 +609,6 @@ async fn automatic_failed_start_does_not_repeat() -> Result<()> {
 
 #[path = "reload_probes.rs"]
 mod reload_probes;
+
+#[path = "refusals.rs"]
+mod refusals;

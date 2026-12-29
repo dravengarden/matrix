@@ -517,6 +517,117 @@ async fn editing_lease_release_never_releases_stop() -> Result<()> {
     l.host.stop().await
 }
 
+/// The installed client sends headerless commands. The next client also
+/// fences its requests across restores, even with the same valid cookie.
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn dp_socket_cuts_close_and_restart() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    let headers = format!("Origin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\n");
+    let stale = format!("{headers}Matrix-Ledger: previous\r\n");
+    let (status, body) = l
+        .host
+        .request(service::PATH, Some(&more("before").to_string()), &stale)
+        .await?;
+    ensure!(
+        status == 409 && body.contains("restored, check first"),
+        "{status} {body}"
+    );
+    let mut seed = 14851_u64;
+    let mut draw = || {
+        seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1);
+        seed >> 32
+    };
+    let mut expected = std::collections::BTreeSet::new();
+    for round in 0..3 {
+        let mut requests = tokio::task::JoinSet::new();
+        for n in 0..5 {
+            let op = format!("cut{round}-{n}");
+            for copy in 0..4 {
+                let body = if copy == 0 && n != 0 || n == 1 {
+                    json!({"tag":"close","session":"n-a","operation":op})
+                } else {
+                    more(&op)
+                }
+                .to_string();
+                let delay = draw() % 30;
+                let cut = draw() % 3;
+                let packet = format!(
+                    "POST {} HTTP/1.1\r\nHost: {NAME}\r\n{headers}Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    service::PATH,
+                    body.len()
+                );
+                let addr = l.host.addr;
+                requests.spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(delay)).await;
+                    let mut stream = TcpStream::connect(addr).await?;
+                    if cut == 0 && copy > 1 {
+                        stream
+                            .write_all(&packet.as_bytes()[..packet.len() - 1])
+                            .await?;
+                    } else {
+                        stream.write_all(packet.as_bytes()).await?;
+                        // Keep both controls connected through commit. A competing
+                        // 409 alone cannot prove the disconnected writer committed.
+                        if n < 2 || cut == 1 || copy == 0 {
+                            let mut response = String::new();
+                            timeout(Duration::from_secs(5), stream.read_to_string(&mut response))
+                                .await??;
+                            ensure!(
+                                response.starts_with("HTTP/1.1 200")
+                                    || response.starts_with("HTTP/1.1 409"),
+                                "{response}"
+                            );
+                            ensure!(response.to_ascii_lowercase().contains("matrix-ledger:"));
+                            if response.starts_with("HTTP/1.1 200") {
+                                let (_, payload) =
+                                    response.split_once("\r\n\r\n").context("body")?;
+                                let receipt: Value = serde_json::from_str(payload)?;
+                                ensure!(receipt["operation"] == format!("cut{round}-{n}"));
+                                return anyhow::Ok(Some((n, receipt)));
+                            }
+                        }
+                    }
+                    anyhow::Ok(None)
+                });
+            }
+        }
+        let mut confirmed = Vec::new();
+        while let Some(result) = requests.join_next().await {
+            confirmed.extend(result??);
+        }
+        for control in 0..2 {
+            ensure!(confirmed.iter().any(|(n, _)| *n == control));
+        }
+        kill_host(&mut l, true, 3).await?;
+        for n in 0..5 {
+            let op = format!("cut{round}-{n}");
+            let seal = json!({"tag":"close","session":"n-a","operation":op});
+            let outcome = api(&l.host, &seal).await?;
+            ensure!(api(&l.host, &seal).await? == outcome);
+            for (_, receipt) in confirmed.iter().filter(|(key, _)| *key == n) {
+                ensure!(receipt["tag"] == outcome["tag"], "{receipt} -> {outcome}");
+            }
+            if outcome["tag"] == "closed" {
+                ensure!(n != 0);
+                refused(&l.host, &more(&op), "operation closed").await?;
+            } else {
+                ensure!(n != 1 && outcome["tag"] == "accepted");
+                ensure!(api(&l.host, &more(&op)).await?["tag"] == "accepted");
+                expected.insert(op);
+            }
+        }
+        let order = queue(&l).await?;
+        let rows = order.as_array().context("queue")?;
+        ensure!(
+            rows.len() == expected.len()
+                && expected.iter().all(|id| rows.iter().any(|row| row == id)),
+            "{order} {expected:?}"
+        );
+    }
+    Ok(())
+}
+
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn page_pause_supersedes_busy_resume() -> Result<()> {
@@ -527,7 +638,7 @@ async fn page_pause_supersedes_busy_resume() -> Result<()> {
     finish(&mut l).await?;
     quiet(&mut l.ws).await?;
     let page = tokio::process::Command::new("bun")
-        .arg("../../gui/fixture/pausePage.ts")
+        .arg("../../gui/fixture/pause-page.ts")
         .arg(l.host.addr.to_string())
         .kill_on_drop(true)
         .status()
@@ -537,5 +648,202 @@ async fn page_pause_supersedes_busy_resume() -> Result<()> {
     quiet(&mut l.ws).await?;
     soon(&l.host, &pause("fresh", false)).await?;
     sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}
+
+pub(super) async fn pause_mark(l: &Lab) -> Result<Value> {
+    let page = api_reading(
+        &l.host,
+        &json!({"tag":"history","session":"n-a"}),
+        "paused,pause_mark",
+    )
+    .await?;
+    let mark = page["pause_mark"].clone();
+    assert_eq!(mark.as_str().map(str::len), Some(64));
+    Ok(mark)
+}
+
+fn marked(mut command: Value, mark: &Value) -> Value {
+    command["pause_mark"] = mark.clone();
+    command
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_direct_and_actor_release_only_the_seen_pause() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    let before = pause_mark(&l).await?;
+    let first = pause("p1", true);
+    let receipt = api(&l.host, &first).await?;
+    let original = pause_mark(&l).await?;
+    assert_ne!(original, before);
+    assert!(history(&l.host, "n-a").await?.get("pause_mark").is_none());
+    let release = marked(pause("direct", false), &original);
+    let released = api(&l.host, &release).await?;
+    api(&l.host, &pause("p2", true)).await?;
+    let newer = pause_mark(&l).await?;
+    assert_ne!(original, newer);
+    assert_eq!(api(&l.host, &first).await?, receipt);
+    assert_reply_mark(&l, &first, &original).await?;
+    assert_eq!(api(&l.host, &release).await?, released);
+    assert_eq!(pause_mark(&l).await?, newer);
+    refused(
+        &l.host,
+        &marked(pause("late", false), &original),
+        "paused again",
+    )
+    .await?;
+    assert!(paused(&l).await?);
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    api(&l.host, &pause("p3", true)).await?;
+    let current = pause_mark(&l).await?;
+    assert_ne!(current, newer);
+    kill_host(&mut l, true, 4).await?;
+    assert_eq!(pause_mark(&l).await?, current);
+    refused(
+        &l.host,
+        &marked(pause("old", false), &newer),
+        "paused again",
+    )
+    .await?;
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    let fresh = marked(pause("fresh", false), &current);
+    let receipt = soon(&l.host, &fresh).await?;
+    sent(&mut l.ws, "second").await?;
+    assert_eq!(api(&l.host, &fresh).await?, receipt);
+    refused(&l.host, &marked(fresh, &newer), "operation conflict").await?;
+    quiet(&mut l.ws).await?;
+    check_previous(l).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_full_stop_and_later_pause_both_fence_resume() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    let before = pause_mark(&l).await?;
+    let stop = json!({"tag":"stop","session":"n-a","operation":"halt","prompt":"first"});
+    soon(&l.host, &stop).await?;
+    workers::next(&mut l.ws, "cancel_turn").await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let stopped = pause_mark(&l).await?;
+    assert_ne!(stopped, before);
+    let resume = |op| json!({"tag":"resume","session":"n-a","operation":op});
+    refused(&l.host, &marked(resume("before"), &before), "paused again").await?;
+    api(&l.host, &pause("p2", true)).await?;
+    let current = pause_mark(&l).await?;
+    assert_ne!(stopped, current);
+    assert_reply_mark(&l, &stop, &stopped).await?;
+    assert_eq!(pause_mark(&l).await?, current);
+    refused(&l.host, &marked(resume("stale"), &stopped), "paused again").await?;
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    soon(&l.host, &marked(resume("now"), &current)).await?;
+    sent(&mut l.ws, "second").await?;
+    check_previous(l).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_is_checked_inside_the_actor_commit() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("hold", true)).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let mark = pause_mark(&l).await?;
+    let release = marked(pause("late", false), &mark);
+    // Change only the witness after admission in this disposable fixture.
+    // Rejecting at the door alone would commit the prompt and the receipt.
+    let db = rusqlite::Connection::open(l.root().join("ledger/ledger.sqlite"))?;
+    db.execute_batch(
+        "CREATE TRIGGER test_new_hold AFTER INSERT ON service_ops
+         WHEN new.id='command:unpause/late' BEGIN
+         INSERT INTO service_reviews SELECT session,'later',input_id,principal FROM service_reviews WHERE session=new.session AND operation='hold';
+         END;",
+    )?;
+    refused(&l.host, &release, "paused again").await?;
+    db.execute_batch("DROP TRIGGER test_new_hold")?;
+    assert_eq!(pause_mark(&l).await?, mark);
+    assert!(paused(&l).await?);
+    quiet(&mut l.ws).await?;
+    soon(&l.host, &release).await?;
+    sent(&mut l.ws, "second").await?;
+    l.host.stop().await
+}
+
+// Exercise each installed predecessor against exactly the same stopped fixture.
+async fn check_previous(mut l: Lab) -> Result<()> {
+    let Some(path) = std::env::var_os("PAUSE_RETURN_BINARIES") else {
+        return l.host.stop().await;
+    };
+    l.host.child.kill().await?;
+    for (old, new) in [
+        ("witness", "generation"),
+        ("witness.lock", "generation.lock"),
+    ] {
+        fs::copy(l.root().join(old), l.root().join(new))?;
+    }
+    for binary in std::env::split_paths(&path) {
+        let check = Command::new(&binary)
+            .arg("--check-return")
+            .arg(l.root())
+            .output()?;
+        eprintln!(
+            "{binary:?} {:?} {}",
+            check.status,
+            String::from_utf8_lossy(&check.stderr)
+        );
+        ensure!(check.status.success(), "older reader refused pause ledger");
+    }
+    Ok(())
+}
+
+async fn assert_reply_mark(l: &Lab, command: &Value, expected: &Value) -> Result<()> {
+    let mut stream = TcpStream::connect(l.host.addr).await?;
+    let body = command.to_string();
+    let request = format!(
+        "POST {} HTTP/1.1\r\nHost: {NAME}\r\nOrigin: https://{NAME}\r\nCookie: __Host-session=synthetic\r\nMatrix-Reads: pause_mark\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        service::PATH,
+        body.len()
+    );
+    stream.write_all(request.as_bytes()).await?;
+    let mut text = String::new();
+    timeout(Duration::from_secs(5), stream.read_to_string(&mut text)).await??;
+    let (headers, _) = text.split_once("\r\n\r\n").context("HTTP")?;
+    assert!(
+        headers
+            .lines()
+            .any(|h| h == format!("matrix-pause-mark: {}", expected.as_str().unwrap())),
+        "{headers}"
+    );
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn pause_mark_second_tab_waits_for_the_cut_hold() -> Result<()> {
+    let mut l = lab_with(600_000, false, true).await?;
+    running(&l, "first").await?;
+    api(&l.host, &more("second")).await?;
+    api(&l.host, &pause("p1", true)).await?;
+    finish(&mut l).await?;
+    quiet(&mut l.ws).await?;
+    let page = tokio::process::Command::new("bun")
+        .arg("../../gui/fixture/hold-order.ts")
+        .arg(l.host.addr.to_string())
+        .kill_on_drop(true)
+        .status();
+    assert!(timeout(Duration::from_secs(15), page).await??.success());
+    sent(&mut l.ws, "second").await?;
+    assert!(!paused(&l).await?);
+    quiet(&mut l.ws).await?;
     l.host.stop().await
 }

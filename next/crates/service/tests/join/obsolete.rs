@@ -226,7 +226,7 @@ async fn overlap_two_http_requests_for_one_operation_share_the_receipt() -> Resu
     changed["text"] = json!("different");
     let (status, body) = post(svc, changed).await?;
     assert_eq!(status, 409);
-    assert!(matches!(body,Response::Problem(e) if e.rule=="not accepted: operation conflict"));
+    assert!(matches!(body,Response::Problem(e) if e.rule=="operation conflict"));
     assert_eq!(history(svc).await?["items"].as_array().unwrap().len(), 2);
     Ok(())
 }

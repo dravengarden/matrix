@@ -67,6 +67,16 @@ pub(super) fn routes(cfg: &Config, root: Joined, machines: Arc<Machines>) -> Rou
                     let machine = root
                         .worker_machine(who, &q.session)
                         .map_err(|_| Code::FORBIDDEN)?;
+                    if let Some(matches) = root
+                        .stop_receipt(&q)
+                        .map_err(|_| Code::SERVICE_UNAVAILABLE)?
+                    {
+                        return if matches {
+                            Ok(Code::ACCEPTED)
+                        } else {
+                            Err(Code::CONFLICT)
+                        };
+                    }
                     let link = machines.active_link(&machine).ok_or(Code::CONFLICT)?;
                     let worker = link
                         .activity_worker(&q.session)

@@ -160,6 +160,7 @@ impl From<Action> for Request {
             }),
             Action::Resume { operation, session } => Self::Resume(Resume {
                 tag: ResumeTag::Resume,
+                pause_mark: None,
                 operation,
                 session,
             }),

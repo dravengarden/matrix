@@ -50,6 +50,9 @@ let projectsGate: PromiseWithResolvers<void> | undefined;
 let slow: (() => number) | undefined;
 /** What this service offers. An older one offers nothing of it. */
 let offers = new Set<string>();
+const lostAttempt = "a".repeat(64);
+const queuedReason="End is queued. Your background work is still running. Let it finish or stop it yourself. If the worker stays stuck, ask the operator to check it. Do not resend the prompt.";
+let recovering: "lost" | "ended" | undefined;
 let installedExtension = false;
 /** Fields of a still newer service, which this page does not know. */
 const later = (): Json => (offers.has("later") ? { later: { tag: "new" } } : {});
@@ -178,6 +181,15 @@ function summary(id: string): Json {
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
+    ...(id !== "n-second" ? {} : offers.has("workerCheck") ? {
+      issue:{input_id:"worker:check:"+lostAttempt,state:"held",reason:"Prompt delivery unknown. Check for an open question."},
+      worker:{state:"available",attempt_id:lostAttempt},
+    } : recovering === "lost" ? {
+      issue: { input_id: "worker:delivery:" + lostAttempt, state: "held", reason: "Prompt delivery unknown. Use Reload to end this worker." },
+      worker: { state: "available", attempt_id: lostAttempt },
+    } : recovering === "ended" && offers.has("queuedEnd") ? {
+      issue:{input_id:"end:n-second:8",state:"held",reason:queuedReason},
+    } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
     ...(offers.has("observe") ? { issue: { input_id: "input", state: "held", reason: "private" } } : {}),
     last: id === failedStart?.id || copies.has(id) ? 3 * prompts.length : 1 + (offers.has("addresses") ? 6 : 0) + (offers.has("links") ? 1 : 0) + (offers.has("fork") ? 8 : 0) + (named.has(id) ? 1 : 0) + 3 * prompts.length,
     ...(copies.has(id) ? { forked: copies.get(id) } : {}),
@@ -190,7 +202,7 @@ function summary(id: string): Json {
     ...(offers.has("calls") ? { calls: true } : {}),
     ...(called.has(id) ? { parent: "n-first", call: { id: "c-" + id, purpose: "task", state: called.get(id), notice: "none" } } : {}),
     ...(offers.has("commands") ? { commands: named.has(id) ? 2 : 0 } : {}),
-    activity: id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
+    activity: id==="n-second" && recovering==="ended" && offers.has("queuedEnd") ? "stopping" : id === running ? "busy" : offers.has("preparing") ? "starting" : "idle",
     ...(trashed.has(id) ? { trashed_ms: trashed.get(id), trash_version: moves.get(id), trash_content: 1 + (contents.get(id) ?? 0) } : {}),
     ...(trashed.has(id) ? { trash_root: trashRoots.get(moves.get(id) ?? -1) } : {}),
     ...(trashed.has(id) && offers.has("empty_trash") ? { trash_waited_ms: Date.now() - (trashed.get(id) ?? 0) } : {}),
@@ -201,7 +213,7 @@ function summary(id: string): Json {
     queued: (id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause")) ? 1 : 0,
     start: id === failedStart?.id ? failedStart.start : { tag: "ready" },
     ...(asleep.has(id) ? { worker: { attempt_id: "a", state: "ended" } } :
-      offers.has("activity") ? { worker: { attempt_id: "w", state: "available" } } : {}),
+      offers.has("activity") ? { worker: { attempt_id: offers.has("queuedEnd") ? lostAttempt : "w", state: offers.has("queuedEnd") && recovering==="ended" ? "ending" : "available" } } : {}),
     ...(muted.has(id) ? { muted: true } : {}),
     ...(unsent.has(id)
       ? { issue: { input_id: "unsent:" + (unsent.get(id) ?? ""), state: "held", reason: "Not sent. Press Retry to send it once." } }
@@ -298,6 +310,11 @@ function page(id: string): Json {
     text,
     state: id === failedStart?.id ? { tag: "kept", reason: "Machine full" } : { tag: "ended", reason: "done" },
   }));
+  if (id==="n-second" && recovering==="lost" && offers.has("lostRow")) {
+    items.push({prompt:"lost",text:"lose me",state:{tag:"unknown",attempt_id:lostAttempt,link:"offline"}});
+    items.push({prompt:"later",text:"third",state:{tag:"waiting",reason:{tag:"queued"}}});
+    return {tag:"record",summary:{...summary(id),queued:1},items,queue:{prompts:["later"]}};
+  }
   if (offers.has("withdrawnFixture")) {
     items.push({ prompt:"gone", moved:false, text:"Removed", state:{tag:"kept",reason:"Removed from the queue by a person."} });
     items.push({ prompt:"saved", text:"Recoverable", state:{tag:"kept",reason:"Machine full"} });
@@ -313,7 +330,9 @@ function page(id: string): Json {
     items.push({ prompt: "p-running", text: "Work", state: { tag: "running" } });
   if ((id === running && offers.has("pending")) || (id === "n-second" && offers.has("manualPause"))) {
     items.push({ prompt: "q-one", text: "Queued original", state: { tag: "waiting", reason: { tag: "queued" } } });
-    return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] } };
+    const mark = offers.has("newPause") ? "b" : "a";
+    return { tag: "record", summary: summary(id), items, queue: { prompts: ["q-one"] },
+      ...(offers.has("pauseMark") ? {pause_mark: mark.repeat(64)} : {}) };
   }
   return { tag: "record", summary: summary(id), items, queue: { prompts: [] } };
 }
@@ -372,10 +391,28 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       running = undefined;
       changed();
       return [200, { tag: "accepted", session: id, operation }];
+    case "end_worker":
+      assert.equal(id, "n-second");
+      assert.equal(recovering, "lost");
+      assert.equal(asked["attempt_id"], lostAttempt);
+      recovering = "ended";
+      changed();
+      return [200, { tag: "accepted", session: id, operation }];
     case "pause":
       assert.equal(id, "n-second");
+      if (offers.has("priorPause")) {
+        if (asked["paused"]) offers.add("newPause");
+        else offers.delete("manualPause");
+        changed();
+        return [200,{tag:"stored",session:id,operation}];
+      }
       assert.equal(asked["paused"], false);
       assert(offers.has("manualPause"));
+      if (offers.has("pauseMark") && !offers.has("newPause")) {
+        offers.add("newPause");
+        return [409, {tag:"error", field:"operation", value:"",
+          rule:"not accepted: The queue was paused again. Check the queue before pressing Resume."}];
+      }
       if (commands.filter(c => c["tag"] === "pause").length === 1)
         return [409, { tag: "error", field: "session", value: id,
           rule: "not accepted: session busy, retry with the same operation ID" }];
@@ -383,6 +420,11 @@ async function command(asked: Json): Promise<readonly [number, Json]> {
       changed();
       return [200, { tag: "stored", session: id, operation }];
     case "resume":
+      if (recovering === "ended" && id === "n-second") {
+        recovering = undefined;
+        changed();
+        return [200, { tag: "accepted", session: id, operation }];
+      }
       if (failedStart?.start["tag"] !== "refused")
         return [409, { tag: "error", field: "operation", rule: "not accepted: session is not stopped", value: "" }];
       failedStart = undefined;
@@ -499,6 +541,8 @@ const noteTime = (id: unknown): number | undefined =>
 
 const activityTimes: number[] = [];
 async function serve(path: string, body: string, reply: ServerResponse): Promise<void> {
+  if (offers.has("slowReceipt") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","a".repeat(24));
+  if (offers.has("priorPause") && path.startsWith("/v1/")) reply.setHeader("matrix-ledger","c".repeat(24));
   const json = (value: unknown, status = 200): void => {
     const body = record(value) && status === 200 ? { ...value, ...later() } : value;
     reply.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -683,11 +727,13 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
     activityTimes.push(Date.now());
     if (activityTimes.length < 3) return json({}, 503);
   }
+  if (offers.has("queuedEnd") && path === "/v1/activity/stop")
+    return json({},202);
   if (offers.has("activity") && path === "/v1/activity")
     return json({
       worker: "w", position: 2, truncated: false,
       rows: [{ kind: "terminal", title: "Worker build", status: "running",
-        slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") }],
+        slot: 0, changed: at, position: 2, fresh: true, stop: offers.has("retryTasks") || offers.has("queuedEnd") }],
     });
   if (path === "/v1/projects") await projectsGate?.promise;
   if (path === "/v1/projects")
@@ -704,6 +750,7 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
         ...(moved.size > 0 || unsent.size > 0 ? [{ machine: "fixture", provider: "claude-code", scope: "moved" }] : []),
       ],
       ...(offers.has("session_tools") ? {session_tiers:offers.has("session_tiers"),session_memory:offers.has("session_memory"),session_tools:true,settings_agents:true,agent_catalog:{enabled:true,open:2,policies:[{provider:"codex",revision:0,memory_tools:offers.has("session_memory")}]}} : {}),
+      ...(offers.has("session_reload") ? { session_reload: true } : {}),
       ...(offers.has("automatic_updates") ? {automatic_updates:true,session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_provider_update") ? {session_reload:true,session_provider_update:true} : {}),
       ...(offers.has("session_login") ? { session_login:true } : {}),
@@ -982,6 +1029,15 @@ async function serve(path: string, body: string, reply: ServerResponse): Promise
       return void reply.destroy();
     }
     commands.push(asked);
+    if (offers.has("spaceShort") && asked["tag"]==="prompt")
+      return json({error:"not accepted: storage is almost full"},507);
+    if (offers.has("closeOffline") && asked["tag"]==="close") return json({},503);
+    if (offers.has("twoTabs") && asked["tag"]==="lookup" && !offers.has("closeOffline"))
+      return json({tag:"error",field:"operation",rule:"operation closed",value:""},409);
+    if (offers.has("slowReceipt") && asked["tag"]==="close")
+      return json({tag:"closed",session:asked["session"],operation:asked["operation"]});
+    if (offers.has("priorPause") && asked["tag"] === "pause" && asked["paused"])
+      reply.setHeader("matrix-pause-mark","b".repeat(64));
     if (createArrival && asked["tag"] === "create") await createArrival.promise;
     if (createArrival && asked["tag"] === "lookup" && !sessions.has(String(asked["session"])))
       return json({tag:"error",field:"operation",rule:"never accepted",value:""},409);
@@ -2479,6 +2535,159 @@ const cases: Readonly<
       }));
     },
   ])),
+  async workerCheck(context,url) {
+    const page=await openWorkSession(context,url,["workerCheck","session_reload"]);
+    const notice=page.getByText("Prompt delivery unknown. Check for an open question.",{exact:true}).filter({visible:true}).first();
+    await notice.waitFor({timeout:5000});
+    assert.equal(await page.getByText("Reload session runtime",{exact:true}).filter({visible:true}).count(),0);
+    assert(!commands.some(q=>["end_worker","resume","prompt","hibernate"].includes(String(q["tag"]))));
+  },
+  async lostRow(context,url) {
+    recovering="lost";
+    try {
+      const page=await openWorkSession(context,url,["session_reload","pending","lostRow"]);
+      await page.getByText("third",{exact:true}).filter({visible:true}).first().waitFor({timeout:5000});
+      await page.getByText(/Prompt delivery unknown/).filter({visible:true}).first().waitFor({timeout:5000});
+      await page.getByRole("button",{name:"Reload session runtime",exact:true}).filter({visible:true}).last().click({timeout:5000});
+      await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last().waitFor({timeout:5000});
+    } finally { recovering=undefined; }
+  },
+  async queuedEnd(context,url,phone) {
+    recovering="lost";
+    try {
+      const page=await openWorkSession(context,url,["queuedEnd","session_reload","activity"]);
+      await page.getByRole("button",{name:"Reload session runtime",exact:true}).filter({visible:true}).last().click({timeout:5000});
+      await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last()
+        .getByRole("button",{name:/^Reload/}).click();
+      await until("End queued",()=>recovering==="ended");
+      await page.getByText(queuedReason,{exact:true}).filter({visible:true}).first().waitFor({timeout:5000});
+      assert.equal(await page.getByText("Thinking…").filter({visible:true}).count(),0);
+      if(phone) await page.locator("[data-mobile-session-activity]").filter({visible:true}).first().click({timeout:5000});
+      const panel=phone?page.getByRole("dialog"):page.locator("[data-background-line]");
+      await panel.getByText("Worker build").filter({visible:true}).first().click({timeout:8000});
+      await page.locator("[data-task-detail-stop]").filter({visible:true}).first().waitFor({timeout:5000});
+      await page.locator("[data-task-detail-stop]").filter({visible:true}).first().getByRole("button",{name:"Stop",exact:true})
+        .or(page.locator("button[data-task-detail-stop]")).filter({visible:true}).first().click({timeout:4000});
+      const confirm=page.locator("[data-subagent-stop-confirm]").filter({visible:true}).first();
+      await confirm.waitFor({timeout:4000});
+      assert(!requests.includes("/v1/activity/stop"));
+      await confirm.click();
+      await until("explicit task Stop",()=>requests.includes("/v1/activity/stop"),5000);
+      assert.equal(requests.filter(p=>p==="/v1/activity/stop").length,1);
+      assert.deepEqual(commands.map(c=>c["tag"]).filter(t=>["end_worker","resume","prompt","hibernate"].includes(String(t))),["end_worker"]);
+    } finally {recovering=undefined;}
+  },
+  async delayList(context,url,phone) {
+    const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    await type(page,phone,"waiting here");
+    await send(page,phone,5000);
+    const notice=page.getByText(/Storage is full/).filter({visible:true}).first();
+    await notice.waitFor({timeout:15000});
+    for(const id of ["n-third","n-first","n-second"]){
+      if(phone) await page.getByRole("button",{name:"Open sessions",exact:true}).first().click({timeout:3000});
+      const row=page.getByText("Title "+id,{exact:true}).filter({visible:true}).first();
+      await row.click({timeout:3000});
+      await page.getByText(history(id)).filter({visible:true}).first().waitFor({timeout:5000});
+      await notice.waitFor({timeout:3000});
+    }
+    offers.delete("spaceShort");
+    await until("message accepted",()=>sessions.get("n-second")?.length===1,8000);
+  },
+  async takeBackTabs(context,url,phone) {
+    const a=await openWorkSession(context,url,["slowReceipt","spaceShort","closeOffline","twoTabs"]);
+    await type(a,phone,"withdraw before reload");
+    await send(a,phone,5000);
+    const check=a.getByRole("button",{name:/^Check message$/i});
+    await check.waitFor({timeout:15000});
+    const b=await context.newPage();
+    await b.goto(url+"?session=n-second");
+    await b.getByText(history("n-second")).filter({visible:true}).first().waitFor();
+    await until("another tab waiting on the entry",()=>b.evaluate(async()=>{
+      const {pending,held}=await navigator.locks.query();
+      return !!pending?.some(p=>held?.some(h=>h.name===p.name && h.clientId!==p.clientId));
+    }),8000);
+    await a.bringToFront();
+    await check.click({timeout:4000});
+    await a.getByRole("button",{name:/^Take back$/i}).click({timeout:4000});
+    const closes=()=>commands.filter(q=>q["tag"]==="close");
+    await until("offline close",()=>closes().length>0,8000);
+    const count=prompts().length;
+    await a.reload();
+    await b.bringToFront();
+    offers.delete("spaceShort");
+    offers.delete("closeOffline");
+    await until("takeover",()=>closes().length>1 || prompts().length>count,10000);
+    assert.equal(prompts().length,count);
+    assert(closes().every(c=>c["operation"]===prompts()[0]?.["operation"]));
+    assert.equal(sessions.get("n-second")?.length,0);
+    await b.getByText(/Taken back. It can never run/).filter({visible:true}).first().waitFor({timeout:5000});
+  },
+  async slowTakeBack(context,url,phone) {
+    const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    await page.evaluate(()=>{
+      Object.defineProperty(navigator,"clipboard",{value:{writeText:async (value:string)=>{sessionStorage.setItem("copied",value);}}});
+    });
+    await type(page,phone,"keep this message");
+    await send(page,phone,5000);
+    await page.getByRole("button",{name:"Check message",exact:true}).click({timeout:15000});
+    const dialog=page.getByRole("dialog").filter({hasText:"keep this message"});
+    await dialog.getByRole("button",{name:"Copy text"}).click({timeout:4000});
+    assert.equal(await page.evaluate(()=>sessionStorage.getItem("copied")),"keep this message");
+    await dialog.getByRole("button",{name:"Take back"}).click({timeout:4000});
+    await until("close",()=>commands.some(q=>q["tag"]==="close"),8000);
+    await dialog.waitFor({state:"hidden",timeout:4000});
+    const close=commands.find(q=>q["tag"]==="close")!;
+    assert.equal(close["operation"],prompts()[0]?.["operation"]);
+    assert.equal(close["session"],"n-second");
+    assert.equal(sessions.get("n-second")?.length,0);
+  },
+  async slowReceipt(context,url,phone) {
+    const page=await openWorkSession(context,url,["slowReceipt","spaceShort"]);
+    await type(page,phone,"room later");
+    await send(page,phone,5000);
+    await until("first attempt",()=>prompts().length>0,5000);
+    const start=Date.now();
+    await page.getByText(/Storage is full/).filter({visible:true}).first().waitFor({timeout:14000});
+    assert(Date.now()-start>=8000);
+    await page.getByRole("button",{name:"Check message",exact:true}).click({timeout:4000});
+    const dialog=page.getByRole("dialog").filter({hasText:"room later"});
+    await dialog.getByRole("button",{name:"Copy text"}).waitFor({timeout:4000});
+    await dialog.getByRole("button",{name:"Take back"}).waitFor({timeout:4000});
+    offers.delete("spaceShort");
+    await until("message accepted",()=>sessions.get("n-second")?.length===1,8000);
+    await dialog.waitFor({state:"hidden",timeout:4000});
+    assert(prompts().length>2);
+    for (const q of prompts()) assert.deepEqual(q,prompts()[0]);
+  },
+  async deliveryRecovery(context, url, phone) {
+    recovering = "lost";
+    try {
+      const page = await openWorkSession(context, url, ["session_reload"]);
+      const warning = (text: string) => page.locator(`[aria-label*="${text}"],[title*="${text}"]`)
+        .or(page.getByText(text)).filter({visible:true}).first();
+      const click = async () => {
+        if (phone) {
+          await settings(page, phone);
+          await page.getByRole("button", { name: "Expand session actions", exact: true }).click();
+          await page.getByRole("button", { name: "reload session from session settings" }).click();
+        } else {
+          await page.locator("[data-dock-action=reload] button, [data-desktop-topbar-action=reload]").filter({visible:true}).first().click();
+        }
+        await page.getByRole("dialog").filter({hasText:"Reload this session?"}).last()
+          .getByRole("button", {name:/^Reload/}).click();
+      };
+      await page.getByText(/Prompt delivery unknown/).filter({visible:true}).first().waitFor({timeout:5000});
+      await click();
+      await until("worker ended", () => recovering === "ended");
+      await page.reload();
+      await warning("Reload to resume").waitFor();
+      await click();
+      await until("worker resumed", () => !recovering);
+      assert.deepEqual(commands.map(c => c["tag"]).filter(t => ["end_worker","resume","prompt","hibernate"].includes(String(t))), ["end_worker","resume"]);
+    } finally {
+      recovering = undefined;
+    }
+  },
   async automaticUpdates(context,url,phone){
     const page=await opened(context,url,phone,["automatic_updates"]);
     if(phone){
@@ -3195,6 +3404,63 @@ const cases: Readonly<
     commands = [];
     await page.goto(url + "?session=" + id);
     await settle(page, phone, id);
+  },
+  async priorPause(context, url, phone) {
+    const page = await openWorkSession(context,url,["pending","manualPause","pauseMark","priorPause"]);
+    const resume = page.getByRole("button",{name:/^Resume( drain)?$/}).filter({visible:true}).first();
+    if (!phone && !await resume.isVisible()) {
+      const queue=page.getByRole("button",{name:/^Queue · automatic drain paused/}).first();
+      await queue.waitFor({timeout:5000});
+      if (await queue.getAttribute("aria-expanded")!=="true") await queue.click();
+    }
+    await resume.waitFor({timeout:5000});
+    // A tab closed after recording Pause but before reaching the service.
+    const hex=createHash("sha256").update("matrix.gui.off:fixture").digest("hex");
+    await page.evaluate(async owner=>{
+      const db=await new Promise<IDBDatabase>((resolve,reject)=>{
+        const open=indexedDB.open("matrix-delivery");
+        open.onsuccess=()=>resolve(open.result);
+        open.onerror=()=>reject(open.error);
+      });
+      const session="n-second",mark="c".repeat(24);
+      await new Promise<void>((resolve,reject)=>{
+        const tx=db.transaction("waiting","readwrite");
+        tx.oncomplete=()=>resolve();
+        tx.onabort=()=>reject(tx.error);
+        tx.objectStore("waiting").add({id:crypto.randomUUID(),method:"POST",path:"/v1/commands",
+          headers:[["content-type","application/json"],["matrix-reads","pause_mark"]],owner,mark,
+          lane:JSON.stringify([owner,mark,"pause:"+session]),
+          body:JSON.stringify({session,operation:"earlier",tag:"pause",paused:true})});
+      });
+      db.close();
+    }, JSON.stringify(["local-"+hex,"dataset-"+hex]));
+    await resume.click({timeout:5000});
+    await resume.waitFor({state:"hidden",timeout:6000});
+    const writes=commands.filter(q=>q["tag"]==="pause");
+    assert.deepEqual(writes.map(q=>q["paused"]),[true,false]);
+    assert.equal(writes[1]?.["pause_mark"],"b".repeat(64));
+  },
+  async pauseMark(context, url, phone) {
+    const page = await openWorkSession(context, url, ["pending", "manualPause", "pauseMark"]);
+    const resume = page.getByRole("button", {name:/^Resume( drain)?$/}).filter({visible:true}).first();
+    if (!phone && !await resume.isVisible()) {
+      const queue = page.getByRole("button", {name:/^Queue · automatic drain paused/}).first();
+      await queue.waitFor({timeout:5000});
+      if (await queue.getAttribute("aria-expanded") !== "true") await queue.click();
+    }
+    await resume.click({timeout:5000});
+    await page.getByText(/queue was paused again/i).first().waitFor({timeout:5000});
+    const attempts = () => commands.filter(q => q["tag"] === "pause");
+    await until("new hold read", () => commands.slice(commands.indexOf(attempts()[0]!)+1)
+      .some(q => q["tag"] === "history"), 5000);
+    assert.equal(attempts().length,1);
+    assert.equal(attempts()[0]?.["pause_mark"],"a".repeat(64));
+    await resume.click({timeout:5000});
+    await resume.waitFor({state:"hidden", timeout:5000});
+    assert.equal(attempts().length,2);
+    assert.equal(attempts()[1]?.["pause_mark"],"b".repeat(64));
+    assert.notEqual(attempts()[0]?.["operation"],attempts()[1]?.["operation"]);
+    assert(!commands.some(q => q["tag"] === "prompt"));
   },
   async manualResume(context, url, phone) {
     const page = await openWorkSession(context, url, ["pending", "manualPause"]);

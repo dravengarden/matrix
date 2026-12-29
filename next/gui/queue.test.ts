@@ -1,4 +1,4 @@
-import { expect, jest, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { decodeDraftMark, Refusal, record } from "../crates/service/contract.generated.ts";
 import { Matrix } from "./line.ts";
 import { Service } from "./service.ts";
@@ -25,7 +25,7 @@ const waiting = (prompt: string, extra: Json = {}): Json => ({
   ...extra,
 });
 type Reply = (body: Json) => Response;
-function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300, settleMs = 10000) {
+function open(items: readonly Json[], queue: Json | undefined, change: Reply, offers: Json = {}, busyMs = 300, sendingMs?: number) {
   const sent: Json[] = [];
   const messages: Json[] = [];
   const history = { tag: "record", summary, items, ...(queue === undefined ? {} : { queue }) };
@@ -38,7 +38,7 @@ function open(items: readonly Json[], queue: Json | undefined, change: Reply, of
       if (body["tag"] === "history") return Response.json(history);
       sent.push(body);
       return change(body);
-    }), undefined, settleMs, busyMs,
+    }), undefined, 1000, busyMs, undefined, sendingMs,
   );
   const ready = line.connect((m) => messages.push(m), offers).then(() => line.changed(session));
   return { line, sent, messages, ready, history };
@@ -516,7 +516,7 @@ test("a held account cannot send or promote from the original page", async () =>
   expect(messages.filter(m => m["outcome"] === "rejected")).toHaveLength(2);
 });
 
-test("a competing draft reorder refreshes the winning order and never edits or sends text", async () => {
+for (const same of [false,true]) test("a competing draft reorder refreshes the winning order without sending text, same order "+same, async () => {
   let changes=2;
   const messages:Json[]=[];
   const writes:Json[]=[];
@@ -528,7 +528,7 @@ test("a competing draft reorder refreshes the winning order and never edits or s
     if(body["tag"]==="history")return Response.json({tag:"record",summary:row,items:[]});
     if(body["tag"]==="drafts"){
       expect(body["expected"]).toBe(changes);
-      const order=changes===2?["a","b"]:["b","a"];
+      const order=changes===2||!same?["a","b"]:["b","a"];
       return Response.json({tag:"drafts",session,items:order.map(id=>({id,text:id,revision:1}))});
     }
     writes.push(body);
@@ -544,8 +544,8 @@ test("a competing draft reorder refreshes the winning order and never edits or s
   messages.length = 0;
   await line.receive(msg);
   expect(writes).toEqual([{session,expected:2,order:["b","a"]}]);
-  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({drafts:[{id:"b"},{id:"a"}]});
-  expect(messages.some(m=>m["type"]==="error")).toBe(true);
+  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({drafts:same?[{id:"b"},{id:"a"}]:[{id:"a"},{id:"b"}]});
+  expect(messages.some(m=>m["type"]==="error")).toBe(!same);
 });
 
 
@@ -561,7 +561,7 @@ test("a lost draft order reply is unconfirmed and never resubmitted", async () =
 });
 
 for (const later of ["accepted", "missing", "cut"]) {
-  test("one negative queue lookup waits for a second answer: " + later, async () => {
+  test("a negative legacy queue lookup never releases the number: " + later, async () => {
     const missing = () => Response.json(
       { tag: "error", field: "operation", value: "", rule: "never accepted" }, { status: 409 },
     );
@@ -574,17 +574,10 @@ for (const later of ["accepted", "missing", "cut"]) {
       });
     });
     await ready;
-    jest.useFakeTimers();
-    try {
-      const result = line.edit(session, { kind: "check", operation: "edit" });
-      await jest.advanceTimersByTimeAsync(9000);
-      expect(checks).toBe(1);
-      await jest.advanceTimersByTimeAsync(2000);
-      expect((await result).state).toBe(later === "accepted" ? "done" : later === "cut" ? "unclear" : "refused");
-      expect(sent.map(row => [row["tag"], row["operation"]])).toEqual([["lookup", "edit"], ["lookup", "edit"]]);
-    } finally {
-      jest.useRealTimers();
-    }
+    const check = () => line.edit(session, {kind:"check",operation:"edit"});
+    expect((await check()).state).toBe("unclear");
+    expect((await check()).state).toBe(later === "accepted" ? "done" : "unclear");
+    expect(sent.map(row => [row["tag"], row["operation"]])).toEqual([["lookup", "edit"], ["lookup", "edit"]]);
   });
 }
 
@@ -783,7 +776,7 @@ test("a denied upload cannot disprove a draft save whose response was lost", asy
 
 test("manual Resume retries only a definite busy refusal on the same pause", async () => {
   for (const mode of ["busy", "limit", "changed", "worker", "last", "released", "unclear", "pause"]) {
-    const { line, sent, ready, history } = open(three, { prompts: ["a", "b", "c"] }, body => {
+    const { line, sent, ready, history, messages } = open(three, { prompts: ["a", "b", "c"] }, body => {
       if (mode === "unclear") return new Response(null, { status: 500 });
       if (mode === "busy" && sent.length === 2)
         return Response.json({ tag: "stored", session, operation: body["operation"] });
@@ -797,6 +790,7 @@ test("manual Resume retries only a definite busy refusal on the same pause", asy
     history.summary = { ...summary, paused: true } as typeof summary;
     await ready;
     await line.receive({ type: "set_paused", session_id: session, paused: mode === "pause" });
+    if (mode === "limit") expect(JSON.stringify(messages)).toContain("The session is busy. Press Resume again.");
     expect(sent).toHaveLength(mode === "limit" ? 11 : mode === "busy" ? 2 : 1);
     expect(new Set(sent.map(q => q["operation"])).size).toBe(1);
     for (const q of sent) expect(q).toMatchObject({ tag: "pause", paused: mode === "pause", session });
@@ -858,4 +852,34 @@ test("a local refusal identifies the actual problem and never posts", async () =
   expect(replies[1]).toContain("256 KiB");
   expect(messages.filter(m => m["type"] === "command_result")).toHaveLength(2);
   expect(sent).toEqual([]);
+});
+
+test("a waiting owner's message can surface delivery recovery, a call stays a call",async()=>{
+  const {messages,ready}=open([waiting("own"),waiting("notice",{origin:{call:"o-1",child:"n-child"}})],
+    {prompts:["own","notice"]},accept);
+  await ready;
+  expect(messages.findLast(m=>m["type"]==="sync_patch")?.["value"]).toMatchObject({
+    queue:[{id:"own",cmid:"own",origin:{kind:"owner"}},{id:"notice",origin:{kind:"cowboy",source:"call"}}],
+  });
+});
+
+test("Sending keeps its own ten seconds across delivery lookups", async () => {
+  const { line, ready } = open([], undefined, accept);
+  await ready;
+  expect(line.settleMs).toBe(1000);
+  expect(line.sendingMs).toBe(10_000);
+  line.close();
+});
+
+test("a refusal after a prompt POST never restores the composer", async () => {
+  const { line, ready, sent, messages } = open([], undefined, () =>
+    Response.json({ tag: "error", field: "operation", value: "", rule: "operation closed" }, { status: 409 }));
+  await ready;
+  let restored = false;
+  line.recover = () => { restored = true; };
+  await line.receive({ type: "submit", session_id: session, cmid: "posted", text: "hello", content: [] });
+  expect(sent.map(row => row["tag"])).toEqual(["prompt"]);
+  expect(messages.some(m => m["type"] === "command_result" && m["outcome"] === "rejected")).toBe(true);
+  expect(restored).toBe(false);
+  line.close();
 });
