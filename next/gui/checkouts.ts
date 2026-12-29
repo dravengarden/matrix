@@ -20,67 +20,58 @@ export function pending(raw: unknown): string {
     : "Checkout removal unconfirmed.").join("\n");
 }
 
-// Only the new service with the deletion offer. React owns the row, so
-// append status beside it and leave the confirmation controls untouched.
+// A visible Trash subscribes through the same list item as its count.
+// No paths or names are cached on disk or after sign-out.
 export class CheckoutReport {
-  #watch?: MutationObserver;
   #timer: ReturnType<typeof setTimeout> | undefined;
-  #status: HTMLElement | undefined;
   #request = 0;
+  #enabled = false;
+  #text = "";
+  readonly #listeners = new Set<() => void>();
   readonly #call: Call;
 
   constructor(call: Call) { this.#call = call; }
 
-  enable(on: boolean): void {
-    this.#watch?.disconnect();
-    this.#clear();
-    if (!on || typeof document === "undefined") return;
-    const scan = () => {
-      for (const p of document.querySelectorAll('[role="dialog"] p')) {
-        const node = p.firstChild;
-        if (node instanceof Text) {
-          const text = confirmation(node.data);
-          if (text !== node.data) node.data = text;
-        }
-      }
-      const trash = document.querySelector('[data-session-trash-root][aria-expanded="true"]');
-      if (!trash) {
-        if (this.#status) this.#clear();
-        return;
-      }
-      if (this.#status?.previousElementSibling === trash) return;
-      this.#clear();
-      const status = document.createElement("div");
-      status.setAttribute("role", "status");
-      status.setAttribute("data-checkout-status", "");
-      status.style.cssText = "white-space:pre-line;overflow-wrap:anywhere;font-size:0.875rem;padding-inline:1rem";
-      trash.after(status);
-      this.#status = status;
-      this.refresh();
+  readonly read = () => this.#text;
+  readonly confirmation = (text: string) => this.#enabled ? confirmation(text) : text;
+  readonly subscribe = (listener: () => void) => {
+    this.#listeners.add(listener);
+    if (this.#listeners.size === 1) this.refresh();
+    return () => {
+      this.#listeners.delete(listener);
+      if (!this.#listeners.size) this.#clear();
     };
-    this.#watch = new MutationObserver(scan);
-    this.#watch.observe(document, {subtree:true,childList:true,attributes:true,attributeFilter:["aria-expanded"]});
-    scan();
+  };
+
+  enable(on: boolean): void {
+    if (this.#enabled === on) return;
+    this.#enabled = on;
+    if (on) this.refresh();
+    else this.#clear();
   }
 
   #clear(): void {
     ++this.#request;
     clearTimeout(this.#timer);
-    this.#status?.remove();
-    this.#status = undefined;
+    this.#update("");
+  }
+
+  #update(text: string): void {
+    if (text === this.#text) return;
+    this.#text = text;
+    for (const listener of this.#listeners) listener();
   }
 
   refresh(): void {
     clearTimeout(this.#timer);
     const at = ++this.#request;
-    const status = this.#status;
-    if (!status) return;
+    if (!this.#enabled || !this.#listeners.size) return;
     void this.#call("/v1/trash/checkouts", {signal:AbortSignal.timeout(5000)})
       .then(async r => r.ok ? await r.json() : undefined).catch(() => undefined)
       .then(data => {
         if (at !== this.#request) return;
         const text = pending(data);
-        if (status.textContent !== text) status.textContent = text;
+        this.#update(text);
         this.#timer = setTimeout(() => this.refresh(), text.includes("Waiting") ? 2400 : 30000);
       });
   }

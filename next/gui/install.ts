@@ -96,6 +96,7 @@ const earlier = new EarlierText({
 });
 const library = new Library(call);
 const checkoutReport = new CheckoutReport(call);
+Object.assign(globalThis, { matrixCheckoutReport: checkoutReport });
 const trashClock = new TrashClock();
 const timingTrash = () => !migrating && record(choice) &&
   (choice["delete_permanently"] === true || choice["empty_trash"] === true);
