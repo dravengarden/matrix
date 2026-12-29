@@ -183,7 +183,7 @@ export class Service {
     if (this.#walked.has(position)) return;
     this.#walked.add(position);
     void this.early("/v1/commands", listPage(position), false, call)?.then(({ reply, text }) => {
-      const answer: unknown = reply.ok ? strictJson(text, 8_388_608) : undefined;
+      const answer: unknown = reply.ok ? strictJson(text, 8_388_608, 64) : undefined;
       const next = record(answer) && record(answer["next"]) ? answer["next"]["position"] : undefined;
       if (typeof next === "number" && next > position) this.earlyList(next, call);
     }).catch(() => undefined);

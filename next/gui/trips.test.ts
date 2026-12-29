@@ -137,7 +137,7 @@ test("a list of 1000 sessions takes one way once its pages are known", async () 
   const pages = () => new Pages({ load: () => kept.at(-1) ?? null, save: (text) => void kept.push(text) });
   const open = async (early: boolean) => {
     const line = new Matrix(new Service(far.call));
-    line.pages = pages();
+    line.listPages = pages();
     if (early) line.early(far.call);
     const messages: Json[] = [];
     const trips = await far.trips(line.connect((message) => messages.push(message)));
@@ -490,4 +490,16 @@ test("a page that dropped its question for older messages is asked again", async
   } finally {
     Object.assign(globalThis, { CSS: before });
   }
+});
+
+test("the pages of a conversation by question are still answered", async () => {
+  const far = new Far();
+  far.length = 10;
+  const line = new Matrix(new Service(far.call));
+  await far.trips(line.connect(() => undefined));
+  const ask = { session, source: session, root: undefined, previous: false, before: Infinity, after: 0, limit: 64 };
+  const answer = line.pages(ask, new AbortController().signal);
+  await far.trips(answer);
+  expect(await answer).toBeDefined();
+  line.close();
 });
