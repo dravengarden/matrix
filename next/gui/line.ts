@@ -1515,6 +1515,11 @@ export class Matrix {
       return { state: "refused", reason: WRONG_TARGET };
     const run = () => editQueue(this.#service, session, known.record, edit, known.drafts.items);
     const result = await (edit.kind === "pause" ? this.#control(known, run) : run());
+    // "Send & pause" waits ten seconds for this mark, then keeps the text.
+    // The answer proves the pause. A slow read of the session must not.
+    const row = this.#actions.row(session);
+    if (edit.kind === "pause" && result.state === "done" && row)
+      this.#send?.({ type: "session_updated", session: this.#meta({ ...row, paused: true }) });
     await this.changed(session).catch(() => undefined);
     return result;
   }
@@ -1621,12 +1626,12 @@ export class Matrix {
     if (!newSession(session)) return { state: "refused", reason: "Not a new session." };
     const move = wish.kind === "restore" ? this.#trash.restores(session) : wish;
     if (typeof move === "string") return { state: "refused", reason: move };
+    const known = wish.kind === "trash" ? this.#trash.before(session) : undefined;
     const { trashed, ...result } = await change(this.#service, session, move, operation);
     if (known && result.state === "done") this.#trash.moved(session, trashed, known);
     if (wish.kind === "restore" && result.state === "done") await this.#folders.read().catch(() => undefined);
     await this.changed(session).catch(() => undefined);
     return result;
-    const known = wish.kind === "trash" ? this.#trash.before(session) : undefined;
   }
   /** The GUI repeats this from its outbox. The operation then stores nothing new. */
   async #saveDraft(session: string, message: Json): Promise<void> {

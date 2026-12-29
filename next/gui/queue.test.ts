@@ -822,3 +822,29 @@ test("Resume from the initial list distinguishes a Stop before bootstrap", async
   expect(tags).toEqual(["list", "history", "resume", "history"]);
   line.close();
 });
+
+test("the page hears of a stored pause before the session is read again", async () => {
+  let held = false;
+  const sent: Json[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path === "/v1/transcript") return Response.json({ events: [], first: 0, last: 0 });
+    const body: unknown = JSON.parse(typeof init.body === "string" ? init.body : "{}");
+    if (!record(body)) throw new Error("expected object");
+    if (body["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (body["tag"] === "history")
+      return held ? new Promise<Response>(() => {}) : Response.json({ tag: "record", summary, items: three, queue: { prompts: ["a"] } });
+    sent.push(body);
+    held = true;
+    return Response.json({ tag: "stored", session, operation: body["operation"] });
+  }));
+  const paused = Promise.withResolvers<void>();
+  await line.connect((message) => {
+    const row = message["session"];
+    if (message["type"] === "session_updated" && record(row) && row["paused"] === true) paused.resolve();
+  }, { queue_control: true });
+  await line.changed(session);
+  line.receive({ type: "set_paused", session_id: session, paused: true }).catch(() => undefined);
+  await paused.promise;
+  expect(sent).toMatchObject([{ tag: "pause", paused: true }]);
+  line.close();
+});
