@@ -712,3 +712,21 @@ test("completed queue withdrawals leave no live wait but preserve drafts and oth
     });
   }
 });
+
+
+test("refused attachment saves and recovery copies explain the offer and never confirm", async () => {
+  const { line, messages, ready, sent } = open([], { prompts: [] }, accept, { drafts: true });
+  await ready;
+  messages.length = 0;
+  for (const cmid of ["save", "save", "recovery-save"]) {
+    await line.receive({ type: "add_draft", session_id: session, cmid, text: "keep", content: [
+      { type: "text", text: "keep" },
+      { type: "resource", resource: { uri: "attachment:///sample.txt", mimeType: "text/plain", text: "sample" } },
+    ] });
+    expect(messages.splice(0)).toMatchObject([
+      { type: "command_result", outcome: "rejected", cmid, message: expect.stringContaining("uploads are off") },
+      { type: "error", session_id: session, message: expect.stringContaining("uploads are off") },
+    ]);
+  }
+  expect(sent).toEqual([]);
+});

@@ -1533,7 +1533,15 @@ export class Matrix {
     const stored = await this.#putDraft(session, operation, text, message["content"] ?? [], source);
     if (stored === "unclear")
       return this.#error(session, "Draft not confirmed yet. The text stays on this device.");
-    if (stored !== "stored") return reject(stored.reason);
+    if (stored !== "stored") {
+      reject(stored.reason);
+      // The held-delivery panel doesn't show the row's refusal. Repeat it
+      // in the session on each explicit save, including a recovery copy.
+      if (stored.reason !== TRASHED && array(message["content"]) &&
+          message["content"].some(part => record(part) && part["type"] !== "text"))
+        this.#error(session, stored.reason);
+      return;
+    }
     const patch = await this.#queue(await this.#history(session), [operation]);
     if (source) {
       const current = this.#known(session).drafts.items.find((d) => d.id === source.id);
@@ -1547,8 +1555,14 @@ export class Matrix {
     session: string, operation: string, text: unknown, content: unknown, source?: T_Draft,
   ): Promise<"stored" | "unclear" | { readonly reason: string }> {
     const parts = await prepare(content, text).catch(() => undefined);
-    if (parts === undefined || (parts.length && !this.#actions.uploads))
-      return { reason: "Check attachments and the 256 KiB text limit. The draft was not saved." };
+    if (parts === undefined) {
+      if (typeof text !== "string") return { reason: "Missing draft text. The draft was not saved." };
+      if (new TextEncoder().encode(text).length > 262144)
+        return { reason: "Draft text exceeds 256 KiB. Shorten it before saving." };
+      return { reason: "Could not read the draft attachments. Check the files before saving." };
+    }
+    if (parts.length && !this.#actions.uploads)
+      return { reason: "Attachment uploads are off. The draft and files stay on this device. Retry when uploads are available." };
     for (const part of parts)
       if (!(await this.#service.upload(session, part)))
         return { reason: this.#lies(session) ?? "Attachment upload not confirmed. The draft was not saved." };
