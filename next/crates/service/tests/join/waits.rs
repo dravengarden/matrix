@@ -389,9 +389,19 @@ async fn lost_start_returns_after_end() -> Result<()> {
 #[tokio::test]
 #[ignore = "staged Pack"]
 async fn lost_start_end_queued_offline() -> Result<()> {
+    queued_end(false).await
+}
+
+#[tokio::test]
+#[ignore = "staged Pack"]
+async fn lost_start_end_queued_across_restart() -> Result<()> {
+    queued_end(true).await
+}
+
+async fn queued_end(restart: bool) -> Result<()> {
     let root = tempfile::tempdir()?;
     let cfg = config(root.path(), None, 1)?;
-    let host = Process::start(&cfg).await?;
+    let mut host = Process::start(&cfg).await?;
     let (key, enc) = enroll(&host, root.path()).await?;
     let mut ws = online(&host, &key, &enc).await?;
     api(&host, &create("n-a")).await?;
@@ -405,6 +415,10 @@ async fn lost_start_end_queued_offline() -> Result<()> {
     tokio::time::sleep(Duration::from_millis(200)).await;
     api(&host,&json!({"tag":"end_worker","operation":"end","session":"n-a","attempt_id":id})).await?;
     wait_for_issue(&host, "end:n-a:1").await?;
+    if restart {
+        host.child.kill().await?;
+        host = Process::start(&cfg).await?;
+    }
     let mut w = snapshot(&start);
     w["generation"] = start["session"]["generation"].clone();
     let mut ws = workers::inventory(&host, &key, &enc, w).await?;
@@ -428,11 +442,11 @@ async fn lost_start_end_queued_offline() -> Result<()> {
         Ok::<_,anyhow::Error>(())
     }).await??;
     let resume = json!({"tag":"resume","operation":"resume","session":"n-a"});
-    api(&host,&resume).await?;
+    slow::ask(&host,&resume).await?;
     let next = workers::next(&mut ws,"ensure_session").await?;
     let sent = workers::ready(&mut ws,&next,"w2").await?;
     assert_eq!(sent["content"][0]["text"],"hello");
-    api(&host,&resume).await?;
+    slow::ask(&host,&resume).await?;
     assert!(timeout(Duration::from_secs(1),workers::next(&mut ws,"prompt")).await.is_err());
     host.stop().await
 }
