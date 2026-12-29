@@ -11,6 +11,7 @@ const extensionManager = new ExtensionManagement();
 import { operationalRead } from "./operations.ts";
 import { located } from "./maintenance.ts";
 let allBrowsers = false;
+import { CheckoutReport } from "./checkouts.ts";
 import { TrashClock } from "./trashClock.ts";
 import { Library } from "./library.ts";
 import { dismissPath, dismissCalls, visibleCalls } from "./callVisibility.ts";
@@ -94,6 +95,7 @@ const earlier = new EarlierText({
   tell: (message) => active?.tell(message),
 });
 const library = new Library(call);
+const checkoutReport = new CheckoutReport(call);
 const trashClock = new TrashClock();
 const timingTrash = () => !migrating && record(choice) &&
   (choice["delete_permanently"] === true || choice["empty_trash"] === true);
@@ -229,6 +231,7 @@ let choice: unknown;
 let chosenAt = 0;
 function offerRead(list: unknown): void {
   choice = list;
+  checkoutReport.enable(timingTrash());
   chosenAt = list === undefined ? 0 : Date.now();
 }
 async function waitForList(signal: AbortSignal): Promise<void> {
@@ -473,6 +476,7 @@ async function call(path: string, init: RequestInit): Promise<Response> {
     return no("New service unavailable.", state === "away" ? 503 : 401);
   const reply = await network(path, { ...init, cache: "no-store", redirect: "error" });
   if (reply.status === 401) publish("signed-out", true);
+  if (reply.ok && path === "/v1/trash" && init.method === "POST") checkoutReport.refresh();
   if (reply.ok && timingTrash() && (path === "/v1/folders" || path === "/v1/drafts/library") &&
       (await reply.clone().text()).includes('"trashed_')) await trashClock.read(call);
   return reply;
