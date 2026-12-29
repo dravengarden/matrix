@@ -240,11 +240,14 @@ def exercise():
     first = objects[daily]
     name = next(path for verb, path in reversed(requests) if verb == "put" and path != daily)
     assert first == objects[name]
-    # Two copies are over and neither ever reached the store.
+    # Some copies are over and none of them ever reached the store.
+    over = len(copies + actual) - 48
     everything = set(backups.iterdir())
     mode = "surplus-down"
     failed()
-    assert "2 surplus local copies are not in remote storage" in run("journalctl", "-u", unit, "-n", "12")
+    run("journalctl", "--sync")
+    said = run("journalctl", "-u", unit, "-n", "12")
+    assert f"{over} surplus local copies are not in remote storage" in said, said
     mode = "ok"
     run("systemctl", "start", unit)
     for gone in everything - set(backups.iterdir()) - {stale}:
