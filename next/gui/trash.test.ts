@@ -816,3 +816,15 @@ test("a draft alone goes only as its question showed it", async () => {
   expect(sent).toEqual([["/v1/drafts/library/purge", { targets: [now] }]]);
   expect((await purge([now], false)).status).toBe(409);
 });
+
+test("a folder can go after a session in it went alone", async () => {
+  const it = filed([() => state({ done: true, gone: gone("n-b") }), () => state({ done: true, gone: gone("n-a") })]);
+  await it.connect();
+  expect((await it.purge(it.plan("n-b"))).status).toBe(200);
+  it.opens("item");
+  const body = it.body();
+  const [folder] = body["folders"] as Json[];
+  const reply = await it.yes({ ...body, folders: [{ ...folder, expected_sessions: ["n-a"] }], sessions: it.plan("n-a")["sessions"] });
+  expect(reply.status).toBe(200);
+  expect(it.asked).toHaveLength(2);
+});

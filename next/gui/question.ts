@@ -125,11 +125,16 @@ if (typeof document !== "undefined") {
       if (!(event instanceof KeyboardEvent)) return;
       const { key, metaKey, ctrlKey, target } = event;
       if (key !== "Enter" || !(metaKey || ctrlKey)) return;
-      const dialog = target instanceof Element ? target.closest(DIALOG) : null;
-      const main = [...(dialog?.querySelectorAll("button") ?? [])].find((it) =>
+      if (!(target instanceof Element)) return;
+      const dialog = target.closest(DIALOG);
+      // The button that opened the confirmation is gone, so the key can come from
+      // outside of it. The page takes it all the same. In doubt it is no yes.
+      const near = dialog?.querySelectorAll("button") ?? target.closest("body")?.querySelectorAll(DIALOG + " button");
+      const found = [...(near ?? [])].filter((it) =>
         /^(Delete permanently(?!…)|Restore(?! (and open|as draft)))/.test(words(it)),
       );
-      if (main !== undefined) used(main, question);
+      const [main] = found;
+      if (main !== undefined && (dialog !== null || found.length === 1)) used(main, question);
     },
     first,
   );
