@@ -35,7 +35,48 @@ async fn local_work(path: &Path, source: &Path, branch: &str) -> Result<Option<S
     Ok((!reasons.is_empty()).then(||reasons.join(". ")))
 }
 
-pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result<String>{
+// These are local to the linked worktree. Unlike a shared branch or stash,
+// Git can remove them along with a clean tree.
+async fn private_work(path: &Path, git_dir: &Path) -> Result<Option<String>> {
+    if git_dir.join("config.worktree").symlink_metadata().map(|_| true).or_else(missing)? {
+        return Ok(Some("This checkout has its own config.worktree.".into()));
+    }
+    let reference = git_output(path,["for-each-ref","--count=1","--format=%(refname)","refs/worktree/"]).await?;
+    if !reference.is_empty() {
+        return Ok(Some(format!("Private Git reference: {}", reference.chars().take(160).collect::<String>())));
+    }
+    let index = git_command(path,["ls-files","--stage","-z"]).await?;
+    ensure!(index.status.success(),"cannot inspect submodules");
+    for entry in index.stdout.split(|b| *b==0).filter(|e|e.starts_with(b"160000 ")) {
+        use std::os::unix::ffi::OsStrExt;
+        let name = entry.splitn(2,|b|*b==b'\t').nth(1).context("invalid gitlink")?;
+        if path.join(OsStr::from_bytes(name)).join(".git").symlink_metadata().map(|_|true).or_else(missing)? {
+            let label = String::from_utf8_lossy(name).chars().map(|c| if c.is_control() {'?'} else {c}).take(120).collect::<String>();
+            return Ok(Some(format!("Initialized submodule: {label}. Git keeps this checkout.")));
+        }
+    }
+    Ok(None)
+}
+
+fn missing(error: std::io::Error) -> std::io::Result<bool> {
+    if error.kind()==std::io::ErrorKind::NotFound {Ok(false)} else {Err(error)}
+}
+
+// Extra veto for visible, unrelated Linux processes. No authority to stop
+// them. This snapshot supplements, and cannot replace, the worker gates.
+fn visible_use(path: &Path) -> Result<bool> {
+    let here = |link: PathBuf| std::fs::read_link(link).is_ok_and(|p| p.starts_with(path));
+    for entry in std::fs::read_dir("/proc")?.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {continue};
+        if pid == std::process::id() {continue}
+        if here(entry.path().join("cwd")) {return Ok(true)}
+        if let Ok(files) = std::fs::read_dir(entry.path().join("fd"))
+            && files.flatten().any(|f|here(f.path())) {return Ok(true)}
+    }
+    Ok(false)
+}
+
+pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result<(String,bool)>{
     ensure!(id.starts_with("n-") && id.len()>2,"not a new session");
     validate_session_id(id)?;
     ensure!(root.canonicalize()?==root && source.canonicalize()?==source,"linked path");
@@ -47,20 +88,25 @@ pub async fn retire_checkout(root:&Path,id:&str,source:&Path,proof:&str)->Result
         Err(e) if e.kind()==std::io::ErrorKind::NotFound=>Ok(false),
         Err(e)=>Err(e.into()),
     }};
-    if !present()? {return Ok("absent".into())}
+    if !present()? {return Ok(("absent".into(),false))}
     let tree=capture_cleanup_workspace(root,id,&path)?;
     let target=tree.observe_source(Some(source.into()))?;
     ensure!(checkout_proof(root,id,source).await?==proof,"different checkout");
     let branch=&target.registration.branch_ref;
     let head=revision(&path,branch).await?;
-    if let Some(reason)=local_work(&path,source,branch).await? {return Ok(reason)}
-    if dirty(&path).await? {return Ok("Files changed during inspection.".into())}
+    if let Some(reason)=local_work(&path,source,branch).await? {return Ok((reason,true))}
+    if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
     let common=common_dir(source).await?;
     ensure!(revision(&path,branch).await?==head && checkout_proof(root,id,source).await?==proof,"checkout changed");
+    if let Some(reason)=private_work(&path,&target.registration.git_dir).await? {return Ok((reason,true))}
+    let check=path.clone();
+    if tokio::task::spawn_blocking(move || visible_use(&check)).await?? {
+        return Ok(("Another process is using this checkout. Waiting to check again.".into(),false));
+    }
     tree.verify_source(&target).await?;
-    if dirty(&path).await? {return Ok("Files changed during inspection.".into())}
+    if dirty(&path).await? {return Ok(("Files changed during inspection.".into(),false))}
     tree.verify()?;
     git_output(&common,[OsStr::new("worktree"),OsStr::new("remove"),OsStr::new("--"),path.as_os_str()]).await?;
     ensure!(!present()?,"checkout remains");
-    Ok("absent".into())
+    Ok(("absent".into(),false))
 }

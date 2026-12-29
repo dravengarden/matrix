@@ -27,6 +27,6 @@ pub(super) async fn run(value: serde_json::Value, workspaces: &[MachineWorkspace
     anyhow::ensure!(!workspaces.iter().any(|item|Path::new(&item.canonical_path).canonicalize()
         .is_ok_and(|registered|registered.starts_with(&path))),"registered project");
     let _guard=manager.checkout_idle(id).await?;
-    let outcome=state.retire_checkout(id,root,source,&q.proof).await?;
-    Ok(serde_json::json!({"retire":id,"outcome":outcome}))
+    let (outcome,retained)=state.retire_checkout(id,root,source,&q.proof).await?;
+    Ok(serde_json::json!({"retire":id,"outcome":outcome,"retained":retained}))
 }

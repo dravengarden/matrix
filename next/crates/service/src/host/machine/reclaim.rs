@@ -42,6 +42,36 @@ fn random() -> Option<String> {
     ))
 }
 
+// A positive inventory of work merits a long wait. An unavailable worker,
+// an interrupted inspection or an older Machine can clear much sooner.
+fn retry_delay(reply: &serde_json::Value) -> Duration {
+    if reply["retained"] == true {
+        LATER
+    } else {
+        SOON
+    }
+}
+
+#[test]
+fn checkout_transient_retention_rechecks_in_minutes() {
+    for reason in [
+        "Worker exit is unconfirmed.",
+        "A session or worker still uses this checkout.",
+        "Files changed during inspection.",
+    ] {
+        assert_eq!(retry_delay(&serde_json::json!({"outcome":reason})), SOON);
+    }
+    for reason in [
+        "Initialized submodule: sub",
+        "1 commits outside the project HEAD: abc",
+    ] {
+        assert_eq!(
+            retry_delay(&serde_json::json!({"outcome":reason, "retained":true})),
+            LATER
+        );
+    }
+}
+
 impl Machines {
     pub(in crate::host) fn reclaim(&self, service: &Joined) -> Result<()> {
         if self.db.needs_review() || *self.stop.borrow() {
@@ -220,14 +250,14 @@ impl Machines {
                 "The Machine did not confirm a durable session end. Check its deletion writer.",
             )
         } else {
-            let answer = payload
+            let reply = payload
                 .as_ref()
-                .filter(|v| accepted && v["retire"] == session)
-                .and_then(|v| v["outcome"].as_str());
+                .filter(|v| accepted && v["retire"] == session);
+            let answer = reply.and_then(|v| v["outcome"].as_str());
             match answer {
                 Some("absent") => None,
                 Some(s) if !s.trim().is_empty() && s.len() <= 4096 => {
-                    wait = LATER;
+                    wait = reply.map_or(SOON, retry_delay);
                     Some(s)
                 }
                 _ => Some(
