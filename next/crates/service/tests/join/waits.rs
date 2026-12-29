@@ -340,7 +340,7 @@ async fn lost_start_returns_after_end() -> Result<()> {
     send(&mut ws,json!({"type":"command_ack","command_id":end["command_id"],"session_id":"n-a","accepted":false,"reason":"session has no live worker"})).await?;
     tokio::time::sleep(Duration::from_millis(250)).await;
     let page = history(&host,"n-a").await?;
-    assert_eq!(page["summary"]["issue"]["input_id"],end["command_id"],"{page}");
+    assert_eq!(page["summary"]["issue"]["input_id"],format!("worker:force:{}",end["command_id"].as_str().unwrap()),"{page}");
     assert!(timeout(Duration::from_secs(1),workers::ready(&mut ws,&start,"w")).await.is_err());
     let page = history(&host,"n-a").await?;
     assert!(page["summary"]["issue"]["reason"].as_str().is_some_and(|r|r.contains("End again")),"{page}");

@@ -343,7 +343,9 @@ impl Joined {
             && state["normal_idle"] != true
             && !self.rested(s)?
             && !v.missing_conversation()
-            && matches!(row.start, Start::Ready(_));
+            && (matches!(row.start, Start::Ready(_))
+                || (matches!(row.start, Start::Unknown(_))
+                    && self.db.read_with(|tx| anyway::closed(tx, s, &v.end_epoch()))?));
         let asks = stopped || (dead(&v) && !ends);
         let gate = (asks || row.queued > 0 || !v.exited).then(|| (self.gate)(s));
         // A prompt queued before the idle exit has no new start effect yet.
