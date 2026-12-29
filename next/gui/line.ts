@@ -937,9 +937,12 @@ export class Matrix {
       // its history below. The service still checks the exact worker and turn.
       const steer = this.#opened.has(row.session) && row.activity === "busy"
         ? this.#sessions.get(row.session)?.record?.summary.steer : undefined;
-      // List tells the worker only of a session that a person can start again.
-      // For another one the last detail read stays valid.
-      const worker = row.worker ?? (row.again === undefined ? this.#actions.row(row.session)?.worker : undefined);
+      // List tells the worker only of a session that a person can start again,
+      // and of one that sleeps. For another one the last detail read stays
+      // valid, but an ended worker behind new work is gone.
+      const prior = this.#actions.row(row.session);
+      const woke = prior?.worker?.state === "ended" && (row.last !== prior.last || row.activity === "busy");
+      const worker = row.worker ?? (row.again === undefined && !woke ? prior?.worker : undefined);
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
     this.#models(rows);
