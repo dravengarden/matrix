@@ -68,7 +68,7 @@ for (const engine of [chromium, webkit]) {
         const button = name => page.getByRole("button", { name }).filter({visible:true}).first();
         for (const action of ["End", "End anyway", "Resume"]) {
           await button("Reload session runtime").click();
-          await button(/^Reload$/).click();
+          await page.getByRole("dialog").filter({hasText:"Reload this session?"}).getByRole("button", { name:/^Reload$/i }).click();
           await button(new RegExp("^" + action + "$")).click();
           await page.getByText("Reload this session?", {exact:true}).waitFor({state:"hidden"});
         }
