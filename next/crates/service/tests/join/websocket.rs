@@ -37,6 +37,7 @@ fn policy() -> account_authority::Policy {
         ..settings::place()
     }]
     .into();
+    slow_guest::relax(&mut policy);
     policy
 }
 mod native;
@@ -1148,6 +1149,8 @@ mod slow;
 
 #[path = "gui_guest.rs"]
 mod gui_guest;
+#[path = "slow_guest.rs"]
+mod slow_guest;
 #[path = "translation.rs"]
 mod translation;
 

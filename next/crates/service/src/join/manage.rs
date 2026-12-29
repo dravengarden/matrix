@@ -51,6 +51,8 @@ pub(crate) struct Offers {
     pub calls: bool,
     pub subagents: bool,
     pub answer_history: bool,
+    pub transcript_search: bool,
+    pub transcript_follow: bool,
     /// Machines which can search file names.
     pub files: BTreeSet<String>,
     /// Machines which can show directories and files.

@@ -21,6 +21,7 @@ pub use access::protect;
 pub use config::Config;
 pub(crate) use translation::{forget_pin, forget_session, install_reader_schema};
 mod machine;
+mod pack;
 mod page;
 mod proof;
 mod push;
@@ -202,7 +203,7 @@ async fn application(cfg: &Config, db: Journal, stop: watch::Receiver<bool>) -> 
         move |headers| hosts.accepts_host(headers),
     );
     Ok(if cfg.link.is_some() {
-        transfers::limit(app, move |req| {
+        transfers::limit(app, cfg.pack_reads, move |req| {
             auth.identify(req.method(), req.headers()).ok()
         })
     } else {

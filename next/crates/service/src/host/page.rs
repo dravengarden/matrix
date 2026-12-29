@@ -3,7 +3,7 @@
 use anyhow::{Result, ensure};
 use axum::{
     Router,
-    http::{HeaderValue, StatusCode, header},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
     response::IntoResponse,
     routing::get,
 };
@@ -293,7 +293,7 @@ fn mount_index(mut router: Router, index: &Index) -> Result<Router> {
         // The directory can include many icons and chunks. Load only the
         // requested file, using the registered path, never the request URI.
         let path = index.root.join(name);
-        let asset = get(move || async move { answer(file, path).await });
+        let asset = get(move |asked: HeaderMap| async move { answer(file, path, asked).await });
         if name == "index.html" {
             router = router.route("/", asset.clone());
         }
@@ -307,9 +307,24 @@ fn with_missing_assets(router: Router) -> Router {
     router.route("/assets/{*gone}", get(|| async { StatusCode::NOT_FOUND }))
 }
 
+/// Whether the browser holds exactly these bytes. The edge marks its packed
+/// form inside the quotes and takes the mark off again.
+fn held(asked: &HeaderMap, tag: &str) -> bool {
+    asked
+        .get_all(header::IF_NONE_MATCH)
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(','))
+        .any(|v| {
+            let v = v.trim();
+            v.strip_prefix("W/").unwrap_or(v) == tag
+        })
+}
+
 async fn answer(
     file: Asset,
     path: std::path::PathBuf,
+    asked: HeaderMap,
 ) -> Result<axum::response::Response, StatusCode> {
     let (bytes, policy) = tokio::task::spawn_blocking(move || {
         let bytes = file.read(&path).map_err(|_| StatusCode::NOT_FOUND)?;
@@ -324,15 +339,27 @@ async fn answer(
     })
     .await
     .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)??;
+    // Asked for again at every start. The names of the others hold a digest.
+    let tag = (file.cache == "no-cache").then(|| format!("\"{:x}\"", Sha256::digest(&bytes)));
+    let same = tag.as_deref().is_some_and(|tag| held(&asked, tag));
     let mut response = (
+        if same {
+            StatusCode::NOT_MODIFIED
+        } else {
+            StatusCode::OK
+        },
         [
             (header::CONTENT_TYPE, file.mime),
             (header::CACHE_CONTROL, file.cache),
             (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
         ],
-        bytes,
+        if same { Vec::new() } else { bytes },
     )
         .into_response();
+    if let Some(tag) = tag {
+        let tag = HeaderValue::try_from(tag).map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        response.headers_mut().insert(header::ETAG, tag);
+    }
     if let Some(policy) = policy {
         let headers = response.headers_mut();
         headers.insert(header::CONTENT_SECURITY_POLICY, policy);
@@ -367,7 +394,9 @@ impl Pages {
                         ) {
                             return StatusCode::METHOD_NOT_ALLOWED.into_response();
                         }
-                        let mut response = answer(file, path).await.into_response();
+                        let mut response = answer(file, path, req.headers().clone())
+                            .await
+                            .into_response();
                         if req.method() == axum::http::Method::HEAD {
                             *response.body_mut() = axum::body::Body::empty();
                         }
@@ -462,6 +491,55 @@ mod tests {
             let request = Request::get("/assets/part-12345678.js").body(Body::empty())?;
             assert_eq!(router.clone().oneshot(request).await?.status(), expected);
         }
+        Ok(())
+    }
+
+    #[tokio::test]
+    async fn a_page_the_browser_holds_costs_no_bytes() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let root = temp.path();
+        fs::create_dir(root.join("assets"))?;
+        for (name, text) in [
+            ("index.html", "<script>go()</script>"),
+            ("sw.js", "work()"),
+            ("app.css", "a{}"),
+            ("assets/part-12345678.js", "part()"),
+        ] {
+            fs::write(root.join(name), text)?;
+        }
+        let router = mount_index(Router::new(), &index(root)?)?;
+        let ask = async |path: &str, held: &str| {
+            let request = Request::get(path)
+                .header(header::IF_NONE_MATCH, held)
+                .body(Body::empty())?;
+            let answer = router.clone().oneshot(request).await?;
+            let (parts, body) = answer.into_parts();
+            let bytes = axum::body::to_bytes(body, usize::MAX).await?;
+            anyhow::Ok((parts, bytes.len()))
+        };
+        for path in ["/", "/sw.js"] {
+            let (first, size) = ask(path, "\"other\"").await?;
+            assert!(first.status == StatusCode::OK && size > 0);
+            let tag = first.headers[header::ETAG].to_str()?;
+            for held in [tag.to_owned(), format!("\"x\", W/{tag}")] {
+                let (again, size) = ask(path, &held).await?;
+                assert_eq!((again.status, size), (StatusCode::NOT_MODIFIED, 0));
+                // The browser keeps the page with the headers of this answer.
+                assert_eq!(
+                    again.headers.get(header::CONTENT_SECURITY_POLICY),
+                    first.headers.get(header::CONTENT_SECURITY_POLICY)
+                );
+                assert_eq!(again.headers[header::CACHE_CONTROL], "no-cache");
+            }
+            // Another release is sent whole.
+            fs::write(
+                root.join(if path == "/" { "index.html" } else { "sw.js" }),
+                "new",
+            )?;
+            assert_eq!(ask(path, tag).await?.0.status, StatusCode::OK);
+        }
+        let (asset, _) = ask("/assets/part-12345678.js", "\"x\"").await?;
+        assert!(!asset.headers.contains_key(header::ETAG));
         Ok(())
     }
 

@@ -492,3 +492,189 @@ async fn receipt_guard_survives_a_panicking_holder() -> Result<()> {
     assert!(s.entering(&owner, &q).unwrap().is_none());
     Ok(())
 }
+
+fn said(seq: u64, update: Value) -> String {
+    json!({"type":"runtime","frame":{"type":"worker_event","session_id":"n-0","worker_epoch":"z","runtime_seq":seq,
+        "event":{"event":"update","cmid":"attempt","update":update}}})
+    .to_string()
+}
+async fn add(s: &Joined, seq: u64, update: Value) -> Result<()> {
+    s.db.write_with(|tx| {
+        transcript::Stream::new("n-0", "z")?.receive(tx, said(seq, update))?;
+        Ok(())
+    })?;
+    s.follow("n-0", "z", seq + 1).await?;
+    Ok(())
+}
+fn chunk(kind: &str, message: &str, text: &str) -> Value {
+    json!({"sessionUpdate":kind,"messageId":message,"content":{"type":"text","text":text}})
+}
+
+/// The words of a message arrive in pieces, and the oldest one counts as much
+/// as the newest.
+#[tokio::test]
+async fn a_whole_conversation_is_searched() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    let ask = async |s: &Joined, body: Value| -> Result<SearchResult> {
+        let r = post(s, "/v1/transcript/search", body, true).await;
+        assert_eq!(r.status(), 200);
+        assert_eq!(r.headers()["cache-control"], "no-store");
+        Ok(serde_json::from_slice(
+            &to_bytes(r.into_body(), 1 << 20).await?,
+        )?)
+    };
+    let off = post(
+        &s,
+        "/v1/transcript/search",
+        json!({"session":"n-0","text":"a"}),
+        true,
+    )
+    .await;
+    assert_eq!(off.status(), 404);
+    s.offers.transcript_search = true;
+    let mut seq = 0;
+    let mut say = async |s: &Joined, update: Value| {
+        seq += 1;
+        add(s, seq, update).await
+    };
+    say(&s, chunk("user_message_chunk", "u", "Look for the Peli")).await?;
+    say(&s, chunk("agent_message_chunk", "a", "It is a peli")).await?;
+    say(&s, chunk("agent_message_chunk", "a", "can in the")).await?;
+    say(
+        &s,
+        json!({"sessionUpdate":"tool_call_update","content":"pelican"}),
+    )
+    .await?;
+    say(&s, chunk("agent_message_chunk", "a", " harbour")).await?;
+    say(&s, chunk("agent_message_chunk", "b", "Another message")).await?;
+    say(
+        &s,
+        json!({"sessionUpdate":"tool_call","toolCallId":"t","title":"pelican"}),
+    )
+    .await?;
+    for n in 0..600 {
+        say(
+            &s,
+            chunk("agent_message_chunk", &format!("m{n}"), "nothing here"),
+        )
+        .await?;
+    }
+    say(&s, chunk("user_message_chunk", "v", "PELICAN again")).await?;
+    let all = ask(&s, json!({"session":"n-0","text":"  pelican "})).await?;
+    let places: Vec<_> = all.found.iter().map(|f| (f.position, f.person)).collect();
+    // Named by its first frame, as the page names it.
+    assert_eq!(places, [(608, true), (2, false)]);
+    assert_eq!(all.found[1].text, "It is a pelican in the harbour");
+    assert_eq!(all.before, None);
+    // A full answer says where to go on, and nothing is missed or doubled.
+    let mut before: Option<u64> = None;
+    let mut seen = 0;
+    loop {
+        let mut body = json!({"session":"n-0","text":"nothing"});
+        if let Some(before) = before {
+            body["before"] = json!(before);
+        }
+        let part = ask(&s, body).await?;
+        seen += part.found.len();
+        assert!(part.found.len() <= 30);
+        before = part.before;
+        if before.is_none() {
+            break;
+        }
+    }
+    assert_eq!(seen, 600);
+    for (path, body, person, status) in [
+        (
+            "/v1/transcript/search",
+            json!({"session":"n-0","text":"a"}),
+            false,
+            403,
+        ),
+        (
+            "/v1/transcript/search",
+            json!({"session":"n-0","text":" "}),
+            true,
+            422,
+        ),
+        ("/v1/transcript/search", json!({"session":"n-0"}), true, 422),
+        (
+            "/v1/transcript/search",
+            json!({"session":"n-b","text":"a"}),
+            true,
+            409,
+        ),
+    ] {
+        assert_eq!(
+            post(&s, path, body.clone(), person).await.status(),
+            status,
+            "{body}"
+        );
+    }
+    // What came before a clear is not shown, so it is not found either.
+    add(&s, 609, json!({"sessionUpdate":"context_cleared","at":1})).await?;
+    let none = ask(&s, json!({"session":"n-0","text":"pelican"})).await?;
+    assert!(none.found.is_empty() && none.before.is_none());
+    Ok(())
+}
+
+/// Every frame once, in order, without a question for each.
+#[tokio::test]
+async fn an_open_conversation_is_sent_as_it_grows() -> Result<()> {
+    let (_root, mut s) = fixture(1)?;
+    let body = json!({"session":"n-0","after":0});
+    assert_eq!(
+        post(&s, "/v1/transcript/follow", body.clone(), true)
+            .await
+            .status(),
+        404
+    );
+    s.offers.transcript_follow = true;
+    assert_eq!(
+        post(&s, "/v1/transcript/follow", body.clone(), false)
+            .await
+            .status(),
+        403
+    );
+    let other = json!({"session":"n-b","after":0});
+    assert_eq!(
+        post(&s, "/v1/transcript/follow", other, true)
+            .await
+            .status(),
+        409
+    );
+    for seq in 1..=200 {
+        add(&s, seq, chunk("agent_message_chunk", "a", "word ")).await?;
+    }
+    let r = post(&s, "/v1/transcript/follow", body, true).await;
+    assert_eq!(r.status(), 200);
+    let mut lines = r.into_body().into_data_stream();
+    let mut line = async || -> Result<Followed> {
+        let next = tokio::time::timeout(std::time::Duration::from_secs(2), lines.next()).await?;
+        let bytes = next.context("ended")??;
+        assert_eq!(bytes.last(), Some(&b'\n'));
+        Ok(serde_json::from_slice(&bytes)?)
+    };
+    let first = line().await?;
+    assert_eq!((first.page.events.len(), first.page.last), (128, 200));
+    assert!(first.record.is_none());
+    let second = line().await?;
+    assert_eq!(second.page.events[0].position, 129);
+    assert_eq!(second.page.events.len(), 72);
+    assert_eq!(second.record.unwrap().summary.last, 200);
+    add(&s, 201, chunk("agent_message_chunk", "a", "more")).await?;
+    // Another session, and the same one without a change, say nothing.
+    s.changed("n-1");
+    s.changed("n-0");
+    let third = line().await?;
+    assert_eq!(third.page.events.len(), 1);
+    assert_eq!(third.page.events[0].position, 201);
+    // Only its length changed, so the state of its messages stays out.
+    assert!(third.record.is_none());
+    assert!(line().await.is_err());
+    // A missed notice ends the stream.
+    for _ in 0..300 {
+        s.changed("n-1");
+    }
+    assert!(lines.next().await.is_none());
+    Ok(())
+}

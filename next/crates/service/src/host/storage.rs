@@ -570,6 +570,12 @@ fn choices(
     if cfg.answer_history {
         list["answer_history"] = json!(true);
     }
+    if cfg.transcript_search {
+        list["transcript_search"] = json!(true);
+    }
+    if cfg.transcript_follow {
+        list["transcript_follow"] = json!(true);
+    }
     if cfg.trash {
         list["trash"] = json!(true);
         if cfg.trash_children {

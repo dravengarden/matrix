@@ -14,6 +14,9 @@ use std::{
 #[serde(deny_unknown_fields)]
 pub struct Config {
     pub(super) link: Option<crate::generated::LinkBounds>,
+    /// Answers of the two large reads go out packed. Needs `link`.
+    #[serde(default)]
+    pub(super) pack_reads: bool,
     #[serde(default)]
     pub(super) extension_catalog: Vec<super::extension::Pin>,
     #[serde(default)]
@@ -210,6 +213,12 @@ pub struct Config {
     pub(super) call_view: bool,
     #[serde(default)]
     pub(super) answer_history: bool,
+    /// The words of a whole conversation can be searched.
+    #[serde(default)]
+    pub(super) transcript_search: bool,
+    /// An open conversation is sent as it grows.
+    #[serde(default)]
+    pub(super) transcript_follow: bool,
     /// Machines which have the file search program.
     #[serde(default)]
     pub(super) file_search: BTreeSet<String>,
@@ -397,6 +406,8 @@ impl Config {
             calls: self.call_view,
             subagents: self.worker_subagents,
             answer_history: self.answer_history,
+            transcript_search: self.transcript_search,
+            transcript_follow: self.transcript_follow,
             files: self.file_search.clone(),
             tree: self.file_view.clone(),
             changes: self.change_view.clone(),
@@ -421,6 +432,10 @@ impl Config {
     pub fn read(path: &Path) -> Result<Self> {
         let mut cfg: Self = serde_json::from_slice(&fs::read(path)?)
             .map_err(|_| anyhow::anyhow!("missing or invalid configuration field"))?;
+        ensure!(
+            !cfg.pack_reads || cfg.link.is_some(),
+            "pack_reads needs link"
+        );
         if let Some(bounds) = &cfg.link {
             let policy = super::link::table(bounds);
             ensure!(policy.min <= policy.max, "invalid link bounds");

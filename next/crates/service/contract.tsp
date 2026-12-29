@@ -142,6 +142,17 @@ alias FrameText = Text<33554432>;
 model Event { position: Count; prompt?: Id; answer?: AnswerInput; frame: FrameText; }
 alias Events = List<Event, 128>;
 model Transcript { events: Events; first: Count; last: Count; }
+// What is said in a conversation, newest first. "before" goes on where a
+// part of a very long one ended.
+alias SearchText = NonBlankText<256>;
+model TranscriptSearch { session: Id; text: SearchText; before?: Count; }
+model FoundMessage { position: Count; person: CallFlag; text: Detail; }
+alias FoundMessages = List<FoundMessage, 30>;
+model SearchResult { found: FoundMessages; before?: Count; }
+// The open conversation as it grows: one line for every change, with the
+// frames after "after" and the state of the messages when that changed.
+model FollowAsk { session: Id; after: Count; finished?: Count; }
+model Followed { page: Transcript; record?: RecordPage; }
 alias FileQuery = Text<256>;
 model FilesAsk { session: Id; query: FileQuery; }
 alias FileName = NonBlankText<1024>;
@@ -269,7 +280,7 @@ model DraftGone { id: Id; revision: Count; }
 alias DraftsGone = List<DraftGone, 500>;
 model Retention { revision: Count; days: Count; }
 model TrashState { done?: CallFlag; gone: GoneItems; drafts?: DraftsGone; kept: KeptItems; retention?: Retention; }
-model Notice { session?: Id; library?: CallFlag; }
+model Notice { session?: Id; library?: CallFlag; beat?: CallFlag; }
 enum Activity { idle, busy, starting, stopping }
 model UsageContext { used: Count; size: Count; observed_at_ms?: Count; }
 alias SessionOptions = Json<8192>;
