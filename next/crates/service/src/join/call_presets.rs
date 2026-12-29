@@ -215,10 +215,7 @@ mod tests {
         )?;
         assert!(pick(low).is_err());
         assert!(pick(medium).is_err());
-        assert!(matches!(
-            requested(&tx, "n-a", "owner", "codex", "codex", None)?,
-            Some(Preset::AstraLow)
-        ));
+        assert!(requested(&tx, "n-a", "owner", "codex", "codex", None).is_err());
         Ok(())
     }
 
