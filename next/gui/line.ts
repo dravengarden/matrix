@@ -1578,7 +1578,7 @@ export class Matrix {
           status === 413 ? "Attachment too large." :
           status === 429 ? "Too many uploads. Try again later." :
           status === undefined ? "Attachment upload not confirmed." : "Attachment upload refused (HTTP " + status + ").";
-        return { reason: this.#lies(session) ?? why + " The draft was not saved." };
+        return { reason: this.#lies(session) ?? why + " Check Drafts before trying again." };
       }
     }
     const answer = await this.#service.command({

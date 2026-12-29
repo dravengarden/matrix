@@ -430,7 +430,7 @@ test("edit_draft stores the visible revision only after every attachment has a r
     [429, "Too many uploads. Try again later."], [503, "Attachment upload not confirmed."]] as const) {
     blocked = code;
     await line.receive(message);
-    expect(messages.at(-1)).toEqual({ type: "error", session_id: session, message: why + " The draft was not saved." });
+    expect(messages.at(-1)).toEqual({ type: "error", session_id: session, message: why + " Check Drafts before trying again." });
     expect(sent).toEqual([]);
   }
   blocked = 0;
@@ -752,4 +752,29 @@ test("refused attachment saves and recovery copies explain the offer and never c
     ]);
   }
   expect(sent).toEqual([]);
+});
+
+test("a denied upload cannot disprove a draft save whose response was lost", async () => {
+  let saves = 0;
+  const out: Json[] = [];
+  const line = new Matrix(new Service(async (path, init) => {
+    if (path.startsWith("/v1/uploads/")) return saves ? new Response(null, { status: 403 }) :
+      Response.json({ digest: path.split("/").at(-1), bytes: 3, media: "text/plain" });
+    const q: unknown = JSON.parse(String(init.body));
+    if (!record(q)) throw new Error("fixture");
+    if (q["tag"] === "list") return Response.json({ tag: "listing", sessions: [summary] });
+    if (q["tag"] === "history") return Response.json({ tag: "record", summary, items: [] });
+    if (q["tag"] === "save_draft") { saves++; throw new TypeError("lost response"); }
+    return Response.json({ events: [], first: 0, last: 0 });
+  }));
+  await line.connect(m => out.push(m), { drafts: true, uploads: true });
+  await line.changed(session);
+  const save = { type: "add_draft", session_id: session, cmid: "same", text: "keep", content: [
+    { type: "resource", resource: { uri: "attachment:///one.txt", mimeType: "text/plain", text: "one" } },
+  ] };
+  await line.receive(save);
+  await line.receive(save);
+  expect(saves).toBe(1);
+  expect(out.at(-1)?.["message"]).toContain("Attachment upload denied. Check Drafts");
+  expect(JSON.stringify(out)).not.toContain("was not saved");
 });
