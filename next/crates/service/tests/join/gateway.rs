@@ -949,7 +949,11 @@ async fn tier(explicit: bool, preset: &str, model: &str, effort: &str) -> Result
     wrong_provider["preset"] = json!("gemini-helium-low");
     let denied = ask(&mut ws, &g, invoke("calls.start", wrong_provider)).await?;
     assert_eq!(denied["error"]["admission"], "not_submitted");
-    assert!(denied["error"]["message"].as_str().is_some_and(|s| s.contains(preset)));
+    assert!(
+        denied["error"]["message"]
+            .as_str()
+            .is_some_and(|s| s.contains(preset))
+    );
     for wrong in ["astra-6-3-low", "gemini-neon-high", "opus-high", "unknown"] {
         let mut denied = task();
         denied["preset"] = json!(wrong);

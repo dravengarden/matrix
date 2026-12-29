@@ -256,7 +256,10 @@ mod tests {
         assert_eq!(pick(&q, None)?.id, MEDIUM.id);
         q.preset = Some("astra-6-3-max".into());
         let denial = pick(&q, None).err().context("wrong model admitted")?;
-        assert_eq!(denial.downcast_ref::<ReviewPresetDenied>().unwrap().0, MEDIUM.id);
+        assert_eq!(
+            denial.downcast_ref::<ReviewPresetDenied>().unwrap().0,
+            MEDIUM.id
+        );
         q.preset = None;
         let mut policy = agent_defaults::read(&tx, "person", "codex")?;
         policy.settings = Some(CallDefaults {
