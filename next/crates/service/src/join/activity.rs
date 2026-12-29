@@ -246,6 +246,16 @@ impl Joined {
             truncated: work.partial,
         }))
     }
+    // The claim accepts a stop request, not proof that its worker stopped.
+    // Never dispatch a second stop, even if the assignment has disappeared.
+    pub(crate) fn stop_receipt(&self, q: &WorkStop) -> Result<Option<bool>> {
+        use rusqlite::OptionalExtension;
+        self.db.read_with(|tx| {
+            Ok(tx.query_row(
+            "SELECT epoch=? AND seq=? AND slot=? FROM work_stops WHERE session=? AND operation=?",
+            (&q.worker,q.position,q.slot,&q.session,&q.operation),|r|r.get(0)).optional()?)
+        })
+    }
     pub(crate) fn claim_stop(
         &self,
         w: &WorkerSnapshot,

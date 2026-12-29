@@ -62,7 +62,10 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
         cmd["target"],
         json!({"owner":"owner","terminal_id":"t","worker_epoch":"w","assignment_generation":42})
     );
-    assert_eq!(post(&host, path, req.clone()).await?.0, 409);
+    assert_eq!(post(&host, path, req.clone()).await?.0, 202);
+    let mut changed = req.clone();
+    changed["position"] = json!(3);
+    assert_eq!(post(&host, path, changed).await?.0, 409);
     event(&mut ws, 3, report(json!([]))).await?;
     timeout(Duration::from_secs(3), async {
         while !post(&host, read, list.clone())
@@ -75,6 +78,15 @@ async fn reported_task_stop_is_bound_to_one_assignment() -> Result<()> {
         }
     })
     .await?;
+    assert_eq!(post(&host, path, req.clone()).await?.0, 202);
+    assert!(
+        timeout(
+            Duration::from_millis(300),
+            workers::next(&mut ws, "cancel_acp_terminal")
+        )
+        .await
+        .is_err()
+    );
     let mut stale = req;
     stale["operation"] = json!("stop-2");
     assert_eq!(post(&host, path, stale).await?.0, 409);

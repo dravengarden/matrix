@@ -61,9 +61,6 @@ impl Joined {
         );
         self.db.write_with(|tx| {
             let s = &p.session;
-            shelved::open(tx, s)?;
-            ensure!(!manage::resting(tx, s)?, "session unavailable");
-            let text = snapshot(tx, s, p.first, p.last)?;
             let prior = tx
                 .query_row(
                     "SELECT metadata FROM message_pins WHERE session=? AND first=? AND last=?",
@@ -74,9 +71,12 @@ impl Joined {
             if let Some(raw) = prior {
                 return Ok(PinDetail {
                     doc: serde_json::from_str(&raw)?,
-                    text,
+                    text: snapshot(tx, s, p.first, p.last)?,
                 });
             }
+            shelved::open(tx, s)?;
+            ensure!(!manage::resting(tx, s)?, "session unavailable");
+            let text = snapshot(tx, s, p.first, p.last)?;
             let n = tx.query_row(
                 "SELECT count(*) FROM message_pins WHERE session=?",
                 [s],

@@ -511,6 +511,20 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn dp_only_the_session_that_already_has_the_upload_can_repeat_in_trash() -> Result<()> {
+        let shelf = shelf()?;
+        let path = format!("/v1/uploads/{:x}", Sha256::digest("picture"));
+        let first = send(&shelf, &path, "picture".into(), "n-b").await?;
+        assert_eq!(first.0, 200);
+        shelf.run("INSERT INTO service_trash VALUES('n-b',1)")?;
+        let before = holds(&shelf, "n-b")?;
+        assert_eq!(send(&shelf, &path, "picture".into(), "n-b").await?, first);
+        assert_eq!(holds(&shelf, "n-b")?, before);
+        assert_eq!(send(&shelf, &path, "picture".into(), "n-a").await?.0, 409);
+        Ok(())
+    }
+
+    #[tokio::test]
     async fn no_route_adds_to_a_session_in_the_trash() -> Result<()> {
         let mark: Value = serde_json::from_str(MARK)?;
         let picture = format!("/v1/uploads/{:x}", Sha256::digest("picture"));
