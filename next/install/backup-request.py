@@ -20,7 +20,7 @@ def request(directory, systemctl):
     before, previous = result(note)
     cutoff = time.time() - 65 * 60
     if previous == "ok" and any(p.stat().st_mtime >= cutoff for p in
-                                directory.glob("ledger-without-witness-*.checked1-*.sqlite")):
+                                directory.glob("ledger-without-witness-*.checked2-*.sqlite")):
         return
     subprocess.run([systemctl, "kill", "--kill-whom=main", "--signal=USR1",
                     "matrix-next.service"], check=True)

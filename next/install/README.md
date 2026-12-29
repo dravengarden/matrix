@@ -46,8 +46,8 @@ full, and sends the same operation again until there is room, also after a reloa
 A 409 is final: the page closes that operation and says why.
 
 The service itself writes the local copy, page by page beside its own work: 1 MiB,
-then a pause, at most 25 MiB a second during the online copy. The service checks
-the blocked snapshot and compresses it on one blocking thread in independent
+then a pause, at most 25 MiB a second during the online copy. The service compresses
+the blocked snapshot on one blocking thread in independent
 1 MiB zstd level 1 frames. It syncs and reopens the staged file, decodes every
 frame and compares the SHA-256 of the entire SQLite image before publishing.
 Only the completed compressed file gets a final name. The service limits apply
@@ -296,24 +296,29 @@ each compression block. The uploader samples before encryption and before writin
 each chunk. Concurrent writes or the last step can take free space below 1 GiB
 between checks. No disk space is reserved.
 
-Before publication the writer applies the same service table list, review
-block, generation and full SQLite integrity check (including indexes) as
-restore. Only after a complete expanded read-back does it publish the
-container SHA-256 as `.checked1-<digest>.zst1` before the publication number.
+After compression the writer releases the raw snapshot before expanding
+the finished container into a private file. Both stages use the same raw space
+allowance. On that expansion it applies the service table list, review block,
+generation and full SQLite integrity check (including indexes) used by restore.
+It verifies both file digests again and publishes the container SHA-256 as
+`.checked2-<digest>.zst1` before the publication number.
 The uploader hashes each file against that proof before counting it. Keep
 the original names and the backup directory private. A digest is not a signature.
 
-For old names the uploader runs the packaged `service --check-backup` once.
+For old names (including `.checked1-`) the uploader runs the packaged `service --check-backup` once.
 Plain ledgers remain plain. A previous packed container expands temporarily
 beside the copies for that check. Leave room for one original ledger there.
-A cached digest under `/var/cache/matrix-next-upload/checked1-*` avoids repeating
+A cached digest under `/var/cache/matrix-next-upload/checked2-*` avoids repeating
 the check. Losing that cache causes another check. Never construct a proof by hand.
 
 A failed writer check keeps older copies out of pruning until success. A space
-skip on its own still allows emergency retention. An older packed file that
-fails inspection is listed as `Set apart` in the journal. Its file and any daily
-marker stay in place, excluded from transfer and pruning. Other transfers
-continue and the unit reports failure. Preserve that file for investigation.
+skip on its own still allows emergency retention. The journal names each
+failed inspection as `Set apart`, including the newest copy. It counts toward
+neither retention nor transfer. Other transfers continue. Uncertain reads stay
+on disk. A damaged packed copy and its pending marker stay until free space
+falls below the room target and two good copies remain. Then damaged copies
+go first, before any good surplus. The unit reports the failure even if it
+recovered enough space to resume publication.
 The uploader compares all staged ciphertext with the age output
 before sending. Only the recovery host can decrypt a remote object.
 It uploads the newest published copy first. Each hourly object name contains

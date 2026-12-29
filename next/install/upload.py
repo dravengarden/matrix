@@ -16,7 +16,7 @@ from urllib.parse import urlencode
 import xml.etree.ElementTree as ET
 
 BACKUPS = Path("/var/lib/matrix-next/backups")
-FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+(?:(?:\.checked1-([0-9a-f]{64}))?\.zst1P[0-9]{20})?\.sqlite")
+FINAL = re.compile(r"ledger-without-witness-([0-9]+)-\.tmp[A-Za-z0-9]+(?:(?:\.checked[12]-([0-9a-f]{64}))?\.zst1P[0-9]{20})?\.sqlite")
 TEMP = re.compile(r"\.tmp[A-Za-z0-9]*")
 KEEP = 48
 RECENT = 12
@@ -68,6 +68,10 @@ def surplus(copies):
 FORMAT = "Matrix zstd v1 (use a newer Matrix release to restore this backup)"
 
 
+class DamagedPacked(RuntimeError):
+    """Positive evidence of damaged bytes, not merely a failed inspection."""
+
+
 def check_packed(db, output):
     """Expand a pre-proof container once for the service's restore check."""
     from compression import zstd
@@ -85,21 +89,23 @@ def check_packed(db, output):
         count += 1
         # Same maximum frame as zstd::compress_bound(1 MiB) in the reader.
         if not isinstance(data, bytes) or len(data) > CHUNK + (CHUNK >> 8):
-            raise RuntimeError("invalid compressed backup block")
+            raise DamagedPacked("invalid compressed backup block")
         decoder = zstd.ZstdDecompressor(options={zstd.DecompressionParameter.window_log_max: 20})
         try:
             raw = decoder.decompress(data, CHUNK + 1)
         except zstd.ZstdError as error:
-            raise RuntimeError("damaged zstd backup") from error
+            raise DamagedPacked("damaged zstd backup") from error
         if (part != count or not decoder.eof or decoder.unused_data or not 0 < len(raw) <= CHUNK
                 or count == 1 and not raw.startswith(b"SQLite format 3\0")):
-            raise RuntimeError("invalid backup block")
+            raise DamagedPacked("invalid backup block")
         if shutil.disk_usage(output.name).free < RESERVE + CHUNK:
             raise RuntimeError("insufficient space to check previous backup")
         output.write(raw)
         digest.update(raw)
-    if not count or digest.digest() != header[1] or db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
-        raise RuntimeError("ledger read-back mismatch")
+    if not count or digest.digest() != header[1]:
+        raise DamagedPacked("ledger read-back mismatch")
+    if db.execute("PRAGMA quick_check(1)").fetchone() != ("ok",):
+        raise RuntimeError("inconclusive container check")
 
 
 def check_ledger(path):
@@ -126,7 +132,7 @@ def import_copy(path):
 
 
 def receipt(path):
-    return Path(os.environ["CACHE_DIRECTORY"]) / ("checked1-" + path.name)
+    return Path(os.environ["CACHE_DIRECTORY"]) / ("checked2-" + path.name)
 
 
 def file_digest(path):
@@ -138,7 +144,11 @@ def valid(path):
     """Only a successful service check of these bytes confers eligibility."""
     expected = FINAL.fullmatch(path.name)[2]
     actual = file_digest(path)
-    if expected is None:
+    if expected is not None and actual != expected:
+        raise DamagedPacked("ledger read-back mismatch")
+    # checked1 tested the source before compression, so verify it once
+    # through the import path even if its container digest still matches.
+    if ".checked2-" not in path.name:
         record = receipt(path)
         try:
             expected = record.read_text()
@@ -147,7 +157,7 @@ def valid(path):
                 import_copy(path)
             except sqlite3.DatabaseError as error:
                 code = getattr(error, "sqlite_errorcode", None)
-                if ".zst1P" not in path.name and code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
+                if code in (sqlite3.SQLITE_CORRUPT, sqlite3.SQLITE_NOTADB):
                     return False
                 raise
             if actual != file_digest(path):
@@ -158,7 +168,11 @@ def valid(path):
                 os.replace(tmp.name, record)
             return True
     if actual != expected:
-        raise RuntimeError("ledger read-back mismatch")
+        # A cache mismatch alone cannot justify deletion. Check for
+        # independently demonstrable frame or inner checksum damage.
+        if ".zst1P" in path.name:
+            import_copy(path)
+        raise RuntimeError("cached ledger read-back mismatch")
     return True
 
 
@@ -189,34 +203,29 @@ def publication_order(copies):
     return [row for _, row in ordered] + legacy
 
 
-def intact(row):
-    _, path, info = row
-    try:
-        good = valid(path)
-        if not unchanged(info, path.lstat()):
-            raise RuntimeError("changed during inspection")
-        return good
-    except (OSError, sqlite3.Error, RuntimeError) as error:
-        raise RuntimeError(f"cannot inspect {path.name} ({error})") from error
-
-
 def checked_inventory():
     copies, partial = inventory()
     ready, damaged, held = [], [], set()
     for row in copies:
-        path = row[1]
+        _, path, info = row
         try:
-            if intact(row):
+            try:
+                good = valid(path)
+                reason = "SQLite reported corruption"
+            except DamagedPacked as error:
+                good, reason = False, str(error)
+            if not unchanged(info, path.lstat()):
+                raise RuntimeError("changed during inspection")
+            if good:
                 ready.append(row)
-            else:
-                damaged.append(row)
-        except RuntimeError as error:
-            if not ready or ".zst1P" not in path.name:
-                raise
-            # Preserve bytes, publication number and daily marker in place.
-            # This file participates in neither retention nor transfer.
+                continue
+            damaged.append(row)
+        except (OSError, sqlite3.Error, RuntimeError) as error:
+            # No deletion authority from an inconclusive read. Independent
+            # copies can still be sent, including a previous day's backup.
             held.add(path.name)
-            print("Set apart", path.name, "-", error, flush=True)
+            reason = f"cannot inspect ({error})"
+        print("Set apart", path.name, "-", reason, flush=True)
     return ready, partial, damaged, held
 
 
@@ -234,7 +243,7 @@ def make_room(batch=None):
     room of the next copy the oldest go, never the two newest good ones.
 
     Runs before the transfer: one that hangs until the unit is ended comes after it."""
-    copies, partial, damaged, _ = batch if batch is not None else checked_inventory()
+    copies, partial, damaged, held = batch if batch is not None else checked_inventory()
     if writer_failure():
         return ["local backup failed, older copies protected"]
     try:
@@ -260,18 +269,29 @@ def make_room(batch=None):
     def sent(row):
         return proven(row[1], row[2]) and not (state / row[1].name).exists()
 
+    # The count cap alone is never a reason to discard a damaged copy.
+    # Under a real room deficit, reclaim those first, even before proven
+    # surplus. Preserve both good survivors and every uncertain file.
     given_up = 0
-    for row in sorted((r for r in reversed(copies + damaged) if good and r not in good),
-                      key=lambda r: not sent(r)):
+    surplus_rows = sorted(reversed(copies[2:]), key=lambda r: not sent(r))
+    for row in list(reversed(damaged)) + surplus_rows:
+        is_damaged = row in damaged
+        if is_damaged and (not short() or len(good) < 2):
+            continue
         if not short() and not many():
             break
         _, path, info = row
         verified = sent(row)
         if not verified and not PUBLICATION.search(path.name):
             continue
+        if held and not verified and not (is_damaged and ".zst1P" in path.name):
+            continue
         if writer_failure() or not unchanged(info, path.lstat()):
             raise RuntimeError("backup failed or changed after inspection")
-        if verified:
+        if is_damaged:
+            print("Removing damaged backup", path.name, "- needed space for publication", flush=True)
+            (state / path.name).unlink(missing_ok=True)
+        elif verified:
             print("Removed", path.name, "- it is in remote storage")
         else:
             print("Given up", path.name, "- it never fully reached remote storage", flush=True)
@@ -500,9 +520,10 @@ def finish_pending(copies, newest, held):
 
 def main():
     batch = checked_inventory()
+    rejected = len(batch[2]) + len(batch[3])
     problems = make_room(batch)
-    if batch[3]:
-        problems.append(f"{len(batch[3])} older packed backups set apart for inspection")
+    if rejected:
+        problems.append(f"{rejected} backups failed inspection")
     try:
         send(*batch)
     except RuntimeError as error:
@@ -512,8 +533,6 @@ def main():
 
 
 def send(copies, partial, damaged, held):
-    if damaged:
-        raise RuntimeError("invalid ledger copy")
     if not copies:
         raise RuntimeError("no completed ledger backup")
     now = time.time_ns() // 1_000_000
@@ -529,7 +548,7 @@ def send(copies, partial, damaged, held):
     if now - stamp > 3 * 60 * 60 * 1000:
         print(stale, flush=True)
     upload(stamp, latest, info, newest=stamp)
-    finish_pending(copies, stamp, held)
+    finish_pending(copies, stamp, held | {row[1].name for row in damaged})
     check_timestamp(stamp)
     if not unchanged(info, latest.lstat()):
         raise RuntimeError("backup changed during upload")

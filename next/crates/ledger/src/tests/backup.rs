@@ -318,7 +318,7 @@ fn packed_ledger_round_trip_and_sizes() -> anyhow::Result<()> {
     let output = tempdir()?;
     let measure = |db: &Journal, label: &str| -> anyhow::Result<()> {
         let raw = db.backup(output.path())?;
-        let packed = crate::packed::pack(&raw, dir.path(), &mut || true)?;
+        let (packed, _) = crate::packed::pack(&raw, dir.path(), &mut || true)?;
         let dest = tempdir()?;
         fs::copy(packed.path(), dest.path().join("ledger.sqlite"))?;
         let decoded = crate::packed::unpack(dest.path())?.unwrap();
@@ -362,10 +362,30 @@ fn incompressible_blocks_fit_and_interrupted_packing_publishes_nothing() -> anyh
     assert!(db.backup_zstd_while(output.path(), || false).is_err());
     assert!(db.last_backup_ms()?.is_none());
     assert_eq!(fs::read_dir(output.path())?.count(), 0);
+    // The small fixture fits in one online step and one compressed frame.
+    // Refuse the first expansion write. Only the container and its private
+    // expansion can still be present, never a second raw allocation.
+    let mut samples = 0;
+    let stopped = db.backup_checked(
+        output.path(),
+        || {
+            samples += 1;
+            if samples == 2 {
+                assert_eq!(fs::read_dir(output.path()).unwrap().count(), 2);
+                return false;
+            }
+            true
+        },
+        |_| Ok(()),
+    );
+    assert_eq!(stopped.unwrap_err().to_string(), "backup stopped");
+    assert_eq!(samples, 2);
+    assert!(db.last_backup_ms()?.is_none());
+    assert_eq!(fs::read_dir(output.path())?.count(), 0);
     let raw = dir.path().join("noise");
     rusqlite::Connection::open(&raw)?
         .execute_batch("CREATE TABLE noise AS SELECT randomblob(8388608) AS data")?;
-    let packed = crate::packed::pack(&raw, output.path(), &mut || true)?;
+    let (packed, _) = crate::packed::pack(&raw, output.path(), &mut || true)?;
     let size = fs::metadata(&raw)?.len();
     let actual = fs::metadata(packed.path())?.len();
     eprintln!("incompressible raw={size} packed={actual}");
@@ -439,22 +459,7 @@ fn index_damage_cannot_displace_either_restorable_publication() -> anyhow::Resul
     let last = db.last_backup_ms()?;
     drop(db);
     let file = path.join("ledger.sqlite");
-    let con = rusqlite::Connection::open(&file)?;
-    let start: usize = con.query_row("SELECT (rootpage-1)*(SELECT page_size FROM pragma_page_size) FROM sqlite_schema WHERE name='deliveries_recipient'", [], |r|r.get(0))?;
-    drop(con);
-    let mut bytes = fs::read(&file)?;
-    let marker = b"reviewrecipient";
-    let idx = start
-        + bytes[start..]
-            .windows(marker.len())
-            .position(|x| x == marker)
-            .unwrap();
-    bytes[idx] ^= 1;
-    fs::write(&file, bytes)?;
-    let check = rusqlite::Connection::open(&file)?;
-    let quick: String = check.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
-    assert_eq!(quick, "ok");
-    drop(check);
+    damage_recipient_index(&file)?;
     let db = Journal::open(&path, &witness(&path))?;
     for _ in 0..2 {
         assert!(db.backup_zstd_while(out.path(), || true).is_err());
@@ -474,6 +479,74 @@ fn index_damage_cannot_displace_either_restorable_publication() -> anyhow::Resul
         assert!(restored.needs_review());
         drop(restored);
         fs::remove_file(dir.path().join("verify.lock"))?;
+    }
+    Ok(())
+}
+
+fn damage_recipient_index(file: &Path) -> anyhow::Result<()> {
+    let con = rusqlite::Connection::open(file)?;
+    let start: usize = con.query_row("SELECT (rootpage-1)*(SELECT page_size FROM pragma_page_size) FROM sqlite_schema WHERE name='deliveries_recipient'", [], |r|r.get(0))?;
+    drop(con);
+    let mut bytes = fs::read(file)?;
+    let marker = b"reviewrecipient";
+    let idx = start
+        + bytes[start..]
+            .windows(marker.len())
+            .position(|x| x == marker)
+            .unwrap();
+    bytes[idx] ^= 1;
+    fs::write(file, bytes)?;
+    let check = rusqlite::Connection::open(file)?;
+    let quick: String = check.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
+    assert_eq!(quick, "ok");
+    drop(check);
+    Ok(())
+}
+
+#[test]
+fn damage_at_compression_cannot_replace_checked_copies() -> anyhow::Result<()> {
+    let (_dir, _, db) = fixture();
+    let out = tempdir()?;
+    db.accept("reviewrecipient", "message", &input())?;
+    let good = [
+        db.backup_checked(out.path(), || true, |_| Ok(()))?,
+        db.backup_checked(out.path(), || true, |_| Ok(()))?,
+    ];
+    let last = db.last_backup_ms()?;
+    for _ in 0..2 {
+        let mut flipped = false;
+        let attempt = db.backup_checked(
+            out.path(),
+            || {
+                if !flipped {
+                    let raw = fs::read_dir(out.path())
+                        .unwrap()
+                        .flatten()
+                        .find(|entry| {
+                            entry.file_name().to_string_lossy().starts_with(".tmp")
+                                && fs::read(entry.path())
+                                    .unwrap()
+                                    .windows(15)
+                                    .any(|w| w == b"reviewrecipient")
+                        })
+                        .unwrap();
+                    damage_recipient_index(&raw.path()).unwrap();
+                    flipped = true;
+                }
+                true
+            },
+            |_| Ok(()),
+        );
+        assert!(flipped);
+        assert_eq!(attempt.unwrap_err().to_string(), "damaged copy");
+        assert_eq!(db.last_backup_ms()?, last);
+    }
+    assert_eq!(fs::read_dir(out.path())?.count(), 3); // pair plus growth.json
+    for copy in good {
+        let fresh = tempdir()?;
+        fs::copy(copy, fresh.path().join("ledger.sqlite"))?;
+        let witness = tempdir()?;
+        assert!(Journal::restore(fresh.path(), &witness.path().join("stamp"))?.needs_review());
     }
     Ok(())
 }

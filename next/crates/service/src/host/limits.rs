@@ -139,7 +139,8 @@ impl Room {
     pub(super) fn for_a_copy(&self) -> Option<u64> {
         let size = std::fs::metadata(&self.ledger).ok()?.len();
         // No compression credit. A previous upload may still be staging
-        // age ciphertext while both raw and packed files exist.
+        // age ciphertext. Publication drops the raw snapshot before
+        // expanding the packed copy, so only one raw allocation overlaps.
         let packed = ledger::packed_bound(size)?;
         packed
             .checked_mul(2)?

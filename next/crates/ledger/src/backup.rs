@@ -1,11 +1,11 @@
 //! Online copies contain a single database. Always require review on restore.
 use crate::Journal;
+use crate::packed;
 use anyhow::{Result, ensure};
 use rusqlite::{
     Connection, OpenFlags,
     backup::{Backup, StepResult},
 };
-use sha2::{Digest, Sha256};
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -116,27 +116,38 @@ impl Journal {
         target.execute_batch("DROP TABLE IF EXISTS backup_history")?;
         target.close().map_err(|(_, e)| e)?;
         file.as_file().sync_all()?;
-        // Check the exact blocked image once. Packing verifies the entire
-        // expanded image against these bytes before publication.
-        Self::check_backup(file.path(), check.unwrap_or(|_| Ok(())))?;
-        let (file, format) = if packed {
-            let output = crate::packed::pack(file.path(), &directory, &mut go_on)?;
-            if crate::growth::record(&directory, file.path(), now_ms()? / 86_400_000).is_err() {
+        let (file, format, proof) = if packed {
+            let (output, expected) = packed::pack(file.path(), &directory, &mut go_on)?;
+            // Reuse the raw snapshot's space for the private restore image.
+            file.close()?;
+            let before = packed::digest(output.path())?;
+            let expanded = packed::read_back(output.path(), &directory, expected, &mut go_on)?;
+            Self::check_backup(expanded.path(), check.unwrap_or(|_| Ok(())))?;
+            ensure!(
+                expected == packed::digest(expanded.path())?,
+                "expanded ledger changed during check"
+            );
+            ensure!(
+                before == packed::digest(output.path())?,
+                "packed backup changed during check"
+            );
+            if crate::growth::record(&directory, expanded.path(), now_ms()? / 86_400_000).is_err() {
                 eprintln!("Could not record daily ledger sizes");
             }
-            file.close()?;
-            (output, ".zst1")
+            let proof = if check.is_some() {
+                use std::fmt::Write;
+                let mut name = String::from(".checked2-");
+                for byte in before {
+                    write!(name, "{byte:02x}")?;
+                }
+                name
+            } else {
+                String::new()
+            };
+            (output, ".zst1", proof)
         } else {
-            (file, "")
-        };
-        // Atomic with publication. An older copy without this proof must
-        // first go through the same service check at import.
-        let proof = if check.is_some() {
-            let mut digest = Sha256::new();
-            std::io::copy(&mut File::open(file.path())?, &mut digest)?;
-            format!(".checked1-{:x}", digest.finalize())
-        } else {
-            String::new()
+            Self::check_backup(file.path(), |_| Ok(()))?;
+            (file, "", String::new())
         };
         let suffix = file.path().file_name().unwrap().to_string_lossy();
         let path = directory.join(format!(

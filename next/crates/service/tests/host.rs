@@ -791,7 +791,7 @@ async fn failed_backup_protects_both_formats_and_reports_failure() -> Result<()>
     let packed = fs::read_dir(&copies)?
         .flatten()
         .map(|e| e.path())
-        .find(|p| p.to_string_lossy().contains(".checked1-"))
+        .find(|p| p.to_string_lossy().contains(".checked2-"))
         .context("no checked backup")?;
     let hash = format!("{:x}", Sha256::digest(fs::read(&packed)?));
     assert!(packed.to_string_lossy().contains(&hash));

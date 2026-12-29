@@ -30,7 +30,7 @@ pub(super) fn pack(
     source: &Path,
     directory: &Path,
     go_on: &mut dyn FnMut() -> bool,
-) -> Result<NamedTempFile> {
+) -> Result<(NamedTempFile, [u8; 32])> {
     let packed = NamedTempFile::new_in(directory)?;
     let mut input = File::open(source)?;
     let mut remaining = input.metadata()?.len();
@@ -64,17 +64,20 @@ pub(super) fn pack(
         "backup exceeded room estimate"
     );
     packed.as_file().sync_all()?;
-    // Reopen the actual staged bytes. A self-consistent but different
-    // ledger must not be published even if SQLite considers it healthy.
-    let actual = decode(&open(packed.path())?, &mut std::io::sink())?;
-    ensure!(
-        actual == expected,
-        "backup read-back differs from the ledger"
-    );
-    Ok(packed)
+    Ok((packed, expected))
 }
 
-fn decode(db: &Connection, out: &mut dyn Write) -> Result<[u8; 32]> {
+pub(super) fn digest(path: &Path) -> Result<[u8; 32]> {
+    let mut hash = Sha256::new();
+    std::io::copy(&mut File::open(path)?, &mut hash)?;
+    Ok(hash.finalize().into())
+}
+
+fn decode(
+    db: &Connection,
+    out: &mut dyn Write,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<[u8; 32]> {
     let check: String = db.query_row("PRAGMA quick_check(1)", [], |r| r.get(0))?;
     ensure!(check == "ok", "damaged backup");
     let mut stmt = db.prepare(&format!(
@@ -106,6 +109,7 @@ fn decode(db: &Connection, out: &mut dyn Write) -> Result<[u8; 32]> {
         let bytes = decoder.decompress(data, CHUNK)?;
         ensure!(!bytes.is_empty(), "empty backup block");
         digest.update(&bytes);
+        ensure!(go_on(), "backup stopped");
         out.write_all(&bytes)?;
     }
     let actual: [u8; 32] = digest.finalize().into();
@@ -123,6 +127,29 @@ pub(super) fn unpack(directory: &Path) -> Result<Option<NamedTempFile>> {
     if !db.table_exists(Some("main"), FORMAT)? {
         return Ok(None);
     }
+    let (file, _) = expand(&db, directory, &mut || true).context("damaged Matrix zstd backup")?;
+    Ok(Some(file))
+}
+
+pub(super) fn read_back(
+    path: &Path,
+    directory: &Path,
+    expected: [u8; 32],
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<NamedTempFile> {
+    let (file, actual) = expand(&open(path)?, directory, go_on)?;
+    ensure!(
+        actual == expected,
+        "backup read-back differs from the ledger"
+    );
+    Ok(file)
+}
+
+fn expand(
+    db: &Connection,
+    directory: &Path,
+    go_on: &mut dyn FnMut() -> bool,
+) -> Result<(NamedTempFile, [u8; 32])> {
     let extra: Option<String> = db.query_row(
         "SELECT min(name) FROM sqlite_schema WHERE name<>?1",
         [FORMAT],
@@ -132,13 +159,11 @@ pub(super) fn unpack(directory: &Path) -> Result<Option<NamedTempFile>> {
         anyhow::bail!("unexpected object in compressed backup: {name}");
     }
     let mut file = NamedTempFile::new_in(directory)?;
-    let digest = decode(&db, file.as_file_mut()).context("damaged Matrix zstd backup")?;
+    let actual = decode(db, file.as_file_mut(), go_on)?;
     file.as_file().sync_all()?;
-    let mut read_back = Sha256::new();
-    std::io::copy(&mut File::open(file.path())?, &mut read_back)?;
     ensure!(
-        digest.as_slice() == &read_back.finalize()[..],
+        actual == digest(file.path())?,
         "restored ledger read-back failed"
     );
-    Ok(Some(file))
+    Ok((file, actual))
 }

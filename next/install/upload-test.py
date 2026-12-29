@@ -211,9 +211,9 @@ def exercise():
 
     damaged = backups / f"ledger-without-witness-{stamp + 1}-.tmpBrokenP00000000000000999999.sqlite"
     damaged.write_bytes(b"truncated")
-    mode = "ok"
+    # The damaged newest file stays apart. The good one still tries storage.
     failed()
-    assert len(requests) == 24
+    assert len(requests) == 25 and newest_name in requests[-1][1]
     damaged.unlink()
 
     mode = "exists"

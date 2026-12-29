@@ -149,7 +149,8 @@ class OnlyProvenCopiesGo(unittest.TestCase):
                 upload.valid(copy)
         with mock.patch.object(upload, "SPACE", 0):
             self.assertIn("cannot inspect", self.run_unit())
-        self.assertFalse(self.sent)
+        self.assertTrue(self.remote(plain) and self.remote(packed))
+        self.assertEqual(len([url for url in self.sent if "hourly/" in url]), 2)
         self.assertTrue(upload.valid(plain))
         self.assertTrue(upload.valid(packed))
         # The legacy plain image follows exactly the same index check.
@@ -157,6 +158,88 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         broken.write_bytes(bad)
         with self.assertRaisesRegex(RuntimeError, "damaged copy"):
             upload.valid(broken)
+
+    def damaged_newest(self, count):
+        raw = self.rows[0].read_bytes()
+        for path in self.rows:
+            path.unlink()
+        good = [self.packed(i, raw) for i in range(1, count + 1)]
+        last = self.packed(count + 1, raw)
+        digest = upload.file_digest(last)
+        bad = last.rename(last.with_name(last.name.replace(".zst1", f".checked2-{digest}.zst1")))
+        self.assertTrue(upload.valid(bad))
+        with contextlib.closing(sqlite3.connect(bad)) as db:
+            db.execute(f'UPDATE "{upload.FORMAT}" SET data=zeroblob(32) WHERE part=0')
+            db.commit()
+        return good, bad
+
+    def test_two_good_copies_allow_reclaiming_a_damaged_preproof_container(self):
+        raw = self.rows[0].read_bytes()
+        for path in self.rows:
+            path.unlink()
+        good = [self.packed(n, raw) for n in (1, 2)]
+        bad = self.packed(3, raw)
+        self.assertTrue(upload.valid(bad))
+        with contextlib.closing(sqlite3.connect(bad)) as db:
+            db.execute(f'UPDATE "{upload.FORMAT}" SET data=zeroblob(32) WHERE part=0')
+            db.commit()
+        (upload.BACKUPS / "room").write_text(str(1 << 50))
+        self.assertIn("Removing damaged backup", self.run_unit())
+        self.assertFalse(bad.exists())
+        self.assertTrue(all(p.exists() and self.remote(p) for p in good))
+
+    def test_one_good_copy_does_not_authorize_discarding_damage(self):
+        good, bad = self.damaged_newest(1)
+        (upload.BACKUPS / "room").write_text(str(1 << 50))
+        self.assertIn("no room", self.run_unit())
+        self.assertTrue(bad.exists() and good[0].exists())
+        self.assertTrue(self.remote(good[0]))
+
+    def test_old_checked_digest_cannot_bypass_expanded_check(self):
+        raw = self.rows[0].read_bytes()
+        packed = self.packed(1, raw)
+        digest = upload.file_digest(packed)
+        named = packed.rename(packed.with_name(packed.name.replace(".zst1", f".checked1-{digest}.zst1")))
+        (self.dirs["cache"] / ("checked1-" + named.name)).write_text(digest)
+        with mock.patch.object(upload, "check_ledger", side_effect=RuntimeError("bad index")):
+            with self.assertRaisesRegex(RuntimeError, "bad index"):
+                upload.valid(named)
+
+    def test_old_uninspectable_plain_file_does_not_block_a_good_upload(self):
+        old = self.rows[-1]
+        with contextlib.closing(sqlite3.connect(old)) as db:
+            db.executescript("UPDATE home SET blocked=0")
+        self.assertIn(old.name, self.run_unit())
+        self.assertTrue(old.exists() and not self.remote(old))
+        self.assertTrue(self.remote(self.rows[0]))
+
+    def test_damaged_newest_of_97_is_held_while_96_upload(self):
+        good, bad = self.damaged_newest(96)
+        marker = self.dirs["state"] / bad.name
+        marker.touch()
+        for _ in range(2):
+            self.assertIn("Set apart " + bad.name, self.run_unit())
+            self.assertTrue(bad.exists() and marker.exists())
+            self.assertFalse(self.remote(bad))
+            self.assertTrue(all(self.remote(path) for path in good))
+
+    def test_damaged_newest_frees_room_before_any_good_copy(self):
+        raw = self.rows[0].read_bytes()
+        good, bad = self.damaged_newest(3)
+        marker = self.dirs["state"] / bad.name
+        marker.touch()
+        upload.proof(good[0]).write_text(upload.identity(good[0].stat()))
+        needed = upload.RESERVE + (64 << 20)
+        self.disk(needed - 8192 + sum(p.stat().st_size for p in good + [bad]), needed)
+        said = self.run_unit()
+        self.assertIn(bad.name, said)
+        self.assertFalse(bad.exists() or marker.exists())
+        self.assertTrue(all(p.exists() for p in good))
+        self.assertTrue(self.remote(good[-1]))
+        self.assertGreaterEqual(upload.shutil.disk_usage(upload.BACKUPS).free, needed)
+        fresh = self.packed(5, raw)
+        self.assertEqual(self.run_unit(), "")
+        self.assertTrue(self.remote(fresh))
 
     def test_damaged_oldest_of_97_stays_apart_and_the_rest_transfer(self):
         raw = self.rows[0].read_bytes()
@@ -188,7 +271,7 @@ class OnlyProvenCopiesGo(unittest.TestCase):
         path = self.rows[0]
         packed = self.packed(101, path.read_bytes())
         digest = upload.file_digest(packed)
-        named = packed.rename(packed.with_name(packed.name.replace(".zst1", f".checked1-{digest}.zst1")))
+        named = packed.rename(packed.with_name(packed.name.replace(".zst1", f".checked2-{digest}.zst1")))
         with mock.patch.object(upload, "check_ledger", wraps=upload.check_ledger) as check:
             for _ in range(2):
                 self.assertTrue(upload.valid(named))
@@ -219,12 +302,10 @@ class OnlyProvenCopiesGo(unittest.TestCase):
             for block in [zstd.compress(b"other"), b"cut", zstd.compress(b"x") * 2]:
                 db.execute(f'UPDATE "{upload.FORMAT}" SET data=? WHERE part=2', (block,))
                 db.commit()
-                before = self.here()
-                self.assertTrue(self.run_unit())
-                with mock.patch.object(upload, "SPACE", 0):
-                    self.assertIn("cannot inspect", self.run_unit())
-                self.assertEqual(self.here(), before)
-                self.assertFalse(self.sent)
+                self.assertIn("Set apart", self.run_unit())
+                self.assertTrue(packed.exists())
+                self.assertFalse(self.remote(packed))
+                self.assertTrue(self.remote(self.rows[1]))
 
     def test_ciphertext_read_back_must_match_before_sending(self):
         before = self.here()
