@@ -141,3 +141,17 @@ test("the list tells the model of a session nobody has opened", async () => {
     { type: "config_options", session_id: "n-free", options },
   ]);
 });
+
+test("a refresh tells a changed model of a closed session once", async () => {
+  const model = (now: string) => [{ id: "model", currentValue: now }];
+  const sessions: Json[] = [parent, { ...free, options: model("one") }];
+  const { it, sent } = await line(sessions);
+  const told = () => sent.filter((m) => m["type"] === "config_options").map((m) => m["options"]);
+  const refresh = () => it.refresh(new AbortController().signal);
+  await refresh();
+  expect(told()).toEqual([model("one")]);
+  sessions[1] = { ...free, options: model("two") };
+  await refresh();
+  await refresh();
+  expect(told()).toEqual([model("one"), model("two")]);
+});

@@ -652,20 +652,13 @@ export class Matrix {
     for (const { session } of lost) send({ type: "session_removed", session_id: session });
     this.#trash.learn(rows);
     send({ type: "sessions", sessions: rows.map((row) => this.#meta(row)) });
-    // A row names its model from these. Without them it waits until the page
-    // reads the conversation, which it does only for some sessions.
-    for (const { session, options } of rows)
-      if (array(options))
-        send({
-          type: "config_options",
-          session_id: session,
-          options: this.#actions.shown(session, options),
-        });
     this.#contexts(rows, send);
     send({ type: "sync_patch", state: "title", version: 1, value: {}, confirmed: [], resync: true });
     for (const patch of arranged) send(patch);
     for (const row of rows) this.#review(row, send);
     this.#send = send;
+    for (const known of this.#sessions.values()) known.told = undefined;
+    this.#models(rows);
     this.#activity.clear();
     this.#machineRows = undefined;
     this.offer(offered);
@@ -878,6 +871,7 @@ export class Matrix {
       const worker = row.worker ?? (row.again === undefined ? this.#actions.row(row.session)?.worker : undefined);
       return this.#meta({ ...row, ...(worker ? { worker } : {}), ...(steer && !row.steer ? { steer } : {}) });
     }) });
+    this.#models(rows);
     this.#contexts(rows, this.#send);
     for (const row of rows) {
       if (signal.aborted) return;
@@ -1305,6 +1299,17 @@ export class Matrix {
     const options = this.#told(session);
     if (options !== undefined && this.#known(session).told !== before)
       this.#send?.({ type: "config_options", session_id: session, options });
+  }
+
+  /** A row names its model from these, also when nobody opens the session. */
+  #models(rows: readonly T_Summary[]): void {
+    for (const row of rows) {
+      if (!("options" in row)) continue;
+      const known = this.#known(row.session);
+      if (row.last < known.position) continue;
+      known.options = row.options;
+      this.#tell(row.session);
+    }
   }
 
   async changed(session: string): Promise<void> {
