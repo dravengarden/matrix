@@ -225,6 +225,8 @@ async fn cd_person_only_claude() -> Result<()> {
         let digest = cat.pin(id)?.digest().to_owned();
         let s = fixture_service(db.clone(), cat, "fixture".into())
             .with_provider_kinds([(digest, kind)]);
+        let _paid = matches!(kind, ProviderKind::PiOpenAi | ProviderKind::DeepSeek)
+            .then(|| crate::paid_line(&db, &s));
         let create = |session: &str| json!({"tag":"create","provider":id,"session":session,"operation":"one","first":"first"});
         #[cfg(feature = "claude-open")]
         let source =

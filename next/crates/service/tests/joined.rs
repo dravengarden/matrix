@@ -66,6 +66,19 @@ fn session(id: &str, worker: Option<&str>) -> Session {
         },
     }
 }
+// Keep the authenticated line alive while the paid Create is admitted.
+fn paid_line(db: &Journal, joined: &Joined) -> machine_link::Link<account::Adapter> {
+    let store = Store::default();
+    let account = account::adapter(db.clone(), joined.clone(), store.clone());
+    let link = machine_link::Link::new("node".into(), account, store.clone());
+    link.enroll(enrollment()).unwrap();
+    let c = link
+        .connect(Machine::new(&store, None), challenge("first"), 0)
+        .unwrap();
+    link.receive(c, &hello("first").to_string(), 1).unwrap();
+    link.receive(c, &inventory(vec![]), 1).unwrap();
+    link
+}
 fn enrollment() -> MachineEnrollRequest {
     MachineEnrollRequest {
         token: "ticket".into(),
