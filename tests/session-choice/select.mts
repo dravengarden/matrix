@@ -176,7 +176,10 @@ function summary(id: string): Json {
     ...(offers.has("unplaced") ? {} : { project: "demo" }),
     created_ms: at + [...sessions.keys()].indexOf(id),
     changed_ms: at + 5000,
-    ...(id !== "n-second" ? {} : recovering === "lost" ? {
+    ...(id !== "n-second" ? {} : offers.has("workerCheck") ? {
+      issue:{input_id:"worker:check:"+lostAttempt,state:"held",reason:"Prompt delivery unknown. Check for an open question."},
+      worker:{state:"available",attempt_id:lostAttempt},
+    } : recovering === "lost" ? {
       issue: { input_id: "worker:delivery:" + lostAttempt, state: "held", reason: "Prompt delivery unknown. Use Reload to end this worker." },
       worker: { state: "available", attempt_id: lostAttempt },
     } : recovering === "ended" ? { again: "offered", worker: {state:"ended",attempt_id:lostAttempt} } : {}),
@@ -2202,6 +2205,13 @@ const cases: Readonly<
       }));
     },
   ])),
+  async workerCheck(context,url) {
+    const page=await openWorkSession(context,url,["workerCheck","session_reload"]);
+    const notice=page.getByText("Prompt delivery unknown. Check for an open question.",{exact:true}).filter({visible:true}).first();
+    await notice.waitFor({timeout:5000});
+    assert.equal(await page.getByText("Reload session runtime",{exact:true}).filter({visible:true}).count(),0);
+    assert(!commands.some(q=>["end_worker","resume","prompt","hibernate"].includes(String(q["tag"]))));
+  },
   async lostRow(context,url) {
     recovering="lost";
     try {

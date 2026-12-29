@@ -552,3 +552,20 @@ test("End acceptance refreshes the full wait reason without assuming exit or res
   expect(messages.findLast(m=>m["type"]==="session_updated")?.["session"]).toMatchObject({resource_wait:pending});
   line.close();
 });
+
+test("a worker check explains the hold and offers no End or automatic recovery",async()=>{
+  const attempt="a".repeat(64);
+  const reason="Prompt delivery unknown. Check for an open question.";
+  const {it,asked}=service([],()=>({...summary,worker:{state:"available",attempt_id:attempt},
+    issue:{state:"held",input_id:"worker:check:"+attempt,reason}}));
+  const messages:Json[]=[];
+  const line=new Matrix(it);
+  await line.connect(m=>messages.push(m),{session_reload:true});
+  await line.changed(SESSION);
+  const row=messages.findLast(m=>m["type"]==="session_updated")?.["session"];
+  expect(row).not.toHaveProperty("resource_wait_action");
+  expect(row).toMatchObject({resource_wait:reason,next_delivery_check:true});
+  expect((await line.reload(SESSION,"POST",false)).status).toBe(409);
+  expect(asked).toEqual([]);
+  line.close();
+});

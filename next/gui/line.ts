@@ -470,7 +470,8 @@ export class Matrix {
         : approvals + questions === 0
           ? {}
           : { attention: { approvals, questions } }),
-      ...((summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
+      ...(summary.issue?.input_id?.startsWith("worker:check:") ? { next_delivery_check: true }
+        : (summary.again === "offered" || deliveryAttempt(summary)) && !summary.holds?.length ? { resource_wait_action: "reload" } : {}),
       ...(reasons.size === 0 ? {} : { resource_wait: [...reasons].join(deliveryAttempt(summary) ? " · " : "\n") }),
       ...(usage === undefined
         ? {}
@@ -1517,6 +1518,8 @@ export class Matrix {
   async reload(session: string, method: string, confirm: boolean, req?:Request): Promise<Response> {
     const row = this.#actions.row(session);
     if (!row) return new Response(LATER, { status: 409 });
+    if (method === "POST" && row.issue?.input_id?.startsWith("worker:check:") && (!req || !new URL(req.url).search))
+      return new Response(row.issue.reason, { status: 409 });
     if (method === "POST" && !confirm && (!req || !new URL(req.url).search)) {
       if (row.trashed_ms !== undefined || row.holds?.length || row.again === "held" ||
           row.again === "going" || row.start.tag === "unknown")

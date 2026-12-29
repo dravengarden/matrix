@@ -56,16 +56,17 @@ function WorkerWait({ id }: { id: string }) {
   const session = useSessionById(id);
   const { queue } = useNextAgentQueueState(id);
   const [open, show] = useState(false);
+  const check = session && "next_delivery_check" in session && session.next_delivery_check === true;
   if (
     !session ||
-    session.resource_wait_action !== "reload" ||
+    (!check && session.resource_wait_action !== "reload") ||
     !session.resource_wait ||
     session.system ||
     session.closing ||
     session.trashed_at_ms !== undefined
   )
     return null;
-  if (open) return <SessionReloadDialog session={session} onClose={() => show(false)} />;
+  if (open && !check) return <SessionReloadDialog session={session} onClose={() => show(false)} />;
   if (queue?.[0]?.serverOrigin?.kind === "owner" && !session.paused && session.status !== "busy")
     return null;
   return (
@@ -74,9 +75,11 @@ function WorkerWait({ id }: { id: string }) {
       anchorOrigin={{ vertical: "top", horizontal: "center" }}
       message={session.resource_wait}
       action={
-        <Button color="inherit" onClick={() => show(true)}>
-          Reload session runtime
-        </Button>
+        check ? undefined : (
+          <Button color="inherit" onClick={() => show(true)}>
+            Reload session runtime
+          </Button>
+        )
       }
     />
   );
